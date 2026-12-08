@@ -46,3 +46,22 @@
 .pf-app-empty .button{margin-top:6px;font-size:12px}
 @media(max-width:1000px){.pf-app-controls{justify-content:space-between;flex-basis:100%}.pf-app-controls>.pf-search{max-width:none}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card{grid-template-columns:minmax(180px,1fr) minmax(200px,1.4fr)}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-meta{grid-column:1;grid-row:3;justify-content:flex-start}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card-actions{grid-column:2;grid-row:3}}
 @media(max-width:600px){.studio-shell.ux-shell .pf-apps .ac-toolbar{padding:11px;gap:10px}.studio-shell.ux-shell .pf-apps .ac-categories{flex-basis:100%;gap:3px}.studio-shell.ux-shell .pf-apps .ac-categories button{font-size:11px;padding:8px}.pf-app-controls{flex-wrap:wrap;gap:10px}.pf-app-controls>.pf-search{flex-basis:100%}.pf-app-controls .ux-app-view{width:100%;justify-content:space-between}.studio-shell.ux-shell .pf-apps .ac-grid{gap:12px}.studio-shell.ux-shell .pf-apps .ac-card{padding:16px}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card{display:flex;flex-direction:column;gap:10px;align-items:stretch}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card-top{width:100%}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card>p{width:auto}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-meta{justify-content:space-between}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-card-actions{width:100%;justify-content:space-between;border-top:1px solid #e0e7e2;padding-top:10px}.studio-shell.ux-shell .pf-apps.ux-app-list .ac-add{flex-direction:column}.pf-app-empty{min-height:220px}}
+
+/* Knowledge entry follows the accepted workspace cards. */
+.pr-space-icon.tone-knowledge{background:#edf3ef;color:#427660}
+.kc-entry-card{cursor:pointer}
+.kc-entry-card:focus-visible{outline:2px solid #427660;outline-offset:4px}
+.kc-entry-card .kc-entry-link{text-decoration:none;color:inherit}
+.kc-entry-card h2 .kc-entry-link{font:inherit;font-weight:600;color:var(--ink)}
+.kc-entry-card .pr-shortcuts .kc-entry-link{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:12px;color:#5f7492}
+.kc-entry-card .pr-shortcuts .kc-entry-link:hover{color:var(--brand)}
+.kc-entry-card .pr-shortcuts .kc-entry-link span{font-size:11px;color:#8a998f}
+.kc-entry-card .pr-space-foot .kc-entry-link{color:var(--brand);font-size:12px;margin-left:auto}
+.kc-entry-card:hover .pr-space-icon{background:#e3eee7}
+.pr-portal-shell .pr-space-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important}
+.pr-portal-shell .pr-space-card{padding:22px 24px}
+.pr-portal-shell .pr-space-card>p{min-height:50px}
+.pr-portal-shell .pr-space-head{margin-bottom:16px}
+.pr-portal-shell .pr-shortcuts{min-height:100px;margin:10px 0 18px}
+@media(max-width:1000px){.pr-portal-shell .pr-space-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media(max-width:650px){.pr-portal-shell .pr-space-grid{grid-template-columns:1fr!important}}

@@ -80,3 +80,13 @@ test('BIN message tabs isolate tag filters, searches and fold state; errors and 
 test('single BIN message has no message switch and defaults to expanded tags',async()=>{
  const {dom,d}=page('#/tools/binlog');try{await wait();d.querySelector('[data-bin-sample]').click();d.querySelector('[data-bin-parse]').click();await wait();assert.equal(d.querySelectorAll('[data-bin-message]').length,0);assert.equal(d.querySelector('.ct-tag-group').open,true);}finally{dom.window.close();}
 });
+
+test('knowledge entry supports whole-card keyboard navigation and keeps shortcut destinations independent',async()=>{
+ const {dom,d}=page();try{await wait();let opened=0;dom.window.openKnowledgePage=()=>opened++;dom.window.bindToolsInteractions();
+ const card=d.querySelector('[data-knowledge-card]');assert.ok(card.querySelector('.tone-knowledge svg'));card.querySelector('p').click();assert.equal(opened,1);
+ card.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));assert.equal(opened,2);
+ const library=card.querySelector('a[href="/knowledge.html#library"]');assert.ok(library);assert.ok(card.querySelector('a[href="/knowledge.html#chat"]'));
+ library.addEventListener('click',e=>e.preventDefault());library.click();assert.equal(opened,2);
+ const input=d.querySelector('#pr-search');input.value='知识';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await wait();assert.equal(d.querySelectorAll('.pr-space-card').length,1);assert.ok(d.querySelector('[data-knowledge-card]'));
+ }finally{dom.window.close();}
+});
