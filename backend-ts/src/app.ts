@@ -1,3 +1,4 @@
+import {knowledgeCenterRoutes} from './modules/knowledge/knowledge.js';
 import {ToolsService,toolsRoutes} from './modules/tools/tools.js';
 import {ApplicationService,applicationRoutes} from './modules/applications/applications.js';
 import {overviewRoutes} from './platform/overview.js';
@@ -58,5 +59,6 @@ export async function createApp(config: Config) {
   dtsRoutes(app,store,reports);welinkSettingsRoutes(app,store);codehubSettingsRoutes(app,store);
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
+  knowledgeCenterRoutes(app,store);
   return app;
 }

@@ -11,10 +11,11 @@ export default defineConfig({
   transformIndexHtml:{
    order:'pre',
    handler(html){
+    if(!html.includes('id="app"'))return html;
     return html.replace('</body>','<script type="module" src="/src/studio-runtime.js"></script></body>')
    }
   }
  }],
  server:{proxy:{'/api':'http://localhost:8080'}},
- build:{outDir:resolve(frontendDirectory,'dist'),emptyOutDir:true}
+ build:{modulePreload:{polyfill:false},rollupOptions:{input:{main:resolve(frontendDirectory,'index.html'),knowledge:resolve(frontendDirectory,'knowledge.html')}},outDir:resolve(frontendDirectory,'dist'),emptyOutDir:true}
 })

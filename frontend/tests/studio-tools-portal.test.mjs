@@ -116,11 +116,11 @@ test('studio application layouts preserve arbitrary server metadata and original
 test('studio home keeps card actions and presents a single consistent search result state',async()=>{
   const page=await createStudio({route:'home/tools'}),{d,w}=page,{find,click,input}=controls(page);
   try{
-    await pause();assert.equal(d.querySelectorAll('.pr-space-card').length,5);assert.ok(find('.ux-home-dock'));
+    await pause();assert.equal(d.querySelectorAll('.pr-space-card').length,6);assert.ok(find('.ux-home-dock'));
     await input('#pr-search','YAML');assert.equal(d.querySelectorAll('.ux-home-result-grid a').length,1);assert.equal(find('.pr-space-grid').hidden,true);assert.equal(find('.ux-home-results').hidden,false);
     await input('#pr-search','虚机');assert.equal(d.querySelectorAll('.pr-space-card').length,1);assert.equal(find('.pr-space-grid').hidden,false);assert.equal(find('.ux-home-results').hidden,true);
     await input('#pr-search','不存在的功能');assert.equal(find('.ux-home-results h2').textContent,'没有搜索结果');assert.equal(find('.pr-space-grid').hidden,true);
-    find('#pr-search').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();assert.equal(d.querySelectorAll('.pr-space-card').length,5);assert.equal(find('.ux-home-dock').hidden,false);
+    find('#pr-search').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();assert.equal(d.querySelectorAll('.pr-space-card').length,6);assert.equal(find('.ux-home-dock').hidden,false);
     await click('[data-workspace-card="tools"]');assert.equal(d.querySelectorAll('.dt-tool-preview').length,2);await click('[data-tool-favorite="json"]');assert.equal(find('[data-tool-favorite="json"]').getAttribute('aria-pressed'),'true');
     find('[data-tool-card="json"]').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await pause();assert.ok(find('.dt-json-workbench'));assert.equal(w.location.hash,'#/tools/json');assert.deepEqual(page.errors,[]);
   }finally{page.close()}
