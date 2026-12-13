@@ -39,8 +39,8 @@
     h2 { font-size: 16px; line-height: 1.35; font-weight: 600; }
     h3 { font-size: 14px; font-weight: 600; }
     .mono { font-family: var(--mono); }
-    .taiji { width: 30px; height: 30px; flex: 0 0 auto; }
-    .taiji svg { display: block; width: 100%; height: 100%; }
+    .studio-mark { display:grid; place-items:center; width:31px; height:31px; flex:none; border-radius:10px; background:#1c6e5b; color:#fff; box-shadow:0 3px 7px #10534212; }
+    .studio-mark svg { width:19px; height:19px; }
     .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
     .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
     .status.ok { color: var(--green); }
@@ -391,7 +391,7 @@
       return environments.find(item => item.id === state[key]) || environments.find(item => item.type === type);
     }
 
-    const taiji = `<div class="taiji" aria-hidden="true"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="47" fill="#fff" stroke="#191c22" stroke-width="3"/><path d="M50 3a47 47 0 0 1 0 94 23.5 23.5 0 0 1 0-47 23.5 23.5 0 0 0 0-47Z" fill="#191c22"/><circle cx="50" cy="26.5" r="7" fill="#191c22"/><circle cx="50" cy="73.5" r="7" fill="#fff"/></svg></div>`;
+    const studioMark = `<span class="studio-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg></span>`;
 
     function pageTitle(title, copy, actions = '') {
       return `<div class="page-head"><div><h1>${title}</h1><p>${copy}</p></div><div class="head-actions">${actions}</div></div>`;
@@ -1014,7 +1014,7 @@
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
       const portal=state.platformDomain==='portal';
       const content=state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.224</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.224</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.225</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.225</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -2577,7 +2577,7 @@
     function validApplicationAddress(value){try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';}catch{return '';}}
     function platformHeader(){
       const space=platformSpaces.find(s=>s.id===state.platformDomain);
-      return `<header class="studio-topbar pr-top"><button class="pr-brand" data-portal-page="tools" aria-label="Ops Studio 工具中心">${taiji}<strong>Ops Studio</strong></button><nav class="pr-global" aria-label="平台导航"><button data-portal-page="overview" class="${state.platformDomain==='portal'&&state.portalPage==='overview'?'active':''}">概览</button><button data-portal-page="tools" class="${state.platformDomain==='portal'&&state.portalPage==='tools'?'active':''}">工具中心</button></nav>${space?`<span class="pr-div"></span><details class="pr-switch"><summary aria-label="切换工作空间">${navIcon(space.icon)}<span>${space.name}</span><span class="pr-chevron">⌄</span></summary><nav class="pr-switch-menu" aria-label="工作空间切换"><small>切换工作空间</small>${platformSpaces.map(s=>`<button data-platform-domain="${s.id}" class="${s.id===space.id?'active':''}" ${s.id===space.id?'aria-current="page"':''}>${navIcon(s.icon)}<span>${s.name}</span>${s.id===space.id?'<b>✓</b>':''}</button>`).join('')}<button class="pr-switch-home" data-portal-page="tools">返回工具中心 →</button></nav></details>`:''}<span class="pr-top-spacer"></span></header>`;
+      return `<header class="studio-topbar pr-top"><button class="pr-brand" data-portal-page="tools" aria-label="Ops Studio 工具中心">${studioMark}<strong>Ops Studio</strong></button><nav class="pr-global" aria-label="平台导航"><button data-portal-page="overview" class="${state.platformDomain==='portal'&&state.portalPage==='overview'?'active':''}">概览</button><button data-portal-page="tools" class="${state.platformDomain==='portal'&&state.portalPage==='tools'?'active':''}">工具中心</button></nav>${space?`<span class="pr-div"></span><details class="pr-switch"><summary aria-label="切换工作空间">${navIcon(space.icon)}<span>${space.name}</span><span class="pr-chevron">⌄</span></summary><nav class="pr-switch-menu" aria-label="工作空间切换"><small>切换工作空间</small>${platformSpaces.map(s=>`<button data-platform-domain="${s.id}" class="${s.id===space.id?'active':''}" ${s.id===space.id?'aria-current="page"':''}>${navIcon(s.icon)}<span>${s.name}</span>${s.id===space.id?'<b>✓</b>':''}</button>`).join('')}<button class="pr-switch-home" data-portal-page="tools">返回工具中心 →</button></nav></details>`:''}<span class="pr-top-spacer"></span></header>`;
     }
     function platformApplicationNotice(){return appCenter.error?`<div class="qw-notice" role="alert">应用入口加载失败：${escapeHtml(appCenter.error)} <button class="qw-link" data-app-refresh>重新加载</button></div>`:'';}
     async function loadApplications(force=false){

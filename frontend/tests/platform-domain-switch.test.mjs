@@ -361,13 +361,13 @@ test('基线阶段展示细分流程且不提前显示Pi等待内容', async () 
   页面实例.window.close()
 })
 
-test('工作台恢复原图标，分组不伪装成按钮，入口跳转且不展示示例任务', () => {
+test('工作台使用知识中心叠层图标，分组不伪装成按钮，入口跳转且不展示示例任务', () => {
  const dom=打开页面();
  try {
   const d=dom.window.document;
   d.querySelector('[data-platform-domain="container"]').click();
   d.querySelector('[data-page="dashboard"]').click();
-  assert.ok(d.querySelector('.pr-brand .taiji svg'));
+  assert.ok(d.querySelector('.pr-brand .studio-mark[aria-hidden="true"] svg path'));
   assert.equal(d.querySelector('.pr-brand strong').textContent,'Ops Studio');
   assert.equal(d.querySelectorAll('.home-shortcut').length,4);
   assert.ok(d.querySelector('.home-empty'));
