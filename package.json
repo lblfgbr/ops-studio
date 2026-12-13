@@ -1,6 +1,6 @@
 {
   "name": "ops-studio",
-  "version": "0.2.215",
+  "version": "0.2.218",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,12 +18,15 @@
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.1",
+    "@huggingface/tokenizers": "0.2.0",
     "csv-parse": "^7.0.2",
+    "dsh-recall-models": "0.1.0",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.11.1",
     "fastify": "^5.0.0",
     "fflate": "^0.8.4",
     "mammoth": "^1.13.1",
+    "onnxruntime-node": "1.22.0",
     "pdfjs-dist": "^6.5.438",
     "ssh2": "^1.17.0",
     "yaml": "^2.9.1",
