@@ -44,25 +44,42 @@ test('separate model settings preserve masked keys and enable image questions',a
   const w=dom.window,d=w.document;
   w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   w.HTMLDialogElement.prototype.close=function(){this.open=false;};
-  let saved,asked;
+  let saved,asked,checked;
   w.fetch=async(url,opts)=>{
+   if(url.endsWith('/models/test'))checked=JSON.parse(opts.body);
    if(opts.method==='PUT')saved=JSON.parse(opts.body);
    if(url.endsWith('/ask'))asked=JSON.parse(opts.body);
    return {ok:true,json:async()=>url.endsWith('/models')?{
-    text:{active:true,model:'t',url:'https://text.example/v1/chat/completions',hasKey:true},
+    text:{active:true,model:'t',contextWindow:32768,maxOutputTokens:4096,url:'https://text.example/v1/chat/completions',hasKey:true},
     vision:{active:false,model:'',url:'',hasKey:false,docs:true,images:true}
    }:{folders:[],documents:[],answer:'结果',sources:[]}};
   };
   w.eval(source);await tick();
   d.querySelector('[data-action=models]').click();await tick();
   assert.equal(d.querySelector('[data-mfield=key]').value,'');
+  assert.match(d.querySelector('#km-budget').textContent,/28,672/);
   d.querySelector('[data-kmodel=vision]').click();
   function field(k,v){
    const el=d.querySelector('[data-mfield='+k+']');el.value=v;
    el.dispatchEvent(new w.Event('input',{bubbles:true}));
   }
   field('active','api');field('url','https://vision.example/v1/chat/completions');field('model','v');field('key','demo-key');
+  field('contextWindow','16384');field('maxOutputTokens','16384');
+  d.querySelector('[data-kmodel=save]').click();
+  assert.match(d.querySelector('.km-notice').textContent,/必须小于/);
+  assert.equal(saved,undefined);
+  field('maxOutputTokens','1.5');
+  assert.match(d.querySelector('#km-budget').textContent,/正整数/);
+  field('maxOutputTokens','2048');
+  assert.match(d.querySelector('#km-budget').textContent,/14,336/);
+  d.querySelector('[data-kmodel=check]').click();await tick();
+  assert.equal(checked.provider.maxOutputTokens,2048);
+  assert.equal(checked.provider.contextWindow,16384);
   d.querySelector('[data-kmodel=save]').click();await tick();
+  assert.equal(saved.text.contextWindow,32768);
+  assert.equal(saved.text.maxOutputTokens,4096);
+  assert.equal(saved.vision.contextWindow,16384);
+  assert.equal(saved.vision.maxOutputTokens,2048);
   assert.equal(saved.text.key,undefined);
   assert.equal(saved.vision.key,'demo-key');
   assert.equal(saved.vision.model,'v');

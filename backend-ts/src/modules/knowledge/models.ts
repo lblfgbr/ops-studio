@@ -1,8 +1,11 @@
+import {checkInput} from './budget.js';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import type {FastifyRequest} from 'fastify';
 
+const tokenLimit=z.number().int().positive().optional();
 const endpoint=z.object({
+ contextWindow:tokenLimit,maxOutputTokens:tokenLimit,
  active:z.boolean(),url:z.string().trim().max(2048),model:z.string().trim().max(160),
  key:z.string().trim().max(4096).regex(/^[\x21-\x7e]*$/).optional()
 }).strict();
@@ -25,6 +28,9 @@ export function localSettings(req:FastifyRequest){
  }
 }
 function resolveProvider<T extends Provider>(next:T,old:Provider):T{
+ if(next.contextWindow!==undefined&&next.maxOutputTokens!==undefined&&next.maxOutputTokens>=next.contextWindow){
+  throw invalid('最大输出 Token 必须小于上下文窗口。');
+ }
  if(next.url){
   let u:URL;
   try{u=new URL(next.url);}catch{throw invalid('模型地址无效');}
@@ -41,7 +47,7 @@ function resolveProvider<T extends Provider>(next:T,old:Provider):T{
  }
  return next;
 }
-const responseSchema=z.object({choices:z.array(z.object({message:z.object({content:z.string().trim().min(1).max(32000)})})).min(1)});
+const responseSchema=z.object({choices:z.array(z.object({message:z.object({content:z.string().trim().min(1)})})).min(1)});
 export function imageData(buffer:Buffer){
  if(buffer.length>5*1024*1024)throw invalid('单张图片不能超过 5 MB');
  const mime=buffer.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))?'png':
@@ -53,12 +59,13 @@ export function imageData(buffer:Buffer){
 export async function complete(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer){
  if(!provider.active)throw invalid('模型未启用');
  const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageData(image)}}]:prompt;
+ checkInput(provider,prompt,image);
  const controller=new AbortController();
  try{
   const res=await fetch(provider.url,{
    method:'POST',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(120000),controller.signal]),
    headers:{'Content-Type':'application/json',...(provider.key?{Authorization:'Bearer '+provider.key}:{})},
-   body:JSON.stringify({model:provider.model,stream:false,messages:[{role:'user',content}]})
+   body:JSON.stringify({model:provider.model,max_tokens:provider.maxOutputTokens,stream:false,messages:[{role:'user',content}]})
   });
   if(!res.ok||!res.body)throw Error();
   const chunks:Uint8Array[]=[];

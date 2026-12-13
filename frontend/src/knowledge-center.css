@@ -100,3 +100,5 @@ dialog:has(.kc-models){width:594px;border:0;padding:0;overflow:hidden;max-height
 .kc .chat form{flex-wrap:wrap;align-items:center}
 .kc .chat textarea{min-width:160px}
 .kc-models .km-notice{overflow-wrap:anywhere}
+#km-budget{grid-column:1/-1;padding:9px 12px;border-radius:7px;font-size:12px;line-height:1.6;background:#eef7f3;color:#25654e;font-variant-numeric:tabular-nums}
+#km-budget[data-invalid=true]{background:#fff1ea;color:#a43f23}

@@ -1,3 +1,4 @@
+import {buildPrompt,checkInput} from '../src/modules/knowledge/budget.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {zipSync,strToU8} from 'fflate';
@@ -79,10 +80,16 @@ test('independent OpenAI providers isolate keys and image content, and can be di
  const store=new TaskStore(':memory:');
  try{
   const k=new KnowledgeCenter(store,async()=>{throw Error('unexpected Pi');});
-  const text={active:true,url:url('text'),model:'t',key:'text-example'};
-  const vision={active:true,url:url('vision'),model:'v',key:'vision-example',docs:true,images:true};
+  const text={active:true,contextWindow:4096,maxOutputTokens:1024,url:url('text'),model:'t',key:'text-example'};
+  const vision={active:true,contextWindow:2048,maxOutputTokens:512,url:url('vision'),model:'v',key:'vision-example',docs:true,images:true};
   const view=k.models.save({text,vision});
   assert.doesNotMatch(JSON.stringify(view),/-example/);
+  assert.equal(k.models.publicSettings().text.contextWindow,4096);
+  assert.equal(k.models.publicSettings().vision.maxOutputTokens,512);
+  for(const bad of [0,-1,1.5,4096,'99',null]){
+   assert.throws(()=>k.models.save({text:{...text,maxOutputTokens:bad},vision}));
+  }
+  await assert.rejects(k.testModel({kind:'text',provider:{...text,contextWindow:1024}}),/必须小于/);
   assert.throws(()=>k.models.save({text:{...text,key:undefined,url:url('other')},vision}),/地址已变更/);
   k.models.save({text:{...text,key:undefined},vision});
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
@@ -94,11 +101,22 @@ test('independent OpenAI providers isolate keys and image content, and can be di
   assert.equal(result.sources[0]?.documentId,d.id);
   assert.deepEqual(requests.map(r=>r.key),['Bearer vision-example','Bearer vision-example','Bearer text-example']);
   assert.match(requests[1]!.body,/image_url/);
+  assert.match(requests[0]!.body,/"max_tokens":512/);
+  assert.match(requests[1]!.body,/"max_tokens":512/);
+  assert.match(requests[2]!.body,/"max_tokens":1024/);
+  assert.doesNotMatch(requests[2]!.body,/contextWindow|maxOutputTokens/);
   assert.match(requests[2]!.body,/E100/);
   assert.doesNotMatch(requests[2]!.body,/base64|image_url/);
   k.models.save({text,vision:{...vision,active:false}});
   await assert.rejects(k.ask({question:'图片',image:png.toString('base64'),folderId:null}),/带图提问/);
   assert.equal(requests.length,3);
+  await k.testModel({kind:'text',provider:text});
+  assert.match(requests[3]!.body,/"max_tokens":1024/);
+  const legacy={active:true,url:text.url,model:'t'};
+  k.models.save({text:legacy,vision});
+  await k.testModel({kind:'text',provider:legacy});
+  assert.doesNotMatch(requests[4]!.body,/max_tokens/);
+  assert.equal(k.models.publicSettings().text.contextWindow,undefined);
  }finally{store.close();server.close();}
 });
 
@@ -127,4 +145,33 @@ test('PDF pages without text are rendered for vision',async()=>{
  pdf+='xref\n0 5\n0000000000 65535 f \n'+offsets.map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n'+pdf.length+'\n%%EOF';
  const data=await extract(Buffer.from(pdf),'扫描.pdf',async image=>{assert.equal(image.readUInt16BE(0),0xffd8);return '识别结果';});
  assert.equal(data[0]?.text,'识别结果');
+});
+
+test('prompt budgeting retains question, recent dialogue and only cited evidence',()=>{
+ const limits={contextWindow:512,maxOutputTokens:128};
+ const question='当前问题 <|endoftext|>';
+ const doc={documentId:'1',name:'手册.md',location:'正文',text:'操作说明'};
+ const history=[{role:'user' as const,text:'旧消息'.repeat(1000)},{role:'assistant' as const,text:'旧答案'},{role:'user' as const,text:'最近问题'}];
+ const recent=buildPrompt(limits,question,'',history,[doc]);
+ assert.ok(recent.prompt.includes(question));
+ assert.match(recent.prompt,/最近问题/);
+ assert.doesNotMatch(recent.prompt,/旧消息|旧答案/);
+ const top={...doc,text:'首选资料'.repeat(600)};
+ const result=buildPrompt(limits,question,'图片说明'.repeat(500),history,[top,{...doc,name:'次选.md'}]);
+ assert.equal(result.sources.length,1);
+ assert.ok(result.sources[0]!.text.length>0&&result.sources[0]!.text.length<top.text.length);
+ assert.doesNotMatch(result.prompt,/次选.md/);
+ assert.match(result.prompt,/"citation":1/);
+ assert.ok(result.prompt.includes(question));
+ checkInput(limits,result.prompt);
+ assert.throws(()=>buildPrompt(limits,question.repeat(200),'',[],[doc]),/上下文窗口不足/);
+ assert.equal(buildPrompt({},question,'',history,[top,doc]).sources.length,2);
+});
+
+test('image budget counts image dimensions as well as the vision prompt',()=>{
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+ const limits={contextWindow:256,maxOutputTokens:128};
+ checkInput(limits,'识别图片',png);
+ png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
+ assert.throws(()=>checkInput(limits,'识别图片',png),/上下文窗口不足/);
 });
