@@ -1,0 +1,98 @@
+import {z} from 'zod';
+import type {TaskStore} from '../../platform/store.js';
+import type {FastifyRequest} from 'fastify';
+
+const endpoint=z.object({
+ active:z.boolean(),url:z.string().trim().max(2048),model:z.string().trim().max(160),
+ key:z.string().trim().max(4096).regex(/^[\x21-\x7e]*$/).optional()
+}).strict();
+const config=z.object({
+ text:endpoint,vision:endpoint.extend({docs:z.boolean(),images:z.boolean()})
+}).strict();
+type Provider=z.infer<typeof endpoint>;
+type Settings=z.infer<typeof config>;
+const defaults:Settings={
+ text:{active:false,url:'',model:''},
+ vision:{active:false,url:'',model:'',docs:true,images:true}
+};
+export const invalid=(message:string)=>Object.assign(Error(message),{statusCode:400});
+export function localSettings(req:FastifyRequest){
+ const local=['127.0.0.1','::1','::ffff:127.0.0.1'];
+ const host=req.headers.host??'';
+ if(!local.includes(req.ip)||req.headers['x-kc-remote']||! /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)
+  ||(req.headers.origin&&!['http://'+host,'https://'+host].includes(req.headers.origin))){
+  throw Object.assign(Error('请在运行 Ops Studio 的电脑上使用本机地址管理模型'),{statusCode:403});
+ }
+}
+function resolveProvider<T extends Provider>(next:T,old:Provider):T{
+ if(next.url){
+  let u:URL;
+  try{u=new URL(next.url);}catch{throw invalid('模型地址无效');}
+  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||
+     !u.pathname.endsWith('/v1/chat/completions')||u.hostname.startsWith('169.254.')){
+   throw invalid('请填写完整的 /v1/chat/completions 地址，不要附加凭据或参数');
+  }
+  next.url=u.href;
+ }
+ if(next.active&&(!next.url||!next.model))throw invalid('请填写模型地址和模型 ID');
+ if(next.key===undefined){
+  if(old.key&&next.url!==old.url)throw invalid('地址已变更，请重新填写或清除 API Key');
+  next.key=old.key??'';
+ }
+ return next;
+}
+const responseSchema=z.object({choices:z.array(z.object({message:z.object({content:z.string().trim().min(1).max(32000)})})).min(1)});
+export function imageData(buffer:Buffer){
+ if(buffer.length>5*1024*1024)throw invalid('单张图片不能超过 5 MB');
+ const mime=buffer.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))?'png':
+  buffer.subarray(0,3).equals(Buffer.from('ffd8ff','hex'))?'jpeg':
+  buffer.toString('ascii',0,4)==='RIFF'&&buffer.toString('ascii',8,12)==='WEBP'?'webp':'';
+ if(!mime)throw invalid('仅支持 PNG、JPEG、WebP 图片');
+ return 'data:image/'+mime+';base64,'+buffer.toString('base64');
+}
+export async function complete(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer){
+ if(!provider.active)throw invalid('模型未启用');
+ const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageData(image)}}]:prompt;
+ const controller=new AbortController();
+ try{
+  const res=await fetch(provider.url,{
+   method:'POST',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(120000),controller.signal]),
+   headers:{'Content-Type':'application/json',...(provider.key?{Authorization:'Bearer '+provider.key}:{})},
+   body:JSON.stringify({model:provider.model,stream:false,messages:[{role:'user',content}]})
+  });
+  if(!res.ok||!res.body)throw Error();
+  const chunks:Uint8Array[]=[];
+  let size=0;
+  for await(const chunk of res.body){
+   size+=chunk.length;
+   if(size>2*1024*1024)throw Error();
+   chunks.push(chunk);
+  }
+  return responseSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).choices[0]!.message.content;
+ }catch{
+  throw Object.assign(Error('模型调用失败，请检查接口地址、模型 ID 和密钥'),{statusCode:502});
+ }finally{controller.abort();}
+}
+export class Models{
+ constructor(private store:TaskStore){}
+ current(){return config.parse(this.store.getRecord('kc-models','default')??defaults);}
+ publicSettings(){
+  const {text,vision}=this.current();
+  const hide=({key,...rest}:Provider)=>({...rest,hasKey:Boolean(key)});
+  return {text:hide(text),vision:{...hide(vision),docs:vision.docs,images:vision.images}};
+ }
+ save(body:unknown){
+  const next=config.parse(body),old=this.current();
+  resolveProvider(next.text,old.text);
+  resolveProvider(next.vision,old.vision);
+  if(next.vision.active&&!next.vision.docs&&!next.vision.images)throw invalid('请选择视觉模型用途');
+  this.store.putRecord('kc-models','default',next);
+  return this.publicSettings();
+ }
+ async test(body:unknown,signal:AbortSignal){
+  const {kind,provider}=z.object({kind:z.enum(['text','vision']),provider:endpoint}).strict().parse(body);
+  const sample=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  await complete(resolveProvider(provider,this.current()[kind]),'请只回复 OK',signal,kind==='vision'?sample:undefined);
+  return {ok:true};
+ }
+}

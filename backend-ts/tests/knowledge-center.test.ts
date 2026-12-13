@@ -17,3 +17,114 @@ test('multipart upload, metadata listing and original download work through API'
  const upload=await app.inject({method:'POST',url:'/api/knowledge/documents',headers:{'content-type':`multipart/form-data; boundary=${boundary}`},payload:body});assert.equal(upload.statusCode,200,upload.body);const d=upload.json<{id:string;status:string}>();assert.equal(d.status,'ready');const listing=await app.inject('/api/knowledge');assert.doesNotMatch(listing.body,/上下文/);const download=await app.inject(`/api/knowledge/documents/${d.id}/download`);assert.deepEqual(download.rawPayload,slide);assert.match(download.headers['content-disposition'] as string,/attachment/);
  }finally{await app.close();store.close();}
 });
+
+test('Markdown accepts UTF-8 text and rejects invalid content',async()=>{
+ const store=new TaskStore(':memory:');
+ try{
+  const k=new KnowledgeCenter(store);
+  const text='# 部署说明\n\n检查配置';
+  const doc=await k.upload(Buffer.from(text),'操作手册.MD',null);
+  assert.equal(doc.status,'ready');
+  assert.equal(doc.sections[0]?.text,text);
+  for(const bytes of [Buffer.from([255]),Buffer.from('abc\0'),Buffer.from('  ')]){
+   assert.equal((await k.upload(bytes,'无效.md',null)).status,'failed');
+  }
+ }finally{store.close();}
+});
+
+test('local hybrid retrieval ranks paraphrases above incidental keywords and reuses SQLite vectors',async()=>{
+ const store=new TaskStore(':memory:');
+ try{
+  let calls=0;
+  const k=new KnowledgeCenter(store,async()=>{calls++;return {exitCode:0,output:'[1]'};});
+  const text='Pod 内存不足导致 OOMKilled';
+  await k.upload(Buffer.from(text),'故障.md',null);
+  await k.upload(Buffer.from(text),'副本.md',null);
+  await k.upload(Buffer.from('容器镜像推送至仓库'),'容器镜像.md',null);
+  const ask=(question:string)=>k.ask({question,folderId:null});
+  const result=await ask('为什么容器总是因为资源不够而重启？');
+  assert.equal(result.sources[0]?.text,text);
+  assert.equal(result.sources.filter(s=>s.text===text).length,1);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM knowledge_vectors').get()?.n,2);
+  store.db.exec("CREATE TRIGGER no_rewrite BEFORE INSERT ON knowledge_vectors BEGIN SELECT RAISE(FAIL,'cached'); END");
+  assert.equal((await ask('为什么容器总是因为资源不够而重启？')).sources[0]?.text,text);
+  assert.equal((await ask('量子力学')).sources.length,0);
+  assert.equal(calls,2);
+ }finally{store.close();}
+});
+
+test('lexical fallback finds identifiers at the end of long sections when encoder fails',async()=>{
+ const store=new TaskStore(':memory:');
+ try{
+  const k=new KnowledgeCenter(store,async()=>({exitCode:0,output:'[1]'}),async()=>{throw Error('unavailable');});
+  await k.upload(Buffer.from('部署'.repeat(650)+' ERR_X112'),'手册.md',null);
+  const result=await k.ask({question:'ERR_X112',folderId:null});
+  assert.match(result.sources[0]!.text,/ERR_X112/);
+ }finally{store.close();}
+});
+
+test('independent OpenAI providers isolate keys and image content, and can be disabled',async()=>{
+ const {createServer}=await import('node:http');
+ const requests:{path:string;key:string;body:string}[]=[];
+ const server=createServer(async(req,res)=>{
+  let body='';
+  for await(const part of req)body+=part;
+  requests.push({path:req.url??'',key:req.headers.authorization??'',body});
+  res.end(JSON.stringify({choices:[{message:{content:req.url?.startsWith('/vision')?'设备错误 E100':'答案 [1]'}}]}));
+ });
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const addr=server.address();
+ assert.ok(addr&&typeof addr!=='string');
+ const url=(name:string)=>`http://127.0.0.1:${addr.port}/${name}/v1/chat/completions`;
+ const store=new TaskStore(':memory:');
+ try{
+  const k=new KnowledgeCenter(store,async()=>{throw Error('unexpected Pi');});
+  const text={active:true,url:url('text'),model:'t',key:'text-example'};
+  const vision={active:true,url:url('vision'),model:'v',key:'vision-example',docs:true,images:true};
+  const view=k.models.save({text,vision});
+  assert.doesNotMatch(JSON.stringify(view),/-example/);
+  assert.throws(()=>k.models.save({text:{...text,key:undefined,url:url('other')},vision}),/地址已变更/);
+  k.models.save({text:{...text,key:undefined},vision});
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const ppt=zipSync({'ppt/slides/slide1.xml':strToU8('<p:sld/>'),'ppt/media/picture.png':png});
+  const d=await k.upload(Buffer.from(ppt),'幻灯片.pptx',null);
+  assert.equal(d.sections[0]?.text,'设备错误 E100');
+  const result=await k.ask({question:'如何处理？',image:png.toString('base64'),folderId:null});
+  assert.equal(result.answer,'答案 [1]');
+  assert.equal(result.sources[0]?.documentId,d.id);
+  assert.deepEqual(requests.map(r=>r.key),['Bearer vision-example','Bearer vision-example','Bearer text-example']);
+  assert.match(requests[1]!.body,/image_url/);
+  assert.match(requests[2]!.body,/E100/);
+  assert.doesNotMatch(requests[2]!.body,/base64|image_url/);
+  k.models.save({text,vision:{...vision,active:false}});
+  await assert.rejects(k.ask({question:'图片',image:png.toString('base64'),folderId:null}),/带图提问/);
+  assert.equal(requests.length,3);
+ }finally{store.close();server.close();}
+});
+
+test('model settings are local only and hide secrets in responses',async()=>{
+ const {default:Fastify}=await import('fastify');
+ const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
+ const store=new TaskStore(':memory:');const app=Fastify();knowledgeCenterRoutes(app,store);
+ try{
+  const url='/api/knowledge/models';
+  assert.equal((await app.inject({url,headers:{'x-kc-remote':'1'}})).statusCode,403);
+  assert.equal((await app.inject({url,headers:{origin:'https://external.example'}})).statusCode,403);
+  const result=await app.inject({url,method:'PUT',payload:{
+   text:{active:true,url:'https://text.example/v1/chat/completions',model:'example',key:'secret-example'},
+   vision:{active:false,url:'',model:'',docs:true,images:true}
+  }});
+  assert.equal(result.statusCode,200);
+  assert.doesNotMatch(result.body,/secret-example/);
+  assert.doesNotMatch((await app.inject(url)).body,/secret-example/);
+ }finally{await app.close();store.close();}
+});
+
+test('PDF pages without text are rendered for vision',async()=>{
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Resources <<>> /Contents 4 0 R >>','<< /Length 15 >>\nstream\n0 0 30 30 re f\nendstream'];
+ let pdf='%PDF-1.4\n';
+ const offsets=objects.map((obj,i)=>{const off=pdf.length;pdf+=(i+1)+' 0 obj\n'+obj+'\nendobj\n';return off;});
+ pdf+='xref\n0 5\n0000000000 65535 f \n'+offsets.map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n'+pdf.length+'\n%%EOF';
+ const data=await extract(Buffer.from(pdf),'扫描.pdf',async image=>{assert.equal(image.readUInt16BE(0),0xffd8);return '识别结果';});
+ assert.equal(data[0]?.text,'识别结果');
+});
