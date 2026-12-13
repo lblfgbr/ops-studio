@@ -129,10 +129,14 @@ MR 检视的 Agent 只暴露本地只读工具与 `codehub_read` 参数化查询
 
 项目包名为 `ops-studio`，前端包名为 `ops-studio-frontend`。
 
-需要 Node.js 22.22.3+（22.x）或 24.15+（24.x）和 npm，支持 npm 10.9.8。Windows 双击 `start.bat`，脚本会按锁文件安装依赖、迁移检测到的 H2 数据、编译后端，然后启动：
+需要 Node.js 22.22.3+（22.x）或 24.15+（24.x）和 npm，支持 npm 10.9.8。Windows 双击 `start.bat`，脚本会按锁文件安装依赖、迁移检测到的 H2 数据、编译后端并运行本地 RAG 自检，然后启动：
 
 - TypeScript 后端：监听 `127.0.0.1:8080`。
 - Vite 前端：监听 `0.0.0.0:5173`，启动成功后自动打开本机入口 `http://127.0.0.1:5173`。
+
+每次双击 `start.bat` 都会检查 BGE 模型文件、ONNX Runtime 和分词器，并用固定文本做一次本地推理。看到 `[OK] Embedding test passed (512 dimensions)` 表示自检通过。自检不访问业务数据库，也不调用 Pi 或外部模型。
+
+若自检失败或超过 30 秒，脚本会显示 `[WARN]` 并继续启动，本次知识问答仅用关键词检索。请在下次启动前查看 `data/logs/startup/startup.log`，修复问题后重新双击 `start.bat`。依赖安装或编译失败仍会中止启动。在项目根目录完成编译后，也可以运行 `node dist/backend-ts/src/modules/knowledge/check-rag.js` 单独检查模型。
 
 项目支持局域网访问：其他电脑使用 `http://<运行 Ops Studio 的电脑的局域网 IP>:5173` 打开页面，前提是网络连通且主机防火墙允许访问该端口。页面的 `/api` 请求由 Vite 转发到运行机器的 `http://localhost:8080` 后端，因此后端监听回环地址不影响通过前端进行局域网访问。
 
@@ -192,7 +196,7 @@ SQLite 默认写入 `data/platform/tasks.sqlite`。数据库使用进程独占�
 
 运行日志统一写入项目根目录的 `data/logs`，同时继续显示在启动窗口和页面中。每次运行 `start.bat` 都会先清空该目录，确保导出的日志只包含本次运行：
 
-- `startup/startup.log`：依赖安装、数据迁移和编译
+- `startup/startup.log`：依赖安装、数据迁移、编译和 RAG 自检
 - `backend/process.log`：Node.js 后端进程启动输出
 - `backend/backend.jsonl`：Fastify 请求与服务异常，JSON Lines 格式
 - `frontend/frontend.log`：Vite 前端进程输出

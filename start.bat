@@ -31,6 +31,15 @@ if errorlevel 1 goto install_failed
 powershell -NoProfile -ExecutionPolicy Bypass -File "%LOG_RUNNER%" -WorkingDirectory "%PROJECT_ROOT%" -LogFile "%LOG_ROOT%\startup\startup.log" -LoggedCommand "node scripts/install-locked.mjs frontend"
 if errorlevel 1 goto frontend_install_failed
 
+echo Checking local RAG model...
+set "OPS_RAG_KEYWORD_ONLY="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LOG_RUNNER%" -WorkingDirectory "%PROJECT_ROOT%" -LogFile "%LOG_ROOT%\startup\startup.log" -LoggedCommand "node dist/backend-ts/src/modules/knowledge/check-rag.js"
+if not "%ERRORLEVEL%"=="0" (
+    set "OPS_RAG_KEYWORD_ONLY=1"
+    echo [WARN] RAG self-check failed. Starting with keyword search only.
+    echo See data\logs\startup\startup.log for details.
+)
+
 start "Ops Studio Backend" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%LOG_RUNNER%" -WorkingDirectory "%PROJECT_ROOT%" -LogFile "%LOG_ROOT%\backend\process.log" -LoggedCommand "npm start"
 echo Waiting for backend on http://127.0.0.1:%PLATFORM_PORT%...
 for /l %%I in (1,1,90) do (
@@ -54,6 +63,7 @@ pause
 exit /b 1
 
 :frontend_ready
+if defined OPS_RAG_KEYWORD_ONLY echo [WARN] Keyword search only. See data\logs\startup\startup.log before restarting.
 start "" "http://127.0.0.1:%FRONTEND_PORT%"
 exit /b 0
 

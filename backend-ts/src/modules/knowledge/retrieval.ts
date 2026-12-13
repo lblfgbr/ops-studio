@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {Tokenizer} from '@huggingface/tokenizers';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Document,Section} from './knowledge.js';
 
@@ -11,10 +10,19 @@ type Candidate = Passage & {lexical:number;semantic:number;vector?:Float32Array;
 const dimensions=512;
 const model='bge-small-zh-v1.5-int8-v1';
 
-async function loadModel():Promise<Embed>{
+export type ModelStage='model'|'runtime'|'tokenizer'|'session';
+export async function loadModel(ready?:(stage:ModelStage)=>void):Promise<Embed>{
+ const modelPath=fileURLToPath(import.meta.resolve('dsh-recall-models/model_merged.onnx'));
+ const file=statSync(modelPath);
+ if(!file.isFile()||!file.size)throw Error('BGE model missing or empty');
+ ready?.('model');
  const ort=await import('onnxruntime-node');
+ ready?.('runtime');
+ const {Tokenizer}=await import('@huggingface/tokenizers');
  const tokenizer=new Tokenizer(JSON.parse(readFileSync('backend-ts/assets/bge/tokenizer.json','utf8')),{});
- const session=await ort.InferenceSession.create(fileURLToPath(import.meta.resolve('dsh-recall-models/model_merged.onnx')),{intraOpNumThreads:2});
+ ready?.('tokenizer');
+ const session=await ort.InferenceSession.create(modelPath,{intraOpNumThreads:2});
+ ready?.('session');
  return async text=>{
   const ids=tokenizer.encode(text).ids;
   if(ids.length>512)ids.splice(511,ids.length-512);
@@ -71,27 +79,29 @@ export class Retrieval {
    const lexical=hits(terms)+0.25*hits(context);
    return {...chunk,lexical,semantic:0,rank:0};
   });
-  const read=this.db.prepare('SELECT vector FROM knowledge_vectors WHERE model=? AND digest=?');
-  const save=this.db.prepare('INSERT OR REPLACE INTO knowledge_vectors VALUES(?,?,?)');
-  try{
-   const query=await this.encode(question);
-   for(const item of candidates){
-    signal.throwIfAborted();
-    const digest=createHash('sha256').update(item.text).digest('hex');
-    const cached=read.get(model,digest)?.vector;
-    if(cached instanceof Uint8Array&&cached.byteLength===dimensions*4){
-     item.vector=new Float32Array(Uint8Array.from(cached).buffer);
-    }else{
-     item.vector=await this.encode(item.text);
+  if(process.env.OPS_RAG_KEYWORD_ONLY!=='1'){
+   const read=this.db.prepare('SELECT vector FROM knowledge_vectors WHERE model=? AND digest=?');
+   const save=this.db.prepare('INSERT OR REPLACE INTO knowledge_vectors VALUES(?,?,?)');
+   try{
+    const query=await this.encode(question);
+    for(const item of candidates){
      signal.throwIfAborted();
-     save.run(model,digest,Buffer.from(item.vector.buffer,item.vector.byteOffset,item.vector.byteLength));
+     const digest=createHash('sha256').update(item.text).digest('hex');
+     const cached=read.get(model,digest)?.vector;
+     if(cached instanceof Uint8Array&&cached.byteLength===dimensions*4){
+      item.vector=new Float32Array(Uint8Array.from(cached).buffer);
+     }else{
+      item.vector=await this.encode(item.text);
+      signal.throwIfAborted();
+      save.run(model,digest,Buffer.from(item.vector.buffer,item.vector.byteOffset,item.vector.byteLength));
+     }
+     item.semantic=similarity(query,item.vector);
     }
-    item.semantic=similarity(query,item.vector);
+   }catch{
+    signal.throwIfAborted();
+    console.warn('知识中心向量检索不可用，已切换到关键词检索');
+    for(const item of candidates)item.semantic=0;
    }
-  }catch{
-   signal.throwIfAborted();
-   console.warn('知识中心向量检索不可用，已切换到关键词检索');
-   for(const item of candidates)item.semantic=0;
   }
 
   // Fuse independent recall lists, then rerank using match strength and novelty.

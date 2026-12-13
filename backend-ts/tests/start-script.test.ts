@@ -44,3 +44,53 @@ test('Windows 启动允许受支持的 Node 22 和 24，拒绝低版本与未验
   let code:number|undefined;runInNewContext(check[1]!,{process:{versions:{node:version},exit:(value:number)=>{code=value;}}});assert.equal(code,expected,version);
  }
 });
+
+test('Windows runs the local RAG probe after compilation and before the backend',async()=>{
+ const start=await readFile('start.bat','utf8');
+ const check=start.indexOf('-LoggedCommand "node dist/backend-ts/src/modules/knowledge/check-rag.js"');
+ const backend=start.indexOf('start "Ops Studio Backend"');
+ assert.ok(start.indexOf('-LoggedCommand "npm run build"')<check&&check<backend);
+ assert.match(start.slice(0,check),/Checking local RAG model[\s\S]*startup\\startup\.log/);
+ assert.match(start.slice(check,backend),/if not "%ERRORLEVEL%"=="0" [\s\S]*set "OPS_RAG_KEYWORD_ONLY=1"/);
+ assert.doesNotMatch(start.slice(check,backend),/goto|exit \/b/i);
+});
+
+test('RAG probe verifies real embeddings and diagnoses missing tokenizer without accessing business data',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const {resolve,join}=await import('node:path');
+ const {tmpdir}=await import('node:os');
+ const {mkdtemp,rm,readdir}=await import('node:fs/promises');
+ const entry=resolve('dist/backend-ts/src/modules/knowledge/check-rag.js');
+ const run=(cwd:string)=>spawnSync(process.execPath,[entry],{cwd,encoding:'utf8',timeout:35000});
+ const ok=run(process.cwd());
+ assert.equal(ok.status,0,ok.stdout);
+ assert.match(ok.stdout,/BGE model file found[\s\S]*ONNX Runtime available[\s\S]*Tokenizer loaded[\s\S]*Embedding test passed \(512 dimensions\)/);
+ const scratch=await mkdtemp(join(tmpdir(),'ops-rag-test-'));
+ try{
+  const missing=run(scratch);
+  assert.equal(missing.status,1);
+  assert.match(missing.stdout,/Cannot load tokenizer/);
+  assert.match(missing.stdout,/keyword search only/);
+  assert.deepEqual(await readdir(scratch),[]);
+ }finally{await rm(scratch,{recursive:true,force:true});}
+});
+
+test('keyword-only startup bypasses the encoder and still matches documents',async()=>{
+ const {Retrieval}=await import('../src/modules/knowledge/retrieval.js');
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(':memory:');
+ const previous=process.env.OPS_RAG_KEYWORD_ONLY;
+ try{
+  process.env.OPS_RAG_KEYWORD_ONLY='1';
+  let calls=0;
+  const retrieval=new Retrieval(db,async()=>{calls++;throw Error('unexpected inference');});
+  const result=await retrieval.search([{id:'sample',name:'sample.md',folderId:null,status:'ready',error:'',updatedAt:'',
+   sections:[{location:'正文',text:'知识检索启动检查'}]}],'启动检查','',new AbortController().signal);
+  assert.equal(result[0]?.documentId,'sample');
+  assert.equal(calls,0);
+ }finally{
+  if(previous===undefined)delete process.env.OPS_RAG_KEYWORD_ONLY;
+  else process.env.OPS_RAG_KEYWORD_ONLY=previous;
+  db.close();
+ }
+});

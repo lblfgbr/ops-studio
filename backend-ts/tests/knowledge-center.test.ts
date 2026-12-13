@@ -175,3 +175,51 @@ test('image budget counts image dimensions as well as the vision prompt',()=>{
  png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
  assert.throws(()=>checkInput(limits,'识别图片',png),/上下文窗口不足/);
 });
+
+test('table preview preserves quoted CSV fields, workbook sheets and original bytes',async()=>{
+ const {default:Fastify}=await import('fastify');
+ const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
+ const {utils,write}=await import('@e965/xlsx');
+ const store=new TaskStore(':memory:'),app=Fastify(),k=new KnowledgeCenter(store);
+ knowledgeCenterRoutes(app,store);
+ try{
+  const book=utils.book_new();
+  utils.book_append_sheet(book,utils.aoa_to_sheet([['编号','名称'],['001','甲,乙']]),'明细');
+  utils.book_append_sheet(book,utils.aoa_to_sheet([['合计'],[42]]),'汇总');
+  for(const ext of ['xls','xlsx','csv'] as const){
+   const buffer:Buffer=ext==='csv'?Buffer.from('\ufeff编号,名称\r\n001,"甲,乙"'):write(book,{type:'buffer',bookType:ext});
+   const original=Buffer.from(buffer);
+   const doc=await k.upload(buffer,'报表.'+ext,null);
+   assert.equal(doc.status,'ready',doc.error);
+   assert.match(doc.sections[0]!.text,/甲,乙/);
+   const url='/api/knowledge/documents/'+doc.id;
+   const preview=await app.inject(url+'/preview');
+   assert.equal(preview.statusCode,200,preview.body);
+   const {sheets}=preview.json<{sheets:{name:string;rows:string[][]}[]}>();
+   assert.deepEqual(sheets[0]?.rows[1],['001','甲,乙']);
+   if(ext!=='csv')assert.deepEqual(sheets[1],{name:'汇总',rows:[['合计'],['42']]});
+   assert.deepEqual((await app.inject(url+'/download')).rawPayload,original);
+  }
+  const source='# 示例\n\n<script>alert("x")</script>\n\n![图](https://example.org)\n';
+  const md=await k.upload(Buffer.from(source),'测试.md',null);
+  const preview=(await app.inject('/api/knowledge/documents/'+md.id+'/preview')).json<{source:string;html:string}>();
+  assert.equal(preview.source,source);
+  assert.match(preview.html,/<h1>示例/);
+  assert.doesNotMatch(preview.html,/script|img|https:/);
+  const bad=await k.upload(Buffer.from('bad'),'损坏.xlsx',null);
+  assert.equal(bad.status,'failed');
+  assert.equal((await app.inject('/api/knowledge/documents/'+bad.id+'/download')).body,'bad');
+  await assert.rejects(extract(Buffer.from('x,'.repeat(257)),'wide.csv'),/表格过大/);
+ }finally{await app.close();store.close();}
+});
+
+test('file-specific questions never retrieve another file in the same directory',async()=>{
+ const store=new TaskStore(':memory:');
+ const k=new KnowledgeCenter(store,async()=>({exitCode:0,output:'回答 [1]'}));
+ try{
+  const doc=await k.upload(Buffer.from('名称,说明\n上下文,多意图处理需要保留对话上下文'),'资料.csv',null);
+  await k.upload(slide,'其他.pptx',null);
+  const result=await k.ask({question:'多意图上下文',folderId:null,documentId:doc.id});
+  assert.deepEqual(result.sources.map(source=>source.documentId),[doc.id]);
+ }finally{await k.close();store.close();}
+});
