@@ -2058,24 +2058,18 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .word-zoom::backdrop{background:#14291fd9}.word-zoom img{display:block;max-width:96vw;max-height:90vh;object-fit:contain;background:white}
 .word-zoom button{position:fixed;top:12px;right:14px;border:none;border-radius:50%;width:36px;height:36px;font-size:22px}
 </style><style>
-#rules .layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:14px;align-items:start}
-#rules .row,#rules .pair,#rules .tools,#rules #drawer .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#rules .layout{display:grid;align-items:start}
+#rules .row,#rules .pair{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #rules .pair{justify-content:space-between;margin:14px 0}
 #rules .grow,#rules #drawer .grow{flex:1}
-#rules .search{display:flex;align-items:center;flex:1;min-width:155px}
-#rules .search input{width:100%}
-#rules .search svg{display:none}
 #rules .scroll{overflow:auto}
-#rules .group-mr-table{min-width:550px;table-layout:auto}
-#rules .group-mr-table :is(td,th){width:auto;padding:14px 12px}
 #rules .group-mr-table th{white-space:nowrap}
 #rules tbody tr:not(.report tr){cursor:pointer}
 #rules tr.sel,#rules tbody tr:hover{background:var(--brand-soft)}
 #rules .sel .name{color:var(--brand)}
 #rules .name{border:0;background:none;padding:0}
-#rules .detail h2{margin-top:14px;overflow-wrap:anywhere}
 #rules h3{margin:18px 0 8px}
-#rules .body,#rules pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.9;font:inherit;line-height:1.9;background:var(--surface-soft);padding:15px;border-radius:6px}
+#rules .body,#rules pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.9;background:var(--surface-soft);padding:15px;border-radius:6px}
 #rules .line,#rules #drawer .line{border-top:1px solid var(--line);margin:16px 0}
 #rules .hint,#rules footer{padding:14px 12px;color:var(--muted);font-size:12px}
 #rules .stamp{font:12px var(--mono);color:var(--muted)}
@@ -2090,7 +2084,6 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 #rules #drawer::backdrop{background:#15254355}
 #rules #drawer label{display:block;margin:16px 0 6px;font-size:13px;font-weight:600}
 #rules #drawer input:not([type=checkbox]),#rules #drawer select,#rules #drawer textarea,#rules textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:9px;font:inherit;line-height:1.7;color:inherit;background:white}
-@media(max-width:1220px){#rules .layout{grid-template-columns:1fr}}
 @media(max-width:700px){#rules .group-mr-tabs{overflow:auto}#rules .group-mr-tabs button{white-space:nowrap}#rules .head-actions{flex-wrap:wrap}}
 
 #rules #view{margin-top:18px}
@@ -2102,21 +2095,66 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 #rules .group-mr-status:not(.warn,.muted){background:var(--brand-soft);color:var(--brand)}
 #rules .qw-muted,#rules .group-mr-status.muted{color:var(--muted)}
 #rules .group-mr-status.muted{background:var(--surface-soft)}
-#rules .search{min-width:135px}
-#rules .tools select{min-width:100px}
-#rules .tools{flex-wrap:wrap}
-#rules .group-mr-table .name{max-width:100%}
 #rules .body,#rules pre{font-size:13px}
 #rules [data-rule-message]{font-size:13px;color:var(--muted);margin:10px 0}
 #rules [role=alert]{color:var(--red)}
-#rules .tools input{flex:1;min-width:130px}
-#rules .tools select{max-width:220px}
 #rules .group-mr-table td{overflow-wrap:anywhere}
 #rules .group-mr-table button{white-space:normal;text-align:left}
 #rules .stamp{overflow-wrap:anywhere}
 #rules textarea{resize:vertical}
-#rules .detail .pair{overflow-wrap:anywhere}
-#rules .group-mr-table tr.sel{background:var(--brand-soft)}
+/* The filter bar and table share a single panel inside the rules workspace. */
+#rules .layout{grid-template-columns:minmax(0,1.85fr) minmax(300px,1fr);gap:16px}
+#rules .rule-list{min-width:0;overflow:hidden;container-type:inline-size}
+#rules .rule-list .tools{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(115px,27%) 106px;gap:10px;margin:0;padding:14px 16px;border:0;border-bottom:1px solid var(--line);border-radius:0}
+#rules .rule-list .tools :is(input,select){width:100%;min-width:0;max-width:100%;height:36px;text-overflow:ellipsis}
+#rules .group-mr-table{width:100%;min-width:0;table-layout:fixed}
+#rules .group-mr-table :is(td,th){padding:13px 8px;text-align:left}
+#rules .group-mr-table :is(td,th):first-child{padding-left:16px}
+#rules .group-mr-table th:first-child{width:auto}
+#rules .group-mr-table th:nth-child(2){width:28%}
+#rules .group-mr-table th:nth-child(3){width:72px}
+#rules .group-mr-table th:nth-child(4){width:60px}
+#rules .group-mr-table th:last-child{width:58px}
+#rules .group-mr-table :is(td,th):nth-child(n+3){text-align:center;white-space:nowrap}
+#rules .group-mr-table .switch{margin:auto}
+#rules .group-mr-table .name{width:100%;white-space:normal;overflow-wrap:anywhere}
+#rules .group-mr-table td:nth-child(2){color:var(--muted)}
+#rules .group-mr-table tr.sel td:first-child{box-shadow:inset 3px 0 var(--brand)}
+#rules .rule-list footer{border-top:1px solid var(--line);padding:12px 16px}
+#rules .detail{min-width:0;padding:0;position:sticky;top:76px;overflow-wrap:anywhere}
+#rules .detail .panel-head{min-height:65px;padding:14px 18px;display:flex;justify-content:space-between;gap:12px}
+#rules .detail .panel-body{padding:16px 18px}
+#rules .detail h2{margin:0;line-height:1.55}
+#rules .detail .rule-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 0}
+#rules .detail .rule-scope{min-width:0;overflow-wrap:anywhere;color:var(--muted);font-size:12px}
+#rules .detail small{display:block;margin-top:8px;color:var(--muted);font-size:12px}
+#rules .detail .body{margin:0;max-height:clamp(160px,calc(100dvh - 450px),540px);overflow:auto;line-height:1.8;padding:12px 14px}
+#rules .rule-actions{padding:14px 18px;border-top:1px solid var(--line);gap:14px}
+#rules .rule-actions .danger{margin-left:auto}
+#rules .rule-actions button{white-space:nowrap}
+#rules .detail .rule-preview{margin:0 18px 16px}
+#rules .rule-empty{padding:26px 18px;color:var(--muted);text-align:center;font-size:13px}
+@media(max-width:1120px){
+ #rules .layout{grid-template-columns:minmax(0,1fr)}
+ #rules .detail{position:static;scroll-margin-top:76px}
+ #rules .detail .panel-head{min-height:48px}
+}
+@media(max-height:600px){#rules .detail{position:static}}
+@container (max-width:510px){
+ #rules .rule-list .tools{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px}
+ #rules .rule-list .tools input{grid-column:1/-1}
+ #rules .group-mr-table,#rules .group-mr-table tbody{display:block}
+ #rules .group-mr-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #rules .group-mr-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) 42px 40px;gap:7px 8px;padding:14px 12px;border-bottom:1px solid var(--line);align-items:center}
+ #rules .group-mr-table tbody tr:last-child{border-bottom:0}
+ #rules .group-mr-table tbody tr td{padding:0;width:auto;min-width:0;border:0}
+ #rules .group-mr-table tr.sel{box-shadow:inset 3px 0 var(--brand)}
+ #rules .group-mr-table tr.sel td:first-child{box-shadow:none}
+ #rules .group-mr-table td:nth-child(2){grid-area:2/1/3/3}
+ #rules .group-mr-table td:nth-child(3){grid-area:2/3}
+ #rules .group-mr-table td:nth-child(4){grid-area:1/2}
+ #rules .group-mr-table td:nth-child(5){grid-area:1/3}
+}
 </style></head>
 <body>
   <div id="app"></div>
@@ -15821,7 +15859,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
       const portal=state.platformDomain==='portal';
       const content=state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.235</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.235</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.236</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.236</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -17754,7 +17792,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.235 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.236 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-kmodel="open">${kcIcon('settings')}模型设置</button><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -22648,11 +22686,11 @@ window.mountReviewRules=function(root,request,json){
   find('#tabs').innerHTML=['重点检视规则 '+config.rules.length,'基础提示词','最终提示词预览'].map((name,i)=>`<button data-tab="${i}" class="${i===tab?'active':''}">${name}</button>`).join('');
   if(tab===1)return basic();
   if(tab===2)return preview();
-  view.innerHTML=`<div class="layout"><div style="min-width:0"><div class="tools group-mr-toolbar">
+  view.innerHTML=`<div class="layout"><div class="panel rule-list"><div class="tools group-mr-toolbar">
    <input data-query type="search" placeholder="搜索规则名称或内容" aria-label="搜索规则">
    <select data-scope aria-label="适用范围"><option value="">全部仓库</option><option value="*">仅全局规则</option>${repositories()}</select>
    <select data-state aria-label="状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
-   </div><div class="panel" id="list"></div></div><aside class="panel detail group-mr-config"></aside></div>`;
+   </div><div id="list"></div></div><aside class="panel detail" aria-label="规则详情"></aside></div>`;
   find('[data-query]').oninput=rows;
   find('[data-scope]').onchange=rows;find('[data-state]').onchange=rows;rows();
  }
@@ -22660,15 +22698,19 @@ window.mountReviewRules=function(root,request,json){
   const query=find('[data-query]').value.trim().toLowerCase(),repo=find('[data-scope]').value,status=find('[data-state]').value;
   const items=config.rules.filter(r=>(!repo||!r.repo||r.repo===repo)&&(!status||r.enabled===(status==='on'))&&(r.name+r.body).toLowerCase().includes(query)).sort((a,b)=>Number(b.high)-Number(a.high));
   const current=items.find(r=>r.id===selected)||items[0];selected=current?.id||'';
+  if(!items.length){find('#list').innerHTML=`<div class="rule-empty">${config.rules.length?'没有匹配的规则':'暂无重点规则，点击「新增规则」开始配置'}</div>${config.rules.length?'<footer class="row"><button class="qw-link" data-action="reset">重置筛选</button></footer>':''}`;details();return;}
   find('#list').innerHTML=`<div class="scroll"><table class="group-mr-table"><thead><tr><th>规则名称</th><th>适用范围</th><th>优先级</th><th>启用</th><th>操作</th></tr></thead>
    <tbody>${items.map(r=>`<tr data-id="${escape(r.id)}" class="${r===current?'sel':''}"><td><button class="group-mr-record-link name" data-action="select">${escape(r.name)}</button></td><td>${scope(r)}</td><td>${priority(r)}</td>
    <td><button role="switch" aria-label="${escape(r.name)}" aria-checked="${r.enabled}" class="switch ${r.enabled?'on':''}" data-action="toggle"></button></td><td><button class="qw-link" data-action="edit">编辑</button></td></tr>`).join('')}</tbody></table></div>
-   <footer class="row">${items.length?'共 '+items.length+' 条规则 · 已启用 '+items.filter(r=>r.enabled).length+' 条':config.rules.length?'没有匹配的规则':'暂无重点规则，点击「新增规则」开始配置'}<span class="grow"></span><button class="qw-link" data-action="reset">重置筛选</button></footer>`;
-  find('aside').innerHTML=current?`<div class="row"><b class="grow">规则详情</b><span class="stamp">${escape(current.id.slice(0,8))}</span></div><div class="line"></div>
-   <h2>${escape(current.name)}</h2><div class="pair">${scope(current)}${priority(current)}<span class="group-mr-status ${current.enabled?'success':'muted'}">${current.enabled?'已启用':'已停用'}</span></div>
+   <footer class="row">${'共 '+items.length+' 条规则 · 已启用 '+items.filter(r=>r.enabled).length+' 条'}<span class="grow"></span><button class="qw-link" data-action="reset">重置筛选</button></footer>`;
+  details(current);
+ }
+ function details(current){
+  find('aside').innerHTML=`<div class="panel-head"><b>规则详情</b>${current?`<span class="stamp">${escape(current.id.slice(0,8))}</span>`:''}</div>`+(current?`<div class="panel-body">
+   <h2>${escape(current.name)}</h2><div class="rule-meta"><span class="rule-scope">${scope(current)}</span>${priority(current)}<span class="group-mr-status ${current.enabled?'success':'muted'}">${current.enabled?'已启用':'已停用'}</span></div>
    ${current.updatedAt?`<small>最近修改 · ${escape(new Date(current.updatedAt).toLocaleString('zh-CN'))}</small>`:''}<h3>检视要求</h3><div class="body">${escape(current.body)}</div>
-   <div class="pair"><button class="button" data-action="edit">编辑规则</button><button class="qw-link" data-action="copy">复制为新规则</button><button class="qw-link danger" data-action="delete">删除</button></div>
-   <div class="line"></div><button class="qw-link" data-action="inspect">查看所在仓库的提示词 →</button>`:'请选择一条规则';
+   </div><div class="row rule-actions"><button class="button" data-action="edit">编辑规则</button><button class="qw-link" data-action="copy">复制为新规则</button><button class="qw-link danger" data-action="delete">删除</button></div>
+   <button class="qw-link rule-preview" data-action="inspect">查看所在仓库的提示词 →</button>`:'<p class="rule-empty">请选择一条规则</p>');
  }
  function edit(r,copy=false){
   const fresh=!r||copy;
@@ -22734,7 +22776,12 @@ window.mountReviewRules=function(root,request,json){
    case 'edit':return edit(r);
    case 'copy':return edit(r,true);
    case 'cancel':return drawer.close();
-   case 'select':selected=id;rows();if(innerWidth<=1220)find('aside').scrollIntoView({block:'nearest'});return;
+   case 'select':
+    selected=id;
+    for(const row of view.querySelectorAll('tr[data-id]'))row.classList.toggle('sel',row.dataset.id===id);
+    details(r);
+    if(innerWidth<=1120)find('aside').scrollIntoView({block:'nearest'});
+    return;
    case 'toggle':return save(config.rules.map(x=>x===r?{...x,enabled:!x.enabled}:x),config.base,id);
    case 'delete':if(confirm('确定删除规则「'+r.name+'」？历史检查结果将保留。'))return save(config.rules.filter(x=>x!==r));return;
    case 'inspect':previewRepo=r.repo;return display(2);

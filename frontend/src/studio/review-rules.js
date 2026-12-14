@@ -48,11 +48,11 @@ export function mountReviewRules(root,request,json){
   find('#tabs').innerHTML=['重点检视规则 '+config.rules.length,'基础提示词','最终提示词预览'].map((name,i)=>`<button data-tab="${i}" class="${i===tab?'active':''}">${name}</button>`).join('');
   if(tab===1)return basic();
   if(tab===2)return preview();
-  view.innerHTML=`<div class="layout"><div style="min-width:0"><div class="tools group-mr-toolbar">
+  view.innerHTML=`<div class="layout"><div class="panel rule-list"><div class="tools group-mr-toolbar">
    <input data-query type="search" placeholder="搜索规则名称或内容" aria-label="搜索规则">
    <select data-scope aria-label="适用范围"><option value="">全部仓库</option><option value="*">仅全局规则</option>${repositories()}</select>
    <select data-state aria-label="状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
-   </div><div class="panel" id="list"></div></div><aside class="panel detail group-mr-config"></aside></div>`;
+   </div><div id="list"></div></div><aside class="panel detail" aria-label="规则详情"></aside></div>`;
   find('[data-query]').oninput=rows;
   find('[data-scope]').onchange=rows;find('[data-state]').onchange=rows;rows();
  }
@@ -60,15 +60,19 @@ export function mountReviewRules(root,request,json){
   const query=find('[data-query]').value.trim().toLowerCase(),repo=find('[data-scope]').value,status=find('[data-state]').value;
   const items=config.rules.filter(r=>(!repo||!r.repo||r.repo===repo)&&(!status||r.enabled===(status==='on'))&&(r.name+r.body).toLowerCase().includes(query)).sort((a,b)=>Number(b.high)-Number(a.high));
   const current=items.find(r=>r.id===selected)||items[0];selected=current?.id||'';
+  if(!items.length){find('#list').innerHTML=`<div class="rule-empty">${config.rules.length?'没有匹配的规则':'暂无重点规则，点击「新增规则」开始配置'}</div>${config.rules.length?'<footer class="row"><button class="qw-link" data-action="reset">重置筛选</button></footer>':''}`;details();return;}
   find('#list').innerHTML=`<div class="scroll"><table class="group-mr-table"><thead><tr><th>规则名称</th><th>适用范围</th><th>优先级</th><th>启用</th><th>操作</th></tr></thead>
    <tbody>${items.map(r=>`<tr data-id="${escape(r.id)}" class="${r===current?'sel':''}"><td><button class="group-mr-record-link name" data-action="select">${escape(r.name)}</button></td><td>${scope(r)}</td><td>${priority(r)}</td>
    <td><button role="switch" aria-label="${escape(r.name)}" aria-checked="${r.enabled}" class="switch ${r.enabled?'on':''}" data-action="toggle"></button></td><td><button class="qw-link" data-action="edit">编辑</button></td></tr>`).join('')}</tbody></table></div>
-   <footer class="row">${items.length?'共 '+items.length+' 条规则 · 已启用 '+items.filter(r=>r.enabled).length+' 条':config.rules.length?'没有匹配的规则':'暂无重点规则，点击「新增规则」开始配置'}<span class="grow"></span><button class="qw-link" data-action="reset">重置筛选</button></footer>`;
-  find('aside').innerHTML=current?`<div class="row"><b class="grow">规则详情</b><span class="stamp">${escape(current.id.slice(0,8))}</span></div><div class="line"></div>
-   <h2>${escape(current.name)}</h2><div class="pair">${scope(current)}${priority(current)}<span class="group-mr-status ${current.enabled?'success':'muted'}">${current.enabled?'已启用':'已停用'}</span></div>
+   <footer class="row">${'共 '+items.length+' 条规则 · 已启用 '+items.filter(r=>r.enabled).length+' 条'}<span class="grow"></span><button class="qw-link" data-action="reset">重置筛选</button></footer>`;
+  details(current);
+ }
+ function details(current){
+  find('aside').innerHTML=`<div class="panel-head"><b>规则详情</b>${current?`<span class="stamp">${escape(current.id.slice(0,8))}</span>`:''}</div>`+(current?`<div class="panel-body">
+   <h2>${escape(current.name)}</h2><div class="rule-meta"><span class="rule-scope">${scope(current)}</span>${priority(current)}<span class="group-mr-status ${current.enabled?'success':'muted'}">${current.enabled?'已启用':'已停用'}</span></div>
    ${current.updatedAt?`<small>最近修改 · ${escape(new Date(current.updatedAt).toLocaleString('zh-CN'))}</small>`:''}<h3>检视要求</h3><div class="body">${escape(current.body)}</div>
-   <div class="pair"><button class="button" data-action="edit">编辑规则</button><button class="qw-link" data-action="copy">复制为新规则</button><button class="qw-link danger" data-action="delete">删除</button></div>
-   <div class="line"></div><button class="qw-link" data-action="inspect">查看所在仓库的提示词 →</button>`:'请选择一条规则';
+   </div><div class="row rule-actions"><button class="button" data-action="edit">编辑规则</button><button class="qw-link" data-action="copy">复制为新规则</button><button class="qw-link danger" data-action="delete">删除</button></div>
+   <button class="qw-link rule-preview" data-action="inspect">查看所在仓库的提示词 →</button>`:'<p class="rule-empty">请选择一条规则</p>');
  }
  function edit(r,copy=false){
   const fresh=!r||copy;
@@ -134,7 +138,12 @@ export function mountReviewRules(root,request,json){
    case 'edit':return edit(r);
    case 'copy':return edit(r,true);
    case 'cancel':return drawer.close();
-   case 'select':selected=id;rows();if(innerWidth<=1220)find('aside').scrollIntoView({block:'nearest'});return;
+   case 'select':
+    selected=id;
+    for(const row of view.querySelectorAll('tr[data-id]'))row.classList.toggle('sel',row.dataset.id===id);
+    details(r);
+    if(innerWidth<=1120)find('aside').scrollIntoView({block:'nearest'});
+    return;
    case 'toggle':return save(config.rules.map(x=>x===r?{...x,enabled:!x.enabled}:x),config.base,id);
    case 'delete':if(confirm('确定删除规则「'+r.name+'」？历史检查结果将保留。'))return save(config.rules.filter(x=>x!==r));return;
    case 'inspect':previewRepo=r.repo;return display(2);

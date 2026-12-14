@@ -52,3 +52,28 @@ test('MR rules use workspace navigation, save team config, preview and escape us
   assert.deepEqual(errors,[]);
  }finally{page.close();}
 });
+
+test('规则列表保留选中焦点及滚动，长路径、长正文和空结果在详情内显示',async t=>{
+ const repo='Demo/'+('VeryLongPath/'.repeat(24))+'Service';
+ const rules=['全局规则','检查'.repeat(40)].map((name,i)=>({id:String(i),name,body:'检查内容'.repeat(900),repo:i?repo:'',high:true,enabled:true}));
+ const page=await createStudio({route:'automation/group-mr',beforeParse(w){
+  const original=w.fetch;
+  w.fetch=(url,opts)=>url==='/api/automation/group-mr/rules'?Promise.resolve(Response.json({revision:1,rules})):original(url,opts);
+ }});
+ t.after(page.close);
+ const {find,click,input,d,errors}=page;
+ await click('[data-open-rules]');
+ const list=find('#rules .rule-list .scroll'),name=find('#rules tr[data-id="1"] .name');
+ list.scrollTop=60;name.focus();name.click();
+ assert.equal(find('#rules .scroll'),list);assert.equal(list.scrollTop,60);
+ assert.equal(d.activeElement,name);assert.equal(find('#rules .sel .name'),name);
+ assert.equal(find('#rules .detail .rule-scope').textContent,repo);
+ assert.equal(find('#rules .detail .body').textContent,rules[1].body);
+ assert.equal(d.querySelectorAll('#rules .rule-actions button').length,3);
+ await input('[data-query]','无匹配');
+ assert.match(find('#rules #list').textContent,/没有匹配/);
+ assert.equal(d.querySelector('#rules .rule-actions'),null);
+ await click('[data-action=reset]');
+ assert.equal(find('#rules .detail h2').textContent,'全局规则');
+ assert.deepEqual(errors,[]);
+});
