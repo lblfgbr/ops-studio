@@ -223,3 +223,26 @@ test('file-specific questions never retrieve another file in the same directory'
   assert.deepEqual(result.sources.map(source=>source.documentId),[doc.id]);
  }finally{await k.close();store.close();}
 });
+
+test('library protects nonempty folders, keeps upload time and deletes original bytes',async()=>{
+ const store=new TaskStore(':memory:');
+ const k=new KnowledgeCenter(store);
+ try{
+  const root=k.saveFolder({name:'流程',parentId:null});
+  const child=k.saveFolder({name:'归档',parentId:root.id});
+  assert.throws(()=>k.removeFolder(root.id),/移走/);
+  const d=await k.upload(slide,'流程.pptx',child.id);
+  const meta={folderId:child.id,status:'ready'};
+  assert.throws(()=>k.removeFolder(child.id),/移走/);
+  assert.throws(()=>k.update(d.id,{...meta,name:'流程.md'}),/扩展名/);
+  const renamed=k.update(d.id,{...meta,name:'新流程.pptx'});
+  assert.equal(renamed.createdAt,d.updatedAt);
+  assert.equal(renamed.name,'新流程.pptx');
+  k.removeDocument(d.id);
+  assert.equal(k.documents().length,0);
+  assert.equal(store.db.prepare('SELECT id FROM knowledge_files WHERE id=?').get(d.id),undefined);
+  k.removeFolder(child.id);
+  k.removeFolder(root.id);
+  assert.equal(k.folders().length,0);
+ }finally{k.close();store.close();}
+});

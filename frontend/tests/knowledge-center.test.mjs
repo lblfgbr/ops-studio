@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 const source=readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace("import './knowledge-center.css';",'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
-test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,4);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
+test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,2);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
 
 test('upload filters dropped files and archives Markdown with its folder path',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
@@ -38,7 +38,7 @@ test('upload filters dropped files and archives Markdown with its folder path',a
  }finally{dom.window.close();}
 });
 
-test('separate model settings preserve masked keys and enable image questions',async()=>{
+test('separate model settings preserve masked keys and vision settings',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -85,77 +85,10 @@ test('separate model settings preserve masked keys and enable image questions',a
   assert.equal(saved.vision.key,'demo-key');
   assert.equal(saved.vision.model,'v');
   assert.equal(saved.text.model,'t');
-  const pic=d.querySelector('#kc-picture');
-  Object.defineProperty(pic,'files',{value:[new w.File(['abc'],'sample.png',{type:'image/png'})]});
-  pic.dispatchEvent(new w.Event('change',{bubbles:true}));
-  d.querySelector('[name=question]').value='图片内容？';
-  d.querySelector('.kc-home-ask [type=submit]').click();await tick();
-  assert.equal(asked.image,'YWJj');
-  assert.equal(asked.question,'图片内容？');
-  assert.ok(d.querySelector('.chat #kc-picture'));
  }finally{dom.window.close();}
 });
 
-test('paste works on home and chat, preserves drafts and releases replaced previews',async()=>{
- const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
- try{
-  const w=dom.window,d=w.document,requests=[],released=[];
-  let seq=0;
-  w.URL.createObjectURL=()=>'blob:preview-'+(++seq);
-  w.URL.revokeObjectURL=url=>released.push(url);
-  w.fetch=async(url,opts)=>{
-   if(url.endsWith('/ask')){
-    requests.push(JSON.parse(opts.body));
-    if(requests.length===2)return {ok:false,json:async()=>({message:'测试失败'})};
-   }
-   return {ok:true,json:async()=>({folders:[],documents:[],images:true,answer:'回答',sources:[]})};
-  };
-  w.eval(source);await tick();
-  const input=()=>d.querySelector('[name=question]');
-  const preview=()=>d.querySelector('.kc-paste-card img');
-  const send=()=>d.querySelector('[data-form=ask] [type=submit]').click();
-  function paste(file,items=false){
-   const e=new w.Event('paste',{bubbles:true,cancelable:true});
-   const data=items?{items:[{kind:'file',type:file.type,getAsFile:()=>file}]}:{files:file?[file]:[]};
-   Object.defineProperty(e,'clipboardData',{value:data});
-   input().dispatchEvent(e);
-   return e.defaultPrevented;
-  }
-  const first=new w.File(['one'],'abc.png',{type:'image/png'});
-  const second=new w.File(['two'],'two.jpg',{type:'image/jpeg'});
-  input().value='请解释';
-  assert.equal(paste(null),false);
-  assert.equal(paste(first),true);
-  assert.equal(preview().src,'blob:preview-1');
-  assert.equal(input().value,'请解释');
-  paste(second,true);
-  assert.equal(preview().src,'blob:preview-2');
-  assert.deepEqual(released,['blob:preview-1']);
-  d.querySelector('[data-action=remove-picture]').click();
-  assert.equal(preview(),null);
-  assert.equal(input().value,'请解释');
-  assert.ok(input().required);
-  paste(first);send();await tick();
-  assert.equal(requests[0].image,'b25l');
-  assert.equal(requests[0].question,'请解释');
-  assert.equal(d.querySelector('.kc-sent-picture').src,'blob:preview-3');
-  assert.equal(preview(),null);
-  paste(second);send();await tick();
-  assert.equal(requests[1].question,'请帮我解读这张图片。');
-  assert.equal(requests[1].image,'dHdv');
-  assert.equal(requests[1].history[0].picture,undefined);
-  assert.ok(preview());
-  assert.equal(requests.length,2);
-  input().value='再试一下';send();await tick();
-  assert.equal(requests[2].image,'dHdv');
-  assert.equal(preview(),null);
-  d.querySelector('[data-action=new-chat]').click();
-  assert.ok(released.includes('blob:preview-3'));
-  assert.equal(d.querySelector('.kc-sent-picture'),null);
- }finally{dom.window.close();}
-});
-
-test('library previews worksheet values safely, pages rows and asks about only this file',async()=>{
+test('library previews worksheet values safely, pages rows and hides question actions',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -180,10 +113,30 @@ test('library previews worksheet values safely, pages rows and asks about only t
   d.querySelector('[data-kv-part="1"]').click();
   assert.equal(d.querySelector('.kv-grid td').textContent,'<img src=x>');
   assert.equal(d.querySelector('.kv-grid img'),null);
-  d.querySelector('[data-action=ask-doc]').click();
-  d.querySelector('[name=question]').value='有几条记录';
-  d.querySelector('[data-form=ask]').requestSubmit();
-  await tick();
-  assert.equal(asked.documentId,'a');
+  assert.equal(d.querySelector('[data-action=ask-doc]'),null);
+ }finally{dom.window.close();}
+});
+
+test('two tabs, global search, nested folder creation, local favorites and legacy routes',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document;
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  const file={id:'doc',folderId:'a',name:'流程.md',updatedAt:'2026-12-10',status:'ready'};
+  w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'}],documents:[file]})});
+  w.eval(source);await tick();
+  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','library']);
+  assert.equal(d.querySelector('[data-action=new-folder]'),null);
+  d.querySelector('[name=q]').value='流程';
+  d.querySelector('[data-form=search]').requestSubmit();
+  assert.equal(d.querySelector('#search').value,'流程');
+  d.querySelector('[data-action=favorite]').click();
+  d.querySelector('[data-action=page][data-value=home]').click();
+  assert.match(d.querySelector('.kc-home-lower section:last-child').textContent,/流程.md/);
+  d.querySelector('[data-action=page][data-value=library]').click();
+  d.querySelector('.add-child').click();
+  assert.equal(d.querySelector('[name=parentId]').value,'a');
+  w.location.hash='maintenance';await tick();
+  assert.equal(d.querySelector('#status-filter').value,'failed');
  }finally{dom.window.close();}
 });

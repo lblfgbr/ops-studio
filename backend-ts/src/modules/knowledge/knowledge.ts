@@ -18,7 +18,7 @@ const folderInput=z.object({name,parentId:z.uuid().nullable()}).strict();
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
 export interface Folder {id:string;name:string;parentId:string|null}
 export interface Section {location:string;text:string}
-export interface Document {id:string;folderId:string|null;name:string;status:'ready'|'failed'|'disabled';error:string;updatedAt:string;sections:Section[]}
+export interface Document {id:string;folderId:string|null;name:string;status:'ready'|'failed'|'disabled';error:string;createdAt?:string;updatedAt:string;sections:Section[]}
 export function directoryScope(folders:Folder[],id:string|null){const ids=new Set<string|null>([id]);let changed=true;while(changed){changed=false;for(const f of folders)if(ids.has(f.parentId)&&!ids.has(f.id)){ids.add(f.id);changed=true;}}return ids;}
 function officeArchive(buffer:Buffer,images=false){let size=0;return unzipSync(buffer,{filter:file=>{size+=file.originalSize;if(size>80*1024*1024||file.originalSize>20*1024*1024)throw fail('文档解压内容超过限制');return (images&&/^(word|ppt)\/media\/[^/]+\.(png|jpe?g|webp)$/i.test(file.name))||/^(word\/document.xml|ppt\/slides\/slide\d+\.xml)$/.test(file.name);}});}
 export async function extract(buffer:Buffer,filename:string,describe?:Describe):Promise<Section[]>{
@@ -99,10 +99,36 @@ export class KnowledgeCenter {
    doc.sections=await extract(buffer,filename,vision.active&&vision.docs?
     image=>complete(vision,ocrPrompt,this.controller.signal,image):undefined);
   }catch(error){doc.status='failed';doc.error=error instanceof Error&&'statusCode' in error&&[400,502].includes(Number(error.statusCode))?error.message:'正文提取失败：文件可能损坏、加密、过大或为扫描件；请转换为可提取文字的文件后重试。';}
+  this.folder(parentId); // The directory may have been removed during extraction.
+  doc.createdAt=doc.updatedAt;
   this.store.db.exec('BEGIN IMMEDIATE');try{this.store.db.prepare('INSERT INTO knowledge_files VALUES (?,?)').run(doc.id,buffer);this.store.putRecord('kc-document',doc.id,doc);this.store.db.exec('COMMIT');}catch(e){this.store.db.exec('ROLLBACK');throw e;}return doc;
   }finally{this.uploads--;}
  }
- update(id:string,value:unknown){const input=z.object({folderId:z.uuid().nullable(),status:z.enum(['ready','failed','disabled'])}).strict().parse(value);this.folder(input.folderId);const d=this.documents().find(d=>d.id===id);if(!d)throw fail('资料不存在',404);if(input.status==='failed'&&d.sections.length)throw fail('已解析资料不能标记为失败');if(input.status==='ready'&&!d.sections.length)throw fail('资料尚未成功解析');Object.assign(d,input,{updatedAt:new Date().toISOString()});this.store.putRecord('kc-document',id,d);return d;}
+ removeFolder(id:string){
+  this.folder(id);
+  if(this.folders().some(f=>f.parentId===id)||this.documents().some(d=>d.folderId===id))
+   throw fail('请先移走目录中的文件和子目录',409);
+  this.store.deleteRecord('kc-folder',id);
+  return {id};
+ }
+ removeDocument(id:string){
+  if(!this.documents().some(d=>d.id===id))throw fail('资料不存在',404);
+  const db=this.store.db;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   this.store.deleteRecord('kc-document',id);
+   db.prepare('DELETE FROM knowledge_files WHERE id=?').run(id);
+   db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  return {id};
+ }
+ update(id:string,value:unknown){const input=z.object({name:name.optional(),folderId:z.uuid().nullable(),status:z.enum(['ready','failed','disabled'])}).strict().parse(value);this.folder(input.folderId);const d=this.documents().find(d=>d.id===id);if(!d)throw fail('资料不存在',404);if(input.status==='failed'&&d.sections.length)throw fail('已解析资料不能标记为失败');if(input.status==='ready'&&!d.sections.length)throw fail('资料尚未成功解析');if(input.name!==undefined){
+   const ext=d.name.slice(d.name.lastIndexOf('.'));
+   if(!input.name.endsWith(ext)||input.name.length===ext.length)throw fail('请保留原文件扩展名');
+   if(this.documents().some(other=>other.id!==id&&other.folderId===input.folderId&&other.name===input.name))throw fail('同名文件已存在',409);
+  }
+  d.createdAt??=d.updatedAt;
+  Object.assign(d,input,{updatedAt:new Date().toISOString()});this.store.putRecord('kc-document',id,d);return d;}
  async testModel(body:unknown){
   const input=z.object({kind:z.literal('pi')}).strict().safeParse(body);
   if(!input.success)return this.models.test(body,this.controller.signal);
@@ -146,6 +172,8 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
   return {text:text.active?text.model:'Pi CLI',vision:vision.active?vision.model:'',docs:vision.active&&vision.docs,images:vision.active&&vision.images};
  });
  app.get('/api/knowledge',async()=>({folders:service.folders(),documents:service.documents().map(({sections,...d})=>({...d,sectionCount:sections.length}))}));
+ app.delete('/api/knowledge/folders/:id',async req=>service.removeFolder(id(req.params)));
+ app.delete('/api/knowledge/documents/:id',async req=>service.removeDocument(id(req.params)));
  app.post('/api/knowledge/folders',async req=>service.saveFolder(req.body));
  app.put('/api/knowledge/folders/:id',async req=>service.saveFolder(req.body,id(req.params)));
  app.post('/api/knowledge/documents',async req=>{let buffer:Buffer|undefined;let filename='';let folderId:string|null=null;for await(const part of req.parts({limits:{fileSize:50*1024*1024,files:1,fields:1}})){if(part.type==='file'){filename=part.filename;buffer=await part.toBuffer();}else if(part.fieldname==='folderId')folderId=z.uuid().nullable().parse(part.value||null);}if(!buffer)throw fail('请选择文件');return service.upload(buffer,filename,folderId);});

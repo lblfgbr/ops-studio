@@ -157,3 +157,31 @@ dialog:has(.kc-models){width:594px;border:0;padding:0;overflow:hidden;max-height
 .kv-pager button{padding:4px 12px}
 .kv-paper pre{overflow:auto;word-break:normal}
 .kv-paper code{font-family:monospace;background:#eff5f1}
+
+/* Personal shortcuts and directory actions */
+.kc-home-lower{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}
+.kc-home-lower .kc-recent-list{max-height:410px;overflow:auto}
+.kc-home-folder{--folder-tone:#23785e}
+.kc-home-folder h3,.library h2,.action-sheet,.library .subfolders button{overflow-wrap:anywhere}
+.kc-home-ask:focus-within{border-color:var(--kc-green)}
+.kc-home-lower .muted{padding:12px 20px;font-size:13px}
+.library{margin-top:20px;grid-template-columns:clamp(240px,24%,320px) minmax(0,1fr)}
+.library aside{padding:14px;max-height:76vh}
+.library aside h3{margin:0}
+.library aside .row{margin-bottom:12px}
+.library summary{gap:2px}
+.library summary button:first-child{min-width:75px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kc .more,.kc .bookmark,.library summary .add-child{flex:none;border:0;background:none;padding:4px;width:28px;height:30px;text-align:center;font-size:17px;color:#547767}
+.kc .bookmark[aria-pressed=true]{color:#bc8018}
+.kc .bookmark:hover,.kc .more:hover,.library summary .add-child:hover{background:#e8f3ed}
+@media(hover:hover){.library summary:not(:hover):not(:focus-within) .add-child{opacity:0}}
+.library #search{min-width:140px;flex:1}
+.library .subfolders button{display:flex;align-items:center;gap:6px;text-align:left}
+.library .table td button{overflow-wrap:anywhere}
+.library .kv-actions{white-space:nowrap}
+#dialog:has(.action-sheet){width:min(380px,94vw);padding:22px}
+.action-sheet h2{font-size:17px;margin:0 0 16px}
+.action-sheet button{display:block;width:100%;margin-top:8px}
+.action-sheet .danger{color:#b23729;background:#fff4ee}
+@media(max-width:1100px){.kc-home-lower{grid-template-columns:1fr 1fr}.library section{padding:14px}}
+@media(max-width:760px){.kc-home-lower{grid-template-columns:1fr}.library{display:block}.library aside{max-height:240px}.kc-heading .kc-btn{flex-shrink:0}}
