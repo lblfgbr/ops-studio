@@ -185,3 +185,20 @@ dialog:has(.kc-models){width:594px;border:0;padding:0;overflow:hidden;max-height
 .action-sheet .danger{color:#b23729;background:#fff4ee}
 @media(max-width:1100px){.kc-home-lower{grid-template-columns:1fr 1fr}.library section{padding:14px}}
 @media(max-width:760px){.kc-home-lower{grid-template-columns:1fr}.library{display:block}.library aside{max-height:240px}.kc-heading .kc-btn{flex-shrink:0}}
+
+.kc [data-form=search]{margin-top:18px;min-height:44px;box-shadow:none;border-color:#dde6df}
+.kc .kc-mobile-sessions{display:none}
+.kc .kc-scopebar label,.kc .kc-scopebar select{min-width:0;max-width:100%}
+.kc .kc-history-list{overflow:auto;min-height:0}
+.kc .kc-thread,.kc .kc-answer,.kc .kc-user-msg{overflow-wrap:anywhere}
+.kc .kc-user-msg{align-items:flex-end;flex-direction:column}
+.kc .kc-source-card span{min-width:0}
+.kc .kc-source-card strong{max-width:100%}
+.kc .kc-composer textarea{box-sizing:border-box}
+.kc .kv-bottom{flex-wrap:wrap}
+.kc .kc-scopebar .kc-select{max-width:min(440px,55vw)}
+@media(max-width:900px){
+ .kc .kc-mobile-sessions{display:flex;gap:8px;align-items:center;max-width:100%}
+ .kc .kc-mobile-sessions select{max-width:42vw}
+ .kc .kc-chat-layout{grid-template-rows:minmax(0,1fr);height:75dvh}
+}

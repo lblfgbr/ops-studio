@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 const source=readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace("import './knowledge-center.css';",'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
-test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,2);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
+test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,3);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
 
 test('upload filters dropped files and archives Markdown with its folder path',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
@@ -38,7 +38,7 @@ test('upload filters dropped files and archives Markdown with its folder path',a
  }finally{dom.window.close();}
 });
 
-test('separate model settings preserve masked keys and vision settings',async()=>{
+test('separate model settings preserve masked keys and enable image questions',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -85,10 +85,79 @@ test('separate model settings preserve masked keys and vision settings',async()=
   assert.equal(saved.vision.key,'demo-key');
   assert.equal(saved.vision.model,'v');
   assert.equal(saved.text.model,'t');
+  const pic=d.querySelector('#kc-picture');
+  Object.defineProperty(pic,'files',{value:[new w.File(['abc'],'sample.png',{type:'image/png'})]});
+  pic.dispatchEvent(new w.Event('change',{bubbles:true}));
+  d.querySelector('[name=question]').value='图片内容？';
+  d.querySelector('.kc-home-ask [type=submit]').click();await tick();
+  assert.equal(asked.image,'YWJj');
+  assert.equal(asked.question,'图片内容？');
+  assert.ok(d.querySelector('.kc-chat-layout #kc-picture'));
  }finally{dom.window.close();}
 });
 
-test('library previews worksheet values safely, pages rows and hides question actions',async()=>{
+test('paste works on home and chat, preserves drafts and releases replaced previews',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,requests=[],released=[];
+  let seq=0;
+  w.URL.createObjectURL=()=>'blob:preview-'+(++seq);
+  w.URL.revokeObjectURL=url=>released.push(url);
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/ask')){
+    requests.push(JSON.parse(opts.body));
+    if(requests.length===2)return {ok:false,json:async()=>({message:'测试失败'})};
+   }
+   return {ok:true,json:async()=>({folders:[],documents:[],images:true,answer:'回答',sources:[]})};
+  };
+  w.eval(source);await tick();
+  const input=()=>d.querySelector('[name=question]');
+  const preview=()=>d.querySelector('.kc-paste-card img');
+  const send=()=>d.querySelector('[data-form=ask] [type=submit]').click();
+  function paste(file,items=false){
+   const e=new w.Event('paste',{bubbles:true,cancelable:true});
+   const data=items?{items:[{kind:'file',type:file.type,getAsFile:()=>file}]}:{files:file?[file]:[]};
+   Object.defineProperty(e,'clipboardData',{value:data});
+   input().dispatchEvent(e);
+   return e.defaultPrevented;
+  }
+  const first=new w.File(['one'],'abc.png',{type:'image/png'});
+  const second=new w.File(['two'],'two.jpg',{type:'image/jpeg'});
+  input().value='请解释';
+  assert.equal(paste(null),false);
+  assert.equal(paste(first),true);
+  assert.equal(preview().src,'blob:preview-1');
+  assert.equal(input().value,'请解释');
+  paste(second,true);
+  assert.equal(preview().src,'blob:preview-2');
+  assert.deepEqual(released,['blob:preview-1']);
+  d.querySelector('[data-action=remove-picture]').click();
+  assert.equal(preview(),null);
+  assert.equal(input().value,'请解释');
+  assert.ok(input().required);
+  paste(first);send();await tick();
+  assert.equal(requests[0].image,'b25l');
+  assert.equal(requests[0].question,'请解释');
+  assert.equal(d.querySelector('.kc-sent-picture').src,'blob:preview-3');
+  assert.equal(preview(),null);
+  paste(second);send();await tick();
+  assert.equal(requests[1].question,'请帮我解读这张图片。');
+  assert.equal(requests[1].image,'dHdv');
+  assert.equal(requests[1].history[0].picture,undefined);
+  assert.ok(preview());
+  assert.equal(requests.length,2);
+  input().value='再试一下';send();await tick();
+  assert.equal(requests[2].image,'dHdv');
+  assert.equal(preview(),null);
+  d.querySelector('[data-action=new-chat]').click();
+  d.querySelector('[data-action=history]').click();
+  assert.equal(d.querySelector('.kc-sent-picture').src,'blob:preview-3');
+  d.querySelector('[data-action=new-chat]').click();
+  assert.equal(d.querySelector('.kc-sent-picture'),null);
+ }finally{dom.window.close();}
+});
+
+test('library previews worksheet values safely, pages rows and asks about only this file',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -113,11 +182,14 @@ test('library previews worksheet values safely, pages rows and hides question ac
   d.querySelector('[data-kv-part="1"]').click();
   assert.equal(d.querySelector('.kv-grid td').textContent,'<img src=x>');
   assert.equal(d.querySelector('.kv-grid img'),null);
-  assert.equal(d.querySelector('[data-action=ask-doc]'),null);
+  d.querySelector('[data-action=ask-doc]').click();
+  d.querySelector('[name=question]').value='有几条记录';
+  d.querySelector('[data-form=ask]').requestSubmit();
+  await tick();
+  assert.equal(asked.documentId,'a');
  }finally{dom.window.close();}
 });
-
-test('two tabs, global search, nested folder creation, local favorites and legacy routes',async()=>{
+test('three tabs, global search, nested folder creation, local favorites and legacy routes',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -125,7 +197,9 @@ test('two tabs, global search, nested folder creation, local favorites and legac
   const file={id:'doc',folderId:'a',name:'流程.md',updatedAt:'2026-12-10',status:'ready'};
   w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'}],documents:[file]})});
   w.eval(source);await tick();
-  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','library']);
+  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','chat','library']);
+  assert.ok(d.querySelector('#scope'));
+  d.querySelector('.kc-tabs [data-value=home]').click();
   assert.equal(d.querySelector('[data-action=new-folder]'),null);
   d.querySelector('[name=q]').value='流程';
   d.querySelector('[data-form=search]').requestSubmit();
@@ -162,5 +236,71 @@ test('TXT and DOC accepted together, empty folder deletion requires confirmation
   Object.defineProperty(picker,'files',{value:[new w.File(['a'],'日志.TXT'),new w.File(['b'],"Root Cause Analysis for can't delete NIC task.doc")]});
   picker.dispatchEvent(new w.Event('change',{bubbles:true}));
   assert.equal(d.querySelectorAll('[data-remove]').length,2);
+ }finally{dom.window.close();}
+});
+
+test('directory questions, follow-ups and citations stay with their own conversation',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,requests=[];
+  const file={id:'doc',folderId:'a',name:'案例.txt',updatedAt:'2026-12-10',status:'ready'};
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/ask'))requests.push(JSON.parse(opts.body));
+   return {ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'}],documents:[file],
+    answer:'<img src=x>',sources:[{documentId:'doc',name:'案例.txt',location:'正文'}],size:10,sections:[]})};
+  };
+  w.eval(source);await tick();
+  const click=s=>d.querySelector(s).click();
+  const send=async q=>{d.querySelector('[name=question]').value=q;d.querySelector('[data-form=ask]').requestSubmit();await tick();};
+  click('[data-action=folder][data-value=a]');click('[data-action=ask-folder]');
+  await send('问题');await send('追问');
+  assert.equal(requests[0].folderId,'a');
+  assert.deepEqual(requests[1].history,[{role:'user',text:'问题'},{role:'assistant',text:'<img src=x>'}]);
+  assert.equal(d.querySelector('.kc-answer img'),null);
+  click('.kc-source-card');await tick();
+  assert.equal(d.querySelector('#kv-title').textContent,file.name);
+  click('[data-action=ask-doc]');await send('单文件');
+  assert.deepEqual(requests[2].history,[]);
+  assert.equal(requests[2].documentId,'doc');
+  click('[data-action=history][data-value="1"]');
+  assert.equal(d.querySelector('#scope').value,'a');
+  click('.kc-tabs [data-value=home]');click('[data-kc-prompt]');await tick();
+  assert.equal(requests[3].folderId,null);
+  assert.deepEqual(requests[3].history,[]);
+  assert.equal(w.location.hash,'#chat');
+ }finally{dom.window.close();}
+});
+
+test('chat keeps a bounded history and preserves the selected scope across tab changes',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,requests=[];
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/ask'))requests.push(JSON.parse(opts.body));
+   return {ok:true,json:async()=>({folders:[{id:'team',name:'研发',parentId:null}],documents:[],answer:'完成',sources:[]})};
+  };
+  w.eval(source);await tick();
+  const scope=d.querySelector('#scope');
+  scope.value='team';scope.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const send=async i=>{
+   d.querySelector('[name=question]').value='问题'+i;
+   d.querySelector('[data-form=ask]').requestSubmit();
+   await tick();
+  };
+  for(let i=0;i<7;i++)await send(i);
+  assert.equal(requests[6].history.length,10);
+  assert.equal(requests[6].history[0].text,'问题1');
+  d.querySelector('.kc-tabs [data-value=library]').click();
+  d.querySelector('.kc-tabs [data-value=chat]').click();
+  assert.equal(d.querySelector('#scope').value,'team');
+  for(let i=7;i<27;i++){
+   d.querySelector('[data-action=new-chat]').click();
+   await send(i);
+  }
+  assert.equal(d.querySelectorAll('.kc-history-item').length,20);
+  assert.equal(requests.at(-1).folderId,null);
+  assert.deepEqual(requests.at(-1).history,[]);
+  assert.equal(d.querySelector('.kc-history-item').textContent,'问题26');
  }finally{dom.window.close();}
 });
