@@ -300,7 +300,7 @@ test('chat keeps a bounded history and preserves the selected scope across tab c
   assert.equal(requests[6].history.length,10);
   assert.equal(requests[6].history[0].text,'问题1');
   d.querySelector('.kc-tabs [data-value=library]').click();
-  d.querySelector('.kn-tabs [data-value=chat]').click();
+  d.querySelector('.kc-tabs [data-value=chat]').click();
   assert.equal(d.querySelector('#scope').value,'team');
   for(let i=7;i<27;i++){
    d.querySelector('[data-action=new-chat]').click();
@@ -437,5 +437,22 @@ test('folder names toggle nested branches without losing selection, reading pane
   click('a');assert.equal(find('[data-node=f]'),null);
   click('a');assert.ok(find('[data-node=f]'));
   assert.equal(find('#search').value,'流程');
+ }finally{dom.window.close();}
+});
+
+test('the library shares the knowledge header, sidebar and tab strip across route changes',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document;
+  w.fetch=async()=>({ok:true,json:async()=>({folders:[],documents:[]})});
+  w.eval(source);await tick();
+  for(const tab of ['library','home','chat','library']){
+   d.querySelector('.kc-tabs [data-value='+tab+']').click();
+   for(const selector of ['.kc-sidebar','.kc-top','.kc-heading','.kc-tabs','main','#dialog','[data-action=upload]','[data-action=models]']){
+    assert.equal(d.querySelectorAll(selector).length,1,selector);
+   }
+   assert.equal(d.querySelector('.kc-tabs [aria-current=page]').dataset.value,tab);
+   assert.equal(!!d.querySelector('.kc-content > .kn .kn-layout'),tab==='library');
+  }
  }finally{dom.window.close();}
 });

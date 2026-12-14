@@ -140,7 +140,7 @@ let expanded=new Set(),treeWidth=335,lastSelection=null,drawer=false,dragged=nul
 try{
  const saved=JSON.parse(localStorage.getItem(treeKey));
  if(Array.isArray(saved?.open))expanded=new Set(saved.open.filter(id=>typeof id==='string'));
- if(Number.isFinite(saved?.width))treeWidth=Math.max(245,Math.min(510,saved.width));
+ if(Number.isFinite(saved?.width))treeWidth=Math.max(215,Math.min(510,saved.width));
  if(typeof saved?.selected==='string')lastSelection=saved.selected;
 }catch{/* Storage is optional. */}
 function saveTree(){
@@ -232,19 +232,15 @@ function library(){
  const folder=state.folders.find(f=>f.id===state.folderId);
  const item=doc||folder,index=treeIndex();
  const ask=doc?'问这份资料':'问这个目录';
- const nav=[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']];
- return `<div class="kc kn ${drawer?'open':''}">
- <header class="kn-top"><a class="kn-logo" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio<small>知识中心</small></a>
- <nav class="kn-tabs" aria-label="知识中心功能">${nav.map(([id,icon,label])=>button(kcIcon(icon)+label,'page',id)).join('')}</nav>
- <span class="kn-flex"></span>${button(kcIcon('settings')+'模型设置','models','','kn-btn kn-plain kn-settings')}${button(kcIcon('upload')+'上传资料','upload','','kn-btn kn-primary')}</header>
- <div class="kn-layout" style="--width:min(${treeWidth}px,48vw)">
+ return `<section class="kn ${drawer?'open':''}" aria-label="资料库">
+ <div class="kn-layout" style="--width:${treeWidth}px">
  <aside class="kn-aside">
  <label class="kn-find">${kcIcon('search')}<input id="search" type="search" aria-label="搜索目录或文件" placeholder="搜索目录或文件" value="${esc(state.query)}"></label>
  <div class="kn-bar"><strong class="kn-flex">资料目录</strong>${button('收起全部','collapse','','kn-btn kn-plain kn-dim')}<button class="kn-btn kn-plain" data-action="new-folder" aria-label="新建顶层目录">${kcIcon('plus')}</button>${button('关闭','drawer','','kn-btn kn-mobile kn-plain')}</div>
  <div class="kn-tree">${tree(index)}</div>
- <div class="kn-foot kn-dim">V0.2.231 · 右键管理 · 拖动调整位置</div></aside>
+ <div class="kn-foot kn-dim">右键管理 · 拖动调整位置</div></aside>
  <div class="kn-resize" title="拖动调整宽度"></div>
- <main class="kn-main">${state.error?'<p class="error" role="alert">'+esc(state.error)+'</p>':''}
+ <section class="kn-main">
  <div class="kn-flex kn-head">${button(kcIcon('folder')+'目录','drawer','','kn-btn kn-mobile')}
  <nav class="kn-crumb">${button('全部资料','folder','','kn-btn')}${ancestors(state.folderId).map(f=>' / '+button(esc(f.name),'folder',f.id,'kn-btn')).join('')}</nav>
  ${doc?favorite(doc)+downloadLink(doc):button(kcIcon('plus')+'新建目录','new-folder',state.folderId,'kn-btn kn-plain')}
@@ -252,7 +248,7 @@ function library(){
  ${item?menuButton(item):''}</div>
  <article class="kn-article"><h1>${esc(state.query.trim()?'搜索结果':item?.name||'全部资料')}</h1>
  ${doc?`<div class="kn-flex kn-meta">${itemIcon(doc)}<span data-size></span><span>${esc(doc.updatedAt.slice(0,10))} 更新</span><span class="kn-tag">${statusName(doc)}</span></div><div class="kv-content"><p class="kv-empty">正在读取资料…</p></div>`:directoryBody(index)}
- </article></main></div><dialog id="dialog"></dialog></div>`;
+ </article></section></div></section>`;
 }
 function openMenu(item,x,y){
  root.querySelector('.kn-pop')?.remove();
@@ -285,7 +281,7 @@ root.addEventListener('pointerdown',event=>{
  event.preventDefault();
  const layout=root.querySelector('.kn-layout');
  const resize=e=>{
-  treeWidth=Math.min(510,innerWidth*.48,Math.max(245,e.clientX));
+  treeWidth=Math.min(510,layout.clientWidth*.43,Math.max(215,e.clientX-layout.getBoundingClientRect().left));
   layout.style.setProperty('--width',treeWidth+'px');
  };
  const end=()=>{
@@ -334,9 +330,8 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-if(p==='library')return library();
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.231</small></div></div></aside>
-<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():chat()}</main></div><dialog id="dialog"></dialog></div>`;
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.232</small></div></div></aside>
+<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
 function render(){
@@ -947,7 +942,14 @@ function restoreRoute({initial=false}={}){
  state.filter=page==='maintenance'?'failed':'';
  if(page==='maintenance')history.replaceState({},'','#'+state.page);
  render();
- root.querySelector('.kn-row.on')?.scrollIntoView?.({block:'nearest'});
+ // Reveal the selected row without scrolling the surrounding knowledge page.
+ const tree=root.querySelector('.kn-tree');
+ const row=tree?.querySelector('.kn-row.on');
+ if(row){
+  const bounds=tree.getBoundingClientRect(),item=row.getBoundingClientRect();
+  if(item.top<bounds.top)tree.scrollTop+=item.top-bounds.top;
+  else if(item.bottom>bounds.bottom)tree.scrollTop+=item.bottom-bounds.bottom;
+ }
 }
 window.addEventListener('popstate',restoreRoute);
 Promise.all([refresh(false),api('/capabilities').then(c=>Object.assign(capabilities,c))]).then(()=>restoreRoute({initial:true})).catch(e=>{state.error=e.message;render();});

@@ -1918,7 +1918,7 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 }
 .kc .kc-home-ask textarea::placeholder{color:#8da594}
 @media(max-width:620px){.kc .kc-home-ask textarea{font-size:12px}}
-</style><style>.kc.kn{display:block;background:white;color:#253e38;--line:#e4ebe7;--green:#13745f;font-size:14px}
+</style><style>.kc-content>.kn{position:relative;margin-top:20px;display:block;background:white;color:#253e38;--line:#e4ebe7;--green:#13745f;font-size:14px}
 .kn *{box-sizing:border-box}
 .kn .kn-top,.kn .kn-bar,.kn .kn-flex,.kn .kn-row,.kn .kn-list,.kn .kn-find,.kn .kn-crumb{display:flex;align-items:center;gap:9px}
 .kn .kn-top{height:66px;border-bottom:1px solid var(--line);padding:0 28px;gap:27px;white-space:nowrap}
@@ -1936,7 +1936,7 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .kn button.kn-primary{background:var(--green);color:white;border-color:var(--green)}
 .kn button.kn-primary:hover{background:#095a47;color:white}
 .kn .kn-icon svg,.kn .kc-icon svg{width:17px;height:17px}
-.kn .kn-layout{display:grid;grid-template-columns:var(--width) 5px minmax(0,1fr);height:calc(100dvh - 66px)}
+.kn .kn-layout{display:grid;grid-template-columns:min(var(--width),43%) 5px minmax(0,1fr);height:max(430px,calc(100dvh - 280px))}
 .kn .kn-aside{background:#f7f9f8;display:flex;min-height:0;flex-direction:column;padding:20px 12px 10px;min-width:0}
 .kn .kn-resize{border-left:1px solid var(--line);cursor:col-resize;touch-action:none}
 .kn .kn-resize:hover{background:#b3d7c8}
@@ -2001,7 +2001,7 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 @media(max-width:760px){
 .kn .kn-top{height:54px;gap:10px}.kn .kn-logo{font-size:0;gap:0}.kn .kn-tabs{gap:9px;font-size:13px}.kn .kn-tabs button{padding:2px 1px 0}
 .kn .kn-top .kn-settings,.kn .kn-resize,.kn .kn-head .kn-crumb,.kn .kn-top .kn-primary .kc-icon{display:none}
-.kn .kn-layout{display:block;height:calc(100dvh - 54px)}.kn .kn-aside{position:fixed;inset:54px auto 0 0;width:min(345px,90vw);z-index:90;box-shadow:10px 0 24px #10281f22;display:none}
+.kn .kn-layout{display:block;height:max(430px,calc(100dvh - 245px))}.kn .kn-aside{position:absolute;inset:0 auto 0 0;width:min(345px,96%);z-index:90;box-shadow:10px 0 24px #10281f22;display:none}
 .kn.open .kn-aside{display:flex}.kn .kn-main{height:100%}.kn .kn-mobile{display:inline-flex}
 .kn .kn-head{gap:6px}.kn .kn-head .kn-mobile{margin-right:auto}.kn .kn-head button.kn-btn{font-size:12px;padding:7px}
 .kn .kn-article{padding:20px 17px 60px}.kn .kn-article h1{font-size:22px}.kn .kn-meta{gap:8px}.kn .kn-row .kn-ops{display:flex}.kn .kn-n{display:none}
@@ -2035,6 +2035,13 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .kn .kn-table th,.kn .kn-table td{background:none;border:0;border-bottom:1px solid #e8eeeb;padding-left:0}
 .kn .kn-table th{color:#587369}
 @media(max-width:760px){.kn .kn-steps{display:flex;gap:4px;font-size:11px}.kn .kn-steps b{font-size:12px;min-width:auto;flex:none}.kn .kn-steps b:not(:last-child):after{content:none}}
+</style><style>
+.kn .kn-head{padding:12px 18px}
+.kn .kn-article{padding:25px clamp(16px,3vw,42px) 55px}
+.kn .kn-article h1{font-size:23px}
+.kn .kn-aside{padding:16px 10px 8px}
+@media(max-width:1100px){.kn .kn-crumb{flex-basis:100%}.kn .kn-head{padding:10px 12px}.kn .kn-row{padding-left:calc(1px + var(--depth)*9px)}}
+@media(max-width:760px){.kn .kn-article h1{font-size:20px}.kn .kn-head{padding:9px 6px;gap:4px}.kn .kn-head button.kn-btn{padding:6px}.kn .kn-article{padding:18px 14px 55px}}
 </style></head>
 <body>
   <div id="app"></div>
@@ -15719,7 +15726,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
       const portal=state.platformDomain==='portal';
       const content=state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.231</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.231</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.232</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.232</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -17619,10 +17626,10 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+d.ext+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',xlsx:'X',xls:'X',csv:'CSV'}[d.ext]||'TXT')+'</span>';}
 function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'selected':'')+'>'+kcEsc(v)+'</option>').join('');}
 function kcShell(){
-if(kcState.page==='library')return knLibrary();
+
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.231 · 知识中心预览</small></div></div></aside>
-<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-kmodel="open">${kcIcon('settings')}模型设置</button><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():kcLibrary()}</main></div>${kcModal()}</div>`;
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.232 · 知识中心预览</small></div></div></aside>
+<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-kmodel="open">${kcIcon('settings')}模型设置</button><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
 function kcWelcome(){return `<div class="kc-welcome"><div class="kc-welcome-symbol">${kcIcon('book')}</div><h2>从团队资料中，找到答案。</h2><p>业务怎么运转、流程怎么走、问题怎么查，都可以从这里开始。</p><div class="kc-prompt-grid">${[['book','读懂业务','帮我梳理 FMEMate 的核心业务与处理流程','FMEMate 的多意图处理流程是什么？'],['wrench','查找经验','接口超时，有哪些历史案例和排查思路？','FMEMate 接口超时，如何排查？'],['grad','快速上手','刚加入团队，帮我安排一份入门阅读清单','我刚接手 FMEMate，应该从哪些材料开始？']].map(([icon,title,copy,q])=>`<button class="kc-prompt" data-kc-prompt="${q}">${kcIcon(icon)}<strong>${title}</strong><p>${copy}</p></button>`).join('')}</div><div class="kc-popular"><span>也可以问</span><button data-kc-prompt="MR 合入前需要完成哪些检查？">MR 合入规范</button><button data-kc-prompt="容器部署前需要检查哪些配置？">部署检查清单</button><button data-kc-prompt="本地开发环境应该如何准备？">开发环境搭建</button></div></div>`;}
@@ -17707,18 +17714,15 @@ function knLibrary(){
  kcState.folderId=id;
  const chain=kcAncestors(id),items=knKids(id);
  const ask=file?`data-kc-ask-doc="${o.id}" ${o.status==='可检索'?'':'disabled'}`:`data-kc-ask-folder="${id||'root'}"`;
- return `<div class="kc kn ${kn.mobile?'open':''}">
- <header class="kn-top"><a class="kn-logo" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio<small>知识中心</small></a>
- <nav class="kn-tabs">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([p,i,t])=>`<button data-kc-page="${p}">${kcIcon(i)}${t}</button>`).join('')}</nav>
- <span class="kn-flex"></span><span class="kn-dim">交互演示 · 示例资料</span><button class="kn-btn kn-plain kn-settings" data-kmodel="open">${kcIcon('settings')}模型设置</button><button class="kn-btn kn-primary" data-kc="upload">${kcIcon('upload')}上传资料</button></header>
- <div class="kn-layout" style="--width:${Math.min(kn.width,Math.max(245,innerWidth*0.48))}px">
+ return `<section class="kn ${kn.mobile?'open':''}">
+ <div class="kn-layout" style="--width:${kn.width}px">
  <aside class="kn-aside">
  <label class="kn-find">${kcIcon('search')}<input id="kn-search" type="search" placeholder="搜索目录或文件" value="${kcEsc(kcState.query)}" aria-label="搜索目录或文件"></label>
  <div class="kn-bar"><strong class="kn-flex">资料目录</strong>${knBtn('collapse','收起全部','','kn-plain kn-dim')}${knBtn('add',kcIcon('plus'),'root')}${knBtn('drawer',kcIcon('close'),'','kn-mobile kn-plain')}</div>
  <div class="kn-tree">${knTree()}</div>
  <div class="kn-foot kn-dim">右键管理 · 拖动调整位置</div></aside>
  <div class="kn-resize" title="拖动调整宽度"></div>
- <main class="kn-main"><div class="kn-flex kn-head">${knBtn('drawer',kcIcon('folder')+'目录','','kn-mobile')}
+ <section class="kn-main"><div class="kn-flex kn-head">${knBtn('drawer',kcIcon('folder')+'目录','','kn-mobile')}
  <nav class="kn-crumb">${knBtn('select','全部资料','root','')}${chain.map(f=>'<i>/</i>'+knBtn('select',kcEsc(f.name),f.id,'')).join('')}</nav>
  ${file?knBtn('star',demoStars.has(o.id)?'★ 已收藏':'☆ 收藏',k):knBtn('add',kcIcon('plus')+'新建目录',k)}
  ${file?`<button class="kn-btn kn-plain" title="下载" data-kv-download="${o.id}">${kcIcon('download')}</button>`:''}
@@ -17726,7 +17730,7 @@ function knLibrary(){
  <article class="kn-article"><h1>${kcEsc(o?.name||'全部资料')}</h1>
  <div class="kn-flex kn-meta">${file?knIcon(o)+' '+kcEsc(o.ext.toUpperCase())+' · '+kcEsc(o.size)+'<span>'+kcEsc(o.version)+'</span><span>'+kcEsc(o.date)+' 更新</span><span class="kn-tag">'+kcEsc(o.status)+'</span>':items.filter(x=>!x.ext).length+' 个子目录 · '+items.filter(x=>x.ext).length+' 份本级文件 · 含子目录共 '+kcDirectoryDocs(id).length+' 份资料'}</div>
  ${file?knContent(o):items.map(x=>`<div class="kn-list">${knIcon(x)}<button class="kn-flex" data-kn="select" data-key="${knId(x)}"><span class="kn-label">${kcEsc(knName(x))}</span><small>${kcEsc(x.ext?x.size:kcDirectoryDocs(x.id).length+' 份资料')}</small></button><span class="kn-dim">${kcEsc(x.status||'目录')}</span>${knBtn('menu','•••',knId(x))}</div>`).join('')||'<p>目录为空，可上传资料或新建子目录。</p>'}
- </article></main></div>${kcModal()}</div>`;
+ </article></section></div></section>`;
 }
 function knPaint(reveal=false){
  const pos=document.querySelector('.kn-tree')?.scrollTop||0;
@@ -17819,7 +17823,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelect
 document.addEventListener('pointerdown',e=>{
  if(!e.target.closest('.kn-resize'))return;
  e.preventDefault();const layout=document.querySelector('.kn-layout');
- const move=ev=>{kn.width=Math.min(510,innerWidth*.48,Math.max(245,ev.clientX));layout.style.setProperty('--width',kn.width+'px')};
+ const move=ev=>{kn.width=Math.min(510,layout.clientWidth*.43,Math.max(215,ev.clientX-layout.getBoundingClientRect().left));layout.style.setProperty('--width',kn.width+'px')};
  document.addEventListener('pointermove',move);
  document.addEventListener('pointerup',()=>{document.removeEventListener('pointermove',move);knSave()},{once:true});
 });
