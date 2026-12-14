@@ -138,11 +138,48 @@ export class KnowledgeCenter {
   this.store.db.exec('BEGIN IMMEDIATE');try{this.store.db.prepare('INSERT INTO knowledge_files VALUES (?,?)').run(doc.id,buffer);this.store.putRecord('kc-document',doc.id,doc);this.store.db.exec('COMMIT');}catch(e){this.store.db.exec('ROLLBACK');throw e;}return doc;
   }finally{this.uploads--;}
  }
+ // Store positions separately so sorting never rewrites document bodies.
+ positions(){
+  return this.store.records<{id:string;parentId:string|null;rank:number}>('kc-position');
+ }
+ move(value:unknown){
+  const {id,parentId,anchorId,placement}=z.object({
+   id:z.uuid(),parentId:z.uuid().nullable(),anchorId:z.uuid().nullable(),
+   placement:z.enum(['before','after','end'])
+  }).strict().parse(value);
+  if((placement==='end')!==(anchorId===null)||id===anchorId)throw fail('无效的排序位置');
+  const folders=this.folders(),documents=this.documents();
+  const folder=folders.find(f=>f.id===id),doc=documents.find(d=>d.id===id);
+  if(!folder&&!doc)throw fail('资料或目录不存在',404);
+  if(parentId&&!folders.some(f=>f.id===parentId))throw fail('目标目录不存在',404);
+  if(folder&&directoryScope(folders,id).has(parentId))throw fail('目录不能移动到自身或子目录');
+  const siblings=[...folders.filter(f=>f.parentId===parentId),...documents.filter(d=>d.folderId===parentId)]
+   .filter(item=>item.id!==id);
+  if(folder&&siblings.some(item=>'parentId' in item&&item.name===folder.name))throw fail('同级目录已存在',409);
+  if(doc&&doc.folderId!==parentId&&siblings.some(item=>'folderId' in item&&item.name===doc.name))throw fail('同名文件已存在',409);
+  const ranks=new Map(this.positions().filter(p=>p.parentId===parentId).map(p=>[p.id,p.rank]));
+  const ids=siblings.map(item=>item.id).sort((a,b)=>(ranks.get(a)??Infinity)-(ranks.get(b)??Infinity));
+  const index=anchorId===null?ids.length:ids.indexOf(anchorId);
+  if(index<0)throw fail('目标位置已变化，请刷新后再试',409);
+  ids.splice(index+(placement==='after'?1:0),0,id);
+  const db=this.store.db;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   if(folder&&folder.parentId!==parentId)this.store.putRecord('kc-folder',id,{...folder,parentId});
+   if(doc&&doc.folderId!==parentId)this.store.putRecord('kc-document',id,{...doc,folderId:parentId});
+   ids.forEach((itemId,rank)=>{
+    if(ranks.get(itemId)!==rank)this.store.putRecord('kc-position',itemId,{id:itemId,parentId,rank});
+   });
+   db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  return {id,parentId};
+ }
  removeFolder(id:string){
   this.folder(id);
   if(this.folders().some(f=>f.parentId===id)||this.documents().some(d=>d.folderId===id))
    throw fail('请先移走目录中的文件和子目录',409);
   this.store.deleteRecord('kc-folder',id);
+  this.store.deleteRecord('kc-position',id);
   return {id};
  }
  removeDocument(id:string){
@@ -151,6 +188,7 @@ export class KnowledgeCenter {
   db.exec('BEGIN IMMEDIATE');
   try{
    this.store.deleteRecord('kc-document',id);
+   this.store.deleteRecord('kc-position',id);
    db.prepare('DELETE FROM knowledge_files WHERE id=?').run(id);
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
@@ -205,7 +243,8 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
   const {text,vision}=service.models.current();
   return {text:text.active?text.model:'Pi CLI',vision:vision.active?vision.model:'',docs:vision.active&&vision.docs,images:vision.active&&vision.images};
  });
- app.get('/api/knowledge',async()=>({folders:service.folders(),documents:service.documents().map(({sections,...d})=>({...d,sectionCount:sections.length}))}));
+ app.put('/api/knowledge/position',async req=>service.move(req.body));
+ app.get('/api/knowledge',async()=>({positions:service.positions(),folders:service.folders(),documents:service.documents().map(({sections,...d})=>({...d,sectionCount:sections.length}))}));
  app.delete('/api/knowledge/folders/:id',async req=>service.removeFolder(id(req.params)));
  app.delete('/api/knowledge/documents/:id',async req=>service.removeDocument(id(req.params)));
  app.post('/api/knowledge/folders',async req=>service.saveFolder(req.body));

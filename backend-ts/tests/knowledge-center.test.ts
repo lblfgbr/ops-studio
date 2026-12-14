@@ -265,3 +265,31 @@ test('TXT encoding and legacy Word upload with apostrophes',async()=>{
   await assert.rejects(extract(Buffer.from('d0cf11e0a1b11ae1','hex'),'broken.doc'),/DOC/);
  }finally{k.close();store.close();}
 });
+
+test('mixed tree ordering survives restart and rejects invalid or stale drops',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kc-sort-')),filename=join(dir,'db');
+ let store=new TaskStore(filename);
+ try{
+  let k=new KnowledgeCenter(store);
+  const a=k.saveFolder({name:'业务',parentId:null}),b=k.saveFolder({name:'方案',parentId:a.id});
+  const d=await k.upload(Buffer.from('正文'),'样例.txt',null);
+  const move={id:d.id,parentId:a.id,anchorId:b.id,placement:'before'};
+  k.move(move);
+  assert.throws(()=>k.move({...move,id:a.id,parentId:b.id,anchorId:null,placement:'end'}),/自身/);
+  assert.throws(()=>k.move({...move,parentId:null}),/位置已变化/);
+  assert.throws(()=>k.move({...move,anchorId:d.id}),/无效/);
+  assert.throws(()=>k.move({...move,placement:'end'}));
+  assert.throws(()=>k.move({...move,id:'invalid'}));
+  store.close();store=new TaskStore(filename);k=new KnowledgeCenter(store);
+  assert.equal(k.documents()[0]?.folderId,a.id);
+  assert.equal(k.positions().find(x=>x.id===d.id)?.rank,0);
+  k.move({...move,placement:'after'});
+  assert.equal(k.positions().find(x=>x.id===d.id)?.rank,1);
+  const other=await k.upload(Buffer.from('其它'),'样例.txt',null);
+  assert.throws(()=>k.move({...move,id:other.id}),/同名/);
+  k.move({id:b.id,parentId:null,anchorId:a.id,placement:'before'});
+  assert.equal(k.folders().find(f=>f.id===b.id)?.parentId,null);
+  k.removeDocument(d.id);k.removeFolder(b.id);
+  assert.ok(!k.positions().some(x=>x.id===d.id||x.id===b.id));
+ }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});

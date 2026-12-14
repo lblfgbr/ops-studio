@@ -32,15 +32,6 @@ function favorite(d){
  const title=(active?'取消收藏':'收藏')+d.name;
  return `<button class="bookmark" aria-pressed="${active}" title="${esc(title)}" aria-label="${esc(title)}" data-action="favorite" data-value="${esc(d.id)}">${active?'★':'☆'}</button>`;
 }
-function more(item,kind){
- return `<button class="more" aria-haspopup="dialog" aria-label="${esc(item.name)}的更多操作" data-action="${kind}-menu" data-value="${esc(item.id)}">⋯</button>`;
-}
-function tree(parent=null){
- return kcChildren(parent).map(f=>`<details open><summary>
-  ${button(esc(f.name),'folder',f.id,state.folderId===f.id?'selected':'')}
-  <button class="add-child" data-action="new-folder" data-value="${esc(f.id)}" title="新建子目录" aria-label="在${esc(f.name)}中新建子目录">＋</button>
-  ${more(f,'folder')}</summary><div class="children">${tree(f.id)}</div></details>`).join('');
-}
 function collection(title,list,empty){
  return `<section class="kc-panel"><div class="kc-home-section-title in-panel"><h2>${title}</h2><span>${list.length} 份</span></div>
  <div class="kc-recent-list">${list.map(d=>`<div class="kc-recent-row">
@@ -125,10 +116,13 @@ async function openPreview(d){
   dialog.onclose=null;
  };
  dialog.showModal();
+ await loadContent(d,content,panel.querySelector('small'));
+}
+async function loadContent(d,content,size){
  try{
   const data=await api('/documents/'+encodeURIComponent(d.id)+'/preview');
-  if(!panel.isConnected)return;
-  panel.querySelector('small').append(' · '+Math.ceil(data.size/1024)+' KB');
+  if(!content.isConnected)return;
+  size.append((size.textContent?' · ':'')+Math.ceil(data.size/1024)+' KB');
   const view=previewRenderer(data);
   let index=0;
   content.innerHTML=view(index,0);
@@ -141,45 +135,211 @@ async function openPreview(d){
   };
  }catch(error){content.innerHTML=`<p class="kv-empty">${esc(error.message)}，可尝试下载原文件。</p>`;}
 }
-function fileTable(list){
- return `<div class="table"><table><thead><tr><th>名称</th><th>所在目录</th><th>状态</th><th>操作</th></tr></thead>
- <tbody>${list.map(d=>`<tr><td>${button(esc(d.name),'preview',d.id)}<small>${esc(d.updatedAt.slice(0,10))}</small></td>
- <td>${button(esc(path(d.folderId)),'folder',d.folderId||'')}</td>
- <td title="${esc(d.error)}">${kcBadge({ready:'可检索',failed:'解析失败',disabled:'已停用'}[d.status])}</td>
- <td class="kv-actions">${favorite(d)} ${button('查看','preview',d.id)} ${downloadLink(d)} ${more(d,'file')}</td></tr>`).join('')||
- '<tr><td colspan="4">当前范围内没有文件</td></tr>'}</tbody></table></div>`;
+const treeKey='ops-studio.knowledge.tree.v1';
+let expanded=new Set(),treeWidth=335,lastSelection=null,drawer=false,dragged=null,moving=false;
+try{
+ const saved=JSON.parse(localStorage.getItem(treeKey));
+ if(Array.isArray(saved?.open))expanded=new Set(saved.open.filter(id=>typeof id==='string'));
+ if(Number.isFinite(saved?.width))treeWidth=Math.max(245,Math.min(510,saved.width));
+ if(typeof saved?.selected==='string')lastSelection=saved.selected;
+}catch{/* Storage is optional. */}
+function saveTree(){
+ try{localStorage.setItem(treeKey,JSON.stringify({open:[...expanded],width:treeWidth,selected:lastSelection}));}catch{/* Session only. */}
+}
+const isDoc=item=>'folderId' in item;
+const parentOf=item=>isDoc(item)?item.folderId:item.parentId;
+const itemById=id=>state.folders.find(f=>f.id===id)||state.documents.find(d=>d.id===id);
+const statusName=d=>({ready:'可检索',failed:'解析失败',disabled:'已停用'}[d.status]);
+const menuButton=item=>`<button type="button" class="kn-btn kn-plain" aria-label="${esc(item.name)}的更多操作" data-action="${isDoc(item)?'file-menu':'folder-menu'}" data-value="${esc(item.id)}">•••</button>`;
+function itemIcon(item){
+ if(!isDoc(item))return '<span class="kn-folder"><svg viewBox="0 0 24 20"><path d="M2 5V3Q2 2 4 2H10L12 5H21Q22 5 22 7V16Q22 18 20 18H4Q2 18 2 16Z" stroke="#cf9e50" fill="#ffe1a1"/><path d="M2 7H22" stroke="#d8ad5a"/></svg></span>';
+ const ext=item.name.split('.').pop().toLowerCase();
+ const label=({docx:'W',doc:'W',pdf:'P',pptx:'P',xlsx:'X',xls:'X',md:'M',csv:'C'})[ext]||'T';
+ return `<span class="kn-type ${esc(ext)}">${esc(label)}</span>`;
+}
+function treeIndex(){
+ const children=new Map(),counts=new Map(),ranks=new Map((state.positions||[]).map(p=>[p.id,p]));
+ const rank=item=>{const p=ranks.get(item.id);return p?.parentId===parentOf(item)?p.rank:Infinity;};
+ for(const item of [...state.folders,...state.documents]){
+  const parent=parentOf(item);
+  if(!children.has(parent))children.set(parent,[]);
+  children.get(parent).push(item);
+ }
+ for(const list of children.values())list.sort((a,b)=>rank(a)-rank(b));
+ // Postorder counts avoid repeatedly scanning every document for every folder.
+ const order=[null];
+ for(const id of order)for(const item of children.get(id)||[])if(!isDoc(item))order.push(item.id);
+ for(const id of order.reverse())counts.set(id,(children.get(id)||[]).reduce((n,item)=>n+(isDoc(item)?1:counts.get(item.id)),0));
+ return {children,counts};
+}
+function tree(index){
+ const q=state.query.trim().toLowerCase(),visible=new Set();
+ if(q){
+  const parents=new Map(state.folders.map(f=>[f.id,f.parentId]));
+  for(const item of [...state.folders,...state.documents]){
+   if(!item.name.toLowerCase().includes(q))continue;
+   visible.add(item.id);
+   for(let id=parentOf(item);id&&!visible.has(id);id=parents.get(id))visible.add(id);
+  }
+ }
+ const rows=[],stack=[{item:null,depth:0}];
+ while(stack.length){
+  const {item,depth}=stack.pop();
+  if(item&&q&&!visible.has(item.id))continue;
+  const key=item?.id??null,doc=item&&isDoc(item),open=!item||!!q||expanded.has(key);
+  const kids=index.children.get(key)||[];
+  const selected=(state.docId||state.folderId)===key;
+  const label=item?.name||'全部资料';
+  rows.push(`<div class="kn-row ${selected?'on':''}" data-node="${esc(key)}" style="--depth:${Math.min(depth,10)}" draggable="${!!item}" title="${esc(label)}">
+   ${item&&!doc&&kids.length?`<button class="kn-btn kn-tiny ${open?'turn':''}" data-action="toggle" data-value="${esc(key)}" aria-label="${open?'收起':'展开'}${esc(label)}" aria-expanded="${!!open}">${kcIcon('chev')}</button>`:'<span style="width:21px;flex-shrink:0"></span>'}
+   ${button((item?itemIcon(item):kcIcon('layers'))+'<span>'+esc(label)+'</span>',doc?'preview':'folder',key,'kn-name')}
+   ${doc?(item.status==='ready'?'':'<span class="kn-dim">'+statusName(item)+'</span>'):'<span class="kn-n kn-dim">'+index.counts.get(key)+'</span>'}
+   <span class="kn-ops">${doc||!item?'':`<button class="add-child kn-btn kn-tiny" aria-label="在${esc(label)}中新建子目录" data-action="new-folder" data-value="${esc(key)}">${kcIcon('plus')}</button>`}${item?menuButton(item):''}</span></div>`);
+  if(open)for(let i=kids.length-1;i>=0;i--)stack.push({item:kids[i],depth:depth+1});
+ }
+ return rows.join('')+(q&&rows.length===1?'<p class="kn-dim">没有匹配的文件或目录</p>':'');
+}
+function directoryBody(index){
+ const q=state.query.trim().toLowerCase();
+ const ids=state.recursive?descendants(state.folderId):null;
+ const items=(q?[...state.folders,...state.documents].filter(x=>x.name.toLowerCase().includes(q)):
+  ids?[...(index.children.get(state.folderId)||[]),...state.documents.filter(d=>d.folderId!==state.folderId&&ids.has(d.folderId))]:
+  index.children.get(state.folderId)||[]).filter(x=>!state.filter||x.status===state.filter);
+ return `<div class="kn-flex kn-meta">
+ <span>${q?'搜索结果':'当前列表'} · ${items.length} 项</span>
+ <label><input type="checkbox" id="recursive" ${state.recursive||q?'checked':''} ${q?'disabled':''}> 包含子目录文件</label>
+ <select id="status-filter" aria-label="资料状态">${Object.entries({'':'全部状态',ready:'可检索',failed:'解析失败',disabled:'已停用'}).map(([key,label])=>`<option value="${key}" ${state.filter===key?'selected':''}>${label}</option>`).join('')}</select></div>
+ ${items.map(item=>{
+  const doc=isDoc(item);
+  const note=doc?item.updatedAt.slice(0,10):index.counts.get(item.id)+' 份资料';
+  return `<div class="kn-list">${itemIcon(item)}
+   ${button('<span class="kn-label">'+esc(item.name)+'</span><small>'+esc(note+(q||ids?' · '+path(parentOf(item)):''))+'</small>',doc?'preview':'folder',item.id,'kn-flex')}
+   ${doc?`<span class="kn-dim" title="${esc(item.error)}">${statusName(item)}</span><div class="kv-actions">${favorite(item)} ${button('查看','preview',item.id)} ${downloadLink(item)}</div>`:''}
+   ${menuButton(item)}</div>`;
+ }).join('')||'<p class="kn-dim">没有匹配的资料，试试切换目录或调整筛选条件。</p>'}`;
 }
 function library(){
- const q=state.query.trim().toLowerCase();
- const ids=state.recursive||q?descendants(state.folderId):new Set([state.folderId]);
- const matches=name=>name.toLowerCase().includes(q);
- const folders=state.folders.filter(f=>(q?ids.has(f.parentId):f.parentId===state.folderId)&&matches(f.name));
- const current=state.folders.find(f=>f.id===state.folderId);
- const files=state.documents.filter(d=>ids.has(d.folderId)&&matches(d.name)&&(!state.filter||state.filter===d.status));
- return `<div class="library"><aside>
- <div class="row"><h3>资料目录</h3><button class="kc-btn quiet icon" data-action="new-folder" title="新建顶层目录" aria-label="新建目录">${kcIcon('plus')}</button></div>
- ${button('全部资料','folder')} ${tree()}</aside><section>
- <nav class="crumb">${button('全部资料','folder')}${ancestors(state.folderId).map(f=>' / '+button(esc(f.name),'folder',f.id)).join('')}</nav>
- <div class="row"><h2 style="flex:1">${esc(current?.name||'全部资料')}</h2>${button(kcIcon('chat')+'基于此目录提问','ask-folder',state.folderId||'','kc-btn soft')}${current?button('删除目录','delete-folder',current.id,'kc-btn quiet danger')+more(current,'folder'):''}</div>
- <div class="row"><input type="search" id="search" aria-label="搜索资料" placeholder="搜索当前目录及子目录" value="${esc(state.query)}">
- <select id="status-filter" aria-label="资料状态">${Object.entries({'':'全部状态',ready:'可检索',failed:'解析失败',disabled:'已停用'}).map(([key,label])=>`<option value="${key}" ${state.filter===key?'selected':''}>${label}</option>`).join('')}</select></div>
- <label><input type="checkbox" id="recursive" ${state.recursive||q?'checked':''} ${q?'disabled':''}> 包含子目录文件</label>
- <div class="subfolders">${folders.map(f=>button(kcIcon('folder')+esc(q?path(f.id):f.name),'folder',f.id)).join('')}</div>
- ${fileTable(files)}</section></div>`;
+ const doc=state.documents.find(d=>d.id===state.docId);
+ const folder=state.folders.find(f=>f.id===state.folderId);
+ const item=doc||folder,index=treeIndex();
+ const ask=doc?'问这份资料':'问这个目录';
+ const nav=[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']];
+ return `<div class="kc kn ${drawer?'open':''}">
+ <header class="kn-top"><a class="kn-logo" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio<small>知识中心</small></a>
+ <nav class="kn-tabs" aria-label="知识中心功能">${nav.map(([id,icon,label])=>button(kcIcon(icon)+label,'page',id)).join('')}</nav>
+ <span class="kn-flex"></span>${button(kcIcon('settings')+'模型设置','models','','kn-btn kn-plain kn-settings')}${button(kcIcon('upload')+'上传资料','upload','','kn-btn kn-primary')}</header>
+ <div class="kn-layout" style="--width:min(${treeWidth}px,48vw)">
+ <aside class="kn-aside">
+ <label class="kn-find">${kcIcon('search')}<input id="search" type="search" aria-label="搜索目录或文件" placeholder="搜索目录或文件" value="${esc(state.query)}"></label>
+ <div class="kn-bar"><strong class="kn-flex">资料目录</strong>${button('收起全部','collapse','','kn-btn kn-plain kn-dim')}<button class="kn-btn kn-plain" data-action="new-folder" aria-label="新建顶层目录">${kcIcon('plus')}</button>${button('关闭','drawer','','kn-btn kn-mobile kn-plain')}</div>
+ <div class="kn-tree">${tree(index)}</div>
+ <div class="kn-foot kn-dim">V0.2.230 · 右键管理 · 拖动调整位置</div></aside>
+ <div class="kn-resize" title="拖动调整宽度"></div>
+ <main class="kn-main">${state.error?'<p class="error" role="alert">'+esc(state.error)+'</p>':''}
+ <div class="kn-flex kn-head">${button(kcIcon('folder')+'目录','drawer','','kn-btn kn-mobile')}
+ <nav class="kn-crumb">${button('全部资料','folder','','kn-btn')}${ancestors(state.folderId).map(f=>' / '+button(esc(f.name),'folder',f.id,'kn-btn')).join('')}</nav>
+ ${doc?favorite(doc)+downloadLink(doc):button(kcIcon('plus')+'新建目录','new-folder',state.folderId,'kn-btn kn-plain')}
+ <button class="kn-btn kn-primary" data-action="${doc?'ask-doc':'ask-folder'}" data-value="${esc(item?.id)}" ${doc&&doc.status!=='ready'?'disabled':''}>${kcIcon('spark')}${ask}</button>
+ ${item?menuButton(item):''}</div>
+ <article class="kn-article"><h1>${esc(state.query.trim()?'搜索结果':item?.name||'全部资料')}</h1>
+ ${doc?`<div class="kn-flex kn-meta">${itemIcon(doc)}<span data-size></span><span>${esc(doc.updatedAt.slice(0,10))} 更新</span><span class="kn-tag">${statusName(doc)}</span></div><div class="kv-content"><p class="kv-empty">正在读取资料…</p></div>`:directoryBody(index)}
+ </article></main></div><dialog id="dialog"></dialog></div>`;
 }
-
+function openMenu(item,x,y){
+ root.querySelector('.kn-pop')?.remove();
+ const pop=document.createElement('div');
+ pop.className='kn-pop';
+ const id=item.id;
+ pop.innerHTML=isDoc(item)?
+  (item.status==='ready'?button('基于此资料提问','ask-doc',id):'')+
+  button('移动到…','move',id)+button('重命名','rename-file',id)+
+  (item.status==='failed'||item.error?'':button(item.status==='disabled'?'启用':'停用','status',id))+
+  button('删除资料','delete-file',id,'danger'):
+  button('新建子目录','new-folder',id)+button('基于此目录提问','ask-folder',id)+
+  button('重命名或移动目录','rename',id)+button('删除目录','delete-folder',id,'danger');
+ root.querySelector('.kn').append(pop);
+ pop.style.left=Math.max(5,Math.min(x,innerWidth-pop.offsetWidth-8))+'px';
+ pop.style.top=Math.max(5,Math.min(y,innerHeight-pop.offsetHeight-8))+'px';
+}
+function closeMenu(){root.querySelector('.kn-pop')?.remove();}
+root.addEventListener('contextmenu',event=>{
+ const row=event.target.closest('.kn-row');
+ const item=row&&itemById(row.dataset.node);
+ if(!item)return;
+ event.preventDefault();
+ openMenu(item,event.clientX,event.clientY);
+});
+root.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu();});
+root.addEventListener('pointerdown',event=>{
+ if(!event.target.closest('.kn-pop'))closeMenu();
+ if(!event.target.closest('.kn-resize'))return;
+ event.preventDefault();
+ const layout=root.querySelector('.kn-layout');
+ const resize=e=>{
+  treeWidth=Math.min(510,innerWidth*.48,Math.max(245,e.clientX));
+  layout.style.setProperty('--width',treeWidth+'px');
+ };
+ const end=()=>{
+  document.removeEventListener('pointermove',resize);
+  document.removeEventListener('pointerup',end);
+  document.removeEventListener('pointercancel',end);
+  saveTree();
+ };
+ document.addEventListener('pointermove',resize);
+ document.addEventListener('pointerup',end);
+ document.addEventListener('pointercancel',end);
+});
+function clearDrop(){
+ root.querySelectorAll('.kn-row.before,.kn-row.after,.kn-row.inside').forEach(r=>r.classList.remove('before','after','inside'));
+}
+root.addEventListener('dragstart',e=>{
+ const row=e.target.closest('.kn-row');
+ dragged=row&&itemById(row.dataset.node);
+ if(dragged)e.dataTransfer.setData('text/plain',dragged.id);
+});
+root.addEventListener('dragend',()=>{dragged=null;clearDrop();});
+for(const type of ['dragover','drop'])root.addEventListener(type,async e=>{
+ const row=e.target.closest('.kn-row');
+ if(!dragged||!row||moving)return;
+ e.preventDefault();clearDrop();
+ const target=itemById(row.dataset.node);
+ if(target===dragged)return;
+ const y=(e.clientY-row.getBoundingClientRect().top)/row.offsetHeight;
+ const mode=!target||(!isDoc(target)&&y>.24&&y<.76)?'inside':y<.5?'before':'after';
+ if(type==='dragover'){row.classList.add(mode);return;}
+ const item=dragged;
+ dragged=null;
+ const inside=mode==='inside';
+ const parentId=inside?target?.id||null:parentOf(target);
+ moving=true;
+ try{
+  await api('/position','PUT',{id:item.id,parentId,anchorId:inside?null:target.id,placement:inside?'end':mode});
+  await refresh(false);
+  if(state.page==='library')navigate('library',isDoc(item)?parentId:item.id,'',isDoc(item)?item.id:null);
+  else render();
+ }catch(error){state.error=error.message;render();}
+ finally{moving=false;}
+});
 const kcEsc=esc;const kcChildren=id=>state.folders.filter(f=>f.parentId===id);
 function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已停用':'gray','待解析':'warn','待确认':'warn'}[s]||'')+'">'+(s==='可检索'?kcIcon('check'):'')+kcEsc(s)+'</span>';}
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.229</small></div></div></aside>
-<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
+if(p==='library')return library();
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.230</small></div></div></aside>
+<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():chat()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
 function render(){
  releasePicture();
+ const scroll=root.querySelector('.kn-tree')?.scrollTop||0;
  root.innerHTML=renderShell();
+ if(state.page==='library'){
+  const tree=root.querySelector('.kn-tree');
+  tree.scrollTop=scroll;
+  const d=state.documents.find(item=>item.id===state.docId);
+  if(d)void loadContent(d,root.querySelector('.kn-article .kv-content'),root.querySelector('[data-size]'));
+ }
  const thread=root.querySelector('#kc-thread');
  if(thread&&current.messages.length)thread.scrollTop=thread.scrollHeight;
  if(thread&&current.retry){
@@ -189,7 +349,13 @@ function render(){
   if(file&&capabilities.images)updatePicture(file);
  }
 }
-async function refresh(){const data=await api('');state.folders=data.folders;state.documents=data.documents;render();}
+async function refresh(draw=true){
+ const data=await api('');
+ state.folders=data.folders;
+ state.documents=data.documents;
+ state.positions=data.positions||[];
+ if(draw)render();
+}
 const capabilities={text:'Pi CLI',vision:'',images:false,docs:false};
 let draftPicture=null;
 function releasePicture(){
@@ -591,10 +757,11 @@ function editFolder(folder,parent){
  <label>上级目录<select name="parentId"><option value="">全部资料</option>${choices}</select></label>
  <button class="primary">保存</button></form>`);
 }
-function navigate(page,folderId=null,query=''){
+function navigate(page,folderId=null,query='',docId=null){
  if(folderId)remember('folders',folderId);
  const params=new URLSearchParams();
- if(folderId)params.set('folder',folderId);
+ if(page==='library')params.set('folder',folderId||'');
+ if(docId)params.set('doc',docId);
  if(query)params.set('q',query);
  history.pushState({},'','#'+page+(params.size?'?'+params:''));
  restoreRoute();
@@ -603,7 +770,11 @@ root.addEventListener('click',async event=>{
  const prompt=event.target.closest('[data-kc-prompt]');
  if(prompt){await ask(prompt.dataset.kcPrompt);return;}
  const b=event.target.closest('[data-action]');
+ if(drawer&&event.target.closest('.kn-main')&&b?.dataset.action!=='drawer'){
+  drawer=false;root.querySelector('.kn').classList.remove('open');
+ }
  if(!b)return;
+ if(b.closest('.kn-pop'))closeMenu();
  const {action,value}=b.dataset;
  const f=state.folders.find(item=>item.id===value);
  const d=state.documents.find(item=>item.id===value);
@@ -616,13 +787,29 @@ root.addEventListener('click',async event=>{
    case 'ask-doc':if(d?.status==='ready')startChat(null,d);break;
    case 'picture':root.querySelector('#kc-picture').click();break;
    case 'remove-picture':updatePicture(null);break;
-   case 'page':navigate(value);break;
+   case 'page':
+    if(value==='library'&&itemById(lastSelection)){
+     const selected=itemById(lastSelection);
+     navigate('library',isDoc(selected)?selected.folderId:selected.id,'',isDoc(selected)?selected.id:null);
+    }else navigate(value);
+    break;
+   case 'drawer':drawer=!drawer;root.querySelector('.kn').classList.toggle('open',drawer);break;
+   case 'toggle':
+    if(state.query.trim()){navigate('library',value);break;}
+    if(expanded.has(value))expanded.delete(value);else expanded.add(value);
+    saveTree();root.querySelector('.kn-tree').innerHTML=tree(treeIndex());break;
+   case 'collapse':
+    expanded.clear();saveTree();
+    if(state.query)navigate('library');else root.querySelector('.kn-tree').innerHTML=tree(treeIndex());
+    break;
    case 'folder':navigate('library',value||null);break;
    case 'new-folder':editFolder(null,value||null);break;
-   case 'folder-menu':modal(f.name,button('新建子目录','new-folder',value)+button('重命名或移动目录','rename',value)+button('删除目录','delete-folder',value,'danger'));break;
+   case 'folder-menu':
+   case 'file-menu':{
+    const rect=b.getBoundingClientRect();
+    openMenu(f||d,rect.left,rect.bottom);break;
+   }
    case 'rename':editFolder(f,f.parentId);break;
-   case 'file-menu':modal(d.name,button('移动','move',value)+button('重命名','rename-file',value)+
-    (d.status==='failed'||d.error?'':button(d.status==='disabled'?'启用':'停用','status',value))+button('删除资料','delete-file',value,'danger'));break;
    case 'rename-file':{
     const ext=d.name.slice(d.name.lastIndexOf('.'));
     modal('重命名资料',`<form data-form="rename-file" data-id="${esc(value)}"><label>文件名（保留 ${esc(ext)}）<input required name="name" maxlength="${160-ext.length}" value="${esc(d.name.slice(0,-ext.length))}"></label><button class="primary">保存</button></form>`);
@@ -643,8 +830,13 @@ root.addEventListener('click',async event=>{
     b.disabled=true;
     await api('/documents/'+value,'PUT',{folderId:d.folderId,status:d.status==='disabled'?'ready':'disabled'});
     await refresh();break;
-   case 'favorite':remember('favorites',value,true);render();break;
-   case 'preview':if(!d)throw Error('该资料已移除');remember('recent',value);await openPreview(d);break;
+   case 'favorite':remember('favorites',value,true);
+    if(state.page==='library')b.outerHTML=favorite(d);else render();
+    break;
+   case 'preview':if(!d)throw Error('该资料已移除');remember('recent',value);
+    if(state.page==='library')navigate('library',d.folderId,'',d.id);
+    else await openPreview(d);
+    break;
    case 'models':await openModels();break;
    case 'upload':openUpload();break;
   }
@@ -653,13 +845,17 @@ root.addEventListener('click',async event=>{
 root.addEventListener('input',event=>{
  if(event.target.id!=='search'||event.isComposing)return;
  state.query=event.target.value;
+ state.folderId=null;state.docId=null;state.filter='';state.recursive=false;
+ const params=new URLSearchParams({folder:''});
+ if(state.query)params.set('q',state.query);
+ history.replaceState({},'','#library?'+params);
  const pos=event.target.selectionStart;
- const params=new URLSearchParams(location.hash.split('?')[1]);
- if(state.query)params.set('q',state.query);else params.delete('q');
- history.replaceState({},'','#library'+(params.size?'?'+params:''));
  render();
  const input=root.querySelector('#search');
  input.focus();input.setSelectionRange(pos,pos);
+});
+root.addEventListener('compositionend',event=>{
+ if(event.target.id==='search')event.target.dispatchEvent(new Event('input',{bubbles:true}));
 });
 root.addEventListener('change',event=>{
  const {id,value,files}=event.target;
@@ -686,14 +882,21 @@ root.addEventListener('submit',async event=>{
  try{
   if(action==='folder'){
    const saved=await api('/folders'+(id?'/'+id:''),id?'PUT':'POST',{name:data.get('name'),parentId:data.get('parentId')||null});
-   await refresh();navigate('library',saved.id);return;
+   await refresh(false);navigate('library',saved.id);return;
   }
   if(action==='move'||action==='rename-file'){
    const d=state.documents.find(d=>d.id===id);
    const change=action==='move'?{folderId:data.get('folderId')||null}:{name:String(data.get('name')).trim()+d.name.slice(d.name.lastIndexOf('.'))};
-   await api('/documents/'+id,'PUT',{folderId:d.folderId,status:d.status,...change});
+   if(action==='move')await api('/position','PUT',{id,parentId:change.folderId,anchorId:null,placement:'end'});
+   else await api('/documents/'+id,'PUT',{folderId:d.folderId,status:d.status,...change});
+   if(state.page==='library'){
+    await refresh(false);navigate('library',action==='move'?change.folderId:d.folderId,'',id);return;
+   }
   }
-  if(action==='delete-file')await api('/documents/'+id,'DELETE');
+  if(action==='delete-file'){
+   await api('/documents/'+id,'DELETE');
+   if(state.docId===id){await refresh(false);navigate('library',state.folderId);return;}
+  }
   if(action==='delete-folder'){
    const parent=state.folders.find(f=>f.id===id).parentId;
    await api('/folders/'+id,'DELETE');
@@ -709,13 +912,23 @@ function restoreRoute(){
  const [page,query]=location.hash.slice(1).split('?');
  const params=new URLSearchParams(query);
  state.page=page==='chat'?'chat':page==='library'||page==='maintenance'?'library':'home';
- const id=params.get('folder');
- state.folderId=state.page==='library'&&state.folders.some(f=>f.id===id)?id:null;
+ drawer=false;
  state.query=state.page==='library'?params.get('q')||'':'';
+ const saved=page==='library'&&!params.size?itemById(lastSelection):null;
+ const doc=state.page==='library'&&!state.query?state.documents.find(d=>d.id===(params.get('doc')||saved?.id)):null;
+ state.docId=doc?.id||null;
+ const id=doc?doc.folderId:params.get('folder')||saved?.id;
+ state.folderId=state.page==='library'&&state.folders.some(f=>f.id===id)?id:null;
+ if(state.page==='library'&&!state.query){
+  for(const f of ancestors(state.folderId))expanded.add(f.id);
+  lastSelection=state.docId||state.folderId;
+  saveTree();
+ }
  state.recursive=page==='maintenance';
  state.filter=page==='maintenance'?'failed':'';
  if(page==='maintenance')history.replaceState({},'','#'+state.page);
  render();
+ root.querySelector('.kn-row.on')?.scrollIntoView?.({block:'nearest'});
 }
 window.addEventListener('popstate',restoreRoute);
-Promise.all([refresh(),api('/capabilities').then(c=>Object.assign(capabilities,c))]).then(restoreRoute).catch(e=>{state.error=e.message;render();});
+Promise.all([refresh(false),api('/capabilities').then(c=>Object.assign(capabilities,c))]).then(restoreRoute).catch(e=>{state.error=e.message;render();});

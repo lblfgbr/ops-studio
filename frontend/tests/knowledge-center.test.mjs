@@ -4,6 +4,13 @@ import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 const source=readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace("import './knowledge-center.css';",'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
+async function waitForQuestion(d){
+ for(let attempt=0;attempt<100;attempt++){
+  await tick();
+  if(d.querySelector('.kc-composer [type=submit]:enabled'))return;
+ }
+ assert.fail('Question did not finish');
+}
 test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,3);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
 
 test('upload filters dropped files and archives Markdown with its folder path',async()=>{
@@ -89,7 +96,7 @@ test('separate model settings preserve masked keys and enable image questions',a
   Object.defineProperty(pic,'files',{value:[new w.File(['abc'],'sample.png',{type:'image/png'})]});
   pic.dispatchEvent(new w.Event('change',{bubbles:true}));
   d.querySelector('[name=question]').value='图片内容？';
-  d.querySelector('.kc-home-ask [type=submit]').click();await tick();
+  d.querySelector('.kc-home-ask [type=submit]').click();await waitForQuestion(d);
   assert.equal(asked.image,'YWJj');
   assert.equal(asked.question,'图片内容？');
   assert.ok(d.querySelector('.kc-chat-layout #kc-picture'));
@@ -135,18 +142,18 @@ test('paste works on home and chat, preserves drafts and releases replaced previ
   assert.equal(preview(),null);
   assert.equal(input().value,'请解释');
   assert.ok(input().required);
-  paste(first);send();await tick();
+  paste(first);send();await waitForQuestion(d);
   assert.equal(requests[0].image,'b25l');
   assert.equal(requests[0].question,'请解释');
   assert.equal(d.querySelector('.kc-sent-picture').src,'blob:preview-3');
   assert.equal(preview(),null);
-  paste(second);send();await tick();
+  paste(second);send();await waitForQuestion(d);
   assert.equal(requests[1].question,'请帮我解读这张图片。');
   assert.equal(requests[1].image,'dHdv');
   assert.equal(requests[1].history[0].picture,undefined);
   assert.ok(preview());
   assert.equal(requests.length,2);
-  input().value='再试一下';send();await tick();
+  input().value='再试一下';send();await waitForQuestion(d);
   assert.equal(requests[2].image,'dHdv');
   assert.equal(preview(),null);
   d.querySelector('[data-action=new-chat]').click();
@@ -176,7 +183,7 @@ test('library previews worksheet values safely, pages rows and asks about only t
   assert.equal(d.querySelector('.kv-download').getAttribute('href'),'/api/knowledge/documents/a/download');
   d.querySelector('.kv-actions [data-action=preview]').click();
   await tick();
-  assert.equal(d.querySelector('.kv-head a').download,file.name);
+  assert.equal(d.querySelector('.kn-head a').download,file.name);
   d.querySelector('[data-kv-page="1"]').click();
   assert.equal(d.querySelector('.kv-grid td').textContent,'100');
   d.querySelector('[data-kv-part="1"]').click();
@@ -208,7 +215,7 @@ test('three tabs, global search, nested folder creation, local favorites and leg
   d.querySelector('[data-action=page][data-value=home]').click();
   assert.match(d.querySelector('.kc-home-lower section:last-child').textContent,/流程.md/);
   d.querySelector('[data-action=page][data-value=library]').click();
-  d.querySelector('.add-child').click();
+  d.querySelector('[data-node=a] .add-child').click();
   assert.equal(d.querySelector('[name=parentId]').value,'a');
   w.location.hash='maintenance';await tick();
   assert.equal(d.querySelector('#status-filter').value,'failed');
@@ -225,6 +232,7 @@ test('TXT and DOC accepted together, empty folder deletion requires confirmation
    return {ok:true,json:async()=>({folders:removed.length?[]:[{id:'f',parentId:null,name:'空目录'}],documents:[]})};
   };
   w.eval(source);await tick();
+  d.querySelector('.kn-head [data-action=folder-menu]').click();
   d.querySelector('[data-action=delete-folder]').click();
   assert.equal(removed.length,0);
   d.querySelector('[data-form=delete-folder]').requestSubmit();await tick();
@@ -292,7 +300,7 @@ test('chat keeps a bounded history and preserves the selected scope across tab c
   assert.equal(requests[6].history.length,10);
   assert.equal(requests[6].history[0].text,'问题1');
   d.querySelector('.kc-tabs [data-value=library]').click();
-  d.querySelector('.kc-tabs [data-value=chat]').click();
+  d.querySelector('.kn-tabs [data-value=chat]').click();
   assert.equal(d.querySelector('#scope').value,'team');
   for(let i=7;i<27;i++){
    d.querySelector('[data-action=new-chat]').click();
@@ -337,5 +345,58 @@ test('Enter submits both question forms once and ignores composition, Shift, rep
    assert.equal(requests[i].question,input.value);
    finish();await tick();
   }
+ }finally{dom.window.close();}
+});
+
+test('tree mixes folders and documents by saved rank and sends a relative move to the server',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,moves=[];
+  const folder={id:'a',parentId:null,name:'团队'};
+  const file={id:'d',folderId:null,name:'规范.txt',updatedAt:'2026-12-14',status:'ready'};
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/position')){
+    moves.push(JSON.parse(opts.body));
+    file.folderId='a';
+   }
+   return {ok:true,json:async()=>({folders:[folder],documents:[file],positions:[
+    {id:'d',parentId:null,rank:0},{id:'a',parentId:null,rank:1}
+   ],sections:[],size:1})};
+  };
+  w.eval(source);await tick();
+  assert.deepEqual([...d.querySelectorAll('.kn-row')].map(r=>r.dataset.node),['','d','a']);
+  const target=d.querySelector('[data-node=a]');
+  Object.defineProperty(target,'offsetHeight',{value:36});
+  const drag=new w.Event('dragstart',{bubbles:true});
+  Object.defineProperty(drag,'dataTransfer',{value:{setData(){}}});
+  d.querySelector('[data-node=d]').dispatchEvent(drag);
+  target.dispatchEvent(new w.MouseEvent('drop',{bubbles:true,clientY:18}));
+  await tick();
+  assert.deepEqual(moves,[{id:'d',parentId:'a',placement:'end',anchorId:null}]);
+  assert.equal(d.querySelector('.kn-row.on').dataset.node,'d');
+  assert.match(w.location.hash,/doc=d/);
+  assert.match(d.querySelector('.kn-crumb').textContent,/团队/);
+  assert.equal(JSON.parse(w.localStorage.getItem('ops-studio.knowledge.tree.v1')).selected,'d');
+ }finally{dom.window.close();}
+});
+
+test('slow preview cannot overwrite the next document or open a modal',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document;
+  let finish;
+  w.fetch=async url=>{
+   if(url.includes('/one/preview'))await new Promise(resolve=>{finish=resolve;});
+   return {ok:true,json:async()=>url.endsWith('/preview')?
+    {size:4,sections:[{location:'正文',text:url.includes('/one/')?'旧内容':'最新正文'}]}:
+    {folders:[],documents:['one','two'].map(id=>({id,folderId:null,name:id+'.txt',status:'ready',updatedAt:'2026-12-14'}))}};
+  };
+  w.eval(source);await tick();
+  for(const id of ['one','two'])d.querySelector('[data-node='+id+'] .kn-name').click();
+  await tick();finish();await tick();
+  assert.equal(d.querySelector('.kn-article pre').textContent,'最新正文');
+  assert.equal(d.querySelector('dialog[open]'),null);
+  d.querySelector('[data-node=two]').dispatchEvent(new w.MouseEvent('contextmenu',{bubbles:true}));
+  assert.equal(d.querySelector('.kn-pop [data-action=ask-doc]').dataset.value,'two');
  }finally{dom.window.close();}
 });
