@@ -140,3 +140,27 @@ test('two tabs, global search, nested folder creation, local favorites and legac
   assert.equal(d.querySelector('#status-filter').value,'failed');
  }finally{dom.window.close();}
 });
+
+test('TXT and DOC accepted together, empty folder deletion requires confirmation',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library?folder=f',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,removed=[];
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  w.fetch=async(url,opts)=>{
+   if(opts.method==='DELETE')removed.push(url);
+   return {ok:true,json:async()=>({folders:removed.length?[]:[{id:'f',parentId:null,name:'空目录'}],documents:[]})};
+  };
+  w.eval(source);await tick();
+  d.querySelector('[data-action=delete-folder]').click();
+  assert.equal(removed.length,0);
+  d.querySelector('[data-form=delete-folder]').requestSubmit();await tick();
+  assert.deepEqual(removed,['/api/knowledge/folders/f']);
+  assert.equal(d.querySelector('[data-action=delete-folder]'),null);
+  d.querySelector('[data-action=upload]').click();
+  const picker=d.querySelector('#files');
+  for(const ext of ['.txt','.doc'])assert.ok(picker.accept.split(',').includes(ext));
+  Object.defineProperty(picker,'files',{value:[new w.File(['a'],'日志.TXT'),new w.File(['b'],"Root Cause Analysis for can't delete NIC task.doc")]});
+  picker.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(d.querySelectorAll('[data-remove]').length,2);
+ }finally{dom.window.close();}
+});

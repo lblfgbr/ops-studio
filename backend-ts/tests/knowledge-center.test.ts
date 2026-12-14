@@ -246,3 +246,22 @@ test('library protects nonempty folders, keeps upload time and deletes original 
   assert.equal(k.folders().length,0);
  }finally{k.close();store.close();}
 });
+
+test('TXT encoding and legacy Word upload with apostrophes',async()=>{
+ const store=new TaskStore(':memory:');
+ const k=new KnowledgeCenter(store);
+ try{
+  for(const bytes of [Buffer.from('中文'),Buffer.from('d6d0cec4','hex'),Buffer.from('\ufeff中文','utf16le')]){
+   const file=await k.upload(bytes,'记录.TXT',null);
+   assert.equal(file.sections[0]?.text,'中文');
+  }
+  assert.equal((await extract(Buffer.from('A'),'a.txt'))[0]?.text,'A');
+  await assert.rejects(extract(Buffer.from([0,1,2]),'bad.txt'),/TXT/);
+  const filename="Root Cause Analysis for can't delete NIC task.doc";
+  const file=await k.upload(Buffer.from('not a Word document'),filename,null);
+  assert.equal(file.name,filename);
+  assert.equal(file.status,'failed');
+  assert.match(file.error,/另存为 DOCX/);
+  await assert.rejects(extract(Buffer.from('d0cf11e0a1b11ae1','hex'),'broken.doc'),/DOC/);
+ }finally{k.close();store.close();}
+});

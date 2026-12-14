@@ -1,3 +1,4 @@
+import {Worker} from 'node:worker_threads';
 import {fileURLToPath} from 'node:url';
 import {isTable,readSheets,markdownPreview} from './preview.js';
 import {buildPrompt} from './budget.js';
@@ -21,6 +22,34 @@ export interface Section {location:string;text:string}
 export interface Document {id:string;folderId:string|null;name:string;status:'ready'|'failed'|'disabled';error:string;createdAt?:string;updatedAt:string;sections:Section[]}
 export function directoryScope(folders:Folder[],id:string|null){const ids=new Set<string|null>([id]);let changed=true;while(changed){changed=false;for(const f of folders)if(ids.has(f.parentId)&&!ids.has(f.id)){ids.add(f.id);changed=true;}}return ids;}
 function officeArchive(buffer:Buffer,images=false){let size=0;return unzipSync(buffer,{filter:file=>{size+=file.originalSize;if(size>80*1024*1024||file.originalSize>20*1024*1024)throw fail('文档解压内容超过限制');return (images&&/^(word|ppt)\/media\/[^/]+\.(png|jpe?g|webp)$/i.test(file.name))||/^(word\/document.xml|ppt\/slides\/slide\d+\.xml)$/.test(file.name);}});}
+function plainText(buffer:Buffer){
+ const bom=buffer.length>=2?buffer.readUInt16BE(0):0;
+ const encodings=bom===0xfffe?['utf-16le']:bom===0xfeff?['utf-16be']:['utf-8','gb18030'];
+ for(const encoding of encodings){
+  try{
+   const text=new TextDecoder(encoding,{fatal:true}).decode(buffer);
+   if(!text.includes('\0'))return text;
+  }catch{/* Try the next supported encoding. */}
+ }
+ throw fail('无法读取 TXT，请另存为 UTF-8 文本');
+}
+async function legacyWord(buffer:Buffer){
+ if(!buffer.subarray(0,8).equals(Buffer.from('d0cf11e0a1b11ae1','hex')))
+  throw fail('无法识别旧版 Word 文件，请用 Word 另存为 DOCX 后重新上传');
+ const worker=new Worker(new URL('./legacy-word.js',import.meta.url),{
+  workerData:buffer,resourceLimits:{maxOldGenerationSizeMb:192}
+ });
+ const invalidDoc=fail('无法提取 DOC 正文，请检查文件是否加密或损坏，或另存为 DOCX');
+ let timer:NodeJS.Timeout|undefined;
+ try{
+  return await new Promise<string>((resolve,reject)=>{
+   timer=setTimeout(()=>reject(fail('DOC 解析超时，请另存为 DOCX 后重试')),20000);
+   worker.once('message',(text:unknown)=>typeof text==='string'?resolve(text):reject(invalidDoc));
+   worker.once('error',()=>reject(invalidDoc));
+   worker.once('exit',()=>reject(invalidDoc));
+  });
+ }finally{clearTimeout(timer);await worker.terminate();}
+}
 export async function extract(buffer:Buffer,filename:string,describe?:Describe):Promise<Section[]>{
  const ext=filename.split('.').pop()?.toLowerCase();let sections:Section[]=[];
  let count=0;
@@ -34,6 +63,11 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
   sections=readSheets(buffer,filename).map(sheet=>({
    location:sheet.name,text:sheet.rows.map(row=>row.join('\t')).join('\n')
   }));
+ }else if(ext==='txt'||ext==='doc'){
+  const text=ext==='txt'?plainText(buffer):await legacyWord(buffer);
+  if(!text.trim())throw fail('未提取到正文，请检查文件内容');
+  if(text.length>3600000)throw fail('正文过长，请拆分文档');
+  sections=[{location:'正文',text}];
  }else if(ext==='md'){
   let text:string;
   try{text=new TextDecoder('utf-8',{fatal:true}).decode(buffer);}
@@ -80,7 +114,7 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
    if(key.includes('/media/'))await readImage(Buffer.from(bytes),'插图 · '+key.split('/').pop());
   }
  }
- else throw fail('支持 DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS；旧版 DOC/PPT 请先另存为新格式');
+ else throw fail('支持 TXT、DOC、DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS；旧版 PPT 请先另存为新格式');
  const result=sections.flatMap(s=>{const text=s.text.trim();return Array.from({length:Math.ceil(text.length/1800)},(_,i)=>({location:s.location,text:text.slice(i*1800,(i+1)*1800)}));});
  if(!result.length)throw fail('未提取到文字，扫描件需要先进行 OCR');if(result.length>2000)throw fail('正文过长，请拆分文档');return result;
 }
@@ -93,7 +127,7 @@ export class KnowledgeCenter {
  documents(){return this.store.records<Document>('kc-document');}
  folder(id:string|null){if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);}
  saveFolder(value:unknown,id?:string){const input=folderInput.parse(value);this.folder(input.parentId);if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);if(id&&directoryScope(this.folders(),id).has(input.parentId))throw fail('目录不能移动到自身或子目录');if(this.folders().some(f=>f.id!==id&&f.parentId===input.parentId&&f.name===input.name))throw fail('同级目录已存在',409);const f={id:id??randomUUID(),...input};this.store.putRecord('kc-folder',f.id,f);return f;}
- async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(docx|pptx|pdf|md|csv|xlsx?)$/i.test(filename))throw fail('仅支持 DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS');this.uploads++;
+ async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(txt|docx?|pptx|pdf|md|csv|xlsx?)$/i.test(filename))throw fail('仅支持 TXT、DOC、DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS');this.uploads++;
   try{const doc:Document={id:randomUUID(),name:filename,folderId:parentId,status:'ready',error:'',updatedAt:new Date().toISOString(),sections:[]};const {vision}=this.models.current();
   try{
    doc.sections=await extract(buffer,filename,vision.active&&vision.docs?
@@ -195,7 +229,7 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
  });
  app.get('/api/knowledge/documents/:id/download',async(req,reply)=>{
   const {doc,buffer}=original(req.params);
-  return reply.header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(doc.name)}`).type('application/octet-stream').send(buffer);
+  return reply.header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(doc.name).replaceAll("'","%27")}`).type('application/octet-stream').send(buffer);
  });
  app.put('/api/knowledge/documents/:id',async req=>service.update(id(req.params),req.body));
  app.post('/api/knowledge/ask',{bodyLimit:8*1024*1024},async req=>service.ask(req.body));

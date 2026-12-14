@@ -162,7 +162,7 @@ function library(){
  <div class="row"><h3>资料目录</h3><button class="kc-btn quiet icon" data-action="new-folder" title="新建顶层目录" aria-label="新建目录">${kcIcon('plus')}</button></div>
  ${button('全部资料','folder')} ${tree()}</aside><section>
  <nav class="crumb">${button('全部资料','folder')}${ancestors(state.folderId).map(f=>' / '+button(esc(f.name),'folder',f.id)).join('')}</nav>
- <div class="row"><h2>${esc(current?.name||'全部资料')}</h2>${current?more(current,'folder'):''}</div>
+ <div class="row"><h2 style="flex:1">${esc(current?.name||'全部资料')}</h2>${current?button('删除目录','delete-folder',current.id,'kc-btn quiet danger')+more(current,'folder'):''}</div>
  <div class="row"><input type="search" id="search" aria-label="搜索资料" placeholder="搜索当前目录及子目录" value="${esc(state.query)}">
  <select id="status-filter" aria-label="资料状态">${Object.entries({'':'全部状态',ready:'可检索',failed:'解析失败',disabled:'已停用'}).map(([key,label])=>`<option value="${key}" ${state.filter===key?'selected':''}>${label}</option>`).join('')}</select></div>
  <label><input type="checkbox" id="recursive" ${state.recursive||q?'checked':''} ${q?'disabled':''}> 包含子目录文件</label>
@@ -175,7 +175,7 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.226</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.227</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
@@ -315,13 +315,13 @@ function openUpload(){
    <button type="button" class="kc-btn quiet icon" data-dismiss aria-label="关闭弹窗">${kcIcon('close')}</button></div>
   <div class="kc-dialog-content">
    <div class="kc-drop" id="kc-drop">${kcIcon('upload')}<p>拖放文件到这里</p>
-    <small>Markdown (.md) · DOCX · PDF · PPTX · CSV · XLSX · XLS　每个文件 ≤ 50 MB</small>
+    <small>TXT · Markdown (.md) · DOC · DOCX · PDF · PPTX · CSV · XLSX · XLS　每个文件 ≤ 50 MB</small>
     <div class="kc-upload-buttons">
      <button type="button" class="kc-btn primary" data-picker="files" autofocus>选择文件</button>
      <button type="button" class="kc-btn" data-picker="directory">${kcIcon('folder')}选择文件夹</button>
     </div>
     ${capabilities.docs?`<div class="km-route">文档插图与扫描页 → ${esc(capabilities.vision)} → 本地 BGE 检索</div>`:''}
-    <input type="file" id="files"  multiple hidden accept=".md,.docx,.pdf,.pptx,.csv,.xlsx,.xls">
+    <input type="file" id="files"  multiple hidden accept=".txt,.md,.doc,.docx,.pdf,.pptx,.csv,.xlsx,.xls">
     <input type="file" id="directory" webkitdirectory multiple hidden>
    </div>
    <div class="kc-field"><label for="upload-folder">归档到目录</label><select class="kc-select" id="upload-folder">${options(state.folderId)}</select></div>
@@ -354,7 +354,7 @@ function openUpload(){
   const warnings=[];
   for(const file of files){
    const key=file.webkitRelativePath||file.name;
-   if(!/\.(md|pdf|pptx|docx|csv|xlsx?)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
+   if(!/\.(txt|md|pdf|pptx|docx?|csv|xlsx?)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
    else if(file.size>50*1024*1024)warnings.push(file.name+' 超过 50 MB');
    else if(key.split('/').some(part=>!part||part==='.'||part==='..'||part.includes('\\')))warnings.push('目录路径无效');
    else if(pending.has(key))warnings.push(file.name+' 已在清单中');
@@ -464,6 +464,10 @@ root.addEventListener('click',async event=>{
     break;
    case 'delete-file':
    case 'delete-folder':
+    if(f&&(kcChildren(f.id).length||state.documents.some(item=>item.folderId===f.id))){
+     modal('目录不为空','<p>请先移走或删除「'+esc(f.name)+'」中的文件和子目录。</p>');
+     break;
+    }
     modal('确认删除',`<form data-form="${action}" data-id="${esc(value)}"><p>确定删除「${esc((f||d).name)}」？${f?'只能删除空目录。':'团队成员将无法再访问该资料，删除后无法恢复。'}</p><button class="danger">确认删除</button></form>`);
     break;
    case 'status':
