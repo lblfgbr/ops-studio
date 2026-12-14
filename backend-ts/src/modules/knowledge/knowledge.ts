@@ -1,6 +1,8 @@
 import {Worker} from 'node:worker_threads';
 import {fileURLToPath} from 'node:url';
-import {isTable,readSheets,markdownPreview} from './preview.js';
+import {isTable,readSheets,markdownPreview,wordPreview} from './preview.js';
+import {slides} from './slides.js';
+import {officeEnabled,officePdf} from './office-pdf.js';
 import {buildPrompt} from './budget.js';
 import {Models,complete,localSettings,invalid} from './models.js';
 import {pdfImage,ocrPrompt,type Describe} from './vision.js';
@@ -11,8 +13,7 @@ import type {FastifyInstance} from 'fastify';
 import type {TaskStore} from '../../platform/store.js';
 import {runProcess} from '../../infrastructure/process.js';
 import mammoth from 'mammoth';
-import {unzipSync,strFromU8} from 'fflate';
-import {XMLParser} from 'fast-xml-parser';
+import {unzipSync} from 'fflate';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 const name=z.string().trim().min(1).max(160).refine(s=>!/[\\/\x00-\x1f]/.test(s)&&s!=='.'&&s!=='..');
 const folderInput=z.object({name,parentId:z.uuid().nullable()}).strict();
@@ -50,6 +51,16 @@ async function legacyWord(buffer:Buffer){
   });
  }finally{clearTimeout(timer);await worker.terminate();}
 }
+async function withPdf<T>(buffer:Buffer,read:(pdf:Awaited<ReturnType<typeof getDocument>['promise']>)=>Promise<T>){
+  const cMapUrl=fileURLToPath(new URL('./cmaps/',import.meta.resolve('pdfjs-dist/package.json')));
+  const task=getDocument({data:new Uint8Array(buffer),useSystemFonts:true,cMapUrl,cMapPacked:true});
+  try{
+   const pdf=await task.promise;
+   if(pdf.numPages>500)throw fail('PDF 超过 500 页，请拆分后上传');
+   return await read(pdf);
+  }finally{await task.destroy();}
+}
+
 export async function extract(buffer:Buffer,filename:string,describe?:Describe):Promise<Section[]>{
  const ext=filename.split('.').pop()?.toLowerCase();let sections:Section[]=[];
  let count=0;
@@ -83,12 +94,10 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
   });
   sections=[{location:'正文',text:body}];
   for(const [i,image] of embedded.entries())await readImage(image,`插图 ${i+1}`);
+ }else if(ext==='ppt'){
+  return extract(await officePdf(buffer,'ppt'),'slides.pdf',describe);
  }else if(ext==='pdf'){
-  const cMapUrl=fileURLToPath(new URL('./cmaps/',import.meta.resolve('pdfjs-dist/package.json')));
-  const task=getDocument({data:new Uint8Array(buffer),useSystemFonts:true,cMapUrl,cMapPacked:true});
-  try{
-   const pdf=await task.promise;
-   if(pdf.numPages>500)throw fail('PDF 超过 500 页，请拆分后上传');
+  await withPdf(buffer,async pdf=>{
    for(let i=1;i<=pdf.numPages;i++){
     const page=await pdf.getPage(i);
     const content=await page.getTextContent();
@@ -100,21 +109,22 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
     }
     page.cleanup();
    }
-  }finally{await task.destroy();}
+  });
  }else if(ext==='docx'||ext==='pptx'){
   const archive=officeArchive(buffer,Boolean(describe));
   if(ext==='docx'){
    const result=await mammoth.extractRawText({buffer});
    sections=[{location:'正文',text:result.value}];
   }else{
-   const zip=Object.fromEntries(Object.entries(archive).filter(([key])=>key.startsWith('ppt/slides/')));
-   const parser=new XMLParser({ignoreAttributes:true});const texts=(node:unknown):string[]=>{if(!node||typeof node!=='object')return [];if(Array.isArray(node))return node.flatMap(texts);return Object.entries(node).flatMap(([key,value])=>key==='a:t'?[String(value)]:texts(value));};sections=Object.keys(zip).sort((a,b)=>Number(a.match(/slide(\d+)/)?.[1])-Number(b.match(/slide(\d+)/)?.[1])).map(key=>({location:`第 ${key.match(/slide(\d+)/)?.[1]} 页`,text:texts(parser.parse(strFromU8(zip[key]!))).join('\n')}));
+   sections=slides(buffer,false).map((slide,i)=>({
+    location:`第 ${i+1} 页`,text:slide.items.map(item=>item.text).join('\n')
+   }));
   }
   if(describe)for(const [key,bytes] of Object.entries(archive)){
    if(key.includes('/media/'))await readImage(Buffer.from(bytes),'插图 · '+key.split('/').pop());
   }
  }
- else throw fail('支持 TXT、DOC、DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS；旧版 PPT 请先另存为新格式');
+ else throw fail('支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS');
  const result=sections.flatMap(s=>{const text=s.text.trim();return Array.from({length:Math.ceil(text.length/1800)},(_,i)=>({location:s.location,text:text.slice(i*1800,(i+1)*1800)}));});
  if(!result.length)throw fail('未提取到文字，扫描件需要先进行 OCR');if(result.length>2000)throw fail('正文过长，请拆分文档');return result;
 }
@@ -127,7 +137,7 @@ export class KnowledgeCenter {
  documents(){return this.store.records<Document>('kc-document');}
  folder(id:string|null){if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);}
  saveFolder(value:unknown,id?:string){const input=folderInput.parse(value);this.folder(input.parentId);if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);if(id&&directoryScope(this.folders(),id).has(input.parentId))throw fail('目录不能移动到自身或子目录');if(this.folders().some(f=>f.id!==id&&f.parentId===input.parentId&&f.name===input.name))throw fail('同级目录已存在',409);const f={id:id??randomUUID(),...input};this.store.putRecord('kc-folder',f.id,f);return f;}
- async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(txt|docx?|pptx|pdf|md|csv|xlsx?)$/i.test(filename))throw fail('仅支持 TXT、DOC、DOCX、PDF、PPTX、Markdown (.md)、CSV、XLSX、XLS');this.uploads++;
+ async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(txt|docx?|pptx?|pdf|md|csv|xlsx?)$/i.test(filename))throw fail('仅支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS');this.uploads++;
   try{const doc:Document={id:randomUUID(),name:filename,folderId:parentId,status:'ready',error:'',updatedAt:new Date().toISOString(),sections:[]};const {vision}=this.models.current();
   try{
    doc.sections=await extract(buffer,filename,vision.active&&vision.docs?
@@ -258,13 +268,55 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
   if(!row||!(row.content instanceof Uint8Array))throw fail('原文件不存在',404);
   return {doc,buffer:Buffer.from(row.content)};
  }
+ // Retain at most one converted document per service. Always check access before reuse.
+ let converted:{id:string;pdf:Buffer}|undefined;
+ async function pageSource(doc:Document,buffer:Buffer){
+  const ext=doc.name.split('.').pop()?.toLowerCase();
+  if(ext==='pdf')return buffer;
+  if(ext!=='ppt'&&ext!=='pptx'&&ext!=='doc')throw fail('该格式不支持分页');
+  if(converted?.id===doc.id)return converted.pdf;
+  const pdf=await officePdf(buffer,ext);
+  converted={id:doc.id,pdf};
+  return pdf;
+ }
+ app.get('/api/knowledge/documents/:id/preview/pages/:page',async(req,reply)=>{
+  const {doc,buffer}=original(req.params);
+  const {page}=z.object({page:z.coerce.number().int().min(1).max(500)}).parse(req.params);
+  const image=await withPdf(await pageSource(doc,buffer),async pdf=>{
+   if(page>pdf.numPages)throw fail('页码超出范围');
+   return pdfImage(await pdf.getPage(page),pdf.canvasFactory,false);
+  });
+  return reply.header('Cache-Control','private, no-store').type('image/jpeg').send(image);
+ });
  app.get('/api/knowledge/documents/:id/preview',async req=>{
   const {doc,buffer}=original(req.params);
-  const metadata={size:buffer.length,error:doc.error};
-  if(doc.error)return metadata;
-  if(isTable(doc.name))return {...metadata,sheets:readSheets(buffer,doc.name)};
-  if(/\.md$/i.test(doc.name))return {...metadata,...markdownPreview(buffer)};
-  return {...metadata,sections:doc.sections};
+  const metadata={size:buffer.length,error:''};
+  const ext=doc.name.split('.').pop()?.toLowerCase();
+  const fallback={...metadata,error:doc.error,sections:doc.sections.filter(s=>!/^插图 | · 识图$/.test(s.location))};
+  try{
+   if(isTable(doc.name))return {...metadata,sheets:readSheets(buffer,doc.name)};
+   if(ext==='md')return {...metadata,...markdownPreview(buffer)};
+   if(ext==='txt'&&!doc.error)return {...fallback,text:plainText(buffer)};
+   if(ext==='docx'){
+    officeArchive(buffer);
+    const html=await wordPreview(buffer);
+    if(html)return {...metadata,html};
+   }
+   if(ext==='pdf'||ext==='ppt'||(officeEnabled()&&(ext==='pptx'||ext==='doc'))){
+    const pages=await withPdf(await pageSource(doc,buffer),async pdf=>pdf.numPages);
+    return {...metadata,pages};
+   }
+  }catch(error){
+   if(ext!=='pptx'&&ext!=='doc'&&ext!=='docx'&&ext!=='pdf'){
+    if(doc.error)return fallback;
+    throw error;
+   }
+  }
+  if(ext==='pptx'){
+   try{return {...metadata,slides:slides(buffer)};}
+   catch{/* Text-only fallback for damaged slide relationships. */}
+  }
+  return fallback;
  });
  app.get('/api/knowledge/documents/:id/download',async(req,reply)=>{
   const {doc,buffer}=original(req.params);

@@ -456,3 +456,27 @@ test('the library shares the knowledge header, sidebar and tab strip across rout
   }
  }finally{dom.window.close();}
 });
+
+test('original preview keeps inline images, literal TXT and selectable PDF pages',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library?doc=word',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document;
+  const documents=['word','txt','pdf'].map(id=>({id,name:id+'.'+(id==='word'?'docx':id),folderId:null,status:'ready',updatedAt:'2026-12-14'}));
+  const views={word:{html:'<p>前<img alt="图">后</p>'},txt:{text:'\n\t<em>\n  '},pdf:{pages:2}};
+  w.fetch=async url=>({ok:true,json:async()=>url.endsWith('/preview')?
+   {size:23,...views[url.split('/').at(-2)]}:{folders:[],documents}});
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  w.HTMLDialogElement.prototype.close=function(){this.onclose();};
+  w.eval(source);await tick();
+  const find=s=>d.querySelector(s);
+  assert.equal(find('.word-flow p').textContent,'前后');
+  find('.word-flow img').click();
+  find('.kv-zoom button').click();
+  assert.equal(find('.kv-zoom'),null);
+  find('[data-node=txt] .kn-name').click();await tick();
+  assert.equal(find('.kv-paper pre').textContent,views.txt.text);
+  find('[data-node=pdf] .kn-name').click();await tick();
+  find('[data-kv-part="1"]').click();
+  assert.match(find('.kv-page-image').src,/\/pdf\/preview\/pages\/2$/);
+ }finally{dom.window.close();}
+});

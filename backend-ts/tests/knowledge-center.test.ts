@@ -145,6 +145,18 @@ test('PDF pages without text are rendered for vision',async()=>{
  pdf+='xref\n0 5\n0000000000 65535 f \n'+offsets.map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n'+pdf.length+'\n%%EOF';
  const data=await extract(Buffer.from(pdf),'扫描.pdf',async image=>{assert.equal(image.readUInt16BE(0),0xffd8);return '识别结果';});
  assert.equal(data[0]?.text,'识别结果');
+ const {default:Fastify}=await import('fastify');
+ const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
+ const store=new TaskStore(':memory:'),app=Fastify(),k=new KnowledgeCenter(store);
+ knowledgeCenterRoutes(app,store);
+ try{
+  const scan=await k.upload(Buffer.from(pdf),'扫描.pdf',null);
+  assert.equal(scan.status,'failed');
+  const url='/api/knowledge/documents/'+scan.id+'/preview';
+  assert.equal((await app.inject(url)).json<{pages:number}>().pages,1);
+  assert.equal((await app.inject(url+'/pages/1')).rawPayload.readUInt16BE(0),0xffd8);
+  assert.equal((await app.inject(url+'/pages/2')).statusCode,400);
+ }finally{await app.close();store.close();}
 });
 
 test('prompt budgeting retains question, recent dialogue and only cited evidence',()=>{
@@ -292,4 +304,51 @@ test('mixed tree ordering survives restart and rejects invalid or stale drops',a
   k.removeDocument(d.id);k.removeFolder(b.id);
   assert.ok(!k.positions().some(x=>x.id===d.id||x.id===b.id));
  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('preview preserves source whitespace and only displays safe, embedded raster images',async()=>{
+ const {default:Fastify}=await import('fastify');
+ const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
+ const store=new TaskStore(':memory:'),app=Fastify(),k=new KnowledgeCenter(store);
+ knowledgeCenterRoutes(app,store);
+ try{
+  const source='  甲\t乙\n\n  <img>  \n';
+  const txt=await k.upload(Buffer.from('\ufeff'+source,'utf16le'),'格式.txt',null);
+  const preview=async(id:string)=>(await app.inject('/api/knowledge/documents/'+id+'/preview')).json<{text:string;html:string}>();
+  assert.equal((await preview(txt.id)).text,source);
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAAAAAElFTkSuQmCC';
+  const md=await k.upload(Buffer.from('前\n\n![图]('+png+')\n\n后<img src="file:///x"><img src="data:image/png;base64,YQ==" onerror="oops">'),'格式.md',null);
+  const {html}=await preview(md.id);
+  assert.match(html,/前[\s\S]*<img [^>]*data:image\/png[\s\S]*后/);
+  assert.doesNotMatch(html,/file:|onerror|YQ==/);
+ }finally{await app.close();store.close();}
+});
+
+test('Excel ignores stale dimensions but retains zero, false and internal blanks',async()=>{
+ const {utils,write}=await import('@e965/xlsx');
+ const {unzipSync,strFromU8}=await import('fflate');
+ const {readSheets}=await import('../src/modules/knowledge/preview.js');
+ const book=utils.book_new();
+ utils.book_append_sheet(book,utils.aoa_to_sheet([[0,null,false]]),'Sheet');
+ const zip=unzipSync(write(book,{type:'buffer',bookType:'xlsx'}));
+ const path='xl/worksheets/sheet1.xml';
+ zip[path]=strToU8(strFromU8(zip[path]!).replace('A1:C1','A1:XFD1048576'));
+ assert.deepEqual(readSheets(Buffer.from(zipSync(zip)),'小表.xlsx')[0]?.rows,[['0','','FALSE']]);
+});
+
+test('slides follow presentation order and resolve only embedded images',async()=>{
+ const {slides}=await import('../src/modules/knowledge/slides.js');
+ const zip=zipSync({
+  'ppt/presentation.xml':strToU8('<p:presentation><p:sldId r:id="b"/><p:sldId r:id="a"/></p:presentation>'),
+  'ppt/_rels/presentation.xml.rels':strToU8('<Relationships><Relationship Id="a" Target="slides/slide1.xml"/><Relationship Id="b" Target="slides/slide2.xml"/></Relationships>'),
+  'ppt/slides/slide1.xml':strToU8('<p:sld><a:t>第二页</a:t></p:sld>'),
+  'ppt/slides/slide2.xml':strToU8('<p:sld><p:sp><a:t>第一页</a:t></p:sp><p:pic><a:blip r:embed="im"/></p:pic><p:pic><a:blip r:embed="remote"/></p:pic></p:sld>'),
+  'ppt/slides/_rels/slide2.xml.rels':strToU8('<Relationships><Relationship Id="im" Target="../media/p.png"/><Relationship Id="remote" TargetMode="External" Target="../media/p.png"/></Relationships>'),
+  'ppt/media/p.png':Buffer.from('89504e470d0a1a0a','hex')
+ });
+ const buffer=Buffer.from(zip);
+ const pages=slides(buffer);
+ assert.equal(pages[0]?.items.length,2);
+ assert.match(pages[0]!.items[1]!.src,/^data:image\/png/);
+ assert.deepEqual((await extract(buffer,'顺序.pptx')).map(s=>s.text),['第一页','第二页']);
 });

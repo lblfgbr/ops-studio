@@ -1,3 +1,4 @@
+import mammoth from 'mammoth';
 import {parse} from 'csv-parse/sync';
 import {unzipSync} from 'fflate';
 import {read,utils} from '@e965/xlsx';
@@ -45,11 +46,21 @@ export function readSheets(buffer:Buffer,name:string):Sheet[]{
  return book.SheetNames.map(name=>{
   const sheet=book.Sheets[name];
   if(!sheet?.['!ref'])return {name,rows:[]};
-  const range=utils.decode_range(sheet['!ref']);
+  // A worksheet dimension can include entire formatted, empty rows or columns.
+  const range={s:{r:Infinity,c:Infinity},e:{r:-1,c:-1}};
+  for(const key of Object.keys(sheet)){
+   if(!/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(key))continue;
+   const cell=sheet[key];
+   if(!cell||cell.v==null||cell.v==='')continue;
+   const {r,c}=utils.decode_cell(key);
+   range.s.r=Math.min(range.s.r,r);range.e.r=Math.max(range.e.r,r);
+   range.s.c=Math.min(range.s.c,c);range.e.c=Math.max(range.e.c,c);
+  }
+  if(range.e.r<0)return {name,rows:[]};
   const width=range.e.c-range.s.c+1,height=range.e.r-range.s.r+1;
   cells+=width*height;
   if(width>256||height>50000||cells>200000)throw limit();
-  const rows=utils.sheet_to_json<string[]>(sheet,{header:1,raw:false,defval:'',blankrows:true});
+  const rows=utils.sheet_to_json<string[]>(sheet,{range,header:1,raw:false,defval:'',blankrows:true});
   for(const row of rows)for(const value of row){
    characters+=value.length;
    if(characters>3600000)throw invalid('表格正文过长，请拆分后上传');
@@ -58,12 +69,46 @@ export function readSheets(buffer:Buffer,name:string):Sheet[]{
  });
 }
 
+export function raster(bytes:Uint8Array){
+ const data=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ const type=data.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'png':
+  data.subarray(0,3).toString('hex')==='ffd8ff'?'jpeg':
+  /^GIF8[79]a/.test(data.toString('latin1',0,6))?'gif':
+  /^RIFF[\s\S]{4}WEBP/.test(data.toString('latin1',0,12))?'webp':'';
+ return type?'data:image/'+type+';base64,'+data.toString('base64'):'';
+}
+
+function inert(html:string){
+ return sanitize(html,{
+  allowedTags:['p','h1','h2','h3','h4','h5','h6','blockquote','pre','code','strong','em','del','s','u','sup','sub','hr','br','ul','ol','li','table','thead','tbody','tr','th','td','img'],
+  allowedAttributes:{img:['src','alt'],th:['rowspan','colspan','align'],td:['rowspan','colspan','align'],ol:['start'],p:['class']},
+  allowedClasses:{p:['caption']},allowedSchemesByTag:{img:['data']},
+  exclusiveFilter:({tag,attribs})=>{
+   if(tag!=='img')return false;
+   const src=attribs.src||'';
+   return !/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(src)
+    ||raster(Buffer.from(src.slice(src.indexOf(',')+1),'base64'))!==src;
+  }
+ });
+}
+
 export function markdownPreview(buffer:Buffer){
  const source=new TextDecoder('utf-8',{fatal:true}).decode(buffer);
- // Only inert formatting. Uploaded HTML cannot create controls, links or remote requests.
- const html=sanitize(marked.parse(source,{async:false}),{
-  allowedTags:['p','h1','h2','h3','h4','h5','h6','blockquote','pre','code','strong','em','del','hr','br','ul','ol','li','table','thead','tbody','tr','th','td'],
-  allowedAttributes:{}
+ return {source,html:inert(marked.parse(source,{async:false}))};
+}
+
+export async function wordPreview(buffer:Buffer){
+ let remaining=50*1024*1024;
+ const result=await mammoth.convertToHtml({buffer},{
+  includeEmbeddedStyleMap:false,externalFileAccess:false,ignoreEmptyParagraphs:false,
+  styleMap:["p[style-name='Caption'] => p.caption:fresh","p[style-name='题注'] => p.caption:fresh",
+   "p[style-name='List Number'] => ol > li:fresh","p[style-name='List Bullet'] => ul > li:fresh",
+   ...Array.from({length:6},(_,i)=>"p[style-name='标题 "+(i+1)+"'] => h"+(i+1)+":fresh"),"u => u"],
+  convertImage:mammoth.images.imgElement(async image=>{
+   const bytes=await image.readAsBuffer();
+   remaining-=bytes.length;
+   return {src:remaining>=0?raster(bytes):''};
+  })
  });
- return {source,html};
+ return inert(result.value);
 }

@@ -80,16 +80,45 @@ function tableView(sheets,index,page){
  <tbody>${rows.slice(start+1,start+1+size).map((row,i)=>`<tr><th>${start+i+1}</th>${row.map(v=>'<td>'+esc(v)+'</td>').join('')}</tr>`).join('')}</tbody>
  </table></div>`+pager;
 }
-function previewRenderer(data){
+function slideView(slide){
+ const {width,height,items}=slide;
+ if(!items.length)return '<p class="kv-empty">此页无可显示的文字或图片，可下载原件查看。</p>';
+ const positioned=items.every(i=>i.w>0&&i.h>0&&Number.isFinite(i.x+i.y+i.w+i.h+i.font));
+ return `<div class="kv-slide" style="${positioned?'aspect-ratio:'+width+'/'+height:''}">`+items.map(i=>{
+  const style=positioned?`position:absolute;left:${100*i.x}%;top:${100*i.y}%;width:${100*i.w}%;height:${100*i.h}%;font-size:${100*i.font}cqw`:'';
+  const body=i.src?`<img src="${esc(i.src)}" alt="幻灯片插图">`:i.rows.length?
+   '<table>'+i.rows.map(row=>'<tr>'+row.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('')+'</table>':esc(i.text);
+  return `<div style="${style}">${body}</div>`;
+ }).join('')+'</div>';
+}
+function enlarge(image){
+ const dialog=document.createElement('dialog');
+ dialog.className='kv-zoom';
+ dialog.setAttribute('aria-label','放大查看');
+ dialog.innerHTML='<button type="button" aria-label="关闭大图">×</button>';
+ dialog.append(image.cloneNode());
+ dialog.onclick=()=>dialog.close();
+ dialog.onclose=()=>dialog.remove();
+ document.body.append(dialog);
+ dialog.showModal();
+}
+function previewRenderer(data,id){
  if(data.error)return ()=>`<p class="kv-empty">${esc(data.error)} 仍可下载原文件。</p>`;
  if(data.sheets?.length)return (index,page)=>tableView(data.sheets,index,page);
+ const pages=data.pages||data.slides?.length;
+ if(pages){
+  const labels=Array.from({length:pages},(_,i)=>`第 ${i+1} 页`);
+  return index=>previewTabs(labels,index,`共 ${pages} 页`)+
+   '<div class="kv-scroll kv-pages" tabindex="0">'+(data.slides?slideView(data.slides[index]):
+    `<img class="kv-page-image" alt="${labels[index]}" src="/api/knowledge/documents/${encodeURIComponent(id)}/preview/pages/${index+1}">`)+'</div>';
+ }
  const markdown=typeof data.source==='string';
  const parts=new Map();
  for(const section of data.sections||[])parts.set(section.location,(parts.get(section.location)||'')+section.text);
- const labels=markdown?['阅读','Markdown 源码']:[...parts.keys()];
+ const labels=markdown?['阅读','Markdown 源码']:data.html||data.text?['正文']:[...parts.keys()];
  return index=>{
-  const text=markdown?data.source:parts.get(labels[index]);
-  const body=markdown&&!index?data.html:'<pre>'+esc(text)+'</pre>';
+  const text=markdown?data.source:data.text??parts.get(labels[index]);
+  const body=data.html&&!index?'<div class="word-flow">'+data.html+'</div>':'<pre><span>'+esc(text)+'</span></pre>';
   return previewTabs(labels,index,markdown?'Markdown':'正文预览')+
    `<div class="kv-scroll kv-paper-wrap" tabindex="0"><article class="kv-paper">${body}</article></div>`;
  };
@@ -123,10 +152,15 @@ async function loadContent(d,content,size){
   const data=await api('/documents/'+encodeURIComponent(d.id)+'/preview');
   if(!content.isConnected)return;
   size.append((size.textContent?' · ':'')+Math.ceil(data.size/1024)+' KB');
-  const view=previewRenderer(data);
+  const view=previewRenderer(data,d.id);
+  content.addEventListener('error',event=>{
+   if(event.target.matches('.kv-page-image'))event.target.replaceWith('页面加载失败，可重新打开资料或下载原件。');
+  },true);
   let index=0;
   content.innerHTML=view(index,0);
   content.onclick=event=>{
+   const image=event.target.closest('.word-flow img,.kv-pages img');
+   if(image)return enlarge(image);
    const tab=event.target.closest('[data-kv-part],[data-kv-page]');
    if(!tab)return;
    if(tab.hasAttribute('data-kv-part'))index=Number(tab.dataset.kvPart);
@@ -154,7 +188,7 @@ const menuButton=item=>`<button type="button" class="kn-btn kn-plain" aria-label
 function itemIcon(item){
  if(!isDoc(item))return '<span class="kn-folder"><svg viewBox="0 0 24 20"><path d="M2 5V3Q2 2 4 2H10L12 5H21Q22 5 22 7V16Q22 18 20 18H4Q2 18 2 16Z" stroke="#cf9e50" fill="#ffe1a1"/><path d="M2 7H22" stroke="#d8ad5a"/></svg></span>';
  const ext=item.name.split('.').pop().toLowerCase();
- const label=({docx:'W',doc:'W',pdf:'P',pptx:'P',xlsx:'X',xls:'X',md:'M',csv:'C'})[ext]||'T';
+ const label=({docx:'W',doc:'W',pdf:'P',ppt:'P',pptx:'P',xlsx:'X',xls:'X',md:'M',csv:'C'})[ext]||'T';
  return `<span class="kn-type ${esc(ext)}">${esc(label)}</span>`;
 }
 function treeIndex(){
@@ -330,7 +364,7 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.232</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.233</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
@@ -646,13 +680,13 @@ function openUpload(){
    <button type="button" class="kc-btn quiet icon" data-dismiss aria-label="关闭弹窗">${kcIcon('close')}</button></div>
   <div class="kc-dialog-content">
    <div class="kc-drop" id="kc-drop">${kcIcon('upload')}<p>拖放文件到这里</p>
-    <small>TXT · Markdown (.md) · DOC · DOCX · PDF · PPTX · CSV · XLSX · XLS　每个文件 ≤ 50 MB</small>
+    <small>TXT · Markdown (.md) · DOC · DOCX · PDF · PPT · PPTX · CSV · XLSX · XLS　每个文件 ≤ 50 MB</small>
     <div class="kc-upload-buttons">
      <button type="button" class="kc-btn primary" data-picker="files" autofocus>选择文件</button>
      <button type="button" class="kc-btn" data-picker="directory">${kcIcon('folder')}选择文件夹</button>
     </div>
     ${capabilities.docs?`<div class="km-route">文档插图与扫描页 → ${esc(capabilities.vision)} → 本地 BGE 检索</div>`:''}
-    <input type="file" id="files"  multiple hidden accept=".txt,.md,.doc,.docx,.pdf,.pptx,.csv,.xlsx,.xls">
+    <input type="file" id="files"  multiple hidden accept=".txt,.md,.doc,.docx,.pdf,.ppt,.pptx,.csv,.xlsx,.xls">
     <input type="file" id="directory" webkitdirectory multiple hidden>
    </div>
    <div class="kc-field"><label for="upload-folder">归档到目录</label><select class="kc-select" id="upload-folder">${options(state.folderId)}</select></div>
@@ -685,7 +719,7 @@ function openUpload(){
   const warnings=[];
   for(const file of files){
    const key=file.webkitRelativePath||file.name;
-   if(!/\.(txt|md|pdf|pptx|docx?|csv|xlsx?)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
+   if(!/\.(txt|md|pdf|pptx?|docx?|csv|xlsx?)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
    else if(file.size>50*1024*1024)warnings.push(file.name+' 超过 50 MB');
    else if(key.split('/').some(part=>!part||part==='.'||part==='..'||part.includes('\\')))warnings.push('目录路径无效');
    else if(pending.has(key))warnings.push(file.name+' 已在清单中');
