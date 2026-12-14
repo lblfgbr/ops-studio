@@ -12,7 +12,7 @@ export function mountReviewRules(root,request,json){
   node.textContent=text;node.setAttribute('role',error?'alert':'status');
  }
  function repositories(){
-  const names=new Set([...config.repositories,...config.rules.map(r=>r.repo).filter(Boolean)]);
+  const names=new Set(config.rules.map(r=>r.repo).filter(Boolean));
   return [...names].sort().map(r=>`<option value="${escape(r)}">${escape(r)}</option>`).join('');
  }
  function lock(on){
@@ -50,7 +50,7 @@ export function mountReviewRules(root,request,json){
   if(tab===2)return preview();
   view.innerHTML=`<div class="layout"><div style="min-width:0"><div class="tools group-mr-toolbar">
    <input data-query type="search" placeholder="搜索规则名称或内容" aria-label="搜索规则">
-   <select data-scope aria-label="适用范围"><option value="">全部范围</option><option value="*">仅全局规则</option>${repositories()}</select>
+   <select data-scope aria-label="适用范围"><option value="">全部仓库</option><option value="*">仅全局规则</option>${repositories()}</select>
    <select data-state aria-label="状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
    </div><div class="panel" id="list"></div></div><aside class="panel detail group-mr-config"></aside></div>`;
   find('[data-query]').oninput=rows;
@@ -74,8 +74,8 @@ export function mountReviewRules(root,request,json){
   const fresh=!r||copy;
   drawer.innerHTML=`<form><div class="row"><h2 class="grow">${fresh?'新增':'编辑'}重点规则</h2><button class="button" type="button" data-action="cancel">关闭</button></div>
    <label>规则名称<input required maxlength="80" name="title" value="${escape(r?.name||'')}${copy?'（副本）':''}"></label>
-   <label>适用仓库<input list="mr-repositories" name="repo" maxlength="500" placeholder="留空表示全部仓库，或输入完整仓库路径" value="${escape(r?.repo||'')}"></label>
-   <datalist id="mr-repositories">${repositories()}</datalist><small>例如 MAE-M/Access/Demo，按完整路径精确匹配。</small>
+   <label>适用仓库<input name="repo" maxlength="500" placeholder="全部仓库" value="${escape(r?.repo||'')}"></label>
+   <small>默认适用于全部仓库。仅需限定范围时填写完整路径。</small>
    <label>优先级<select name="priority"><option value="high">高</option><option value="normal" ${r&&!r.high?'selected':''}>普通</option></select></label>
    <label>检视要求<textarea name="body" required maxlength="4000" rows="10" placeholder="描述触发条件、检查步骤和判断依据，支持 Markdown">${escape(r?.body||'')}</textarea></label>
    <label><input type="checkbox" name="enabled" ${!r||r.enabled?'checked':''}> 启用此规则</label>
@@ -106,7 +106,7 @@ export function mountReviewRules(root,request,json){
  }
  function preview(){
   view.innerHTML=`<div class="panel group-mr-config"><div class="row">
-   <input data-repo list="mr-repositories" placeholder="全部仓库通用规则" aria-label="目标仓库" value="${escape(previewRepo)}"><datalist id="mr-repositories">${repositories()}</datalist>
+   <input data-repo placeholder="全部仓库" aria-label="目标仓库" value="${escape(previewRepo)}">
    <select aria-label="检视方式"><option>首次全量检视</option><option ${incremental?'selected':''}>增量复检</option></select>
    <label><input type="checkbox" ${knowledge?'checked':''}> 展示服务知识</label><button class="button" data-action="preview">刷新预览</button>
    <button class="button" data-action="clipboard" disabled>复制提示词</button></div><div class="hint"></div><pre></pre></div>`;

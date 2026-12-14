@@ -1202,7 +1202,7 @@ export class GroupMrService {
 }
 export function groupMrRoutes(app:FastifyInstance,service:GroupMrService){
  const path='/api/automation/group-mr/rules';
- app.get(path,async()=>({...service.rules.settings(),repositories:[...new Set([...service.list(),...service.knowledge.list()].map(e=>e.repo))].sort()}));
+ app.get(path,async()=>({...service.rules.settings(),repositories:[]}));
  app.get(path+'/skill',async()=>service.rules.skill());
  app.get('/api/automation/group-mr/records/:id/rule-checks',async request=>service.ruleResults(z.object({id:z.uuid()}).parse(request.params).id));
  app.put(path,async request=>service.rules.update(request.body));

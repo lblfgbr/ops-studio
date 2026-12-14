@@ -14828,7 +14828,7 @@ const environments=Array.from({length:6},(_,i)=>({id:i+1,version:0,releaseVersio
 const repos=['access-core','gateway-service','platform-api','scheduler','resource-center'];
 const pending=Array.from({length:24},(_,i)=>{const phase=['ISSUES','HUMAN','REVIEW','FAILED','INTERRUPTED','NO_PERMISSION'][i%6];return {id:String(i+1),repo:'Demo/Platform/'+repos[i%5],iid:String(246+i),title:['修复连接池释放异常','补充健康检查边界用例','优化任务并发控制','修复配置校验遗漏'][i%4],url:'https://codehub-y.huawei.com/Demo/Platform/mock/merge_requests/'+(246+i),sha,phase,status:{ISSUES:'仍有检视意见待确认',HUMAN:'等待人工审核',REVIEW:'审核通过，等待合入',FAILED:'流水线失败',INTERRUPTED:'进程重启，需人工处理',NO_PERMISSION:'当前账号无合并权限'}[phase],stage:phase==='FAILED'?'PIPELINE':phase,sender:'demo-developer',createdAt:now(),updatedAt:now(),writePending:'',pipelinePassed:phase!=='FAILED',humanReviewRequired:true,humanReview:phase==='REVIEW'?{sha,decision:'pass',reason:'已核对边界处理'}:undefined,piReview:{sha,source:'codehub',ok:true,findings:[]},reviewComments:[],events:[{at:now(),time:now(),stage:'READ',message:'读取模拟 MR 与提交内容',status:'SUCCESS'}],readiness:{sha,checkedAt:now(),ready:['HUMAN','REVIEW'].includes(phase),reason:phase==='ISSUES'?'仍有未关闭的检视意见':''}}});
 const ruleDefaults=['结合业务调用链检查正确性、异常处理和测试覆盖。','检查大 SQL 和大规格数据量风险。','一条意见聚焦一个根因。'];
-const ruleSettings={base:ruleDefaults,defaults:ruleDefaults,revision:1,repositories:[...new Set(pending.map(r=>r.repo))],rules:[
+const ruleSettings={base:ruleDefaults,defaults:ruleDefaults,revision:1,rules:[
  {id:'db4bbe7c-4519-47a1-93aa-a183e23eac08',name:'共享对象生命周期检查',repo:'',enabled:true,high:true,body:'追溯对象的创建方式和持有方，检查清理操作对单例、缓存及重复调用的影响。'},
  {id:'1eb010f8-35d5-4a53-9f35-1b2d79ffa7e3',name:'SQL 批量操作检查',repo:'',enabled:true,high:true,body:'检查单批参数总量、数据库限制和事务边界。'},
  {id:'1eb010f8-35d5-4a53-9f35-1b2d79ffa7e4',name:'线程池使用规范',repo:pending[0].repo,enabled:true,high:false,body:'检查队列容量、拒绝策略以及任务超时后的资源释放。'}
@@ -15821,7 +15821,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
       const portal=state.platformDomain==='portal';
       const content=state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.234</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.234</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.235</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.235</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -16017,7 +16017,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       document.querySelector('[data-automation-capability="group-mr"]')?.addEventListener('click',e=>{if(!e.target.closest('[data-group-mr-toggle]')&&!e.target.closest('.group-mr-switch'))navigateAutomation('group-mr');});
       document.querySelector('[data-automation-capability="group-mr"]')?.addEventListener('keydown',e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();navigateAutomation('group-mr');}});
       document.querySelector('[data-group-mr-toggle]')?.addEventListener('click',e=>{e.stopPropagation();void toggleGroupMr();});
-      document.querySelector('[data-open-rules]')?.addEventListener('click',()=>{groupMrUi.configOpen='rules';render();});
+      document.querySelector('[data-open-rules]')?.addEventListener('click',()=>{groupMrUi.configOpen='rules';scheduleGroupMrPolling();render();});
       const ruleRoot=document.querySelector('#rules');
       if(ruleRoot)window.mountReviewRules?.(ruleRoot,autoUtCall,jsonOptions);
       document.querySelectorAll('[data-group-mr-config]').forEach(el=>el.addEventListener('click',openGroupMrConfig));
@@ -16063,6 +16063,8 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     }
 
     function render(resetScroll = true) {
+      // Background updates must not remount the rule editor or discard its unsaved inputs.
+      if(!resetScroll&&mrRulesOpen()&&document.querySelector('#rules'))return;
       captureAutoUtView();
       mrCaptureCodeView();
       mrCaptureNavigationView();
@@ -16252,7 +16254,8 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     const groupMrDefaults={humanReviewEnabled:true,enabled:false,groupId:'',authorizedSender:'',repositoryPrefix:'MAE-M/Access/',intervalSeconds:10};
     const groupMrUi={config:null,pending:[],history:[],metrics:null,monitor:null,selected:'',tab:'pending',query:'',phaseFilter:'',checked:[],actionBusy:false,actionPanel:null,recordWrites:new Set(),reviewActions:[],reviewUnconfirmed:new Map(),poll:null,fetchPromise:null,fetchRequest:0,lastRefreshedAt:'',loaded:false,loading:false,error:'',toggleBusy:false,saving:false,configOpen:false,draft:null,configError:'',confirmDisableHuman:false,request:0,logsOpen:false,manualUrl:'',manualBusy:false,manualError:''};
     const groupMrPhases={QUEUED:'排队中',HUMAN:'人工审核',PIPELINE:'流水线',PI:'Agent 检视',COMMENTS:'检视意见',REVIEW:'检视',APPROVE:'审核',MERGE:'合并',DONE:'已合并',CLOSED:'已关闭',ISSUES:'待修改 / 待处理',FAILED:'检查失败',NO_PERMISSION:'无权限，已结束',INTERRUPTED:'执行中断'};
-    function groupMrPollingPage(){return !state.applicationId&&state.platformDomain==='automation'&&['catalog','tools','group-mr'].includes(state.automationPage);}
+    function mrRulesOpen(){return !state.applicationId&&state.platformDomain==='automation'&&state.automationPage==='group-mr'&&groupMrUi.configOpen==='rules';}
+    function groupMrPollingPage(){return !mrRulesOpen()&&!state.applicationId&&state.platformDomain==='automation'&&['catalog','tools','group-mr'].includes(state.automationPage);}
     function groupMrPageVisible(){return groupMrPollingPage()&&document.visibilityState!=='hidden';}
     function groupMrCanRefreshView(){return !groupMrUi.configOpen&&(!groupMrUi.actionPanel||groupMrUi.actionPanel.kind==='review')&&!document.activeElement?.closest('[data-human-review],[data-mrw-form],[data-group-mr-submit-form]')&&!document.querySelector('dialog[open],.studio-confirm-backdrop');}
     function bindGroupMrLocal(root){
@@ -16336,7 +16339,12 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       }else{render(false);document.querySelector('#manual-mr-url')?.focus();}
     }
     function openGroupMrConfig(){groupMrUi.draft={...groupMrDefaults,...groupMrUi.config};groupMrUi.confirmDisableHuman=false;groupMrUi.configError='';groupMrUi.configOpen=true;render();}
-    function closeGroupMrConfig(){if(groupMrUi.saving)return;groupMrUi.configOpen=false;groupMrUi.draft=null;groupMrUi.confirmDisableHuman=false;render();}
+    function closeGroupMrConfig(){
+      if(groupMrUi.saving)return;
+      const rules=mrRulesOpen();
+      groupMrUi.configOpen=false;groupMrUi.draft=null;groupMrUi.confirmDisableHuman=false;render();
+      if(rules)void loadGroupMr();
+    }
     async function saveGroupMrConfig(){
       if(groupMrUi.saving||groupMrUi.confirmDisableHuman)return;const d=groupMrUi.draft;groupMrUi.saving=true;groupMrUi.configError='';groupMrUi.request++;render(false);
       try{groupMrUi.config=await autoUtCall('/api/automation/group-mr/config',jsonOptions('PUT',{...d,groupId:d.groupId.trim(),authorizedSender:d.authorizedSender.trim(),repositoryPrefix:d.repositoryPrefix.trim(),intervalSeconds:Number(d.intervalSeconds),enabled:groupMrUi.config?.enabled??false}));groupMrUi.loaded=true;groupMrUi.error='';groupMrUi.configOpen=false;groupMrUi.draft=null;showToast('检视配置已保存');}
@@ -17317,6 +17325,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       }navUi.loads.set(key,work);return work.finally(()=>navUi.loads.delete(key));
     }
     function setNavigationState(domain,page){
+      if(mrRulesOpen())groupMrUi.configOpen=false;
       if(domain==='issue-repair')repairUi.page=page||'new';
       if(domain==='knowledge')kcState.page=page||'home';
       state.platformDomain=domain;state.applicationId=page?.startsWith('app/')?page.slice(4):'';
@@ -17745,7 +17754,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.234 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.235 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-kmodel="open">${kcIcon('settings')}模型设置</button><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -22603,7 +22612,7 @@ window.mountReviewRules=function(root,request,json){
   node.textContent=text;node.setAttribute('role',error?'alert':'status');
  }
  function repositories(){
-  const names=new Set([...config.repositories,...config.rules.map(r=>r.repo).filter(Boolean)]);
+  const names=new Set(config.rules.map(r=>r.repo).filter(Boolean));
   return [...names].sort().map(r=>`<option value="${escape(r)}">${escape(r)}</option>`).join('');
  }
  function lock(on){
@@ -22641,7 +22650,7 @@ window.mountReviewRules=function(root,request,json){
   if(tab===2)return preview();
   view.innerHTML=`<div class="layout"><div style="min-width:0"><div class="tools group-mr-toolbar">
    <input data-query type="search" placeholder="搜索规则名称或内容" aria-label="搜索规则">
-   <select data-scope aria-label="适用范围"><option value="">全部范围</option><option value="*">仅全局规则</option>${repositories()}</select>
+   <select data-scope aria-label="适用范围"><option value="">全部仓库</option><option value="*">仅全局规则</option>${repositories()}</select>
    <select data-state aria-label="状态"><option value="">全部状态</option><option value="on">已启用</option><option value="off">已停用</option></select>
    </div><div class="panel" id="list"></div></div><aside class="panel detail group-mr-config"></aside></div>`;
   find('[data-query]').oninput=rows;
@@ -22665,8 +22674,8 @@ window.mountReviewRules=function(root,request,json){
   const fresh=!r||copy;
   drawer.innerHTML=`<form><div class="row"><h2 class="grow">${fresh?'新增':'编辑'}重点规则</h2><button class="button" type="button" data-action="cancel">关闭</button></div>
    <label>规则名称<input required maxlength="80" name="title" value="${escape(r?.name||'')}${copy?'（副本）':''}"></label>
-   <label>适用仓库<input list="mr-repositories" name="repo" maxlength="500" placeholder="留空表示全部仓库，或输入完整仓库路径" value="${escape(r?.repo||'')}"></label>
-   <datalist id="mr-repositories">${repositories()}</datalist><small>例如 MAE-M/Access/Demo，按完整路径精确匹配。</small>
+   <label>适用仓库<input name="repo" maxlength="500" placeholder="全部仓库" value="${escape(r?.repo||'')}"></label>
+   <small>默认适用于全部仓库。仅需限定范围时填写完整路径。</small>
    <label>优先级<select name="priority"><option value="high">高</option><option value="normal" ${r&&!r.high?'selected':''}>普通</option></select></label>
    <label>检视要求<textarea name="body" required maxlength="4000" rows="10" placeholder="描述触发条件、检查步骤和判断依据，支持 Markdown">${escape(r?.body||'')}</textarea></label>
    <label><input type="checkbox" name="enabled" ${!r||r.enabled?'checked':''}> 启用此规则</label>
@@ -22697,7 +22706,7 @@ window.mountReviewRules=function(root,request,json){
  }
  function preview(){
   view.innerHTML=`<div class="panel group-mr-config"><div class="row">
-   <input data-repo list="mr-repositories" placeholder="全部仓库通用规则" aria-label="目标仓库" value="${escape(previewRepo)}"><datalist id="mr-repositories">${repositories()}</datalist>
+   <input data-repo placeholder="全部仓库" aria-label="目标仓库" value="${escape(previewRepo)}">
    <select aria-label="检视方式"><option>首次全量检视</option><option ${incremental?'selected':''}>增量复检</option></select>
    <label><input type="checkbox" ${knowledge?'checked':''}> 展示服务知识</label><button class="button" data-action="preview">刷新预览</button>
    <button class="button" data-action="clipboard" disabled>复制提示词</button></div><div class="hint"></div><pre></pre></div>`;

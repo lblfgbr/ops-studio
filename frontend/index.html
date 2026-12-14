@@ -1014,7 +1014,7 @@
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
       const portal=state.platformDomain==='portal';
       const content=state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.234</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.234</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.235</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.235</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -1210,7 +1210,7 @@
       document.querySelector('[data-automation-capability="group-mr"]')?.addEventListener('click',e=>{if(!e.target.closest('[data-group-mr-toggle]')&&!e.target.closest('.group-mr-switch'))navigateAutomation('group-mr');});
       document.querySelector('[data-automation-capability="group-mr"]')?.addEventListener('keydown',e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();navigateAutomation('group-mr');}});
       document.querySelector('[data-group-mr-toggle]')?.addEventListener('click',e=>{e.stopPropagation();void toggleGroupMr();});
-      document.querySelector('[data-open-rules]')?.addEventListener('click',()=>{groupMrUi.configOpen='rules';render();});
+      document.querySelector('[data-open-rules]')?.addEventListener('click',()=>{groupMrUi.configOpen='rules';scheduleGroupMrPolling();render();});
       const ruleRoot=document.querySelector('#rules');
       if(ruleRoot)window.mountReviewRules?.(ruleRoot,autoUtCall,jsonOptions);
       document.querySelectorAll('[data-group-mr-config]').forEach(el=>el.addEventListener('click',openGroupMrConfig));
@@ -1256,6 +1256,8 @@
     }
 
     function render(resetScroll = true) {
+      // Background updates must not remount the rule editor or discard its unsaved inputs.
+      if(!resetScroll&&mrRulesOpen()&&document.querySelector('#rules'))return;
       captureAutoUtView();
       mrCaptureCodeView();
       mrCaptureNavigationView();
@@ -1445,7 +1447,8 @@
     const groupMrDefaults={humanReviewEnabled:true,enabled:false,groupId:'',authorizedSender:'',repositoryPrefix:'MAE-M/Access/',intervalSeconds:10};
     const groupMrUi={config:null,pending:[],history:[],metrics:null,monitor:null,selected:'',tab:'pending',query:'',phaseFilter:'',checked:[],actionBusy:false,actionPanel:null,recordWrites:new Set(),reviewActions:[],reviewUnconfirmed:new Map(),poll:null,fetchPromise:null,fetchRequest:0,lastRefreshedAt:'',loaded:false,loading:false,error:'',toggleBusy:false,saving:false,configOpen:false,draft:null,configError:'',confirmDisableHuman:false,request:0,logsOpen:false,manualUrl:'',manualBusy:false,manualError:''};
     const groupMrPhases={QUEUED:'排队中',HUMAN:'人工审核',PIPELINE:'流水线',PI:'Agent 检视',COMMENTS:'检视意见',REVIEW:'检视',APPROVE:'审核',MERGE:'合并',DONE:'已合并',CLOSED:'已关闭',ISSUES:'待修改 / 待处理',FAILED:'检查失败',NO_PERMISSION:'无权限，已结束',INTERRUPTED:'执行中断'};
-    function groupMrPollingPage(){return !state.applicationId&&state.platformDomain==='automation'&&['catalog','tools','group-mr'].includes(state.automationPage);}
+    function mrRulesOpen(){return !state.applicationId&&state.platformDomain==='automation'&&state.automationPage==='group-mr'&&groupMrUi.configOpen==='rules';}
+    function groupMrPollingPage(){return !mrRulesOpen()&&!state.applicationId&&state.platformDomain==='automation'&&['catalog','tools','group-mr'].includes(state.automationPage);}
     function groupMrPageVisible(){return groupMrPollingPage()&&document.visibilityState!=='hidden';}
     function groupMrCanRefreshView(){return !groupMrUi.configOpen&&(!groupMrUi.actionPanel||groupMrUi.actionPanel.kind==='review')&&!document.activeElement?.closest('[data-human-review],[data-mrw-form],[data-group-mr-submit-form]')&&!document.querySelector('dialog[open],.studio-confirm-backdrop');}
     function bindGroupMrLocal(root){
@@ -1529,7 +1532,12 @@
       }else{render(false);document.querySelector('#manual-mr-url')?.focus();}
     }
     function openGroupMrConfig(){groupMrUi.draft={...groupMrDefaults,...groupMrUi.config};groupMrUi.confirmDisableHuman=false;groupMrUi.configError='';groupMrUi.configOpen=true;render();}
-    function closeGroupMrConfig(){if(groupMrUi.saving)return;groupMrUi.configOpen=false;groupMrUi.draft=null;groupMrUi.confirmDisableHuman=false;render();}
+    function closeGroupMrConfig(){
+      if(groupMrUi.saving)return;
+      const rules=mrRulesOpen();
+      groupMrUi.configOpen=false;groupMrUi.draft=null;groupMrUi.confirmDisableHuman=false;render();
+      if(rules)void loadGroupMr();
+    }
     async function saveGroupMrConfig(){
       if(groupMrUi.saving||groupMrUi.confirmDisableHuman)return;const d=groupMrUi.draft;groupMrUi.saving=true;groupMrUi.configError='';groupMrUi.request++;render(false);
       try{groupMrUi.config=await autoUtCall('/api/automation/group-mr/config',jsonOptions('PUT',{...d,groupId:d.groupId.trim(),authorizedSender:d.authorizedSender.trim(),repositoryPrefix:d.repositoryPrefix.trim(),intervalSeconds:Number(d.intervalSeconds),enabled:groupMrUi.config?.enabled??false}));groupMrUi.loaded=true;groupMrUi.error='';groupMrUi.configOpen=false;groupMrUi.draft=null;showToast('检视配置已保存');}
@@ -2500,6 +2508,7 @@
       }navUi.loads.set(key,work);return work.finally(()=>navUi.loads.delete(key));
     }
     function setNavigationState(domain,page){
+      if(mrRulesOpen())groupMrUi.configOpen=false;
       state.platformDomain=domain;state.applicationId=page?.startsWith('app/')?page.slice(4):'';
       if(state.applicationId)return;
       if(domain==='tools')toolUi.page=page||'catalog';else if(domain==='automation')state.automationPage=page||'catalog';else if(domain==='container')state.page=page||'resources';else if(domain==='portal')state.portalPage=page||'tools';

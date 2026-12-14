@@ -101,3 +101,26 @@ test('MR 详情按需读取检查快照，后续修改不改变已有结论',asy
  assert.doesNotMatch(find('[data-rule-results]').textContent,/新规则名称/);
  assert.deepEqual(page.errors,[]);
 });
+
+test('检视规则不随定时计划或后台任务重绘，返回列表恢复轮询',async t=>{
+ const page=await openDemo('automation/group-mr');t.after(page.close);
+ const {d,w}=page;
+ d.querySelector('[data-open-rules]').click();await wait();
+ const reads=()=>w.__mockRequests.filter(r=>r.path.endsWith('/group-mr/rules')).length;
+ assert.equal(reads(),1);
+ assert.equal(w.eval('groupMrUi.poll'),null);
+ d.querySelector('[data-tab="1"]').click();
+ const input=d.querySelector('#rules textarea');input.value='尚未保存';input.focus();
+ await w.eval('loadSchedules()');w.eval('render(false)');
+ assert.equal(d.querySelector('#rules textarea'),input);assert.equal(input.value,'尚未保存');
+ assert.equal(d.activeElement,input);
+ d.querySelector('[data-action=new]').click();
+ const form=d.querySelector('#drawer form');form.elements.title.value='全局规则';form.elements.body.value='检查资源释放';
+ assert.equal(form.elements.repo.value,'');assert.equal(form.elements.repo.placeholder,'全部仓库');
+ await w.eval('loadSchedules()');assert.equal(d.querySelector('#drawer form'),form);
+ assert.equal(reads(),1);
+ form.querySelector('.primary').click();await wait();
+ assert.equal(w.__mockRequests.find(r=>r.path.endsWith('/group-mr/rules')&&r.method==='PUT').body.rules[0].repo,'');
+ d.querySelector('[data-group-mr-config-back]').click();await wait();
+ assert.ok(w.eval('groupMrUi.poll'));assert.deepEqual(page.errors,[]);
+});
