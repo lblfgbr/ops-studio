@@ -84,3 +84,20 @@ test('reopening the demo restores seed data and resets browser-only demo changes
     assert.deepEqual(second.errors,[]);
   }finally{second.close()}
 });
+
+test('MR 详情按需读取检查快照，后续修改不改变已有结论',async t=>{
+ const page=await openDemo('automation/group-mr');t.after(page.close);
+ const find=selector=>{const el=page.d.querySelector(selector);assert.ok(el,selector);return el;};
+ const click=async selector=>{find(selector).click();await wait();};
+ await click('[data-open-rules]');await click('[data-action=edit]');
+ find('#drawer [name=title]').value='新规则名称';await click('#drawer .primary');
+ assert.match(find('#list').textContent,/新规则名称/);
+ await click('[data-group-mr-config-back]');
+ await click('.nav-enter[data-mr-open="2"]');
+ assert.ok(!page.w.__mockRequests.some(r=>r.path.endsWith('/rule-checks')));
+ await click('[data-mr-view=rules]');
+ assert.match(find('[data-rule-results]').textContent,/共享对象生命周期检查/);
+ assert.match(find('[data-rule-results]').textContent,/发现风险/);
+ assert.doesNotMatch(find('[data-rule-results]').textContent,/新规则名称/);
+ assert.deepEqual(page.errors,[]);
+});

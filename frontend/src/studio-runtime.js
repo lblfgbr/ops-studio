@@ -9,3 +9,6 @@ import './studio/record-layout.css';
 import './studio/portal-refinements.css';
 import './studio/workspace-navigation.css';
 import './studio/workspace-experience.js';
+import './studio/review-rules.css';
+import {mountReviewRules} from './studio/review-rules.js';
+window.mountReviewRules=mountReviewRules;

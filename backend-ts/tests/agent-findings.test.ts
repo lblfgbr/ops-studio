@@ -259,3 +259,55 @@ test('the legacy confirmation endpoint remains compatible and never submits a co
   assert.equal(h.store.records<AgentSubmission>('group-mr-agent-submission')[0]?.status,'confirmed');
  }finally{await h.close();}
 });
+
+const focus={id:'db4bbe7c-4519-47a1-93aa-a183e23eac08',repo,high:true,enabled:true,name:'单例生命周期',body:'检查重复调用'};
+const checked={id:focus.id,status:'PASS',reason:'每次调用使用独立副本'};
+test('重点规则按完整仓库路径选择，支持冲突检测、只读预览和历史快照',async()=>{
+ const h=harness();
+ try{
+  const rules=h.service.rules,initial=rules.read();
+  const other={...focus,id:'1eb010f8-35d5-4a53-9f35-1b2d79ffa7e3',name:'公共规则',repo:'',high:false};
+  const disabled={...focus,id:'1eb010f8-35d5-4a53-9f35-1b2d79ffa7e4',name:'已停用',enabled:false};
+  rules.update({...initial,rules:[other,disabled,focus]});
+  assert.throws(()=>rules.update(initial),/重新加载/);
+  assert.deepEqual(rules.forRepo(repo).rules.map(x=>x.name),[focus.name,other.name]);
+  assert.deepEqual(rules.forRepo('Other/Demo').rules.map(x=>x.name),[other.name]);
+  const signature=rules.forRepo('Other/Demo').signature;
+  const preview=rules.preview({repo,incremental:true,knowledge:true},r=>[{repo:r,title:'服务知识示例'}]);
+  assert.equal(preview.count,2);assert.match(preview.prompt,/服务知识示例/);assert.match(preview.prompt,/增量复检/);
+  assert.match(preview.prompt,/检查重复调用/);assert.doesNotMatch(preview.prompt,/已停用/);
+  assert.equal(h.store.records('knowledge-use').length,0);
+  rules.update({...rules.read(),rules:[other]});
+  assert.equal(rules.forRepo('Other/Demo').signature,signature);
+  assert.throws(()=>rules.update({...rules.read(),rules:[focus,focus]}),/不可重复/);
+  assert.throws(()=>rules.update({...rules.read(),rules:[{...focus,repo:'../bad'}]}));
+ }finally{await h.close();}
+});
+
+test('缺少、重复或未知规则 ID 均不得授权提交检视意见',async()=>{
+ const h=harness();
+ try{
+  h.service.rules.update({...h.service.rules.read(),rules:[focus]});
+  for(const ruleChecks of [undefined,[],[checked,checked],[{...checked,id:'1eb010f8-35d5-4a53-9f35-1b2d79ffa7e3'}]]){
+   h.state.answerOverride='<ops-studio-review-result>'+JSON.stringify({sha,assessments:[],findings:[finding],ruleChecks})+'</ops-studio-review-result>';
+   await assert.rejects(h.service['runPi'](h.e,'',[],'reviewer'),/重点规则/);
+   assert.equal(h.writes.length,0);assert.equal(h.service.ruleResults(h.e.id)[0]?.checks[0]?.status,'INCOMPLETE');
+  }
+ }finally{await h.close();}
+});
+
+test('同 SHA 缓存仅在生效的配置相同时复用，旧结果保留当时的规则名称',async()=>{
+ const h=harness();
+ try{
+  h.service.rules.update({...h.service.rules.read(),rules:[focus]});
+  h.state.answerOverride='<ops-studio-review-result>'+JSON.stringify({sha,assessments:[],findings:[],ruleChecks:[checked]})+'</ops-studio-review-result>';
+  const run=()=>h.service['processEntry'](h.e,h.service.configuration());
+  await run();const first=h.service.ruleResults(h.e.id)[0];
+  assert.equal(first?.checks[0]?.status,'PASS');
+  await run();assert.equal(h.state.piRuns,1);
+  h.service.rules.update({...h.service.rules.read(),rules:[{...focus,name:'缓存清理'}]});
+  await run();assert.equal(h.state.piRuns,2);
+  assert.equal(first?.checks[0]?.name,focus.name);
+  assert.equal(h.service.ruleResults(h.e.id)[0]?.checks[0]?.name,'缓存清理');
+ }finally{await h.close();}
+});
