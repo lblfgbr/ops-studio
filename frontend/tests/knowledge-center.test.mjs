@@ -400,3 +400,42 @@ test('slow preview cannot overwrite the next document or open a modal',async()=>
   assert.equal(d.querySelector('.kn-pop [data-action=ask-doc]').dataset.value,'two');
  }finally{dom.window.close();}
 });
+
+test('folder names toggle nested branches without losing selection, reading pane or saved collapse',async()=>{
+ const folders=[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'设计'}];
+ const documents=[{id:'f',folderId:'b',name:'流程.txt',status:'ready',updatedAt:'2026-12-14'}];
+ async function open(hash,saved){
+  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html'+hash,runScripts:'outside-only'});
+  const w=dom.window;
+  if(saved)w.localStorage.setItem('ops-studio.knowledge.tree.v1',saved);
+  w.fetch=async url=>({ok:true,json:async()=>url.endsWith('/preview')?
+   {size:6,sections:[{location:'正文',text:'资料内容'}]}:{folders,documents}});
+  w.eval(source);await tick();return dom;
+ }
+ let dom=await open('#library');
+ try{
+  const find=s=>dom.window.document.querySelector(s);
+  const click=id=>find('[data-node='+id+'] .kn-name').click();
+  click('a');assert.ok(find('[data-node=b]'));
+  click('a');assert.equal(find('[data-node=b]'),null);
+  click('a');click('b');click('f');await tick();
+  const paper=find('.kv-paper');
+  assert.match(paper.textContent,/资料内容/);
+  click('a');assert.equal(find('[data-node=b]'),null);
+  click('a');assert.ok(find('[data-node=f]'));
+  assert.equal(find('.kv-paper'),paper);
+  find('[data-node=b] [data-action=toggle]').click();
+  assert.equal(find('[data-node=f]'),null);
+  const {hash}=dom.window.location;
+  const saved=dom.window.localStorage.getItem('ops-studio.knowledge.tree.v1');
+  dom.window.close();dom=await open(hash,saved);
+  assert.equal(find('[data-node=f]'),null);
+  assert.match(find('.kv-paper').textContent,/资料内容/);
+  const search=find('#search');
+  search.value='流程';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  assert.ok(find('[data-node=f]'));
+  click('a');assert.equal(find('[data-node=f]'),null);
+  click('a');assert.ok(find('[data-node=f]'));
+  assert.equal(find('#search').value,'流程');
+ }finally{dom.window.close();}
+});

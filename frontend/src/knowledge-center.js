@@ -172,6 +172,14 @@ function treeIndex(){
  for(const id of order.reverse())counts.set(id,(children.get(id)||[]).reduce((n,item)=>n+(isDoc(item)?1:counts.get(item.id)),0));
  return {children,counts};
 }
+// Filtered results have their own expansion state; clearing search restores the tree.
+const foldedResults=new Set();
+function toggleBranch(id){
+ const set=state.query.trim()?foldedResults:expanded;
+ if(set.has(id))set.delete(id);else set.add(id);
+ if(set===expanded)saveTree();
+ root.querySelector('.kn-tree').innerHTML=tree(treeIndex());
+}
 function tree(index){
  const q=state.query.trim().toLowerCase(),visible=new Set();
  if(q){
@@ -186,12 +194,13 @@ function tree(index){
  while(stack.length){
   const {item,depth}=stack.pop();
   if(item&&q&&!visible.has(item.id))continue;
-  const key=item?.id??null,doc=item&&isDoc(item),open=!item||!!q||expanded.has(key);
+  const key=item?.id??null,doc=item&&isDoc(item),open=!item||(q?!foldedResults.has(key):expanded.has(key));
   const kids=index.children.get(key)||[];
+  const hasChildren=q?kids.some(child=>visible.has(child.id)):kids.length>0;
   const selected=(state.docId||state.folderId)===key;
   const label=item?.name||'全部资料';
   rows.push(`<div class="kn-row ${selected?'on':''}" data-node="${esc(key)}" style="--depth:${Math.min(depth,10)}" draggable="${!!item}" title="${esc(label)}">
-   ${item&&!doc&&kids.length?`<button class="kn-btn kn-tiny ${open?'turn':''}" data-action="toggle" data-value="${esc(key)}" aria-label="${open?'收起':'展开'}${esc(label)}" aria-expanded="${!!open}">${kcIcon('chev')}</button>`:'<span style="width:21px;flex-shrink:0"></span>'}
+   ${item&&!doc&&hasChildren?`<button class="kn-btn kn-tiny ${open?'turn':''}" data-action="toggle" data-value="${esc(key)}" aria-label="${open?'收起':'展开'}${esc(label)}" aria-expanded="${!!open}">${kcIcon('chev')}</button>`:'<span style="width:21px;flex-shrink:0"></span>'}
    ${button((item?itemIcon(item):kcIcon('layers'))+'<span>'+esc(label)+'</span>',doc?'preview':'folder',key,'kn-name')}
    ${doc?(item.status==='ready'?'':'<span class="kn-dim">'+statusName(item)+'</span>'):'<span class="kn-n kn-dim">'+index.counts.get(key)+'</span>'}
    <span class="kn-ops">${doc||!item?'':`<button class="add-child kn-btn kn-tiny" aria-label="在${esc(label)}中新建子目录" data-action="new-folder" data-value="${esc(key)}">${kcIcon('plus')}</button>`}${item?menuButton(item):''}</span></div>`);
@@ -233,7 +242,7 @@ function library(){
  <label class="kn-find">${kcIcon('search')}<input id="search" type="search" aria-label="搜索目录或文件" placeholder="搜索目录或文件" value="${esc(state.query)}"></label>
  <div class="kn-bar"><strong class="kn-flex">资料目录</strong>${button('收起全部','collapse','','kn-btn kn-plain kn-dim')}<button class="kn-btn kn-plain" data-action="new-folder" aria-label="新建顶层目录">${kcIcon('plus')}</button>${button('关闭','drawer','','kn-btn kn-mobile kn-plain')}</div>
  <div class="kn-tree">${tree(index)}</div>
- <div class="kn-foot kn-dim">V0.2.230 · 右键管理 · 拖动调整位置</div></aside>
+ <div class="kn-foot kn-dim">V0.2.231 · 右键管理 · 拖动调整位置</div></aside>
  <div class="kn-resize" title="拖动调整宽度"></div>
  <main class="kn-main">${state.error?'<p class="error" role="alert">'+esc(state.error)+'</p>':''}
  <div class="kn-flex kn-head">${button(kcIcon('folder')+'目录','drawer','','kn-btn kn-mobile')}
@@ -326,7 +335,7 @@ function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:
 function renderShell(){
 const p=state.page;
 if(p==='library')return library();
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.230</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.231</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():chat()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
@@ -795,14 +804,19 @@ root.addEventListener('click',async event=>{
     break;
    case 'drawer':drawer=!drawer;root.querySelector('.kn').classList.toggle('open',drawer);break;
    case 'toggle':
-    if(state.query.trim()){navigate('library',value);break;}
-    if(expanded.has(value))expanded.delete(value);else expanded.add(value);
-    saveTree();root.querySelector('.kn-tree').innerHTML=tree(treeIndex());break;
+    toggleBranch(value);
+    break;
    case 'collapse':
     expanded.clear();saveTree();
     if(state.query)navigate('library');else root.querySelector('.kn-tree').innerHTML=tree(treeIndex());
     break;
-   case 'folder':navigate('library',value||null);break;
+   case 'folder':{
+    const toggle=b.closest('.kn-row')?.querySelector('[data-action=toggle]');
+    const containsSelection=ancestors(state.folderId).some(parent=>parent.id===value);
+    if(toggle&&(state.query.trim()||expanded.has(value)||containsSelection))toggleBranch(value);
+    else navigate('library',value||null);
+    break;
+   }
    case 'new-folder':editFolder(null,value||null);break;
    case 'folder-menu':
    case 'file-menu':{
@@ -844,6 +858,7 @@ root.addEventListener('click',async event=>{
 });
 root.addEventListener('input',event=>{
  if(event.target.id!=='search'||event.isComposing)return;
+ foldedResults.clear();
  state.query=event.target.value;
  state.folderId=null;state.docId=null;state.filter='';state.recursive=false;
  const params=new URLSearchParams({folder:''});
@@ -908,7 +923,8 @@ root.addEventListener('submit',async event=>{
   form.append(p);submit.disabled=false;
  }
 });
-function restoreRoute(){
+function restoreRoute({initial=false}={}){
+ foldedResults.clear();
  const [page,query]=location.hash.slice(1).split('?');
  const params=new URLSearchParams(query);
  state.page=page==='chat'?'chat':page==='library'||page==='maintenance'?'library':'home';
@@ -920,8 +936,11 @@ function restoreRoute(){
  const id=doc?doc.folderId:params.get('folder')||saved?.id;
  state.folderId=state.page==='library'&&state.folders.some(f=>f.id===id)?id:null;
  if(state.page==='library'&&!state.query){
-  for(const f of ancestors(state.folderId))expanded.add(f.id);
-  lastSelection=state.docId||state.folderId;
+  const selected=state.docId||state.folderId;
+  if(!initial||selected!==lastSelection){
+   for(const f of ancestors(state.folderId))expanded.add(f.id);
+  }
+  lastSelection=selected;
   saveTree();
  }
  state.recursive=page==='maintenance';
@@ -931,4 +950,4 @@ function restoreRoute(){
  root.querySelector('.kn-row.on')?.scrollIntoView?.({block:'nearest'});
 }
 window.addEventListener('popstate',restoreRoute);
-Promise.all([refresh(false),api('/capabilities').then(c=>Object.assign(capabilities,c))]).then(restoreRoute).catch(e=>{state.error=e.message;render();});
+Promise.all([refresh(false),api('/capabilities').then(c=>Object.assign(capabilities,c))]).then(()=>restoreRoute({initial:true})).catch(e=>{state.error=e.message;render();});
