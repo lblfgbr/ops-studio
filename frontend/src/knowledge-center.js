@@ -57,7 +57,7 @@ function home(){
  const newest=[...state.documents].sort((a,b)=>(b.createdAt||b.updatedAt).localeCompare(a.createdAt||a.updatedAt)).slice(0,6);
  return `<section class="kc-home">
  <div class="kc-home-hero"><div class="kc-home-welcome"><span class="kc-home-eyebrow">团队知识空间</span>
- <h2>向团队知识库提问</h2><p>根据团队资料回答，点击引用即可查看原文。</p><form data-form="ask" class="kc-home-ask">${previewArea()}${kcIcon('spark')}<input name="question" required maxlength="3000" aria-label="首页知识问题" placeholder="${capabilities.images?'输入问题，或直接粘贴图片':'例如：FMEMate 的多意图处理流程是什么？'}" >${imageControl()}<button class="kc-btn primary" type="submit" ${state.busy?'disabled':''}>开始提问</button></form><div class="kc-home-suggestions"><span>试试问</span><button data-kc-prompt="我刚接手 FMEMate，应该从哪些材料开始？">新员工从哪里开始</button><button data-kc-prompt="FMEMate 接口超时，如何排查？">接口超时怎么排查</button><button data-kc-prompt="MR 合入前需要完成哪些检查？">MR 合入前检查</button></div></div><div class="kc-home-summary"><div>${kcIcon('book')}<span>资料总数</span><strong>${byId.size}<small>份</small></strong></div><div>${kcIcon('check')}<span>可用于问答</span><strong>${state.documents.filter(d=>d.status==='ready').length}<small>份</small></strong></div><button data-action="page" data-value="library">${kcIcon('folder')}<span>资料目录</span><strong>${folders.size}<small>个</small></strong></button></div></div>
+ <h2>向团队知识库提问</h2><p>根据团队资料回答，点击引用即可查看原文。</p><form data-form="ask" class="kc-home-ask">${previewArea()}${kcIcon('spark')}<textarea rows="1" name="question" required maxlength="3000" aria-label="首页知识问题" placeholder="${capabilities.images?'输入问题，或直接粘贴图片':'例如：FMEMate 的多意图处理流程是什么？'}"></textarea>${imageControl()}<button class="kc-btn primary" type="submit" ${state.busy?'disabled':''}>开始提问</button></form><div class="kc-home-suggestions"><span>试试问</span><button data-kc-prompt="我刚接手 FMEMate，应该从哪些材料开始？">新员工从哪里开始</button><button data-kc-prompt="FMEMate 接口超时，如何排查？">接口超时怎么排查</button><button data-kc-prompt="MR 合入前需要完成哪些检查？">MR 合入前检查</button></div></div><div class="kc-home-summary"><div>${kcIcon('book')}<span>资料总数</span><strong>${byId.size}<small>份</small></strong></div><div>${kcIcon('check')}<span>可用于问答</span><strong>${state.documents.filter(d=>d.status==='ready').length}<small>份</small></strong></div><button data-action="page" data-value="library">${kcIcon('folder')}<span>资料目录</span><strong>${folders.size}<small>个</small></strong></button></div></div>
  <form data-form="search" class="kc-home-ask" role="search">${kcIcon('search')}<input name="q" type="search" aria-label="全局搜索" placeholder="搜索所有文件名和目录名"><button type="submit" class="kc-btn soft">搜索资料</button></form>
  <div class="kc-home-section-title"><h2>常用目录</h2>${button('浏览全部资料 '+kcIcon('chev'),'folder','','kc-btn quiet')}</div>
  <div class="kc-home-folder-grid">${common.map(f=>`<button class="kc-home-folder" data-action="folder" data-value="${esc(f.id)}" title="${esc(path(f.id))}">
@@ -173,7 +173,7 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.228</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.229</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
@@ -227,6 +227,14 @@ function updatePicture(file){
  preview.innerHTML=draftPicture?`<div class="kc-paste-card"><img src="${esc(draftPicture.url)}" alt="待发送的图片"><button type="button" data-action="remove-picture" aria-label="移除图片" title="移除图片">${kcIcon('close')}</button></div>`:'';
  input.focus();
 }
+root.addEventListener('keydown',event=>{
+ if(event.key!=='Enter'||event.shiftKey||event.defaultPrevented)return;
+ if(!event.target.matches('[data-form=ask] [name=question]'))return;
+ // Some IMEs finish composition before dispatching the confirmation keydown.
+ if(event.isComposing||event.keyCode===229)return;
+ event.preventDefault();
+ if(!event.repeat&&!state.busy)event.target.form.requestSubmit();
+});
 root.addEventListener('paste',event=>{
  if(!event.target.matches('[data-form=ask] [name=question]')||state.busy)return;
  const data=event.clipboardData;

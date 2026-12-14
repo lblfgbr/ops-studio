@@ -202,3 +202,10 @@ dialog:has(.kc-models){width:594px;border:0;padding:0;overflow:hidden;max-height
  .kc .kc-mobile-sessions select{max-width:42vw}
  .kc .kc-chat-layout{grid-template-rows:minmax(0,1fr);height:75dvh}
 }
+
+.kc .kc-home-ask textarea{
+ min-width:0;flex:1;resize:none;field-sizing:content;min-height:1.7em;max-height:8.5em;
+ border:0;padding:0;outline:none;background:none;font:inherit;line-height:1.7;color:#385e44;
+}
+.kc .kc-home-ask textarea::placeholder{color:#8da594}
+@media(max-width:620px){.kc .kc-home-ask textarea{font-size:12px}}

@@ -304,3 +304,38 @@ test('chat keeps a bounded history and preserves the selected scope across tab c
   assert.equal(d.querySelector('.kc-history-item').textContent,'问题26');
  }finally{dom.window.close();}
 });
+
+test('Enter submits both question forms once and ignores composition, Shift, repeats and search',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,requests=[];
+  let finish;
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/ask')){
+    requests.push(JSON.parse(opts.body));
+    await new Promise(resolve=>{finish=resolve;});
+   }
+   return {ok:true,json:async()=>({folders:[],documents:[],answer:'完成',sources:[]})};
+  };
+  w.eval(source);await tick();
+  const enter=(target,init={})=>target.dispatchEvent(new w.KeyboardEvent('keydown',{
+   key:'Enter',bubbles:true,cancelable:true,...init
+  }));
+  assert.ok(enter(d.querySelector('[name=q]')));
+  for(const [i,page] of ['home','chat'].entries()){
+   const input=d.querySelector('[name=question]');
+   assert.equal(input.tagName,'TEXTAREA');
+   input.value=page+'\n追问';
+   assert.ok(enter(input,{shiftKey:true}));
+   assert.ok(enter(input,{isComposing:true}));
+   assert.ok(enter(input,{keyCode:229}));
+   assert.equal(enter(input,{repeat:true}),false);
+   assert.equal(requests.length,i);
+   assert.equal(enter(input),false);
+   enter(d.querySelector('[name=question]'));
+   assert.equal(requests.length,i+1);
+   assert.equal(requests[i].question,input.value);
+   finish();await tick();
+  }
+ }finally{dom.window.close();}
+});
