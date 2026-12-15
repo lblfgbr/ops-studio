@@ -166,3 +166,46 @@ test('我的待处理按 Token 分页去重，缓存未变单据，失败保持�
   assert.equal((await list()).items.length,2);
  }finally{await app.close();store.close();}
 });
+
+test('唯一强词也调用模型，注入全文和截图摘要，分类独立重跑且列表只读',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),doc=crypto.randomUUID(),id='DTS12345';
+ const {Models}=await import('../src/modules/models/models.js');
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'example',key:'api-secret'};
+ new Models(store).save({text,vision:{...text,model:'vision',images:true,docs:true}});
+ store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
+ store.db.prepare('INSERT INTO knowledge_files VALUES (?,?)').run(doc,Buffer.from(sample+'\n知识末尾'));
+ store.putRecord('kc-document',doc,{name:'业务.md',status:'ready'});
+ issueRoutes(app,store,async()=>async()=>({content:[{text:JSON.stringify({status:'success',result:{datas:[
+  {dtsBizNo:id,briefDesc:'FM',detailDesc:'<img src="/shot?signed"><img src="https://other.example/x">'}
+ ]}})}]}));
+ const original=globalThis.fetch,requests:string[]=[];
+ let invalid=false;
+ globalThis.fetch=async(url,options)=>{
+  if(!options?.body){requests.push(String(url));return new Response(Buffer.from('89504e470d0a1a0a','hex'));}
+  const body=String(options.body);requests.push(body);
+  const content=body.includes('image_url')?'截图信息':invalid?'bad':JSON.stringify(body.includes('<knowledge>')?
+   {业务:'光路检测',置信度:'中',判断依据:['截图']}:{分类:'功能单',置信度:'高',理由:'异常',分析依据:['截图'],方案:'定位'});
+  return Response.json({choices:[{message:{content}}]});
+ };
+ try{
+  const post=(path:string,payload:object)=>app.inject({method:'POST',url:'/api/issues/'+path,payload});
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{text:true,vision:true,enabled:true,mrs:false,documents:[doc]}});
+  const result=await post('fetch',{ids:[id]});
+  assert.doesNotMatch(result.body,/api-secret|signed|知识末尾/);
+  assert.equal(result.json().items[0].module.name,'光路检测');
+  assert.equal(requests.length,4);
+  assert.match(requests[2]!,/知识末尾/);
+  assert.match(requests[2]!,/唯一强匹配/);
+  assert.match(requests[3]!,/截图信息/);
+  assert.equal((await app.inject('/api/issues')).json().items[0].ai.category.result.分类,'功能单');
+  await post('infer',{ids:[id],version:true,module:false});
+  assert.equal(requests.length,4);
+  invalid=true;
+  await post('infer',{ids:[id],version:false,module:false,category:true});
+  const item=(await app.inject('/api/issues')).json().items[0];
+  assert.equal(requests.length,6);
+  assert.match(item.ai.category.error,/格式/);
+  assert.equal(item.review,true);
+  assert.equal(item.module.name,'光路检测');
+ }finally{globalThis.fetch=original;await app.close();store.close();}
+});

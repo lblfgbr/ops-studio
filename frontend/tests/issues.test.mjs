@@ -50,7 +50,7 @@ test('选择已就绪的知识资料，保存识别规则，批量查询去重�
  assert.equal(d.querySelectorAll('[name=doc]').length,1);
  d.querySelector('[name=enabled]').click();d.querySelector('[name=doc]').click();
  d.querySelector('#ixconfig button').click();await pause();
- assert.deepEqual(writes[0],['/api/issues/settings',{active:'27B',enabled:true,comments:false,mrs:true,documents:['a']}]);
+ assert.deepEqual(writes[0],['/api/issues/settings',{active:'27B',enabled:true,text:false,vision:false,category:false,comments:false,mrs:true,documents:['a']}]);
  assert.match(d.querySelector('#ixmsg').textContent,/编译成功/);
  click('back');await pause();click('fetch');
  d.querySelector('#ixids').value='dts2026121500011，DTS2026121500011 DTS99999';
@@ -67,18 +67,21 @@ test('单号独立首列，删除需确认，重新推断保留手动修正',asy
  const {d,click,writes}=await page(t,true);
  click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
  assert.equal(d.querySelector('#ixrows td').textContent,'DTS2026121500011');
+ const link=d.querySelector('#ixrows td a');
+ assert.equal(link.href,'https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/DTS2026121500011');
+ assert.equal(link.target,'_blank');
  assert.equal(d.querySelector('#ixrows td:nth-child(2)').textContent,'OTDR <img src=x>');
  click('remove');click('close');assert.equal(writes.length,1);
  click('again');
  assert.equal(d.querySelector('#ixoverride').checked,false);
  assert.equal(d.querySelector('#ixm').disabled,true);
  click('run');await pause();
- assert.deepEqual(writes[1],['/api/issues/infer',{ids:['DTS2026121500011'],version:true,module:false,overwrite:false}]);
+ assert.deepEqual(writes[1],['/api/issues/infer',{ids:['DTS2026121500011'],version:true,module:false,category:false,overwrite:false}]);
  assert.equal(d.querySelector('dialog').open,false);
  click('remove');click('delete');await pause();
  assert.equal(writes.length,3);
  assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
- assert.equal(d.querySelector('#ixrows td').colSpan,7);
+ assert.equal(d.querySelector('#ixrows td').colSpan,8);
 });
 
 test('首次打开按当前账号同步，按单号抓取进入全部记录，切换不重复请求',async t=>{

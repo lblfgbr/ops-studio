@@ -28,7 +28,7 @@ export function batchCommand(program:string,args:readonly string[]):string {
 export function displayCommand(command:readonly string[]):string {
  return command.map((arg,index)=>command[index-1]==='--text'||/[\s"&|<>]/.test(arg)?JSON.stringify(arg):arg).join(' ');
 }
-export async function runProcess(command:readonly string[],directory:string,timeoutMs:number,logFile?:string,onLine:(line:string,stderr:boolean)=>boolean|void=()=>{},input?:string,signal?:AbortSignal,maxCaptureChars=120000):Promise<ProcessResult>{
+export async function runProcess(command:readonly string[],directory:string,timeoutMs:number,logFile?:string,onLine:(line:string,stderr:boolean)=>boolean|void=()=>{},input?:string,signal?:AbortSignal,maxCaptureChars=120000,closeInput=false):Promise<ProcessResult>{
   if(!command.length)throw new Error('命令不能为空');
   signal?.throwIfAborted();command=await withPiSkills(command);
   signal?.throwIfAborted();const program=await executable(command[0]!);signal?.throwIfAborted();let output='',outputChars=0;let stopRequested=false;const captured=(line:string,stderr:boolean)=>{const text=line+'\n';outputChars+=text.length;output+=text.slice(0,Math.max(0,maxCaptureChars-output.length));if(onLine(line,stderr))stopRequested=true;};
@@ -44,6 +44,6 @@ export async function runProcess(command:readonly string[],directory:string,time
     const timer=setTimeout(()=>{stopCode=124;terminate();},timeoutMs);
     child.stdout.on('data',(c:Buffer)=>record(c,false));child.stderr.on('data',(c:Buffer)=>record(c,true));child.once('error',error=>void finish(error));child.once('close',code=>void finish(stopError,stopCode??code??255));
     if(signal?.aborted)abort();
-    if(input!=null)child.stdin.write(input);else child.stdin.end();
+    if(closeInput){child.stdin.on('error',()=>{});child.stdin.end(input);}else if(input!=null)child.stdin.write(input);else child.stdin.end();
   });
 }

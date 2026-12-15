@@ -44,3 +44,10 @@
 .ix .todo-switch [aria-pressed=true]{background:white;color:#067559;box-shadow:0 1px 4px #172d241c}
 @media(max-width:820px){.ix .kc-heading{flex-wrap:wrap;gap:12px}.ix .todo-switch button{padding:8px}.ix .todo-head{padding:14px 12px 0}}
 .ix button:disabled{opacity:.6;cursor:wait}
+
+.ix .ixtrace,.ix .ixmodels{background:#f2f7f5;padding:15px 18px;border-radius:10px;margin:15px 0 22px}.ix .ixtrace p:last-child,.ix .ixmodels p{margin:4px 0 0}.ix .ixsample{color:#117760;font-size:12px;margin-left:auto}
+.ix .ixmodels{display:grid;gap:18px;grid-template-columns:repeat(3,1fr)}.ix .ixmodels label{font-weight:600}.ix summary{cursor:pointer;color:#167560;font-size:13px}
+.ix p.ixask{color:#8e560d;background:#fff5e4;padding:10px;border-radius:8px}.ix .ixbox :is(td,th){padding:15px 12px}.ix .ixbox td:first-child,.ix .ixbox th:first-child{padding-left:18px}
+.ix #ixdialog:has(.ixtrace){width:min(645px,94vw);max-height:90vh}.ix #ixdialog .ixactions{position:sticky;bottom:-28px;padding:14px 0;background:white;border-top:1px solid #e6eeea}
+@media(max-width:850px){.ix .ixmodels{grid-template-columns:1fr}.ix .ixbar{flex-wrap:wrap}}
+.ix a.ixticket{color:#087660;text-decoration:none}.ix a.ixticket:hover{text-decoration:underline}.ix .ixmodels{overflow-wrap:anywhere}.ix dialog p{white-space:pre-line}

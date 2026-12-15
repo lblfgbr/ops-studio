@@ -2237,7 +2237,13 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .ix .todo-switch button{background:none;border:0;border-radius:7px;font:inherit;font-weight:600;cursor:pointer;padding:8px 14px;color:#51675f}
 .ix .todo-switch [aria-pressed=true]{background:white;color:#067559;box-shadow:0 1px 4px #172d241c}
 @media(max-width:820px){.ix .kc-heading{flex-wrap:wrap;gap:12px}.ix .todo-switch button{padding:8px}.ix .todo-head{padding:14px 12px 0}}
-</style></head>
+</style><style>
+.ix .ixtrace,.ix .ixmodels{background:#f2f7f5;padding:15px 18px;border-radius:10px;margin:15px 0 22px}.ix .ixtrace p:last-child,.ix .ixmodels p{margin:4px 0 0}.ix .ixsample{color:#117760;font-size:12px;margin-left:auto}
+.ix .ixmodels{display:grid;gap:18px;grid-template-columns:repeat(3,1fr)}.ix .ixmodels label{font-weight:600}.ix summary{cursor:pointer;color:#167560;font-size:13px}
+.ix p.ixask{color:#8e560d;background:#fff5e4;padding:10px;border-radius:8px}.ix .ixbox :is(td,th){padding:15px 12px}.ix .ixbox td:first-child,.ix .ixbox th:first-child{padding-left:18px}
+.ix #ixdialog:has(.ixtrace){width:min(645px,94vw);max-height:90vh}.ix #ixdialog .ixactions{position:sticky;bottom:-28px;padding:14px 0;background:white;border-top:1px solid #e6eeea}
+@media(max-width:850px){.ix .ixmodels{grid-template-columns:1fr}.ix .ixbar{flex-wrap:wrap}}
+</style><style>.ix a.ixticket{color:#087660;text-decoration:none}.ix a.ixticket:hover{text-decoration:underline}</style></head>
 <body>
   <div id="app"></div>
   <script>(function() {
@@ -15806,7 +15812,7 @@ const samples=[
  ['告警列表刷新后筛选条件丢失','MAE-Access V100R026C10SPC210','','待定位','',''],
  ['驻波探测结束后智能诊断异常','MAE-MIE V100R027C10B031','','开发处理中','','']
 ];
-let rows=samples.map((a,i)=>({id:'DTS20261215000'+(11+i),a})),cfg={enabled:true,mrs:true,comments:true,active:'27B'},kb=compile([example]),filter='',query='',msg='';
+let rows=samples.map((a,i)=>({id:'DTS20261215000'+(11+i),a})),cfg={enabled:true,mrs:true,comments:true,active:'27B',text:true,vision:true,category:true},kb=compile([example]),filter='',query='',msg='';
 let mine=true,syncing=false,lastSync='',syncNote='';
 const remoteTodos=samples.slice(0,3).map((a,i)=>({id:'DTS20261215000'+(11+i),a}));
 const isMine=t=>remoteTodos.some(r=>r.id===t.id);
@@ -15828,47 +15834,96 @@ function syncTodos(){
 function infer({a:[title,b,c,status,repo,comment]}){
  return {title,status,v:version(b,c,cfg.active),m:identify(cfg.enabled?kb:undefined,{简要描述:title,评论:cfg.comments?comment:''},cfg.mrs?[repo]:[])};
 }
+const scenarios=[
+ ['故障助手','高','性能单','高','智能诊断请求仅在大批量网元场景下超时，描述指向诊断链路。','耗时随网元数增长，单网元可正常返回。','对比单网元和批量请求的分段耗时，检查慢调用。','诊断页显示请求耗时超过 10 秒。','诊断分析','示例责任人 A'],
+ ['近端探测','高','功能单','高','OTDR 是光纤探测专有词，缺失的是探测结果。','任务已完成但未返回结果，影响正常使用。','核对采集结果、任务状态和页面查询记录。','结果页任务状态为已完成，曲线区域为空。','光纤探测','示例责任人 B'],
+ ['智能对话','中','功能单','中','多轮会话引用上一轮对象，涉及对话上下文。','第二轮请求没有沿用已选对象。','对比两轮会话的对象标识和上下文。','','多轮对话','示例责任人 C'],
+ ['','低','修改不明确','中','当前知识没有明确覆盖对应的告警列表页面。','现象明确，但未说明刷新时筛选条件应保留多久。','确认刷新后是否应保留筛选条件。','','',''],
+ ['','低','问题单信息不明确','低','驻波探测和智能诊断均命中，无法判定异常首先出现的位置。','没有探测结果或诊断请求的错误信息。','补充探测结果和诊断请求的时间及错误码。','','','']
+];
+function predict(t){
+ const [name,confidence,kind,certainty,why,reason,plan,image,sub,owner]=scenarios[samples.indexOf(t.a)]||scenarios[4];
+ const match=cfg.enabled&&kb.cards.find(c=>c.name===name);
+ const text=cfg.text&&kcModelName('text'),vision=cfg.vision&&kcModels.vision.active&&image;
+ const candidate=match&&cfg.text?name:'';
+ const review=!candidate||confidence==='低';
+ return {text,vision:vision?kcModelName('vision'):'',image:vision?image:!cfg.vision?'识图已关闭':!image?'单据没有截图':'视觉模型未启用，已跳过',
+  kind:cfg.text&&cfg.category?kind:'',certainty,reason,plan,
+  name:candidate,sub:candidate?sub:'',owner:candidate?match.owner||owner:'',confidence:review?'低':confidence,review,
+  why:!cfg.enabled?'未开启业务知识注入，无法核对归属。':name&&!match?'所选知识中没有对应业务卡片。':why,
+  sources:['单据详情与方案设计',cfg.enabled&&'业务知识全文',cfg.comments&&'最近评论',cfg.mrs&&t.a[4]&&'关联 MR',vision&&'截图摘要'].filter(Boolean).join(' · '),
+  question:name?'请确认问题发生的页面和服务名称。':'异常首先出现在哪个页面或处理步骤？请提供可复现的操作。'};
+}
+function decision(t){
+ if(!t.ai)t.ai=predict(t);
+ return t.ai;
+}
+function needsReview(t){const a=decision(t);return !t.module&&(a.text?a.review:cfg.enabled&&!infer(t).m.name);}
+function analysisPanel(t){
+ const a=decision(t),rule=infer(t).m;
+ return `<section class="ixtrace"><div class="ixline"><strong>识别记录</strong><span class="ixsample">离线模拟</span></div>
+ <p>文本模型　${esc(a.text||'未调用 · 仅规则扫描')}<br>视觉模型　${esc(a.vision||a.image)}</p>
+ ${a.text?`<p>使用资料　${esc(a.sources)}</p>`:''}
+ ${a.vision?`<p>截图摘要　${esc(a.image)}</p>`:''}</section>
+ <h3>业务归属 · ${esc(t.module||result(t).m.name||'待复核')}</h3>
+ ${t.module?'<p>手动修正已生效，保留原始推断供核对。</p>':''}
+ ${a.text?`<p>模型建议　${esc(a.name||'无法确定')}　·　${a.confidence}置信度</p><p>${esc(a.why)}</p>
+ ${a.sub?`<p>子业务　${esc(a.sub)}　·　建议责任人　${esc(a.owner)}</p>`:''}
+ ${needsReview(t)?`<p class="ixask">待复核 · ${esc(a.question)}</p>`:''}`:'<p>文本模型已关闭，使用规则判断。</p>'}
+ <details><summary>规则扫描依据 · ${rule.candidates.length} 个候选</summary>
+ ${rule.candidates.map(c=>'<p>'+esc([c.name,...c.evidence].join(' · '))+'</p>').join('')||'<p>没有命中强特征</p>'}<p>${esc(rule.hints.join('、'))}</p></details>
+ <hr><h3>问题单类型 · ${esc(a.kind||'未分类')}</h3>
+ ${a.kind?`<p>${a.certainty}置信度 · ${esc(a.reason)}</p><p>建议方案　${esc(a.plan)}</p>`:'<p>启用文本模型和问题单类型分类后，可重新推断。</p>'}`;
+}
 function result(t){
- const auto=infer(t);
+ const auto=infer(t);const a=decision(t);if(a.text)auto.m={...auto.m,name:a.name};
  if(t.raw)auto.v=version(t.raw,'',cfg.active);
  if(t.module)auto.m={...auto.m,name:t.module};
  return auto;
 }
 function visible(){
- return rows.filter(t=>{if(mine&&!isMine(t))return false;const {v,m,title}=result(t);return (!filter|| (filter==='?'?!m.name:v.code===filter))&&[title,t.id,v.raw,v.code,m.name].join(' ').toLowerCase().includes(query.toLowerCase());});
+ return rows.filter(t=>{if(mine&&!isMine(t))return false;const {v,m,title}=result(t);return (!filter|| (filter==='?'?needsReview(t):v.code===filter))&&[title,t.id,v.raw,v.code,m.name,decision(t).kind].join(' ').toLowerCase().includes(query.toLowerCase());});
 }
 function list(){return visible().map(t=>{
- const {v,m,title,status}=result(t);
- return `<tr><td>${esc(t.id)}</td><td><button data-ix="view" data-id="${t.id}">${esc(title)}</button></td><td>${status}</td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.raw?' · 手动':''}</small></td><td>${esc(v.branch)}</td><td><span class="${m.name?'ok':'pending'}">${esc(m.name|| (cfg.enabled?'待复核':'未启用'))}</span>${t.module?'<small>手动</small>':''}</td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button data-ix="${k}" data-id="${t.id}">${n}</button>`).join('')}</td></tr>`;
- }).join('')||'<tr><td colspan="7">没有匹配的问题单</td></tr>';
+ const {v,m,title,status}=result(t),a=decision(t);
+ return `<tr><td><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${t.id}">${esc(title)}</button></td><td>${status}</td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.raw?' · 手动':''}</small></td><td>${esc(v.branch)}</td><td><button data-ix="view" data-id="${t.id}" class="${m.name?'ok':'pending'}">${esc(m.name|| (needsReview(t)?'待复核':'未启用'))}</button><small>${t.module?'手动修正':a.text?'AI · '+a.confidence+'置信度':'规则扫描'}</small></td><td>${esc(a.kind||'—')}<small>${a.kind?a.certainty+'置信度':'未分类'}</small></td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button data-ix="${k}" data-id="${t.id}">${n}</button>`).join('')}</td></tr>`;
+ }).join('')||'<tr><td colspan="8">没有匹配的问题单</td></tr>';
 }
 function page(){
  const settings=issuePage==='settings';
  if(!settings&&!lastSync)syncTodos();
- const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${cfg[key]?'checked':''}> ${label}</label>`;
+ const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.246 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.247 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 刷新重置</span><div class="kc-avatar">王</div></header>
-<main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
+<main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings?'':`<div class="ixline"><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
 <nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-ix="settings" class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} <a href="#/home/settings" data-dts-link>DTS 刷新设置 ↗</a> · 离线演示</span></nav>
  ${settings?`<form id="ixconfig" class="kc-panel ixform">
  <div class="ixline"><h3 style="margin:0">DTS 连接</h3><span>${dtsConfigured?'Token 已配置':'Token 未配置'}</span><a href="#/home/settings">前往配置中心 ↗</a></div><hr><h3>抓取范围</h3><div class="ixline"><span>单据详情、版本与方案设计</span>${check('comments','最近 10 条评论')}${check('mrs','关联 MR')}</div>
+ <hr><div class="ixline"><h3 style="margin:0">模型识别</h3><a href="#/home/models">配置中心 · 模型配置 ↗</a></div>
+ <div class="ixmodels">
+ <div>${check('text','文本模型推断')}<p>${esc(kcModelName('text'))} · 规则唯一命中时仍参与业务归属判断。</p></div>
+ <div>${check('vision','视觉模型识图')}<p>${esc(kcModelName('vision'))} · 有截图时提取内容作为佐证。</p></div>
+ <div>${check('category','问题单类型分类')}<p>按脚本的八类体系输出类型、置信度、依据和建议方案。</p></div></div>
+ <details><summary>查看八类问题单</summary><p>同步单、性能单、功能单、易用性、规格单、修改不明确、问题单信息不明确、其它。</p></details>
+ <p>启用后，所选单据信息和业务知识全文将发送给配置的文本模型，截图由视觉模型处理。此处仅演示，不发送数据。</p>
  <hr><h3>版本识别</h3><label>在研版本　<input type="text" name="active" value="${esc(cfg.active)}" placeholder="留空按日期推断" maxlength="4"></label><p>优先读取 B 版本，缺失时使用 C 版本。在研版本建议走 master，其他版本建议走 release 分支。</p>
  <hr><h3>业务模块</h3>${check('enabled','启用知识中心注入')}
- <fieldset id="ixdocs" ${cfg.enabled?'':'disabled'}><p>选择业务知识文档，按 MR 仓库和 P0 / P1 关键词识别。多个候选留待复核。</p>
+ <fieldset id="ixdocs" ${cfg.enabled?'':'disabled'}><p>选择业务知识文档，编译规则并向文本模型注入全文。低置信度、需澄清和特殊归属进入人工复核。</p>
  <div id="ixfiles">${docs.map((d,i)=>`<label><input type="checkbox" value="${i}" name="doc" ${d.on?'checked':''}> ${esc(d.name)}</label>`).join('')}</div>
  <div class="ixline"><label class="kc-btn">上传文档<input hidden type="file" id="ixupload" accept=".md,.txt"></label><a download="业务模块模板.md" href="data:text/plain;charset=utf-8,${encodeURIComponent(example)}">下载模板</a><span>MD / TXT，合计 ≤ 1 MB</span></div></fieldset>
  <hr><div class="ixline"><button class="kc-btn primary">保存并编译</button><span role="status" id="ixmsg">${esc(msg||('已编译 '+kb.cards.length+' 个模块 · '+kb.count+' 个关键词及仓库名'))}</span></div></form>`:
- `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(isMine).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">演示账号 · ${syncing?'正在同步待处理单…':'上次同步 '+lastSync+'　'+syncNote}</span></div><div class="ixline ixbar"><input type="search" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select id="ixfilter">${[['','全部问题单'],['?','待复核'],...Array.from(new Set(rows.map(t=>result(t).v.code)),v=>[v,v])].map(([v,n])=>`<option value="${v}" ${filter===v?'selected':''}>${n}</option>`).join('')}</select><button class="kc-btn" data-ix="all">重新推断当前列表</button><span style="margin-left:auto">${cfg.enabled?'已启用 '+kb.cards.length+' 个模块':'知识注入已关闭'}　·　在研 ${cfg.active||'自动推断'}</span></div>
- <div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
- <div class="ixfoot">当前显示 ${visible().length} 单　·　${cfg.enabled?visible().filter(t=>!result(t).m.name).length+' 单待复核':'仅解析版本'}　　${esc(msg)}</div></section>`}
+ `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(isMine).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">演示账号 · ${syncing?'正在同步待处理单…':'上次同步 '+lastSync+'　'+syncNote}</span></div><div class="ixline ixbar"><input type="search" id="ixquery" placeholder="搜索单号、标题、版本、模块或类型" value="${esc(query)}"><select id="ixfilter">${[['','全部问题单'],['?','待复核'],...Array.from(new Set(rows.map(t=>result(t).v.code)),v=>[v,v])].map(([v,n])=>`<option value="${v}" ${filter===v?'selected':''}>${n}</option>`).join('')}</select><button class="kc-btn" data-ix="all">重新推断当前列表</button><span style="margin-left:auto">${cfg.text?'AI 推断 · 离线模拟':'仅规则扫描'}　·　在研 ${cfg.active||'自动推断'}</span></div>
+ <div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','问题单类型','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
+ <div class="ixfoot">当前显示 ${visible().length} 单　·　${visible().filter(needsReview).length} 单待复核　　${esc(msg)}</div></section>`}
  <dialog id="ixdialog"></dialog></main></div></div>`;
 }
 document.addEventListener('input',e=>{
  const el=e.target;
  if(el.id==='ixquery'||el.id==='ixfilter'){query=document.querySelector('#ixquery').value;filter=document.querySelector('#ixfilter').value;document.querySelector('#ixrows').innerHTML=list();document.querySelector('.ixfoot').textContent='当前显示 '+visible().length+' 单';}
+ if(el.form?.id==='ixconfig'&&el.name==='text')for(const key of ['vision','category'])el.form.elements[key].disabled=!el.checked;
  if(el.form?.id==='ixconfig'&&el.name==='enabled')document.querySelector('#ixdocs').disabled=!el.checked;
 });
 document.addEventListener('change',async e=>{
@@ -15891,7 +15946,7 @@ document.addEventListener('submit',e=>{
   try{kb=compile(source);}catch(err){note.textContent=err.message;return;}
   docs.forEach((d,i)=>d.on=ids.includes(String(i)));
  }
- cfg={active,enabled,mrs:f.has('mrs'),comments:f.has('comments')};
+ cfg={active,enabled,mrs:f.has('mrs'),comments:f.has('comments'),text:f.has('text'),vision:f.has('vision'),category:f.has('category')};rows.forEach(t=>t.ai=predict(t));
  msg=enabled?'编译成功 · '+kb.cards.length+' 个模块，'+kb.count+' 个关键词及仓库名':'已关闭知识注入';note.textContent=msg;
 });
 document.addEventListener('click',e=>{
@@ -15930,13 +15985,19 @@ document.addEventListener('click',e=>{
   const auto=ticket&&infer(ticket);
   d.innerHTML=`<h2>重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。</p>
   ${ticket?`<p>${ticket.id} · ${esc(auto.title)}</p><p>自动结果　${auto.v.code} · ${esc(auto.m.name||'待复核')}</p>`:''}
-  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 发送版本与建议分支</label><label><input type="checkbox" id="ixm" checked> 业务模块</label>
+  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 发送版本与建议分支</label><label><input type="checkbox" id="ixm" checked> 业务模块</label><label><input type="checkbox" id="ixcategory" ${cfg.text&&cfg.category?'checked':'disabled'}> 问题单类型</label><small>${cfg.text?'模拟调用 '+esc(kcModelName('text')):'仅规则扫描'} · 版本始终按规则解析</small>
   <label><input type="checkbox" id="ixoverride"> 覆盖所选字段的手动修正</label></div>${actions('run','确认推断')}`;
  }
  if(key==='run'){
   const targets=ticket?[ticket]:visible(),v=d.querySelector('#ixv').checked,m=d.querySelector('#ixm').checked;
-  if(!v&&!m)return showToast('请至少选择一项');
+  const classify=d.querySelector('#ixcategory').checked;
+  if(!v&&!m&&!classify)return showToast('请至少选择一项');
   if(d.querySelector('#ixoverride').checked)for(const t of targets){if(v)delete t.raw;if(m)delete t.module;}
+  for(const t of targets){
+   const previous=decision(t),next=predict(t);
+   if(m)t.ai={...next,...(!classify?{kind:previous.kind,reason:previous.reason,certainty:previous.certainty,plan:previous.plan}:{})};
+   else if(classify)t.ai={...previous,kind:next.kind,reason:next.reason,certainty:next.certainty,plan:next.plan};
+  }
   return done('已重新推断 '+targets.length+' 单'+(d.querySelector('#ixoverride').checked?' · 已采用自动结果':' · 保留手动修正'));
  }
  if(['mine','local','sync'].includes(key)){
@@ -15953,9 +16014,11 @@ document.addEventListener('click',e=>{
  }
  if(key==='view'){
   const t=rows.find(r=>r.id===btn.dataset.id),{v,m,title}=result(t);
-  d.innerHTML=`<h2>${esc(title)}</h2><p>${t.id}</p><hr><h3>发送版本 · ${v.code}</h3>${t.raw||t.module?'<p>已手动修正 · 原始推断为 '+esc(infer(t).v.raw)+' / '+esc(infer(t).m.name||'待复核')+'</p>':''}<p>${esc(v.raw)}　${t.raw?'手动修正':'来自 '+v.source}</p><p>${v.stage}　·　${v.basis}</p><p>建议分支　<b>${v.branch}</b></p><hr><h3>业务模块 · ${esc(m.name||m.reason)}</h3>${m.candidates.map(c=>'<p>'+esc([c.name,c.group,c.owner,...c.evidence].filter(Boolean).join('　'))+'</p>').join('')}<p>${esc(m.hints.join('、'))}</p><button class="kc-btn primary" data-ix="close">关闭</button>`;
+  d.innerHTML=`<h2>${esc(title)}</h2><p>${t.id} · ${esc(t.a[3])}</p>${analysisPanel(t)}
+  <hr><h3>发送版本 · ${esc(v.code)} · 规则解析</h3><p>${esc(v.raw)}　${t.raw?'手动修正':v.source}<br>${esc(v.stage)}　·　${esc(v.basis)}<br>建议分支　<b>${esc(v.branch)}</b></p>
+  <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button><button class="kc-btn" data-ix="edit" data-id="${t.id}">手动修正</button><button class="kc-btn primary" data-ix="again" data-id="${t.id}">重新推断</button></div>`;
  }
- d.showModal();
+ if(!d.open)d.showModal();d.scrollTop=0;
 });
 return page;
 })();
@@ -16233,7 +16296,7 @@ return page;
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.246</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.246</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.247</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.247</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -18224,7 +18287,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.246 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.247 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -18433,8 +18496,8 @@ for(const type of ['dragover','drop'])document.addEventListener(type,e=>{
 function kcLibrary(){const folder=kcFolder(kcState.folderId),docs=kcFiltered(),searching=!!kcState.query.trim();const children=searching?kcFolders.filter(f=>f.id!==kcState.folderId&&kcDescendants(kcState.folderId).has(f.id)&&f.name.toLowerCase().includes(kcState.query.toLowerCase())):kcChildren(kcState.folderId);const total=kcDirectoryDocs(kcState.folderId),ready=total.filter(d=>d.status==='可检索');const path=kcAncestors(kcState.folderId);const folderId=kcState.folderId||'root';return `<section class="kc-directory-layout"><aside class="kc-directory-tree"><div class="kc-tree-head"><h3>资料目录</h3><button class="kc-btn quiet icon" data-kc-directory-action="new-root" aria-label="新建顶层目录">${kcIcon('plus')}</button></div><div class="kc-tree-tools"><button data-kc-directory-action="expand">全部展开</button><span>·</span><button data-kc-directory-action="collapse">全部折叠</button></div><nav aria-label="资料目录树" class="kc-tree-scroll"><div class="kc-tree-row root ${!kcState.folderId?'selected':''}"><button class="kc-tree-label" data-kc-folder="root" ${!kcState.folderId?'aria-current="page"':''}>${kcIcon('folder')}<span>全部资料</span><small>${kcDocs.length}</small></button></div>${kcTreeNodes()}</nav><div class="kc-tree-foot">目录可以继续分层。<br>右侧显示当前层级的文件与子目录。</div></aside><div class="kc-directory-main"><nav class="kc-breadcrumb" aria-label="目录面包屑"><button data-kc-folder="root">${kcIcon('folder')}全部资料</button>${path.map((f,i)=>`${kcIcon('chev')}<button data-kc-folder="${f.id}" ${i===path.length-1?'aria-current="page"':''}>${kcEsc(f.name)}</button>`).join('')}</nav><div class="kc-directory-heading"><div><h2>${kcEsc(folder?.name||'全部资料')}</h2><p>${searching?'搜索当前目录及全部子目录':kcChildren(kcState.folderId).length+' 个子目录 · '+kcDocs.filter(d=>(d.folderId||null)===kcState.folderId).length+' 份本级文件'} <span>共 ${total.length} 份资料</span></p></div><button class="kc-btn soft" data-kc-ask-folder="${folderId}" ${ready.length?'':'disabled'}>${kcIcon('chat')}基于此目录提问 <small>${ready.length}</small></button>${folder?`<button class="kc-btn" data-demo-delete-folder="${folder.id}">删除目录</button>`:''}</div><div class="kc-directory-toolbar"><label class="kc-search">${kcIcon('search')}<input id="kc-search" aria-label="搜索资料" placeholder="搜索当前目录及子目录" value="${kcEsc(kcState.query)}"></label><button class="kc-btn" data-kc-directory-action="new">${kcIcon('plus')}新建目录</button><button class="kc-btn" data-kc="upload">${kcIcon('upload')}上传到此目录</button></div><div class="kc-directory-filter"><label><input type="checkbox" id="kc-include-subfolders" ${kcState.includeSubfolders||searching?'checked':''} ${searching?'disabled':''}>包含子目录文件</label><span class="spacer"></span><select class="kc-select" id="kc-category-filter" aria-label="筛选知识类型">${kcOptions(kcCats.map(x=>x[0]),kcState.category)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><button class="kc-btn quiet" data-kc="reset-filters">重置</button></div><section class="kc-panel kc-directory-table">${kcState.selected.size?`<div class="kc-bulkbar">已选择 ${kcState.selected.size} 份资料<button class="kc-btn quiet" data-kc-directory-action="move-selected">移动到目录</button></div>`:''}<div class="kc-table-wrap"><table class="kc-table"><thead><tr><th><input type="checkbox" id="kc-select-all" aria-label="选择当前列表全部有效资料" ${docs.filter(d=>d.status==='可检索').length&&docs.filter(d=>d.status==='可检索').every(d=>kcState.selected.has(d.id))?'checked':''}></th><th>名称</th><th>类型 / 版本</th><th>状态 / 数量</th><th>操作</th></tr></thead><tbody>${children.map(f=>`<tr class="kc-folder-table-row"><td></td><td><div class="kc-docname"><span class="kc-folder-symbol">${kcIcon('folder')}</span><div><button data-kc-folder="${f.id}">${kcEsc(f.name)}</button><small>${searching?kcEsc(kcFolderPath(f.parentId)):kcChildren(f.id).length+' 个子目录'}</small></div></div></td><td>目录</td><td><span class="kc-folder-count">${kcDirectoryDocs(f.id).length} 份资料</span></td><td><button class="kc-table-actions" data-kc-folder="${f.id}">进入</button><button class="kc-table-actions" data-kc-folder-rename="${f.id}">重命名</button></td></tr>`).join('')}${docs.map(d=>`<tr><td><input type="checkbox" data-kc-select="${d.id}" aria-label="选择 ${kcEsc(d.name)}" ${kcState.selected.has(d.id)?'checked':''} ${d.status==='可检索'?'':'disabled'}></td><td><div class="kc-docname">${kcFile(d)}<div><button data-kc-preview="${d.id}">${kcEsc(d.name)}.${d.ext}</button><small>${d.size} · ${d.date}</small>${searching||kcState.includeSubfolders?`<button class="kc-file-path" data-kc-folder="${d.folderId||'root'}" title="${kcEsc(kcFolderPath(d.folderId))}">${kcEsc(kcFolderPath(d.folderId).replace('全部资料 / ',''))}</button>`:''}</div></div></td><td>${d.cat}<small style="display:block">${d.version}</small></td><td>${kcBadge(d.status)}</td><td><button class="kc-table-actions" data-kc-preview="${d.id}">查看</button><button class="kc-table-actions" data-kv-download="${d.id}">下载</button>${demoStar(d)}<button class="kc-table-actions" data-demo-menu="${d.id}">⋯</button></td></tr>`).join('')}${!children.length&&!docs.length?`<tr><td colspan="5"><div class="kc-empty">${kcIcon('folder')}<p>${searching?'没有找到匹配的目录或文件。':'当前目录还没有文件。可以继续新建子目录，或上传资料。'}</p><button class="kc-btn" ${searching?'data-kc="reset-filters"':'data-kc="upload"'}>${searching?'清除筛选':'上传资料'}</button></div></td></tr>`:''}</tbody></table></div><div class="kc-table-footer"><span>${children.length} 个目录 · ${docs.length} 份文件${searching||kcState.includeSubfolders?'（含子目录）':'（当前层级）'}</span><span>${kcAncestors(kcState.folderId).length?'第 '+kcAncestors(kcState.folderId).length+' 层':'根目录'}</span></div></section><div class="kc-directory-tip">${kcIcon('light')}基于目录提问时，检索范围包括所有子目录下的可检索资料。</div></div></section>`;}
 function kcMaintenance(){let failed=kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)),disabled=kcDocs.filter(d=>d.status==='已停用');return `<section class="kc-maintenance"><div class="kc-maint-stats">${[['drafts','file',kcDrafts.length,'待确认草稿','确认内容后加入团队知识'],['errors','alert',failed.length,'解析待处理','完善资料，让知识可被找到'],['disabled','clock',disabled.length,'已停用资料','保留历史，默认不参与问答']].map(([id,icon,n,title,copy])=>`<button class="kc-stat ${kcState.tab===id?'active':''}" data-kc-maint="${id}">${kcIcon(icon)}<div><div><b>${n}</b> <span>${title}</span></div><small>${copy}</small></div></button>`).join('')}</div><div class="kc-maint-title"><strong>${{drafts:'待确认的知识草稿',errors:'需要处理的资料',disabled:'已停用的历史资料'}[kcState.tab]}</strong><small>每一份可靠知识，都值得维护。</small></div>${kcState.tab==='drafts'?kcDrafts.map(d=>`<article class="kc-task"><span class="kc-file-icon docx">稿</span><div class="kc-task-body"><h3>${kcEsc(d.title)} ${kcBadge('待确认')}</h3><p>${kcEsc(d.body.split('\n')[0])}</p><div class="kc-task-meta"><span>${d.cat} · ${d.service}</span><span>${d.origin}</span><span>适用版本：${d.version}</span></div></div><button class="kc-btn" data-kc-draft="${d.id}">审阅草稿</button></article>`).join(''):(kcState.tab==='errors'?failed:disabled).map(d=>`<article class="kc-task">${kcFile(d)}<div class="kc-task-body"><h3>${kcEsc(d.name)}.${d.ext} ${kcBadge(d.status)}</h3><p>${d.status==='待解析'?'文件名已开始归档，实际内容尚未上传或解析。':kcEsc(d.summary)}</p><div class="kc-task-meta"><span>${d.service} · ${d.version}</span><span>${d.owner}</span></div></div>${d.status==='已停用'?`<button class="kc-btn" data-kc-restore="${d.id}">重新启用</button>`:`<button class="kc-btn" data-kc-retry="${d.id}">${d.status==='待解析'?'查看状态':'重试解析'}</button>`}</article>`).join('')}${(kcState.tab==='drafts'&&!kcDrafts.length)||(kcState.tab==='errors'&&!failed.length)||(kcState.tab==='disabled'&&!disabled.length)?`<div class="kc-panel kc-empty">${kcIcon('check')}<p>当前没有待处理内容。</p></div>`:''}<div class="kc-maint-info">${kcIcon('light')}自动整理的内容先进入草稿。核对来源、适用版本和关键结论后，再发布给团队使用。</div></section>`;}
 const kcModels={
- text:{active:false,url:'',model:'',contextWindow:'',maxOutputTokens:'',key:false},
- vision:{active:false,url:'',model:'',contextWindow:'',maxOutputTokens:'',key:false,docs:true,images:true}
+ text:{active:true,url:'https://text.example.com/v1/chat/completions',model:'示例文本模型',contextWindow:'',maxOutputTokens:'',key:false},
+ vision:{active:true,url:'https://vision.example.com/v1/chat/completions',model:'示例视觉模型',contextWindow:'',maxOutputTokens:'',key:false,docs:true,images:true}
 };
 let kcPicture=null;
 if(!new URLSearchParams(location.search).has('preview')||new URLSearchParams(location.search).get('preview')==='paste'){

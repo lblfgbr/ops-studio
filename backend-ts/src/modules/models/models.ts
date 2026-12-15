@@ -58,16 +58,16 @@ export function imageData(buffer:Buffer){
  if(!mime)throw invalid('仅支持 PNG、JPEG、WebP 图片');
  return 'data:image/'+mime+';base64,'+buffer.toString('base64');
 }
-export async function complete(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer){
+export async function complete(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer,system?:string){
  if(!provider.active)throw invalid('模型未启用');
  const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageData(image)}}]:prompt;
- checkInput(provider,prompt,image);
+ checkInput(provider,system?system+'\n'+prompt:prompt,image);
  const controller=new AbortController();
  try{
   const res=await fetch(provider.url,{
    method:'POST',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(120000),controller.signal]),
    headers:{'Content-Type':'application/json',...(provider.key?{Authorization:'Bearer '+provider.key}:{})},
-   body:JSON.stringify({model:provider.model,max_tokens:provider.maxOutputTokens,stream:false,messages:[{role:'user',content}]})
+   body:JSON.stringify({model:provider.model,max_tokens:provider.maxOutputTokens,stream:false,messages:[...(system?[{role:'system',content:system}]:[]),{role:'user',content}]})
   });
   if(!res.ok||!res.body)throw Error();
   const chunks:Uint8Array[]=[];

@@ -33,7 +33,7 @@ export function compile(sources:string[]){
    if(!line.startsWith('|'))continue;
    const [,key='',value='',,terms='']=line.split('|').map(v=>v.trim().replaceAll('**',''));
    index.get(key)?.repos.push(...repos(line));
-   if(section==='3.1'&&/^P[013]$/.test(key))for(const w of words(terms))levels.set(w.toLowerCase(),key);
+   if(section==='3.1'&&/^P[0123]$/.test(key))for(const w of words(terms))levels.set(w.toLowerCase(),key);
    if(section==='3.2')for(const c of index.values())if([c.name,...c.name.split(/[（）]/)].includes(key)&&key)c.words.push(...words(value));
   }
  }
@@ -43,7 +43,7 @@ export function compile(sources:string[]){
  }
  const count=cards.reduce((n,c)=>n+c.words.length,0);
  if(!count||count>5000||cards.some(c=>c.words.some(w=>w.length>128)))throw Error('请提供 1 至 5000 个关键词或仓库名，单词最长 128 字符');
- return {cards,levels,count};
+ return {cards,levels,count,fullText:sources.join('\n\n')};
 }
 
 export function identify(kb:ReturnType<typeof compile>|undefined,fields:Record<string,string>,projects:string[]){
