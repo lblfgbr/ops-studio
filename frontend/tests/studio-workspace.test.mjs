@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createStudio} from './helpers/studio-harness.mjs';
 
-const routes=['environments/build','environments/container','environments/vm','home/tools','home/overview','container/dashboard','container/build','container/deploy','container/resources','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog'];
+const routes=['environments/build','environments/container','environments/vm','home/tools','home/settings','home/models','home/overview','container/dashboard','container/build','container/deploy','container/resources','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog'];
 function actions(d) {
   const map=new Map();
   for(const node of d.querySelectorAll('button,input,select,textarea,a,form,summary'))for(const attr of node.attributes) {

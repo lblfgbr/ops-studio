@@ -21,9 +21,9 @@ export class CodehubSettings {
  }
  clear(){this.store.deleteRecord('codehub-settings','token');return this.status();}
  token(){
-  const secret=this.store.getRecord<Secret>('codehub-settings','token');if(!secret)throw Error('请先在首页公共配置中配置 CodeHub Token。');
+  const secret=this.store.getRecord<Secret>('codehub-settings','token');if(!secret)throw Error('请先在配置中心的通用配置中配置 CodeHub Token。');
   try{const decipher=createDecipheriv('aes-256-gcm',this.key(),Buffer.from(secret.iv,'base64'));decipher.setAuthTag(Buffer.from(secret.tag,'base64'));return Buffer.concat([decipher.update(Buffer.from(secret.encrypted,'base64')),decipher.final()]).toString('utf8');}
-  catch{throw Error('CodeHub Token 无法解密，请在首页公共配置中重新配置。');}
+  catch{throw Error('CodeHub Token 无法解密，请在配置中心的通用配置中重新配置。');}
  }
 }
 

@@ -30,13 +30,13 @@ test('左下角展示与项目配置一致的版本号', () => {
   页面实例.window.close()
 })
 
-test('正式页面可以在六个工作空间之间切换', () => {
+test('正式页面可以在五个工作空间之间切换', () => {
   const 页面实例 = 打开页面()
   const 文档 = 页面实例.window.document
 
   assert.deepEqual(
     [...文档.querySelectorAll('[data-platform-domain]')].map(入口 => 入口.dataset.platformDomain),
-    ['automation', 'environments', 'container', 'virtualization', 'tools', 'applications']
+    ['automation', 'container', 'virtualization', 'tools', 'applications']
   )
   assert.equal(文档.querySelector('.pr-switch-menu').tagName, 'NAV')
   assert.equal(文档.querySelector('[data-platform-domain="automation"]').getAttribute('aria-current'), 'page')
@@ -46,6 +46,9 @@ test('正式页面可以在六个工作空间之间切换', () => {
   文档.querySelector('[data-page="resources"]').click()
   assert.equal(文档.querySelector('.environment-version-card label').textContent, '版本')
   assert.doesNotMatch(文档.querySelector('.environment-version-card').textContent, /当前发布版本/)
+  assert.equal(文档.querySelector('.cc h1').textContent,'配置中心')
+  文档.querySelector('.cc [data-portal-page=tools]').click()
+  文档.querySelector('[data-portal-space=container]').click()
 
   文档.querySelector('[data-platform-domain="virtualization"]').click()
   assert.equal(文档.querySelector('.platform-placeholder h1').textContent, '虚机运维')

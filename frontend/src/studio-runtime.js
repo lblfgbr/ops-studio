@@ -16,6 +16,27 @@ window.mountReviewRules=mountReviewRules;
 import './model-settings.css';
 import {openModels} from './model-settings.js';
 
+let modelRequest;
+async function refreshModelStatus(){
+ const rows=document.querySelectorAll('[data-model-status]');
+ if(!rows.length)return;
+ try{
+  modelRequest??=fetch('/api/models').then(res=>{
+   if(!res.ok)throw Error();
+   return res.json();
+  }).finally(()=>{modelRequest=null;});
+  const models=await modelRequest;
+  for(const row of rows){
+   const kind=row.dataset.modelStatus;
+   const provider=models[kind];
+   row.textContent=provider.active?provider.model||'待配置':kind==='text'?'Pi CLI':'未启用';
+  }
+ }catch{
+  for(const row of rows)row.textContent='读取失败';
+ }
+}
+document.addEventListener('studio-render-layout',refreshModelStatus);
+refreshModelStatus();
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-global-models]');
  if(!button||button.disabled||document.querySelector('.global-model-dialog'))return;
@@ -24,7 +45,10 @@ document.addEventListener('click',async event=>{
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
  document.body.append(dialog);
  try{
-  await openModels(dialog,()=>window.showToast('全局模型配置已保存'));
+  await openModels(dialog,()=>{
+   window.showToast('全局模型配置已保存');
+   void refreshModelStatus();
+  },button.dataset.globalModels);
  }catch(error){
   dialog.remove();
   window.showToast(error.message);

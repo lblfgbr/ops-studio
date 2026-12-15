@@ -27,7 +27,7 @@ async function page(t,configured){
  return {w,d,writes,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
 
-test('未配置 Token 时指向首页公共配置，不在业务页输入凭据',async t=>{
+test('未配置 Token 时指向首页配置中心，不在业务页输入凭据',async t=>{
  const {d,click,writes}=await page(t,false);
  click('fetch');
  assert.equal(d.querySelector('dialog a').hash,'#/home/settings');

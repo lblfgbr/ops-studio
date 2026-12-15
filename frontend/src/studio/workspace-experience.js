@@ -10,9 +10,9 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['container/build','构建','容器运维','单分支、双分支对比、产物、日志'],
     ['container/deploy','部署','容器运维','快速部署、审阅 Values、服务进度'],
     ['container/operations','服务资源','容器运维','命名空间、资源、YAML 和变更预览'],
-    ['environments/build','构建环境','环境管理','版本、工作目录与 SSH 连接测试'],
-    ['environments/container','容器环境','环境管理','版本、业务面、管理面与 SSH 连接测试'],
-    ['environments/vm','虚机环境','环境管理','虚拟机、SSH 账号、工作目录与连接测试'],
+    ['environments/build','构建环境','配置中心','版本、工作目录与 SSH 连接测试'],
+    ['environments/container','容器环境','配置中心','版本、业务面、管理面与 SSH 连接测试'],
+    ['environments/vm','虚机环境','配置中心','虚拟机、SSH 账号、工作目录与连接测试'],
     ['automation','自动化概览','自动化','执行情况与治理入口'],
     ['automation/tools','自动化工具','自动化','UT 治理、MR 检视与质量检查'],
     ['automation/group-mr','MR 检视','自动化','手动提交或群监听，查看代码、意见并审核合入'],
@@ -22,7 +22,8 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['automation/schedules','定时计划','自动化','计划配置、执行与历史'],
     ['automation/knowledge','服务知识','自动化','检视经验与知识维护'],
     ['automation/settings','自动化设置','自动化','执行配置、MR 与通知'],
-    ['home/settings','公共配置','首页','CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
+    ['home/models','模型配置','配置中心','文本模型和视觉模型'],
+    ['home/settings','通用配置','配置中心','CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
     ['issues/list','问题单列表','问题单自动化','抓取 DTS、版本和业务模块识别'],
     ['issues/settings','识别配置','问题单自动化','知识中心注入和在研版本'],
     ['applications','应用中心','应用','应用入口、收藏与管理'],
@@ -82,7 +83,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
   function addNavigation(shell,key){
     const sidebar=shell.querySelector('.variant-a-sidebar');if(!sidebar||sidebar.querySelector('.ux-space-name'))return;
     sidebar.id='ux-navigation';
-    const group=key.startsWith('environments/')?'环境管理':key.startsWith('container')?'容器运维':key.startsWith('automation')?'研发自动化':key.startsWith('tools')?'开发工具':'应用工作区';
+    const group=key.startsWith('environments/')?'配置中心':key.startsWith('container')?'容器运维':key.startsWith('automation')?'研发自动化':key.startsWith('tools')?'开发工具':'应用工作区';
     const head=make('div','ux-space-name');head.append(make('span','ux-space-mark',group.slice(0,1)),make('div','',group));head.append(make('small','','WORKSPACE'));sidebar.prepend(head);
     if(key.startsWith('automation')){
       const original=shell.querySelector('.capability-switch');
@@ -198,7 +199,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     const home=shell.querySelector('.pr-home'),input=home?.querySelector('#pr-search');if(!input||home.querySelector('.ux-home-results'))return;
     input.placeholder='搜索功能：部署、JSON、质量检查…';
     const query=input.value.toLowerCase().trim(),results=make('section','ux-home-results');results.setAttribute('aria-label','功能搜索结果');results.hidden=!query;
-    if(query){const matches=routes.filter(r=>(!r[0].startsWith('home/')||r[0]==='home/settings')&&r.join(' ').toLowerCase().includes(query));results.append(make('h2','','功能直达 · '+matches.length+' 项'));const list=make('div','ux-home-result-grid');matches.forEach(([path,name,group,description])=>{const a=make('a');a.href=path.startsWith('issues/')?'/issues.html#/'+path.slice(7):'#/'+path;a.append(make('small','',group),make('strong','',name),make('span','',description));list.append(a)});results.append(list);if(!matches.length)results.append(make('p','','没有找到功能，试试“构建”“日志”或“JSON”。'))}
+    if(query){const matches=routes.filter(r=>(!r[0].startsWith('home/')||['home/settings','home/models'].includes(r[0]))&&r.join(' ').toLowerCase().includes(query));results.append(make('h2','','功能直达 · '+matches.length+' 项'));const list=make('div','ux-home-result-grid');matches.forEach(([path,name,group,description])=>{const a=make('a');a.href=path.startsWith('issues/')?'/issues.html#/'+path.slice(7):'#/'+path;a.append(make('small','',group),make('strong','',name),make('span','',description));list.append(a)});results.append(list);if(!matches.length)results.append(make('p','','没有找到功能，试试“构建”“日志”或“JSON”。'))}
     home.querySelector('.pr-home-head').after(results);
     const heads=[...home.querySelectorAll(':scope>.pr-section-head')];if(heads.length===2){const dock=make('div','ux-home-dock');heads[0].before(dock);heads.forEach(head=>{const body=head.nextElementSibling,section=make('section','ux-home-dock-section');dock.append(section);section.append(head);if(body)section.append(body)})}
   }

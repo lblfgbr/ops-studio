@@ -21,7 +21,7 @@ export async function client(token:string):Promise<Call>{
  let id=0;
  return async(method,params)=>{
   const response=await fetch(template.DTS_MCP_URL,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','x-auth-token':token},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params}),signal:AbortSignal.timeout(30000)});
-  if(response.status===401||response.status===403)throw new DtsAuthError('DTS Token 已失效或无权限，请在首页公共配置更新。');
+  if(response.status===401||response.status===403)throw new DtsAuthError('DTS Token 已失效或无权限，请在配置中心的通用配置更新。');
   if(!response.ok)throw Error('DTS 请求失败，请检查内网连接及登录状态。');
   const raw=(await response.text()).replaceAll(token,'[已隐藏]');let value:unknown;
   if(response.headers.get('content-type')?.includes('text/event-stream')){

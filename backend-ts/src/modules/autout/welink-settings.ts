@@ -33,9 +33,9 @@ export class WelinkSettings {
  }
  clear(){this.store.deleteRecord('welink-settings','token');return this.status();}
  token(){
-  const secret=this.store.getRecord<Secret>('welink-settings','token');if(!secret){const token=process.env.WELINK_TOKEN?.trim();if(token)return token;throw Error('请在首页公共配置中配置 WeLink Token，或设置 WELINK_TOKEN。');}
+  const secret=this.store.getRecord<Secret>('welink-settings','token');if(!secret){const token=process.env.WELINK_TOKEN?.trim();if(token)return token;throw Error('请在配置中心的通用配置中配置 WeLink Token，或设置 WELINK_TOKEN。');}
   try{const decipher=createDecipheriv('aes-256-gcm',this.key(),Buffer.from(secret.iv,'base64'));decipher.setAuthTag(Buffer.from(secret.tag,'base64'));return Buffer.concat([decipher.update(Buffer.from(secret.encrypted,'base64')),decipher.final()]).toString('utf8');}
-  catch{throw Error('WeLink Token 无法解密，请在首页公共配置中重新配置。');}
+  catch{throw Error('WeLink Token 无法解密，请在配置中心的通用配置中重新配置。');}
  }
 }
 

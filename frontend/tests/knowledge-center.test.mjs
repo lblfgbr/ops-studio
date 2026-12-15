@@ -58,13 +58,14 @@ test('separate model settings preserve masked keys and enable image questions',a
    if(url.endsWith('/models/test'))checked=JSON.parse(opts.body);
    if(opts.method==='PUT')saved=JSON.parse(opts.body);
    if(url.endsWith('/ask'))asked=JSON.parse(opts.body);
-   return {ok:true,json:async()=>url.endsWith('/models')?{
+   return {ok:true,json:async()=>url.endsWith('/capabilities')?{images:true}:url.endsWith('/models')?{
     text:{active:true,model:'t',contextWindow:32768,maxOutputTokens:4096,url:'https://text.example/v1/chat/completions',hasKey:true},
     vision:{active:false,model:'',url:'',hasKey:false,docs:true,images:true}
    }:{folders:[],documents:[],answer:'结果',sources:[]}};
   };
   w.eval(source);await tick();
-  d.querySelector('[data-action=models]').click();await tick();
+  assert.equal(d.querySelector('.kc-top a[href$="/home/models"]').textContent,'配置中心');
+  await w.openModels(d.querySelector('#dialog'),()=>{});
   assert.equal(d.querySelector('[data-mfield=key]').value,'');
   assert.match(d.querySelector('#km-budget').textContent,/28,672/);
   d.querySelector('[data-kmodel=vision]').click();
@@ -449,7 +450,7 @@ test('the library shares the knowledge header, sidebar and tab strip across rout
   w.eval(source);await tick();
   for(const tab of ['library','home','chat','library']){
    d.querySelector('.kc-tabs [data-value='+tab+']').click();
-   for(const selector of ['.kc-sidebar','.kc-top','.kc-heading','.kc-tabs','main','#dialog','[data-action=upload]','[data-action=models]']){
+   for(const selector of ['.kc-sidebar','.kc-top','.kc-heading','.kc-tabs','main','#dialog','[data-action=upload]','.kc-top a[href$="/home/models"]']){
     assert.equal(d.querySelectorAll(selector).length,1,selector);
    }
    assert.equal(d.querySelector('.kc-tabs [aria-current=page]').dataset.value,tab);

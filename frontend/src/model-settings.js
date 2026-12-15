@@ -1,4 +1,4 @@
-export async function openModels(dialog,onSaved){
+export async function openModels(dialog,onSaved,initialTab='text'){
  const kcEsc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const icons={picture:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>',chat:'<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-9A9 9 0 1 1 21 11.5Z"/><path d="M7 9h9M7 13h6"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>'};
  const kcIcon=name=>'<span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true">'+icons[name]+'</svg></span>';
@@ -14,7 +14,7 @@ export async function openModels(dialog,onSaved){
   c.contextWindow=String(c.contextWindow??'');
   c.maxOutputTokens=String(c.maxOutputTokens??'');
  }
- let tab='text',busy=false;
+ let tab=initialTab,busy=false;
  function draw(){
   const m={tab,draft,notice:''};
   dialog.innerHTML=kcModelDialog(m);

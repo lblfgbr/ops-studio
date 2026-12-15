@@ -100,7 +100,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   try{
    let call:Call;
    try{call=await connect();await call('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'ops-studio',version:'1.0'}});}
-   catch{throw fail('连接 DTS 失败，请检查内网和首页公共配置中的 DTS Token',424);}
+   catch{throw fail('连接 DTS 失败，请检查内网和配置中心的通用配置中的 DTS Token',424);}
    const items:Ticket[]=[],errors=[];
    for(const id of ids){
     let ticket:Ticket;

@@ -65,7 +65,7 @@ async function scene(route,{storageFailure=false}={}){
   const find=selector=>{const node=d.querySelector(selector);assert.ok(node,selector);return node};
   const click=async selector=>{find(selector).click();await wait(60)};
   const input=async(selector,value,type='input')=>{const node=find(selector);node.value=value;node.dispatchEvent(new w.Event(type,{bubbles:true}));await wait(60)};
-  const repaint=async()=>{const marker=d.createElement('span');find('#ux-main').append(marker);await wait(30);marker.remove();await wait(30)};
+  const repaint=async()=>{const marker=d.createElement('span');find('main.variant-a-main').append(marker);await wait(30);marker.remove();await wait(30)};
   return {...app,calls,streams,task,deployment,find,click,input,repaint};
 }
 
@@ -166,7 +166,14 @@ test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()
  try{
   const {find,d,click,w}=app;
   assert.equal(d.querySelector('[data-workspace-card=environments]'),null);
-  await click('header [data-portal-space=environments]');
+  assert.equal(d.querySelectorAll('header .global-model-trigger').length,1);
+  await click('header [data-portal-page=settings]');
+  assert.equal(find('.cc-tabs [aria-current]').textContent,'通用配置');
+  await click('.cc-tabs [data-portal-page=models]');
+  assert.equal(w.location.hash,'#/home/models');
+  assert.equal(d.querySelectorAll('[data-global-models]').length,2);
+  await click('.cc-tabs [data-portal-space=environments]');
+  assert.equal(find('.cc-tabs [aria-current]').textContent,'环境配置');
   await click('[data-resource-type=vm]');
   assert.equal(w.location.hash,'#/environments/vm');
   assert.match(find('.environment-table').textContent,/ossuser/);
