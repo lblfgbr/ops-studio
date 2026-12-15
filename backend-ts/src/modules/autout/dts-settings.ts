@@ -20,8 +20,8 @@ export class DtsSettings {
  }
  clear(){this.store.deleteRecord('dts-settings','token');return this.status();}
  token(){
-  const secret=this.store.getRecord<Secret>('dts-settings','token');if(!secret)throw Error('请先在连接设置中配置 DTS Token。');
+  const secret=this.store.getRecord<Secret>('dts-settings','token');if(!secret)throw Error('请先在首页公共配置中配置 DTS Token。');
   try{const decipher=createDecipheriv('aes-256-gcm',this.key(),Buffer.from(secret.iv,'base64'));decipher.setAuthTag(Buffer.from(secret.tag,'base64'));return Buffer.concat([decipher.update(Buffer.from(secret.encrypted,'base64')),decipher.final()]).toString('utf8');}
-  catch{throw Error('DTS Token 无法解密，请在连接设置中重新配置。');}
+  catch{throw Error('DTS Token 无法解密，请在首页公共配置中重新配置。');}
  }
 }

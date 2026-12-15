@@ -1,3 +1,4 @@
+import {issueRoutes} from './modules/issues/issues.js';
 import {knowledgeCenterRoutes} from './modules/knowledge/knowledge.js';
 import {ToolsService,toolsRoutes} from './modules/tools/tools.js';
 import {ApplicationService,applicationRoutes} from './modules/applications/applications.js';
@@ -60,5 +61,6 @@ export async function createApp(config: Config) {
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
+  issueRoutes(app,store);
   return app;
 }

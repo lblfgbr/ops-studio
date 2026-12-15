@@ -7,7 +7,7 @@ const pause=()=>new Promise(resolve=>setTimeout(resolve,100));
 
 test('Java 设置可回显、保存和清除，取消编辑不保存',async()=>{
  let saved={java:{mavenRepository:'D:\\Maven Cache\\repository'}},writes=0;
- const dom=new JSDOM(html,{url:'http://localhost/#/automation/settings',runScripts:'dangerously',beforeParse(w){w.scrollTo=()=>{};w.fetch=async(url,options)=>({ok:true,status:200,json:async()=>{if(url==='/api/automation/language-settings'){if(options?.method==='PUT'){saved=JSON.parse(options.body);writes++;}return structuredClone(saved);}return [];}});}});
+ const dom=new JSDOM(html,{url:'http://localhost/#/home/settings',runScripts:'dangerously',beforeParse(w){w.scrollTo=()=>{};w.fetch=async(url,options)=>({ok:true,status:200,json:async()=>{if(url==='/api/automation/language-settings'){if(options?.method==='PUT'){saved=JSON.parse(options.body);writes++;}return structuredClone(saved);}return [];}});}});
  try{await pause();const d=dom.window.document;
   const open=async()=>{d.querySelector('[data-qw-drawer="java-settings"]').click();await pause();return d.querySelector('#java-maven-repository');};
   let input=await open();assert.equal(input.value,saved.java.mavenRepository);

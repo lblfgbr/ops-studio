@@ -102,7 +102,7 @@ test('选择框点击外部收起，内部多选保留展开，切换选择框�
 test('DTS Token 仅在密码框输入，保存后不回显并支持清除',async()=>{
  let configured=false,received='';
  const dom=page((path,options)=>{if(path!=='/api/auto-ut/dts-settings')return;if(options?.method==='PUT'){received=JSON.parse(options.body).token;configured=true;}if(options?.method==='DELETE')configured=false;return{configured};});
- try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-automation-nav="settings"]').click();d.querySelector('[data-qw-drawer="dts"]').click();await pause();
+ try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-portal-page="settings"]').click();d.querySelector('[data-qw-drawer="dts"]').click();await pause();
  assert.equal(d.querySelector('#dts-token').type,'password');assert.match(d.querySelector('#dts-status').textContent,/未配置/);
  d.querySelector('#dts-token').value='test-secret-token';d.querySelector('#dts-save').click();await pause();assert.equal(received,'test-secret-token');assert.equal(d.querySelector('#dts-token').value,'');assert.match(d.querySelector('#dts-status').textContent,/已配置/);assert.ok(!d.documentElement.outerHTML.includes('test-secret-token'));assert.ok(!JSON.stringify(dom.window.sessionStorage).includes('test-secret-token'));
  d.querySelector('#dts-clear').click();await pause();assert.match(d.querySelector('#dts-status').textContent,/未配置/);

@@ -8,8 +8,12 @@ test('settings groups expose one entry per configuration, isolate drawers and sa
  const writes=[];let connection={url:'https://example.test/query',datasourceId:1,timeoutSeconds:30,parallel:2,auth:'none'};
  const dom=new JSDOM(html,{url:'http://localhost/#/automation/settings',runScripts:'dangerously',beforeParse(w){w.scrollTo=()=>{};w.fetch=async(url,options)=>{if(options?.method)writes.push({url,...options});if(url==='/api/quality/settings'&&options?.method==='PUT')connection=JSON.parse(options.body);return{ok:true,status:200,json:async()=>url==='/api/quality/settings'?{...connection}:url.endsWith('/codehub-settings')?{configured:true}:url.endsWith('/dts-settings')||url.endsWith('/welink-settings')?{configured:false}:url.endsWith('/welink-mcp-settings')?{config:{packageUrl:'https://example.test/pkg',indexUrl:'https://example.test/simple',insecureHosts:''},defaults:{}}:[]};};}});
  t.after(()=>dom.window.close());await pause();const d=dom.window.document;
- assert.deepEqual([...d.querySelectorAll('.studio-setting-section>h2')].map(e=>e.textContent),['连接与认证','执行配置','服务知识','MR 与通知']);
- assert.deepEqual([...d.querySelectorAll('.studio-setting-row [data-qw-drawer]')].map(e=>e.dataset.qwDrawer),['codehub','welink','connection','dts','java-settings','execution','versions','mr-settings']);
+ assert.deepEqual([...d.querySelectorAll('.studio-setting-section>h2')].map(e=>e.textContent),['执行配置','服务知识','MR 与通知']);
+ assert.deepEqual([...d.querySelectorAll('.studio-setting-row [data-qw-drawer]')].map(e=>e.dataset.qwDrawer),['execution','versions','mr-settings']);
+ assert.equal(d.querySelector('[data-qw-drawer="dts"]'),null);
+ d.querySelector('[data-portal-page="settings"]').click();await pause();
+ assert.equal(dom.window.location.hash,'#/home/settings');
+ assert.deepEqual([...d.querySelectorAll('.sc-row [data-qw-drawer]')].map(e=>e.dataset.qwDrawer),['dts','codehub','welink','connection','java-settings']);
  assert.equal(d.querySelector('[data-connection-status="codehub"]').textContent,'已配置');assert.equal(d.querySelector('[data-connection-status="dts"]').textContent,'未配置');
  d.querySelector('[data-qw-drawer="dts"]').click();await pause();assert.ok(d.querySelector('#dts-token'));assert.equal(d.querySelector('#welink-token'),null);assert.equal(d.querySelector('[data-qw-save]'),null);d.querySelector('[data-qw-close]').click();
  d.querySelector('[data-qw-drawer="connection"]').click();await pause();assert.equal(d.querySelector('#codehub-token'),null);assert.equal(d.querySelector('#dts-token'),null);assert.equal(d.querySelector('[data-qw-save]').textContent,'保存 Grafana 配置');

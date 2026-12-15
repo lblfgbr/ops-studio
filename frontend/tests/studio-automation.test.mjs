@@ -146,6 +146,7 @@ test('studio settings directory and original configuration drawer remain usable 
   await wait();
   assert.equal(sections[1].getAttribute('aria-current'), 'location');
   assert.equal(d.querySelectorAll('.ux-section-nav [aria-current="location"]').length, 1);
+  await click('[data-portal-page="settings"]');
   await click('[data-qw-drawer="codehub"]');
   assert.ok(find('.qw-drawer'));
   await click('[data-qw-close]');

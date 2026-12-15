@@ -1,0 +1,37 @@
+.ix .ixline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ix .ixbar,.ix .ixfoot{padding:18px 22px;color:#627389;font-size:13px}
+.ix .ixbox{padding:0;overflow:hidden}.ix table{width:100%;font-size:13px;text-align:left;border-collapse:collapse;white-space:nowrap}
+.ix :is(td,th){padding:16px 20px;border-bottom:1px solid #e7edf2;text-align:left}
+.ix th{background:#f6f8fb;color:#556477;font-size:12px}
+.ix small{display:block;margin-top:6px;color:#758398;font-size:12px}
+.ix td button,.ix a[download]{background:none;border:none;padding:0;color:#1766c4;cursor:pointer;font-weight:500;font-size:13px}
+.ix td:first-child button{color:#182e47;font-weight:600}
+.ix tr:hover td{background:#f9fbff}.ix :is(.pending,.ok){padding:4px 9px;border-radius:6px;background:#e7f7f2;color:#117760}
+.ix .pending{background:#fff4df;color:#995712}
+.ix :is(input:not([type=checkbox],[type=file]),select,textarea){border:1px solid #d8e0e9;padding:9px 12px;background:white;border-radius:7px;font:inherit;width:auto;max-width:100%;color:#203549}
+.ix #ixquery{width:290px}.ix .ixform{padding:26px;display:block;font-size:14px}
+.ix fieldset{border:0;padding:0;margin:0}.ix fieldset:disabled{opacity:.5}.ix #ixfiles label{display:block;margin:12px 0}
+.ix h3{margin:0 0 17px;font-size:16px}.ix p{color:#65748a;font-size:13px;line-height:1.8;margin:12px 0}
+.ix hr{border:0;border-top:1px solid #e2e9f0;margin:23px 0}.ix input[type=checkbox]{width:16px;height:16px;vertical-align:middle;accent-color:#1766c4}
+.ix dialog{border:0;border-radius:14px;padding:28px;width:min(540px,94vw);color:#162942;overflow-wrap:anywhere;margin:auto}
+.ix dialog::backdrop{background:#10213d55}.ix dialog h2{font-size:19px;margin:0}.ix #ixids{width:100%}
+.ix #ixmsg{color:#1766c4}.ix .ixform .ixline{gap:22px}.ix .ixform .button{cursor:pointer}
+@media(max-width:800px){.ix .ixline{gap:7px}.ix .ixbar span{margin-left:0!important}.ix .ixform{padding:16px}.ix .qw-head{flex-wrap:wrap}}
+.ix .kc-main,.ix .kc-content,.ix .ixbox{min-width:0;max-width:100%}.ix .kc-side-bottom{margin-top:auto}.ix .kc-content{width:100%}.ix .ixbox{margin-top:18px}.ix .ixform{margin-top:18px}.ix td button,.ix a[download]{color:#087867}.ix .ixform input[type=checkbox]{accent-color:#087867}.ix #ixmsg{color:#087867}.ix .kc-btn{cursor:pointer}.ix dialog:not([open]){display:none}
+
+.ix .kc-side-bottom{margin-top:auto}
+.ix .kc-main{min-width:0}
+.ix .ixform label{overflow-wrap:anywhere}
+.ix .ixform .ixline h3{margin:0}
+.ix .ixform fieldset{min-width:0}
+.ix .ixform a,.ix .ixnote a{color:var(--kc-green);text-decoration:underline}
+.ix .ixnote{padding:10px 15px;border-radius:8px;background:#fff4df;color:#785016;overflow-wrap:anywhere}
+.ix .ixbox td:first-child button{display:block;white-space:normal;text-align:left;min-width:190px;max-width:370px;overflow-wrap:anywhere}
+.ix .ixbox td:first-child button:hover{text-decoration:underline}
+.ix #ixfiles{max-height:280px;overflow:auto;margin-bottom:14px}
+.ix #ixdialog{max-height:88vh;overflow:auto}
+.ix #ixdialog p{white-space:pre-wrap}
+.ix #ixdialog summary{cursor:pointer;margin:12px 0}
+.ix .ixline .kc-btn:disabled{opacity:.55;cursor:wait}
+.ix .ixfoot{overflow-wrap:anywhere}
+.ix #ixerr,.ix #ixmsg.error{color:#a23122}

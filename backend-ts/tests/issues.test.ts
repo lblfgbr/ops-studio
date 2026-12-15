@@ -1,0 +1,96 @@
+import {z} from 'zod';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import {TaskStore} from '../src/platform/store.js';
+import {issueRoutes} from '../src/modules/issues/issues.js';
+import {compile,identify,version} from '../src/modules/issues/rules.js';
+
+const sample=`### 1. 故障助手
+- **典型关键词**：FM、告警
+- [服务](ssh://example.org/org/FaultService.git)
+### 2. 光路检测
+- **典型关键词**：OTDR
+### 3.1 关键词优先级
+| P1 | - | - | FM、OTDR |
+| P3 | - | - | 告警 |`;
+test('按 B、C 字段解析，覆盖转测、指定版本、日期边界和无法识别',()=>{
+ const b='MAE-MIE V100R027C10B041',c='MAE-NEM V100R027C00SPC100';
+ assert.equal(version(b,c,'27B').branch,'master');
+ assert.equal(version('',c,'27B').branch,'br_MAEV100R027C00_release');
+ assert.equal(version(b,'','',new Date('2027-06-30T15:59Z')).inDev,true);
+ assert.equal(version(b,'','',new Date('2027-06-30T16:00Z')).inDev,false);
+ assert.match(version(b,'').stage,/TR4A/);
+ assert.equal(version('bad',c).inDev,null);
+ assert.equal(version('','').branch,'');
+});
+test('强词、弱词、英文边界、冲突与无效文档',()=>{
+ const kb=compile([sample]);
+ assert.equal(identify(kb,{title:'FMEMate 告警'},[]).name,'');
+ assert.equal(identify(kb,{title:'FM 告警'},[]).name,'故障助手');
+ assert.equal(identify(kb,{title:'OTDR'},['FaultService']).candidates.length,2);
+ assert.equal(identify(kb,{title:'OTDR'},['FaultService']).name,'');
+ assert.throws(()=>compile(['# 空白']));
+});
+test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS2026121500001',doc=crypto.randomUUID();
+ const calls:string[]=[];
+ store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
+ store.db.prepare('INSERT INTO knowledge_files VALUES (?,?)').run(doc,Buffer.from(sample));
+ store.putRecord('kc-document',doc,{name:'业务.md',status:'ready'});
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  const name=String(params.name);calls.push(name);
+  const wrap=(v:unknown)=>({content:[{type:'text',text:JSON.stringify(v)}]});
+  if(name==='getDtsRelMrList')return wrap({totalRows:2,totalPages:2,result:[{mrUrl:'https://example.org/o/FaultService/-/merge_requests/1'}]});
+  if(name==='getCommentList')throw Error('secret');
+  return wrap({status:'success',result:{datas:[{dtsBizNo:id,detailDesc:'<p>测试</p><img src="signed">',sProdCNoName:'MAE-MIE V100R027C10'}]}});
+ });
+ try{
+  const save=(payload:object)=>app.inject({url:'/api/issues/settings',method:'PUT',payload});
+  assert.equal((await save({enabled:true,documents:[doc],comments:true})).statusCode,200);
+  const run=()=>app.inject({url:'/api/issues/fetch',method:'POST',payload:{ids:[id,id,'DTS99999']}});
+  const res=await run();
+  assert.doesNotMatch(res.body,/secret|signed/);
+  assert.equal(res.json().items[0].module.name,'故障助手');
+  assert.equal(res.json().errors.length,1);
+  assert.equal(res.json().items[0].warnings.length,1);
+  assert.equal(calls.filter(n=>n==='getDtsRelMrList').length,2);
+  store.deleteRecord('kc-document',doc);
+  assert.ok((await app.inject('/api/issues')).json().warning);
+  assert.equal((await save({enabled:true,documents:[doc]})).statusCode,400);
+  await save({enabled:false,mrs:false});calls.length=0;
+  await run();assert.deepEqual(calls,['batchQueryTicket','batchQueryTicket']);
+  const list=(await app.inject('/api/issues')).json().items;
+  assert.equal(list.length,1);assert.equal(list[0].module.name,'');
+ }finally{await app.close();store.close();}
+});
+test('DTS 客户端通过 JSON 和 SSE 读取单据，认证失败不泄露响应内容或覆盖历史',async()=>{
+ const {client}=await import('../src/modules/autout/dts.js');
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS2026121500002';
+ const original=globalThis.fetch;
+ let denied=false;
+ const methods:string[]=[];
+ globalThis.fetch=async(_url,options)=>{
+  if(denied)return new Response('internal secret',{status:403});
+  const rpc=z.object({id:z.number(),method:z.string(),params:z.object({name:z.string().optional(),arguments:z.unknown().optional()})}).parse(JSON.parse(String(options?.body)));
+  methods.push(rpc.params.name||rpc.method);
+  if(rpc.method==='initialize')return Response.json({id:rpc.id,result:{}});
+  assert.deepEqual(rpc.params.arguments,{arg0:[id],arg1:['sSolutionDesign'],arg2:true});
+  const ticket={dtsBizNo:id,sProdBNoName:'MAE-MIE V100R027C10B041',briefDesc:'测试'};
+  const text=JSON.stringify({status:'success',result:{datas:[ticket]}});
+  const envelope={id:rpc.id,result:{content:[{type:'text',text}]}};
+  return new Response('event: message\r\ndata: '+JSON.stringify(envelope)+'\r\n\r\n',{headers:{'Content-Type':'text/event-stream'}});
+ };
+ try{
+  issueRoutes(app,store,()=>client('test-only'));
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{mrs:false}});
+  const run=()=>app.inject({method:'POST',url:'/api/issues/fetch',payload:{ids:[id]}});
+  assert.equal((await run()).json().items[0].version.code,'27B');
+  assert.deepEqual(methods,['initialize','batchQueryTicket']);
+  denied=true;
+  const failed=await run();
+  assert.equal(failed.statusCode,424);assert.doesNotMatch(failed.body,/internal secret|test-only/);
+  assert.equal((await app.inject('/api/issues')).json().items.length,1);
+ }finally{globalThis.fetch=original;await app.close();store.close();}
+});

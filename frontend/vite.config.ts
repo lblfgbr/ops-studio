@@ -35,5 +35,5 @@ export default defineConfig({
    if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))outgoing.setHeader('x-kc-remote','1')
   })
  }}}},
- build:{modulePreload:{polyfill:false},rollupOptions:{input:{main:resolve(frontendDirectory,'index.html'),knowledge:resolve(frontendDirectory,'knowledge.html')}},outDir:resolve(frontendDirectory,'dist'),emptyOutDir:true}
+ build:{modulePreload:{polyfill:false},rollupOptions:{input:{issues:resolve(frontendDirectory,'issues.html'),main:resolve(frontendDirectory,'index.html'),knowledge:resolve(frontendDirectory,'knowledge.html')}},outDir:resolve(frontendDirectory,'dist'),emptyOutDir:true}
 })
