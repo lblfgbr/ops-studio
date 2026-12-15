@@ -58,7 +58,15 @@ let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
 const fixSteps=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR'];
 
 const fixBusy=id=>fixRuns.some(r=>r.id===id&&['排队中','执行中','待核对'].includes(r.state));
+function blocked(t){
+ if(!t)return '问题单不存在';
+ if(t.fixBlocked)return t.fixBlocked;
+ if(working(t)||!t.module?.name||!t.ai?.category?.result?.分类)return '请先完成业务模块和问题单类型识别';
+ if(t.review)return '请先复核识别结果';
+ return '';
+}
 function fixConfig(targets){
+ if(targets.some(blocked))return root.querySelector('.ixfoot').textContent='请先完成业务模块和问题单类型识别并复核';
  const available=targets.filter(t=>!fixBusy(t.id));
  if(!available.length)return root.querySelector('.ixfoot').textContent='所选单据均有执行中或待核对任务';
  const d=document.querySelector('#ixdialog');
@@ -104,6 +112,7 @@ function fixSummary(){
 }
 
 function fixDetail(r){
+ const reason=blocked(rows.find(t=>t.id===r.id));
  const report=[r.dir+' · '+r.branch+' → '+r.source,[r.summary,...r.files].filter(Boolean).join(' · '),r.tests,r.sha,r.url];
  return `<h2 id="ixhead">${esc(r.id)} · ${esc(fixStatus(r))}</h2><p>${esc(r.title)}<br>${esc(r.repo)} · ${esc(r.branch)} · 任务 #${esc(r.seq)}</p>
  ${r.note?'<p>修复要求　'+esc(r.note)+'</p>':''}
@@ -113,7 +122,7 @@ function fixDetail(r){
  }).join('')}</div>
  <p>${esc(r.message)}</p>
  <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button>
- ${r.state==='UT 失败'&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
+ ${r.state==='UT 失败'&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" '+(reason?'disabled title="'+esc(reason)+'"':'')+' data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
 }
 async function loadFixes(){
  const generation=++fixGeneration;
@@ -193,7 +202,9 @@ function checkState(){
  all.indeterminate=picked.size>0&&picked.size<count;
  document.querySelector('#ixregular').hidden=!!picked.size;
  document.querySelector('#ixbatch').hidden=!picked.size;
- document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单';
+ const countBlocked=selectedRows().filter(blocked).length;
+ document.querySelector('#ixbatch [data-fx=start]').disabled=syncing||!!countBlocked;
+ document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单'+(countBlocked?' · '+countBlocked+' 单识别未完成或待复核':'');
  for(const input of document.querySelectorAll('#ixrows [data-pick]')){
   input.checked=picked.has(input.dataset.pick);
   input.closest('tr').classList.toggle('ixselected',input.checked);
@@ -208,7 +219,7 @@ function list(){return visible().map(t=>{
  const biz=t.ai?.business,kind=t.ai?.category;
  const pending=!t.manual?.module&&cfg.enabled&&(!m.name||biz?.review);
  return `<tr data-row="${esc(t.id)}" class="${picked.has(t.id)?'ixselected':''}"><td><input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}" ${picked.has(t.id)?'checked':''}><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.manual?.raw?' · 手动':''}</small></td><td>${esc(v.branch||"—")}</td><td>${working(t)&&t.job.module&&!t.manual?.module?`<span class="ixworking">${stages[t.job.stage]}</span>`:`<span class="${pending?'pending':'ok'}">${esc(m.name||(cfg.enabled?'待复核':'未启用'))}</span><small>${esc(t.manual?.module?'手动':biz?.error?'调用失败':biz?.result?[biz.result.置信度+'置信度',pending?'待复核':''].filter(Boolean).join(' · '):m.reason)}</small>`}</td>
- <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops"><button data-fx="start" data-id="${esc(t.id)}" ${syncing?'disabled':''}>解决</button>${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
+ <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops"><button data-fx="start" data-id="${esc(t.id)}" title="${esc(blocked(t))}" ${syncing||blocked(t)?'disabled':''}>解决</button>${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
  }).join('')||'<tr><td colspan="8">'+(mine&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取')+'</td></tr>';
 }
 function page(){
@@ -216,7 +227,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.250 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.251 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>

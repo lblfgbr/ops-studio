@@ -168,6 +168,8 @@ test('多选跳过后台任务，重新抓取按20单分组，批量推断锁定
 
 test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据',async t=>{
  const {d,w,click,ticket}=await page(t,true);
+ ticket.module.name='探测';
+ ticket.ai={category:{result:{分类:'功能单'}}};
  const fetch=w.fetch,submitted=[];
  w.fetch=async(url,options)=>{
   if(url!=='/api/issues/runs')return fetch(url,options);
@@ -186,4 +188,25 @@ test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据
  assert.equal(d.querySelector('#fxrows img'),null);
  d.querySelector('[data-fx=detail]').click();
  assert.match(d.querySelector('dialog').textContent,/全量通过 8 条/);
+});
+
+test('缺少类型、识别中或待复核不可单独启动，混选整批禁用',async t=>{
+ const {d,w,click,ticket}=await page(t,true);
+ const fetch=w.fetch;
+ w.fetch=async(url,options)=>{
+  if(!['/api/issues/fetch','/api/issues'].includes(url))return fetch(url,options);
+  const ready={...ticket,module:{name:'探测'},ai:{category:{result:{分类:'功能单'}}}};
+  const items=[ready,{...ready,module:{name:''}},{...ready,ai:{}},{...ready,review:true},{...ready,job:{stage:'category',batch:'test',category:true}}]
+   .map((item,i)=>({...item,id:'DTS1234'+i}));
+  return {ok:true,json:async()=>({items,errors:[]})};
+ };
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ assert.deepEqual([...d.querySelectorAll('#ixrows [data-fx=start]')].map(b=>b.disabled),[false,true,true,true,true]);
+ d.querySelector('#ixcheckall').click();
+ const batch=d.querySelector('#ixbatch [data-fx=start]');
+ assert.equal(batch.disabled,true);
+ assert.match(d.querySelector('#ixselected').textContent,/4 单识别未完成/);
+ d.querySelector('#ixcheckall').click();
+ d.querySelector('[data-pick=DTS12340]').click();
+ assert.equal(batch.disabled,false);
 });

@@ -211,7 +211,10 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   const result=await post('fetch',{ids:[id]});
   assert.doesNotMatch(result.body,/api-secret|signed|知识末尾/);
   assert.equal(result.json().items[0].job.stage,'queued');
-  assert.equal((await settled(app))[0].module.name,'光路检测');
+  assert.match(result.json().items[0].fixBlocked,/等待/);
+  const [ready]=await settled(app);
+  assert.equal(ready.module.name,'光路检测');
+  assert.equal(ready.fixBlocked,'');
   assert.equal(requests.length,4);
   assert.match(requests[2]!,/知识末尾/);
   assert.match(requests[2]!,/唯一强匹配/);
@@ -225,6 +228,10 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.equal(requests.length,6);
   assert.match(item.ai.category.error,/格式/);
   assert.equal(item.review,true);
+  const run=await post('runs',{items:[{id,repo:'Demo',branch:'main'}]});
+  assert.equal(run.statusCode,409);
+  assert.match(run.body,/分类/);
+  assert.equal(store.records('issue-fix').length,0);
   assert.equal(item.module.name,'光路检测');
  }finally{globalThis.fetch=original;await app.close();store.close();}
 });

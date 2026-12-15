@@ -108,3 +108,31 @@ test('全量回归不能复用定向 UT 的旧报告',async()=>{
   },{paths:[],tests:['src/test/java/DemoTest.java'],js:false,cause:'',solution:''}),/全量回归/);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('Pi 输出格式异常仅重新生成一次，解析最终助手消息，不采用诊断文本',async()=>{
+ const {editCode}=await import('../src/modules/issues/fix-code.js');
+ const root=await mkdtemp(join(tmpdir(),'pi-plan-'));
+ const edits=[{path:'website/demo.js',before:'',after:'export const demo=1;'},
+  {path:'website/demo.test.js',before:'',after:'test("demo",()=>expect(demo).toBe(1))'}];
+ const plan=JSON.stringify({cause:'初始值错误',solution:'修正',edits});
+ let calls=0;
+ try{
+  const result=await editCode(root,async(args,_label,_,input)=>{
+   assert.equal(args.at(-1),'read,grep,find,ls');
+   if(!calls++)return '{"cause":"异常","edits":[{}]}';
+   assert.match(input??'',/缺失或格式错误/);
+   return JSON.stringify({message:{role:'assistant',content:[{type:'text',text:'```json\n'+plan+'\n```'}]}});
+  },'context');
+  assert.equal(calls,2);assert.equal(result.paths.length,2);
+  for(const [reply,message,count] of [
+   ['',/未输出/,1],['{"edits":[]}',/未定位/,1],['secret',/完整的 JSON/,2],
+   ['{"cause":"secret","solution":"x","edits":[{}]}',/edits.0.path/,2]
+  ] as const){
+   calls=0;
+   await assert.rejects(editCode(root,async()=>{calls++;return reply;},'context'),(error:Error)=>{
+    assert.match(error.message,message);assert.doesNotMatch(error.message,/secret/);return true;
+   });
+   assert.equal(calls,count);
+  }
+ }finally{await rm(root,{recursive:true,force:true});}
+});

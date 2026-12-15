@@ -81,7 +81,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    r.state='执行中';save(r);
    const run:Execute=async(args,label,cwd=r.dir,input)=>{
     r.message=label;save(r);
-    const result=await execute(args,cwd,args[0]==='git'?600000:1800000,undefined,undefined,input,signal,600000,true);
+    const pi=args[0]==='pi';
+    let stdout='',observed=false;
+    const collect=(line:string,stderr:boolean)=>{
+     observed=true;
+     if(!stderr&&stdout.length<600000)stdout+=line+'\n';
+    };
+    const result=await execute(args,cwd,args[0]==='git'?600000:1800000,undefined,pi?collect:undefined,input,signal,600000,true);
+    if(pi&&result.outputTruncated)throw Error('Pi 输出超过 60 万字符，请缩小修复范围');
+    if(pi&&result.terminationReason==='timeout')throw Error('Pi 分析超过 30 分钟，请缩小修复范围');
+    if(pi&&result.exitCode===0&&observed)return stdout.trim();
     if(result.exitCode!==0||result.outputTruncated&&['pi','git','codehub-cli'].includes(args[0]!))throw Error(label+' 失败，退出码 '+result.exitCode);
     return result.output.trim();
    };

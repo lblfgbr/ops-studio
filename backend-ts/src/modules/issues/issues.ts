@@ -295,7 +295,12 @@ function analyze(t:Ticket,{cfg,kb,stamp}:Context){
  const pending=active(t.job);
  const review=!pending&&(t.job?.stage==='interrupted'||t.job?.stage==='failed'||(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
   (cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低')));
- return {...t,ai:{business,category,images},review,manual,automatic,
+ const name=manual.module||automatic.module.name;
+ const fixBlocked=pending?'请等待业务模块和问题单类型识别完成':
+  !name||name==='无法确定'||(!manual.module&&business?.review)?'请先识别或手动确认业务模块':
+  !category?.result?'请启用文本模型和问题单类型分类并重新推断':
+  review?'识别结果待复核，请重新推断或修正业务模块':'';
+ return {...t,ai:{business,category,images},review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:manual.module?{...automatic.module,name:manual.module,reason:'手动修正'}:automatic.module};
 
@@ -310,6 +315,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  };
  fixRoutes(app,store,id=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
+  if(view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
   return {title:t.title,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module:view.module,
    ai:view.ai,knowledge:ctx.kb?.fullText})};
