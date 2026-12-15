@@ -6,7 +6,7 @@ import {JSDOM} from 'jsdom';
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
 const pause=()=>new Promise(resolve=>setTimeout(resolve,20));
 async function page(t,configured){
- let fetched=false;
+ let fetched=false,syncs=0;
  const writes=[],cfg={enabled:false,active:'27B',comments:false,mrs:true,documents:[]};
  const ticket={id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'待处理',handler:'',projects:[],warnings:[],version:{code:'27B',branch:'master',raw:'MAE-MIE V100R027C10'},module:{name:'',reason:'未启用知识注入',hints:[],candidates:[]}};
  const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only'});
@@ -15,11 +15,15 @@ async function page(t,configured){
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  w.fetch=async(url,options)=>{
+  if(url==='/api/issues/sync'){
+   syncs++;
+   return {ok:true,json:async()=>({ids:[]})};
+  }
   if(options.method!=='GET')writes.push([url,options.body&&JSON.parse(options.body)]);
   if(url==='/api/issues/fetch')fetched=true;
   if(options.method==='DELETE')fetched=false;
   const data={
-   '/api/auto-ut/dts-settings':{configured},'/api/issues':{items:fetched?[ticket]:[],modules:0},'/api/issues/infer':{items:[ticket]},
+   '/api/auto-ut/dts-settings':{configured},'/api/issues':{items:fetched?[ticket]:[],modules:0,todos:{ids:[],at:'2026-12-15T10:00:00Z',account:'测试账号',added:0,updated:0}},'/api/issues/infer':{items:[ticket]},
    '/api/issues/settings':options.method==='PUT'?{modules:['探测'],terms:2}:cfg,
    '/api/knowledge':{folders:[],documents:[{id:'a',status:'ready',name:'业务.md'},{id:'b',status:'disabled',name:'禁用.md'}]},
    '/api/issues/DTS2026121500011':{id:ticket.id},
@@ -28,11 +32,12 @@ async function page(t,configured){
   return {ok:true,json:async()=>data[url]};
  };
  w.eval(source);await pause();
- return {w,d,writes,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
+ return {w,d,writes,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
 
 test('未配置 Token 时指向首页配置中心，不在业务页输入凭据',async t=>{
- const {d,click,writes}=await page(t,false);
+ const {d,click,writes,syncs}=await page(t,false);
+ assert.equal(syncs(),0);
  click('fetch');
  assert.equal(d.querySelector('dialog a').hash,'#/home/settings');
  assert.equal(d.querySelector('[type=password]'),null);
@@ -74,4 +79,18 @@ test('单号独立首列，删除需确认，重新推断保留手动修正',asy
  assert.equal(writes.length,3);
  assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
  assert.equal(d.querySelector('#ixrows td').colSpan,7);
+});
+
+test('首次打开按当前账号同步，按单号抓取进入全部记录，切换不重复请求',async t=>{
+ const {d,click,syncs}=await page(t,true);
+ assert.equal(syncs(),1);
+ assert.equal(d.querySelector('[data-ix=mine]').getAttribute('aria-pressed'),'true');
+ assert.match(d.querySelector('.todo-head').textContent,/测试账号/);
+ click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
+ assert.equal(d.querySelector('[data-ix=local]').getAttribute('aria-pressed'),'true');
+ assert.match(d.querySelector('#ixrows').textContent,/OTDR/);
+ click('mine');assert.doesNotMatch(d.querySelector('#ixrows').textContent,/OTDR/);
+ click('local');assert.equal(syncs(),1);
+ click('sync');await pause();assert.equal(syncs(),2);
+ assert.match(d.querySelector('#ixrows').textContent,/当前没有待处理/);
 });

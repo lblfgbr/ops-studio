@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
 import sanitize from 'sanitize-html';
 import {z} from 'zod';
@@ -54,6 +55,9 @@ async function fetchOne(call:Call,id:string,cfg:Settings){
  const data=await read(call,'batchQueryTicket',{arg0:[id],arg1:['sSolutionDesign'],arg2:true});
  const t=rows.parse(data.datas).find(item=>item.dtsBizNo===id);
  if(!t)throw fail('未查到对应单号',404);
+ return ticketFromRow(call,id,cfg,t);
+}
+async function ticketFromRow(call:Call,id:string,cfg:Settings,t:Record<string,unknown>){
  const warnings:string[]=[],projects=new Set<string>();
  let comments='';
  if(cfg.comments)try{
@@ -73,12 +77,86 @@ async function fetchOne(call:Call,id:string,cfg:Settings){
    if(page===10)warnings.push('仅查询前 10 页 MR');
   }
  }catch{warnings.push('关联 MR 抓取失败');}
- return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName,100),severity:plain(t.serverityNoName,80),
+ return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
   detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments,projects:[...projects],warnings,updated:new Date().toISOString()};
 }
-type Ticket=Awaited<ReturnType<typeof fetchOne>>&{manual?:z.infer<typeof correction>};
+type Ticket=Awaited<ReturnType<typeof fetchOne>>&{manual?:z.infer<typeof correction>;syncKey?:string};
+type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
+const todoFields=['currentHandler','creator','createAt','updateAt','closedTime','sFeatureNoName','defectowner','sSuspendReason'];
+async function listTodos(call:Call){
+ const byId=new Map<string,Record<string,unknown>>();
+ let received=0,expected=0;
+ for(let page=1;page<=100;page++){
+  if(page>1)await delay(600);
+  const result=await read(call,'listByVersionAndHead',{
+   arg0:page,arg1:200,arg2:'',arg3:'PBI',arg4:'myTodos',arg5:'',arg6:'',arg7:[],
+   arg8:[],arg9:[],arg10:false,arg11:todoFields,arg12:[],arg13:[],arg14:true,arg15:false
+  });
+  const list=rows.parse(result.datas);
+  const total=z.coerce.number().int().nonnegative().parse(result.total??0);
+  if(total)expected=total;
+  const before=byId.size;
+  for(const row of list)byId.set(ticketId.parse(row.dtsBizNo),row);
+  received+=list.length;
+  if(list.length&&byId.size===before)throw Error('重复分页');
+  if(expected?received>=expected:list.length<200)return byId;
+  if(!list.length)break;
+ }
+ throw Error('待处理列表不完整');
+}
+
+async function syncTodos(call:Call,store:TaskStore,cfg:Settings){
+ let account='';
+ try{
+  const info=await read(call,'getUserInfo',{});
+  account=plain(info.displayName||info.name||info.uid,100);
+ }catch{/* myTodos 由服务端按 Token 过滤，显示名可缺省。 */}
+ const list=await listTodos(call);
+ const pending:Ticket[]=[];
+ let added=0,partial=0;
+ const ids=[...list.keys()];
+ for(let offset=0;offset<ids.length;offset+=20){
+  const group=ids.slice(offset,offset+20);
+  const work=group.map(id=>{
+   const row=list.get(id)!;
+   const previous=store.getRecord<Ticket>('issue-data',id);
+   if(!previous)added++;
+   const key=row.updateAt?JSON.stringify([row.updateAt,row.dtsStatus,row.currentHandler,cfg.mrs,cfg.comments]):'';
+   return {id,row,previous,key};
+  }).filter(({previous,key})=>!key||previous?.syncKey!==key||previous.warnings.length);
+  if(!work.length)continue;
+  const details=new Map<string,Record<string,unknown>>();
+  try{
+   const data=await read(call,'batchQueryTicket',{arg0:work.map(t=>t.id),arg1:['sSolutionDesign'],arg2:true});
+   for(const row of rows.parse(data.datas))details.set(String(row.dtsBizNo),row);
+  }catch{/* 单据详情不可用时保留列表信息和已有详情。 */}
+  for(const {id,row,previous,key} of work){
+   const detail=details.get(id);
+   const ticket:Ticket=await ticketFromRow(call,id,cfg,{...row,...detail});
+   if(previous?.manual)ticket.manual=previous.manual;
+   if(!detail){
+    ticket.warnings.push('详情未更新');
+    ticket.detail||=previous?.detail||'';
+    ticket.solution||=previous?.solution||'';
+   }
+   if(ticket.warnings.length)partial++;
+   ticket.syncKey=key;
+   pending.push(ticket);
+  }
+ }
+ const snapshot:TodoSnapshot={ids,account,at:new Date().toISOString(),added,updated:pending.length-added,partial};
+ // Publish membership only after every page was read successfully.
+ store.db.exec('BEGIN IMMEDIATE');
+ try{
+  for(const ticket of pending)store.putRecord('issue-data',ticket.id,ticket);
+  store.putRecord('issue-todos','current',snapshot);
+  store.db.exec('COMMIT');
+ }catch(error){store.db.exec('ROLLBACK');throw error;}
+ return snapshot;
+}
+
 function analyze(t:Ticket,cfg:Settings,kb:ReturnType<typeof knowledge>){
  const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
  const manual=t.manual??{raw:'',module:''};
@@ -104,7 +182,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const cfg=config();
   let kb:ReturnType<typeof knowledge>,warning='';
   try{kb=knowledge(store,cfg);}catch{warning='知识文档不可用，请重新编译';}
-  return {warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,cfg,kb)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,cfg,kb)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -148,14 +226,28 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }
   return {items:results};
  });
+ async function initialize(){
+  try{
+   const call=await connect();
+   await call('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'ops-studio',version:'1.0'}});
+   return call;
+  }catch{throw fail('连接 DTS 失败，请检查内网和配置中心的通用配置中的 DTS Token',424);}
+ }
+ app.post(base+'/sync',async()=>{
+  if(busy)throw fail('已有抓取任务执行中',409);
+  busy=true;
+  try{
+   const call=await initialize();
+   try{return await syncTodos(call,store,config());}
+   catch{throw fail('待处理同步失败，已保留上次结果。请检查 DTS 权限及网络。',424);}
+  }finally{busy=false;}
+ });
  app.post(base+'/fetch',async req=>{
   const ids=new Set(batch.parse(req.body).ids),cfg=config();
   if(busy)throw fail('已有抓取任务执行中',409);
   busy=true;
   try{
-   let call:Call;
-   try{call=await connect();await call('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'ops-studio',version:'1.0'}});}
-   catch{throw fail('连接 DTS 失败，请检查内网和配置中心的通用配置中的 DTS Token',424);}
+   const call=await initialize();
    const items:Ticket[]=[],errors=[];
    for(const id of ids){
     let ticket:Ticket;

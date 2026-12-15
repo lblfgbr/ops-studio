@@ -116,3 +116,53 @@ test('DTS 客户端通过 JSON 和 SSE 读取单据，认证失败不泄露响�
   assert.equal((await app.inject('/api/issues')).json().items.length,1);
  }finally{globalThis.fetch=original;await app.close();store.close();}
 });
+
+test('我的待处理按 Token 分页去重，缓存未变单据，失败保持旧快照，转出保留记录和修正',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:');
+ const first={dtsBizNo:'DTS10001',briefDesc:'告警',updateAt:'a',sProdBNoName:'MAE-MIE V100R027C10B041'};
+ const second={...first,dtsBizNo:'DTS10002'};
+ let mode='pages',details=0;
+ const pages:number[]=[];
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  const args=z.record(z.string(),z.unknown()).parse(params.arguments);
+  const wrap=(result:object)=>({content:[{text:JSON.stringify({status:'success',result})}]});
+  if(params.name==='getUserInfo')return wrap({displayName:'测试用户'});
+  if(params.name==='listByVersionAndHead'){
+   assert.equal(args.arg4,'myTodos');assert.equal(args.arg1,200);
+   const page=Number(args.arg0);pages.push(page);
+   if(mode==='empty')return wrap({datas:[],total:0});
+   if(mode==='single')return wrap({datas:[{...first,updateAt:'b'}],total:1});
+   if(mode==='error'&&page===2)throw Error('sensitive');
+   return wrap({datas:page===1?[first,first]:[second],total:'3'});
+  }
+  assert.equal(params.name,'batchQueryTicket');
+  details++;
+  if(mode==='single')throw Error('sensitive');
+  return wrap({datas:[first,second]});
+ });
+ try{
+  await app.inject({url:'/api/issues/settings',method:'PUT',payload:{mrs:false}});
+  const sync=()=>app.inject({url:'/api/issues/sync',method:'POST'});
+  const list=async()=>(await app.inject('/api/issues')).json();
+  const snapshot=(await sync()).json();
+  assert.deepEqual(pages,[1,2]);assert.equal(snapshot.account,'测试用户');
+  assert.deepEqual(snapshot.ids,['DTS10001','DTS10002']);assert.equal(snapshot.added,2);
+  assert.equal((await sync()).json().updated,0);assert.equal(details,1);
+  await app.inject({url:'/api/issues/DTS10001/correction',method:'PUT',payload:{raw:'',module:'人工修正'}});
+  const before=await list();
+  mode='error';
+  const failed=await sync();
+  assert.equal(failed.statusCode,424);assert.doesNotMatch(failed.body,/sensitive/);
+  assert.deepEqual(await list(),before);
+  mode='single';
+  assert.equal((await sync()).json().partial,1);
+  const refreshed=await list();
+  assert.deepEqual(refreshed.todos.ids,['DTS10001']);
+  assert.equal(refreshed.items.length,2);
+  assert.equal(refreshed.items[0].module.name,'人工修正');
+  assert.equal(refreshed.items[0].version.code,'27B');
+  mode='empty';assert.deepEqual((await sync()).json().ids,[]);
+  assert.equal((await list()).items.length,2);
+ }finally{await app.close();store.close();}
+});
