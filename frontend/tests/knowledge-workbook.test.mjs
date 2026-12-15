@@ -67,3 +67,62 @@ test('XLSX 大范围稀疏工作簿保留合并、样式和 WPS 图片，隐藏�
 test('非法 XLSX 文件给出明确原因',async()=>{
  await assert.rejects(grid({bytes:strToU8('invalid').buffer,ext:'xlsx'}),error=>/损坏/.test(error.previewReason));
 });
+
+test('只读表格保留完整多行内容，虚拟滚动后恢复选中，切表时隔离尺寸和内容',async t=>{
+ const book=new Excel.Workbook(),sheet=book.addWorksheet('明细');
+ const value='巡检记录 <b>原文</b>\n'.repeat(80);
+ sheet.mergeCells('A1:B2');
+ sheet.getCell('A1').value=value;
+ sheet.getCell('A500').value='远处'.repeat(100);
+ book.addWorksheet('其他').getCell('A1').value='另一页';
+ const dom=new JSDOM('<header></header><main></main><footer></footer>');
+ const doc=dom.window.document;
+ const saved={document:globalThis.document,DOMParser:globalThis.DOMParser,cancelAnimationFrame:globalThis.cancelAnimationFrame,getComputedStyle:globalThis.getComputedStyle};
+ Object.assign(globalThis,{document:doc,DOMParser:dom.window.DOMParser,cancelAnimationFrame:()=>{},getComputedStyle:dom.window.getComputedStyle});
+ dom.window.HTMLCanvasElement.prototype.getContext=()=>({measureText:line=>({width:line.length*10})});
+ dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ const pages=doc.querySelector('main'),tabs=doc.querySelector('footer');
+ const stage={clientWidth:500,clientHeight:200,addEventListener(){},scrollTo(x,y){this.scrollLeft=x;this.scrollTop=y;}};
+ const ctx={bytes:await book.xlsx.writeBuffer(),ext:'xlsx',pages,tabs,tools:doc.querySelector('header'),stage,saved:{},clean:[],zoom:()=>2,resize(){},
+  button(label,click){const b=doc.createElement('button');b.textContent=label;b.onclick=click;tabs.append(b);}};
+ t.after(()=>{
+  ctx.clean.forEach(fn=>fn());dom.window.close();
+  for(const [key,v] of Object.entries(saved))if(v===undefined)delete globalThis[key];else globalThis[key]=v;
+ });
+ await grid(ctx);
+ const first=()=>pages.querySelector('[data-address="A1"]');
+ first().click();
+ const area=doc.querySelector('textarea');
+ assert.ok(area.readOnly);
+ assert.equal(area.value,value);
+ assert.equal(doc.querySelector('output').textContent,'A1');
+ doc.querySelector('.cell-bar button').click();
+ assert.equal(area.rows,5);
+ first().dispatchEvent(new dom.window.MouseEvent('dblclick',{bubbles:true}));
+ assert.equal(doc.querySelector('dialog pre').textContent,value);
+ assert.equal(doc.querySelector('dialog pre b'),null);
+ doc.querySelector('dialog').open=false;
+ ctx.find('远处',{});
+ assert.equal(first(),null);
+ let copied;
+ pages.querySelector('.grid').oncopy({clipboardData:{setData(type,text){copied=[type,text];}},preventDefault(){}});
+ assert.deepEqual(copied,['text/plain',value]);
+ ctx.find('巡检',{});
+ assert.ok(first().classList.contains('selected'));
+ const grip=pages.querySelector('.row-size');
+ grip.setPointerCapture=()=>{};
+ const height=parseFloat(first().style.height);
+ grip.onpointerdown({button:0,clientY:10});
+ grip.onpointermove({clientY:70});
+ grip.onpointerup();
+ assert.equal(parseFloat(first().style.height),height+30);
+ pages.querySelector('.col').ondblclick();
+ assert.equal(pages.querySelector('.col').parentNode.style.width,'2012px');
+ tabs.lastChild.click();
+ assert.equal(doc.querySelector('textarea').value,'');
+ assert.equal(doc.querySelectorAll('.cell-bar').length,1);
+ assert.notEqual(pages.querySelector('.col').parentNode.style.width,'2012px');
+ tabs.firstChild.click();
+ assert.equal(pages.querySelector('.col').parentNode.style.width,'2012px');
+ assert.equal(parseFloat(first().style.height),height+30);
+});

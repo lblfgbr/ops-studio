@@ -57,6 +57,7 @@ function alternate(bytes){
    width:i=>ws['!cols']?.[i-1]?.hidden?0:ws['!cols']?.[i-1]?.wpx||95,
    height:i=>ws['!rows']?.[i-1]?.hidden?0:ws['!rows']?.[i-1]?.hpx||23,
    get:(r,c)=>cells.get((r-1)*16384+c-1),
+   eachInColumn:(c,visit)=>cells.forEach((cell,key)=>{if(key%16384===c-1)visit(cell,Math.floor(key/16384)+1);}),
    each:visit=>cells.forEach((cell,key)=>visit(cell,Math.floor(key/16384)+1,key%16384+1))
   }];
  });
@@ -78,6 +79,7 @@ export async function workbook(ctx){
    width:i=>ws.getColumn(i).hidden?0:(ws.getColumn(i).width||ws.properties.defaultColWidth||12)*7.4+6,
    height:i=>ws.findRow(i)?.hidden?0:(ws.findRow(i)?.height||ws.properties.defaultRowHeight||17)*4/3,
    get:(r,c)=>ws.findRow(r)?.findCell(c),merges:ws.model.merges.map(utils.decode_range),
+   eachInColumn:(c,visit)=>ws.eachRow((row,r)=>visit(row.findCell(c),r)),
    each:visit=>ws.eachRow((row,r)=>row.eachCell((cell,c)=>visit(cell,r,c))),
    images:ws.getImages().flatMap(({imageId,range})=>{
     const image=book.getImage(imageId);
