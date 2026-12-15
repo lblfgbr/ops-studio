@@ -32,8 +32,8 @@ async function scene(route,{storageFailure=false}={}){
       const record={path,search:url.search,method,body};
       const reply=(value,status=200)=>{calls.push(record);return new Response(status===204?null:JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}})};
       if(path==='/api/release-versions')return reply([release]);
-      if(path==='/api/environments')return reply([environment(1,'BUILD','验证构建机'),environment(2,'CONTAINER','验证集群')]);
-      if(path==='/api/environments/2/connection-test')return reply({status:'REACHABLE',architecture:'AARCH64',version:2,latencyMs:18});
+      if(path==='/api/environments')return reply([environment(1,'BUILD','验证构建机'),environment(2,'CONTAINER','验证集群'),{...environment(3,'VM','联调虚机'),sshUser:'ossuser'}]);
+      if(path==='/api/environments/3/connection-test'||path==='/api/environments/2/connection-test')return reply({status:'REACHABLE',architecture:'AARCH64',version:2,latencyMs:18});
       if(path==='/api/environments/2'&&method==='DELETE')return reply({message:'模拟删除失败'},503);
       if(path==='/api/build-configuration')return reply({cbbWebDevRepository:'https://example.test/CBB-Web-Dev.git',archDesignRepository:'https://example.test/ArchDesign.git',defaultBranch:'main',buildCommand:'mvn clean install',modules:[{name:'mae-access'}]});
       if(path==='/api/build-environments/1/storage')return storageFailure?reply({message:'存储读取失败'},503):reply({path:'/srv/build',usedBytes:1024,availableBytes:2048,filesystemUsage:'33%'});
@@ -157,6 +157,30 @@ test('构建历史删除及清理目录保持独立确认与原始 deleteWorkspa
   await click('[data-delete-build-task]');assert.equal(count(app,'/api/build-tasks/'+buildId,'DELETE').length,0);await click('[data-studio-cancel]');
   await click('[data-clean-build-task]');await click('[data-studio-confirm]');await repaint();
   const writes=count(app,'/api/build-tasks/'+buildId,'DELETE');assert.equal(writes.length,1);assert.equal(writes[0].search,'?deleteWorkspace=true');
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()=>{
+ const app=await scene('home/tools');
+ try{
+  const {find,d,click,w}=app;
+  assert.equal(d.querySelector('[data-workspace-card=environments]'),null);
+  await click('header [data-portal-space=environments]');
+  await click('[data-resource-type=vm]');
+  assert.equal(w.location.hash,'#/environments/vm');
+  assert.match(find('.environment-table').textContent,/ossuser/);
+  assert.doesNotMatch(find('.environment-table').textContent,/验证集群|验证构建机/);
+  await click('[data-test-all]');
+  assert.deepEqual(count(app,'/api/environments/3/connection-test','POST')[0].body,{user:'VM'});
+  assert.equal(count(app,'/api/environments/2/connection-test','POST').length,0);
+  await click('[data-edit-environment="db-3"]');
+  assert.equal(find('[name=sshUser]').value,'ossuser');
+  assert.equal(find('[name=password]').type,'password');
+  assert.equal(d.querySelector('[name=rootPassword]'),null);
+  await click('.drawer-header [data-close-drawer]');
+  await click('[data-resource-type=build]');
+  assert.equal(w.location.hash,'#/environments/build');
   assert.deepEqual(app.errors,[]);
  }finally{app.close()}
 });

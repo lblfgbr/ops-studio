@@ -2183,7 +2183,7 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .global-model-trigger svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7}
 #global-model-host{min-height:0}
 @media(max-width:760px){.global-model-trigger span:last-child{display:none}.pr-top .global-model-trigger{padding:6px}.studio-topbar.pr-top:has(.global-model-trigger){gap:8px!important}}
-</style></head>
+</style><style>.pr-top [data-portal-space="environments"][aria-current]{background:#eff8f3;border-color:#93c9b6}body:has(#environment-form[data-environment-type="vm"]) #global-toast{pointer-events:none;bottom:88px}</style></head>
 <body>
   <div id="app"></div>
   <script>(function() {
@@ -14891,6 +14891,14 @@ for(const key of ['localStorage','sessionStorage']){const data=new Map();Object.
 const now=()=>new Date().toISOString(),sha='a'.repeat(40),clone=x=>JSON.parse(JSON.stringify(x));
 const versions=[{id:1,code:'R27C10',name:'R27C10',locked:false},{id:2,code:'R27C00',name:'R27C00',locked:false}];
 const environments=Array.from({length:6},(_,i)=>({id:i+1,version:0,releaseVersion:versions[i<4?0:1],type:i%2?'CONTAINER':'BUILD',name:['研发构建 X86','集成容器集群','研发构建 ARM','验证容器集群','历史版本构建','历史版本集群'][i],host:'192.0.2.'+(21+i),sshPort:22,password:'mock-only',workDirectory:'/workspace/demo',architecture:i===2?'AARCH64':'X86_64',rootPassword:'mock-root-only',businessPlaneUrl:'https://business.example.test',businessPlaneUser:'demo-business',businessPlanePassword:'mock-only',managementPlaneUrl:'https://management.example.test',managementPlaneUser:'demo-admin',managementPlanePassword:'mock-only',connectionStatus:i===2?'FAILED':'REACHABLE',lastTestedAt:now(),lastTestLatencyMs:i===2?null:28+i*7,lastTestError:i===2?'SSH 连接超时':'',mae:'mock-mae',maeUser:'demo',maePassword:'mock',osmu:'mock-osmu',osmuUser:'demo',osmuPassword:'mock'}));
+environments.push(...[0,1,2].map(i=>({
+  id:7+i,version:0,releaseVersion:versions[i===2?1:0],type:'VM',
+  name:['西安联调虚机 01','上海验证虚机 02','历史版本虚机'][i],
+  host:'192.0.2.'+(51+i),sshPort:22,sshUser:'ossuser',password:'mock-only',
+  workDirectory:'/home/ossuser',architecture:i===1?'AARCH64':'X86_64',
+  connectionStatus:i===1?'FAILED':'REACHABLE',lastTestedAt:now(),
+  lastTestLatencyMs:i===1?null:32,lastTestError:i===1?'SSH 连接超时':''
+})));
 const repos=['access-core','gateway-service','platform-api','scheduler','resource-center'];
 const pending=Array.from({length:24},(_,i)=>{const phase=['ISSUES','HUMAN','REVIEW','FAILED','INTERRUPTED','NO_PERMISSION'][i%6];return {id:String(i+1),repo:'Demo/Platform/'+repos[i%5],iid:String(246+i),title:['修复连接池释放异常','补充健康检查边界用例','优化任务并发控制','修复配置校验遗漏'][i%4],url:'https://codehub-y.huawei.com/Demo/Platform/mock/merge_requests/'+(246+i),sha,phase,status:{ISSUES:'仍有检视意见待确认',HUMAN:'等待人工审核',REVIEW:'审核通过，等待合入',FAILED:'流水线失败',INTERRUPTED:'进程重启，需人工处理',NO_PERMISSION:'当前账号无合并权限'}[phase],stage:phase==='FAILED'?'PIPELINE':phase,sender:'demo-developer',createdAt:now(),updatedAt:now(),writePending:'',pipelinePassed:phase!=='FAILED',humanReviewRequired:true,humanReview:phase==='REVIEW'?{sha,decision:'pass',reason:'已核对边界处理'}:undefined,piReview:{sha,source:'codehub',ok:true,findings:[]},reviewComments:[],events:[{at:now(),time:now(),stage:'READ',message:'读取模拟 MR 与提交内容',status:'SUCCESS'}],readiness:{sha,checkedAt:now(),ready:['HUMAN','REVIEW'].includes(phase),reason:phase==='ISSUES'?'仍有未关闭的检视意见':''}}});
 const ruleDefaults=['结合业务调用链检查正确性、异常处理和测试覆盖。','检查大 SQL 和大规格数据量风险。','一条意见聚焦一个根因。'];
@@ -15109,7 +15117,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
 })();
 </script>
 <script>
-    const state = { platformDomain: 'portal', portalPage: 'tools', applicationId: '', page: 'resources', automationPage: 'catalog', buildTab: 'single', resourceVersion: 'r27c10', resourceType: 'build', resourceStatus: 'all', resourceQuery: '', resourceDrawer: null, batch: null, selectedBuildEnvironment: 'build-27b-01', selectedContainerEnvironment: 'container-27b-01', autoUtUsername: '', autoUtTicket: '', autoUtWorkspace: '', autoUtPlan: [], autoUtTasks: [], autoUtBusy: false, autoUtDirectory: null, autoUtDirectoryPath: '', autoUtDirectoryError: '', autoUtDirectoryBusy: false, autoUtLive: {} };
+    const state = { platformDomain: 'portal', portalPage: 'tools', applicationId: '', page: 'dashboard', automationPage: 'catalog', buildTab: 'single', resourceVersion: 'r27c10', resourceType: 'build', resourceStatus: 'all', resourceQuery: '', resourceDrawer: null, batch: null, selectedBuildEnvironment: 'build-27b-01', selectedContainerEnvironment: 'container-27b-01', autoUtUsername: '', autoUtTicket: '', autoUtWorkspace: '', autoUtPlan: [], autoUtTasks: [], autoUtBusy: false, autoUtDirectory: null, autoUtDirectoryPath: '', autoUtDirectoryError: '', autoUtDirectoryBusy: false, autoUtLive: {} };
 
     const releaseVersions = [
       { id: 'r27c10', code: 'R27C10', name: '27B', locked: false },
@@ -15328,27 +15336,25 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       const type = source?.type || state.resourceDrawer.type || state.resourceType;
       const version = source?.version || state.resourceVersion;
       const user = type === 'build' ? 'huawei' : 'sopuser';
-      const title = editing ? `编辑${type === 'build' ? '构建环境' : '容器环境'}` : `新增${type === 'build' ? '构建环境' : '容器环境'}`;
+      const title = editing ? `编辑${type === 'vm' ? '虚机环境' : type === 'build' ? '构建环境' : '容器环境'}` : `新增${type === 'vm' ? '虚机环境' : type === 'build' ? '构建环境' : '容器环境'}`;
       const sshPasswordCopy = editing && source?.sshPasswordConfigured ? '已配置；留空表示不修改' : '请输入独立密码';
       const containerPasswordCopy = configured => editing && configured ? '已配置；留空表示不修改' : '请输入独立密码';
       const name = source?.name || '';
-      const typeField = !editing ? `<div class="field"><label>环境类型</label><select id="environment-type-selector"><option value="build" ${type === 'build' ? 'selected' : ''}>构建环境</option><option value="container" ${type === 'container' ? 'selected' : ''}>容器环境</option></select></div>` : '';
-      return `<div class="drawer-backdrop" data-close-drawer></div><aside class="environment-drawer"><div class="drawer-header"><div><h2>${title}</h2><p>${editing ? '密码独立维护；已配置密码不会在页面中回显。' : '新环境必须设置独立密码。'}</p></div><button class="button ghost" data-close-drawer>关闭</button></div><form id="environment-form" class="drawer-body" data-environment-id="${editing ? source?.id || '' : ''}" data-environment-type="${type}"><section class="drawer-section"><div class="drawer-section-title"><h3>基本信息</h3></div><div class="drawer-grid">${typeField}<div class="field wide"><label>环境名称</label><input name="name" required value="${escapeHtml(name)}" placeholder="例如：${selectedReleaseVersion().name} ${type === 'build' ? '构建环境 01' : '容器环境 01'}"></div><div class="field"><label>发布版本</label><select name="version">${releaseVersions.map(item => `<option value="${item.id}" ${item.id === version ? 'selected' : ''} ${item.locked ? 'disabled' : ''}>${item.code} · ${item.name}${item.locked ? ' · 只读' : ''}</option>`).join('')}</select></div><div class="field"><label>系统架构</label><select name="architecture"><option value="x86_64" ${source?.architecture !== 'aarch64' ? 'selected' : ''}>x86</option><option value="aarch64" ${source?.architecture === 'aarch64' ? 'selected' : ''}>ARM</option></select></div></div></section><section class="drawer-section"><div class="drawer-section-title"><h3>SSH 连接</h3><p>测试连接验证 SSH 登录并自动识别系统架构。</p></div><div class="drawer-grid"><div class="field"><label>${type === 'container' ? 'OM 节点 IP' : 'IP 地址'}</label><input name="ip" required value="${escapeHtml(source?.ip || '')}" placeholder="10.20.12.31"></div><div class="field"><label>SSH 端口</label><input name="port" required value="${escapeHtml(source?.port || '22')}"></div><div class="field"><label>固定用户</label><div class="readonly-value mono">${user}</div></div><div class="field"><label>密码</label><input name="password" type="password" ${editing ? '' : 'required'} placeholder="${sshPasswordCopy}"></div><div class="field wide"><label>工作目录</label><input name="workdir" required value="${escapeHtml(source?.workdir || '')}" placeholder="/opt/cok"></div></div><div id="drawer-test-result" class="drawer-test-result" aria-live="polite"></div></section>${type === 'container' ? `<section class="drawer-section"><div class="drawer-section-title"><h3>容器连接</h3><p>MAE 与 OSMU 分别维护，不纳入 SSH 连接测试。</p></div><div class="drawer-grid"><div class="field"><label>MAE 地址</label><input name="mae" value="${escapeHtml(source?.mae || '')}" placeholder="mae-prod-01"></div><div class="field"><label>MAE 账号</label><input name="maeUser" value="${escapeHtml(source?.maeUser || '')}" placeholder="请输入账号"></div><div class="field wide"><label>MAE 密码</label><input name="maePassword" type="password" ${editing ? '' : 'required'} placeholder="${containerPasswordCopy(source?.maePasswordConfigured)}"></div><div class="field"><label>OSMU 地址</label><input name="osmu" value="${escapeHtml(source?.osmu || '')}" placeholder="osmu-prod-01"></div><div class="field"><label>OSMU 账号</label><input name="osmuUser" value="${escapeHtml(source?.osmuUser || '')}" placeholder="请输入账号"></div><div class="field wide"><label>OSMU 密码</label><input name="osmuPassword" type="password" ${editing ? '' : 'required'} placeholder="${containerPasswordCopy(source?.osmuPasswordConfigured)}"></div></div></section>` : ''}</form><div class="drawer-footer"><button class="button" data-close-drawer>取消</button><button class="button" data-drawer-test>测试连接</button><button class="button primary" data-save-environment>保存环境</button></div></aside>`;
+      const typeField = !editing ? `<div class="field"><label>环境类型</label><select id="environment-type-selector"><option value="build" ${type === 'build' ? 'selected' : ''}>构建环境</option><option value="container" ${type === 'container' ? 'selected' : ''}>容器环境</option><option value="vm" ${type === 'vm' ? 'selected' : ''}>虚机环境</option></select></div>` : '';
+      return `<div class="drawer-backdrop" data-close-drawer></div><aside class="environment-drawer"><div class="drawer-header"><div><h2>${title}</h2><p>${editing ? '密码独立维护；已配置密码不会在页面中回显。' : '新环境必须设置独立密码。'}</p></div><button class="button ghost" data-close-drawer>关闭</button></div><form id="environment-form" class="drawer-body" data-environment-id="${editing ? source?.id || '' : ''}" data-environment-type="${type}"><section class="drawer-section"><div class="drawer-section-title"><h3>基本信息</h3></div><div class="drawer-grid">${typeField}<div class="field wide"><label>环境名称</label><input name="name" required value="${escapeHtml(name)}" placeholder="例如：${selectedReleaseVersion().name} ${type === 'vm' ? '虚机环境 01' : type === 'build' ? '构建环境 01' : '容器环境 01'}"></div><div class="field"><label>发布版本</label><select name="version">${releaseVersions.map(item => `<option value="${item.id}" ${item.id === version ? 'selected' : ''} ${item.locked ? 'disabled' : ''}>${item.code} · ${item.name}${item.locked ? ' · 只读' : ''}</option>`).join('')}</select></div><div class="field"><label>系统架构</label><select name="architecture"><option value="x86_64" ${source?.architecture !== 'aarch64' ? 'selected' : ''}>x86</option><option value="aarch64" ${source?.architecture === 'aarch64' ? 'selected' : ''}>ARM</option></select></div></div></section><section class="drawer-section"><div class="drawer-section-title"><h3>SSH 连接</h3><p>测试连接验证 SSH 登录并自动识别系统架构。</p></div><div class="drawer-grid"><div class="field"><label>${type === 'container' ? 'OM 节点 IP' : 'IP 地址'}</label><input name="ip" required value="${escapeHtml(source?.ip || '')}" placeholder="10.20.12.31"></div><div class="field"><label>SSH 端口</label><input name="port" required value="${escapeHtml(source?.port || '22')}"></div><div class="field">${type === 'vm' ? `<label>SSH 用户名</label><input name="sshUser" required value="${escapeHtml(source?.user || '')}" placeholder="例如 ossuser">` : `<label>固定用户</label><div class="readonly-value mono">${user}</div>`}</div><div class="field"><label>密码</label><input name="password" type="password" ${editing ? '' : 'required'} placeholder="${sshPasswordCopy}"></div><div class="field wide"><label>工作目录</label><input name="workdir" required value="${escapeHtml(source?.workdir || '')}" placeholder="/opt/cok"></div></div><div id="drawer-test-result" class="drawer-test-result" aria-live="polite"></div></section>${type === 'container' ? `<section class="drawer-section"><div class="drawer-section-title"><h3>容器连接</h3><p>MAE 与 OSMU 分别维护，不纳入 SSH 连接测试。</p></div><div class="drawer-grid"><div class="field"><label>MAE 地址</label><input name="mae" value="${escapeHtml(source?.mae || '')}" placeholder="mae-prod-01"></div><div class="field"><label>MAE 账号</label><input name="maeUser" value="${escapeHtml(source?.maeUser || '')}" placeholder="请输入账号"></div><div class="field wide"><label>MAE 密码</label><input name="maePassword" type="password" ${editing ? '' : 'required'} placeholder="${containerPasswordCopy(source?.maePasswordConfigured)}"></div><div class="field"><label>OSMU 地址</label><input name="osmu" value="${escapeHtml(source?.osmu || '')}" placeholder="osmu-prod-01"></div><div class="field"><label>OSMU 账号</label><input name="osmuUser" value="${escapeHtml(source?.osmuUser || '')}" placeholder="请输入账号"></div><div class="field wide"><label>OSMU 密码</label><input name="osmuPassword" type="password" ${editing ? '' : 'required'} placeholder="${containerPasswordCopy(source?.osmuPasswordConfigured)}"></div></div></section>` : ''}</form><div class="drawer-footer"><button class="button" data-close-drawer>取消</button><button class="button" data-drawer-test>测试连接</button><button class="button primary" data-save-environment>保存环境</button></div></aside>`;
     }
 
     function resourceContent() {
       if(!selectedReleaseVersion())return '<section class="panel pr-no-data"><h3>环境数据尚未加载</h3><p>请确认后端正常运行后刷新页面。</p></section>';
-      const buildCount = versionEnvironments('build').length;
-      const containerCount = versionEnvironments('container').length;
       const batch = state.batch ? `<div class="batch-progress"><strong>正在测试 ${state.batch.completed}/${state.batch.total}</strong><div class="batch-progress-track"><span style="width:${state.batch.total ? state.batch.completed / state.batch.total * 100 : 0}%"></span></div><span>${state.batch.passed} 成功 · ${state.batch.failed} 失败</span></div>` : '';
       const locked = selectedReleaseVersion().locked;
       const testing = Boolean(state.batch) || Boolean(testTokens.size);
-      return `<div class="resource-workspace">${versionOverview()}<section class="panel resource-panel"><div class="resource-tabs"><button data-resource-type="build" class="${state.resourceType === 'build' ? 'active' : ''}" ${testing ? 'disabled' : ''}>构建环境<span class="resource-tab-count">${buildCount}</span></button><button data-resource-type="container" class="${state.resourceType === 'container' ? 'active' : ''}" ${testing ? 'disabled' : ''}>容器环境<span class="resource-tab-count">${containerCount}</span></button></div><div class="environment-toolbar"><input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}><select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select><span class="environment-toolbar-spacer"></span><button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部</button><button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'build' ? '构建环境' : '容器环境'}</button></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
+      return `<div class="resource-workspace">${versionOverview()}<section class="panel resource-panel"><div class="environment-toolbar"><input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}><select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select><span class="environment-toolbar-spacer"></span><button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部</button><button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'vm' ? '虚机环境' : state.resourceType === 'build' ? '构建环境' : '容器环境'}</button></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
     }
 
     function commonPage(page) {
       if (page === 'build') return `${pageTitle('构建', '选择构建环境，配置仓库与分支，然后生成可部署产物。','<button class="button" data-page="resources">查看环境</button>')}${buildContent()}`;
-      if (page === 'resources') return `${pageTitle('环境管理', '按发布版本维护构建与容器环境，集中验证 SSH 连通性。')}${resourceContent()}`;
+      if (page === 'resources') return `${pageTitle(state.resourceType==='vm'?'虚机环境':state.resourceType==='build'?'构建环境':'容器环境', '按发布版本维护环境信息，检查 SSH 连接状态。')}${resourceContent()}`;
       if (page === 'deploy') return `${pageTitle('部署', '选择成功产物和容器环境，完成校验后部署。')}${containerEnvironmentBar()}<section class="panel empty"><div><div class="empty-symbol">⇧</div><h2>选择待部署产物</h2><p>部署只使用当前容器环境；当前可部署产物 2 个。</p><button class="button primary" style="margin-top:18px" data-create-deploy-task>选择产物</button></div></section>`;
       if (page === 'operations') return `${pageTitle('容器运维', '通过容器环境中的 MAE、OSMU 和唯一 OM 节点执行运维操作。')}${containerEnvironmentBar()}<section class="panel empty"><div><div class="empty-symbol">◇</div><h2>容器运维工作区</h2><p>具体工作负载、日志和操作能力将在后续需求中定义。</p><button class="button" data-page="resources" style="margin-top:18px">查看容器环境</button></div></section>`;
       return '';
@@ -15360,10 +15366,11 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     }
     function dashboardA() {
       const running=tasks.filter(t=>t.status==='running'),failed=tasks.filter(t=>t.status==='failed');
-      const online=environments.filter(e=>e.status==='online').length;
-      const quick=[['build','构建','从仓库与分支生成可部署产物。'],['deploy','部署','选择产物，完成检查并发布到环境。'],['operations','服务资源','查看容器环境与服务资源。'],['resources','环境管理','维护环境信息，检查 SSH 连接。']];
-      const metric=[['当前执行',running.length,'本次会话任务'],['需要处理',failed.length,'本次会话失败任务'],['可连接环境',online,'最近一次连接检查'],['已配置环境',environments.length,'构建与容器环境']];
-      return `<div class="home-workbench"><header class="home-welcome"><div><span class="home-eyebrow">容器运维 / 工作台</span><h1>从这里开始今天的工作</h1><p>构建、部署与环境管理，一处直达。</p></div><span class="home-context">统一基础设施工作台</span></header><section class="home-shortcuts" aria-label="常用功能">${quick.map(([id,title,copy])=>`<button class="home-shortcut" data-page="${id}"><span class="home-shortcut-icon">${navIcon(id)}</span><strong>${title}</strong><span>${copy}</span><span class="home-shortcut-link">进入${title}<span aria-hidden="true"> →</span></span></button>`).join('')}</section><section class="home-metrics" aria-label="执行与环境概况">${metric.map(([title,value,copy])=>`<div><span>${title}</span><strong>${value}</strong><small>${copy}</small></div>`).join('')}</section><div class="home-columns"><section class="panel home-panel"><div class="panel-head"><h2>最近任务</h2><span class="home-caption">本次会话</span></div>${tasks.length?`<div class="home-task-list">${tasks.slice(0,6).map(t=>`<button class="home-task" data-page="${t.kind==='build'?'build':'deploy'}"><span class="home-task-copy"><strong>${escapeHtml(t.input)}</strong><small>${escapeHtml(t.environment)} · ${escapeHtml(t.id)}</small></span>${taskBadge(t)}<span class="home-caption">${escapeHtml(t.updated)}</span></button>`).join('')}</div>`:'<div class="home-empty"><span class="home-empty-icon">'+navIcon('tasks')+'</span><h3>还没有任务记录</h3><p>发起构建或部署后，在这里查看本次会话的任务。</p><button class="button" data-page="build">新建构建</button></div>'}</section><section class="panel home-panel"><div class="panel-head"><h2>环境概况</h2><button class="qw-link" data-page="resources">管理环境 →</button></div><div class="home-environments">${[['build','构建环境'],['container','容器环境']].map(([type,title])=>{const items=environments.filter(e=>e.type===type);return `<button data-resource-card="${type}"><span class="home-env-icon">${navIcon(type==='build'?'build':'resources')}</span><span><strong>${title}</strong><small>${items.length} 个环境 · ${items.filter(e=>e.status==='online').length} 个可连接</small></span><span aria-hidden="true">→</span></button>`;}).join('')}<p class="home-caption">连接状态以最近一次测试结果为准。</p></div></section></div></div>`;
+      const deliveryEnvironments=environments.filter(e=>e.type!=='vm');
+      const online=deliveryEnvironments.filter(e=>e.status==='online').length;
+      const quick=[['build','构建','从仓库与分支生成可部署产物。'],['deploy','部署','选择产物，完成检查并发布到环境。'],['operations','服务资源','查看容器环境与服务资源。'],['resources','环境管理','前往独立空间，维护环境与 SSH 连接。']];
+      const metric=[['当前执行',running.length,'本次会话任务'],['需要处理',failed.length,'本次会话失败任务'],['可连接环境',online,'最近一次连接检查'],['已配置环境',deliveryEnvironments.length,'构建与容器环境']];
+      return `<div class="home-workbench"><header class="home-welcome"><div><span class="home-eyebrow">容器运维 / 工作台</span><h1>从这里开始今天的工作</h1><p>构建、部署与环境管理，一处直达。</p></div><span class="home-context">统一基础设施工作台</span></header><section class="home-shortcuts" aria-label="常用功能">${quick.map(([id,title,copy])=>`<button class="home-shortcut" data-page="${id}"><span class="home-shortcut-icon">${navIcon(id)}</span><strong>${title}</strong><span>${copy}</span><span class="home-shortcut-link">进入${title}<span aria-hidden="true"> →</span></span></button>`).join('')}</section><section class="home-metrics" aria-label="执行与环境概况">${metric.map(([title,value,copy])=>`<div><span>${title}</span><strong>${value}</strong><small>${copy}</small></div>`).join('')}</section><div class="home-columns"><section class="panel home-panel"><div class="panel-head"><h2>最近任务</h2><span class="home-caption">本次会话</span></div>${tasks.length?`<div class="home-task-list">${tasks.slice(0,6).map(t=>`<button class="home-task" data-page="${t.kind==='build'?'build':'deploy'}"><span class="home-task-copy"><strong>${escapeHtml(t.input)}</strong><small>${escapeHtml(t.environment)} · ${escapeHtml(t.id)}</small></span>${taskBadge(t)}<span class="home-caption">${escapeHtml(t.updated)}</span></button>`).join('')}</div>`:'<div class="home-empty"><span class="home-empty-icon">'+navIcon('tasks')+'</span><h3>还没有任务记录</h3><p>发起构建或部署后，在这里查看本次会话的任务。</p><button class="button" data-page="build">新建构建</button></div>'}</section><section class="panel home-panel"><div class="panel-head"><h2>环境概况</h2><button class="qw-link" data-page="resources">管理环境 →</button></div><div class="home-environments">${[['build','构建环境'],['container','容器环境'],['vm','虚机环境']].map(([type,title])=>{const items=environments.filter(e=>e.type===type);return `<button data-resource-card="${type}"><span class="home-env-icon">${navIcon(type==='build'?'build':'resources')}</span><span><strong>${title}</strong><small>${items.length} 个环境 · ${items.filter(e=>e.status==='online').length} 个可连接</small></span><span aria-hidden="true">→</span></button>`;}).join('')}<p class="home-caption">连接状态以最近一次测试结果为准。</p></div></section></div></div>`;
     }
 
     const autoUtStatus = {
@@ -15884,10 +15891,11 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     function variantA() {
       if(state.platformDomain==='knowledge')return kcShell();
       const navItem=(id,title,icon)=>`<button data-page="${id}" class="${state.page===id&&!state.applicationId?'active':''}" ${state.page===id&&!state.applicationId?'aria-current="page"':''}>${navIcon(icon)}<span>${title}</span></button>`;
-      const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}<div class="nav-section">系统管理</div>${navItem('resources','环境管理','resources')}</nav>`;
+      const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}</nav>`;
       const portal=state.platformDomain==='portal';
-      const content=state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.241</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.241</div>':''}</div>`;
+      const envNav=()=>`<nav class="variant-a-nav" aria-label="环境管理导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
+      const content=state.platformDomain==='environments'?commonPage('resources'):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">连接与设置</button>':''}<div class="variant-a-user">V0.2.242</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','environments','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.242</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -16018,7 +16026,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
 
     function bindResourceInteractions() {
       document.querySelector('#release-version')?.addEventListener('change', event => { state.resourceVersion = event.target.value; state.resourceStatus = 'all'; state.resourceQuery = ''; render(); });
-      document.querySelectorAll('[data-resource-type]').forEach(item => item.addEventListener('click', () => { state.resourceType = item.dataset.resourceType; state.resourceStatus = 'all'; state.resourceQuery = ''; render(); }));
+      document.querySelectorAll('[data-resource-type]').forEach(item => item.addEventListener('click', () => { navigateApp('environments',item.dataset.resourceType); }));
       document.querySelector('#environment-search')?.addEventListener('input', event => {
         state.resourceQuery = event.target.value;
         clearTimeout(searchTimer);
@@ -16034,7 +16042,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       document.querySelector('[data-test-all]')?.addEventListener('click', testAllEnvironments);
       document.querySelectorAll('[data-edit-environment]').forEach(item => item.addEventListener('click', () => { state.resourceDrawer = { mode: 'edit', id: item.dataset.editEnvironment }; render(false); }));
       document.querySelectorAll('[data-history-environment]').forEach(item => item.addEventListener('click', () => { state.resourceDrawer = { mode: 'history', id: item.dataset.historyEnvironment }; render(false); }));
-      document.querySelectorAll('[data-resource-card]').forEach(item => item.addEventListener('click', () => { state.page = 'resources'; state.resourceType = item.dataset.resourceCard; state.resourceVersion = releaseVersions[0].id; render(); }));
+      document.querySelectorAll('[data-resource-card]').forEach(item => item.addEventListener('click', () => { navigateApp('environments',item.dataset.resourceCard); }));
       document.querySelectorAll('[data-create-deploy-task]').forEach(button => button.addEventListener('click', createDeployTask));
       document.querySelectorAll('[data-create-build-task]').forEach(item => item.addEventListener('click', () => createBuildTask(item.dataset.createBuildTask)));
       document.querySelector('[data-new-environment]')?.addEventListener('click', () => { state.resourceDrawer = { mode: 'create', type: state.resourceType }; render(false); });
@@ -17355,6 +17363,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     const schedulerNames={quality:'质量检查','auto-ut':'UT 治理','auto-ut-cleanup':'历史计划 · 定期清理',csv:'历史计划 · CSV 导入'};
     function automationNav(){return `<nav class="variant-a-nav" aria-label="自动化工具导航"><div class="nav-section">工作台</div>${[['catalog','概览'],['tools','工具'],['tasks','执行记录'],['schedules','定时计划']].map(([p,n])=>`<button data-automation-nav="${p}" class="${state.automationPage===p||(p==='tools'&&['auto-ut','quality','group-mr'].includes(state.automationPage))?'active':''}" ${state.automationPage===p?'aria-current="page"':''}>${navIcon(p==='catalog'?'home':p)}<span>${n}</span></button>`).join('')}</nav>`;}
     function appRoute(){
+      if(state.platformDomain==='environments')return '#/environments/'+state.resourceType;
       if(state.platformDomain==='issue-repair')return '#/issue-repair/'+repairUi.page;
       if(state.platformDomain==='knowledge')return '#/knowledge/'+kcState.page+(kcState.page==='library'&&kcState.folderId?'?folder='+encodeURIComponent(kcState.folderId):'');
       if(state.applicationId)return '#/'+state.platformDomain+'/app/'+state.applicationId;
@@ -17364,6 +17373,10 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       return state.platformDomain==='automation'?'#/automation'+(state.automationPage==='catalog'?'':'/'+state.automationPage):state.platformDomain==='container'?'#/container/'+state.page:'#/virtualization';
     }
     function parseAppRoute(hash){
+      if(hash==='#/container/resources'||hash==='#/environments'){
+        hash='#/environments/build';history.replaceState({},'',hash);
+      }
+      if(['#/environments/build','#/environments/container','#/environments/vm'].includes(hash))return {domain:'environments',page:hash.split('/')[2]};
       if(hash==='#/automation/issue-repair'){
         hash='#/issue-repair/new';
         history.replaceState({},'',hash);
@@ -17392,13 +17405,18 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     }
     function setNavigationState(domain,page){
       if(mrRulesOpen())groupMrUi.configOpen=false;
+      if(domain==='environments'){
+        state.resourceType=['vm','container'].includes(page)?page:'build';
+        state.resourceQuery='';state.resourceStatus='all';state.resourceDrawer=null;
+      }
       if(domain==='issue-repair')repairUi.page=page||'new';
       if(domain==='knowledge')kcState.page=page||'home';
       state.platformDomain=domain;state.applicationId=page?.startsWith('app/')?page.slice(4):'';
       if(state.applicationId)return;
-      if(domain==='tools')toolUi.page=page||'catalog';else if(domain==='automation')state.automationPage=page||'catalog';else if(domain==='container')state.page=page||'resources';else if(domain==='portal')state.portalPage=page||'tools';
+      if(domain==='tools')toolUi.page=page||'catalog';else if(domain==='automation')state.automationPage=page||'catalog';else if(domain==='container')state.page=page||'dashboard';else if(domain==='portal')state.portalPage=page||'tools';
     }
     function navigateApp(domain,page,{push=true,load=true}={}){
+      if(domain==='container'&&page==='resources'){domain='environments';page=['operations','deploy'].includes(state.page)?'container':'build';}
       if(workspaceUi.drawerBusy||appCenter.busy)return;
       document.querySelector('.studio-workspace')?.removeAttribute('open');document.querySelector('.pr-switch')?.removeAttribute('open');
       captureAutoUtInputs();navUi.scroll.set(navUi.route||appRoute(),window.scrollY);if(workspaceUi.drawer)qwClose();state.autoUtDirectory=null;closeAutoUtStreams();
@@ -17480,7 +17498,8 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     const platformSpaces=[
       {id:'issue-repair',name:'问题单修复',icon:'tasks',tag:'缺陷处理',desc:'复现问题并自动修复，通过定向验证和全量回归后生成 MR 草稿。',links:[['new','修复与验证'],['history','修复记录']]},
       {id:'automation',name:'自动化空间',icon:'tools',tag:'研发自动化',desc:'从质量检查到 UT 治理、MR 检视与合入，让重复工作持续自动完成。',links:[['auto-ut','UT 治理'],['group-mr','群组 MR 检视与合入'],['quality','质量检查']]},
-      {id:'container',name:'容器运维',icon:'operations',tag:'环境与交付',desc:'统一管理环境，完成构建、部署与容器资源的日常运维。',links:[['resources','环境管理'],['build','构建'],['deploy','部署'],['operations','容器资源']]},
+      {id:'environments',name:'环境管理',icon:'resources',tag:'基础设施',desc:'按发布版本管理构建、容器和虚机环境，检查 SSH 连接状态。',links:[['build','构建环境'],['container','容器环境'],['vm','虚机环境']]},
+      {id:'container',name:'容器运维',icon:'operations',tag:'构建与部署',desc:'从代码仓构建产物，部署到目标环境，查看和维护容器服务。',links:[['build','构建'],['deploy','部署'],['operations','容器资源']]},
       {id:'virtualization',name:'虚机运维',icon:'resources',tag:'基础设施',desc:'保留独立的虚机运维空间，随实际能力建设逐步扩展。',links:[]},
       {id:'tools',name:'常用工具',icon:'tools',tag:'日常效率',desc:'Binlog 报文解析与 JSON 处理，支持配置扩展与批量解析。',links:[['binlog','Binlog 解析'],['json','JSON 解析']]},
       {id:'applications',name:'应用中心',icon:'settings',tag:'可配置接入',desc:'通过地址接入日志检索、监控看板与团队工具，支持站内和外部打开。',links:[]}
@@ -17494,7 +17513,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
     function validApplicationAddress(value){try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';}catch{return '';}}
     function platformHeader(){
       const space=platformSpaces.find(s=>s.id===state.platformDomain);
-      return `<header class="studio-topbar pr-top"><button class="pr-brand" data-portal-page="tools" aria-label="Ops Studio 工具中心">${studioMark}<strong>Ops Studio</strong></button><nav class="pr-global" aria-label="平台导航"><button data-portal-page="overview" class="${state.platformDomain==='portal'&&state.portalPage==='overview'?'active':''}">概览</button><button data-portal-page="tools" class="${state.platformDomain==='portal'&&state.portalPage==='tools'?'active':''}">工具中心</button></nav>${space?`<span class="pr-div"></span><details class="pr-switch"><summary aria-label="切换工作空间">${navIcon(space.icon)}<span>${space.name}</span><span class="pr-chevron">⌄</span></summary><nav class="pr-switch-menu" aria-label="工作空间切换"><small>切换工作空间</small>${platformSpaces.map(s=>`<button data-platform-domain="${s.id}" class="${s.id===space.id?'active':''}" ${s.id===space.id?'aria-current="page"':''}>${navIcon(s.icon)}<span>${s.name}</span>${s.id===space.id?'<b>✓</b>':''}</button>`).join('')}<button class="pr-switch-home" data-portal-page="tools">返回工具中心 →</button></nav></details>`:''}<span class="pr-top-spacer"></span><button class="global-model-trigger" data-kmodel="open" aria-label="全局模型配置" title="全局模型配置">${kcIcon('settings')}<span>模型配置</span></button></header>`;
+      return `<header class="studio-topbar pr-top"><button class="pr-brand" data-portal-page="tools" aria-label="Ops Studio 工具中心">${studioMark}<strong>Ops Studio</strong></button><nav class="pr-global" aria-label="平台导航"><button data-portal-page="overview" class="${state.platformDomain==='portal'&&state.portalPage==='overview'?'active':''}">概览</button><button data-portal-page="tools" class="${state.platformDomain==='portal'&&state.portalPage==='tools'?'active':''}">工具中心</button></nav>${space?`<span class="pr-div"></span><details class="pr-switch"><summary aria-label="切换工作空间">${navIcon(space.icon)}<span>${space.name}</span><span class="pr-chevron">⌄</span></summary><nav class="pr-switch-menu" aria-label="工作空间切换"><small>切换工作空间</small>${platformSpaces.map(s=>`<button data-platform-domain="${s.id}" class="${s.id===space.id?'active':''}" ${s.id===space.id?'aria-current="page"':''}>${navIcon(s.icon)}<span>${s.name}</span>${s.id===space.id?'<b>✓</b>':''}</button>`).join('')}<button class="pr-switch-home" data-portal-page="tools">返回工具中心 →</button></nav></details>`:''}<span class="pr-top-spacer"></span><button class="global-model-trigger" data-portal-space="environments" aria-label="环境管理" title="环境管理" ${state.platformDomain==='environments'?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M6 7.5h3M6 16.5h3"/></svg><span>环境管理</span></button><button class="global-model-trigger" data-kmodel="open" aria-label="全局模型配置" title="全局模型配置">${kcIcon('settings')}<span>模型配置</span></button></header>`;
     }
     function platformApplicationNotice(){return appCenter.error?`<div class="qw-notice" role="alert">应用入口加载失败：${escapeHtml(appCenter.error)} <button class="qw-link" data-app-refresh>重新加载</button></div>`:'';}
     async function loadApplications(force=false){
@@ -17582,7 +17601,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       document.querySelector('#ac-search')?.addEventListener('input',e=>{appCenter.query=e.target.value;const p=e.target.selectionStart;render(false);const n=document.querySelector('#ac-search');n.focus();n.setSelectionRange(p,p);});
       document.querySelectorAll('[data-platform-todo]').forEach(b=>b.onclick=()=>openPlatformTodo(b.dataset.platformTodo));
     }
-    function platformDefaultPage(domain){return domain==='automation'?state.automationPage:domain==='container'?state.page:domain==='portal'?state.portalPage:'';}
+    function platformDefaultPage(domain){return domain==='environments'?state.resourceType: domain==='automation'?state.automationPage:domain==='container'?state.page:domain==='portal'?state.portalPage:'';}
     async function openPlatformTodo(key){
       const item=platformUi.summary?.todos.find(x=>x.kind+':'+x.id===key);if(!item)return;
       if(item.kind==='ut'&&!state.autoUtTasks.some(t=>t.id===item.id))await loadAutoUtTasks();
@@ -17606,7 +17625,7 @@ window.addEventListener('DOMContentLoaded',()=>{if(typeof tasks!=='undefined'){t
       if(e.key==='Tab'){const ns=[...layer.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')].filter(n=>!n.closest('[hidden]'));if(!ns.length){e.preventDefault();return;}if(e.shiftKey&&document.activeElement===ns[0]){e.preventDefault();ns.at(-1).focus();}else if(!e.shiftKey&&document.activeElement===ns.at(-1)){e.preventDefault();ns[0].focus();}}
     });
 
-function platformTools(){const q=platformUi.query.toLowerCase();const list=platformSpaces.filter(s=>(s.name+s.desc+s.links.map(l=>l[1]).join('')).toLowerCase().includes(q));const favorites=appCenter.items.filter(a=>applicationFavorite(a.id));return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">WORKSPACE</div><h1>工具中心</h1><p>选择工作空间，或直接进入常用工具。</p></div><div class="pr-search"><span>⌕</span><input id="pr-search" placeholder="搜索工作空间或工具" value="${escapeHtml(platformUi.query)}" aria-label="搜索工具"></div></div>${platformApplicationNotice()}<div class="pr-space-grid">${!q||'知识中心资料库搜索归档知识问答AI'.includes(q)?`<article class="pr-space-card kc-entry-card" tabindex="0" role="link" data-kc-launch="home" aria-label="进入知识中心"><div class="pr-space-head"><span class="pr-space-icon tone-knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v15M3 4.5c3-1 6-.6 9 1.5 3-2.1 6-2.5 9-1.5v14c-3-1-6-.6-9 1.5-3-2.1-6-2.5-9-1.5z"/><path d="M6 8h2m-2 4h3m7-4h2m-3 4h3"/></svg></span><span class="pr-space-tag">团队知识</span></div><h2><button data-kc-launch="home">知识中心</button></h2><p>集中整理业务资料、流程规范与问题经验，让团队知识随时可查、方便复用。</p><div class="pr-shortcuts"><button data-kc-launch="library">资料库<span>多层目录</span></button><button data-kc-launch="chat">知识问答<span>带来源回答</span></button></div><div class="pr-space-foot"><span>归档 · 搜索 · 预览</span><button data-kc-launch="home">进入空间 →</button></div></article>`:''}${list.map((s,i)=>`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="${s.id}" aria-label="进入${s.name}"><div class="pr-space-head"><span class="pr-space-icon tone-${s.id}">${navIcon(s.icon)}</span><span class="pr-space-tag">${s.tag}</span></div><h2><button data-portal-space="${s.id}">${s.name}</button></h2><p>${s.desc}</p><div class="pr-shortcuts">${s.links.map(([page,label])=>`<button data-portal-target="${s.id}:${page}">${label}<span>↗</span></button>`).join('')||`<span>${s.id==='applications'?appCenter.items.length+' 个已配置应用':'现有预留空间'}</span>`}</div><div class="pr-space-foot"><span>${s.id==='issue-repair'?'复现 · 修复 · 验证':s.id==='automation'?'治理 · 检视 · 调度':s.id==='container'?'环境 · 构建 · 部署':s.id==='applications'?'网站接入 · 关联空间':'按需扩展'}</span><button data-portal-space="${s.id}">进入空间 →</button></div></article>`).join('')||'<div class="pr-no-result">没有匹配的工作空间或工具</div>'}</div><div class="pr-section-head"><div><h2>常用入口</h2><p>跨空间直达，减少重复切换。</p></div><button class="qw-link" data-portal-space="applications">管理应用 →</button></div><div class="pr-quick-grid">${[['automation','auto-ut','UT 治理','自动化空间','tools'],['automation','group-mr','MR 检视与合入','自动化空间','tasks'],['container','resources','环境管理','容器运维','resources'],['container','deploy','部署','容器运维','deploy']].map(([d,p,n,s,icon])=>`<button class="pr-quick" data-portal-target="${d}:${p}">${navIcon(icon)}<span><strong>${n}</strong><small>${s}</small></span><b>→</b></button>`).join('')}</div><div class="pr-section-head"><div><h2>收藏的应用 <small>${favorites.length}</small></h2><p>在应用中心收藏后，入口会出现在这里。</p></div></div>${favorites.length?`<div class="pr-quick-grid">${favorites.map(a=>`<button class="pr-quick" data-pr-app="${a.id}">${navIcon('tools')}<span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.category)}</small></span><b>${a.openMode==='newtab'?'↗':'→'}</b></button>`).join('')}</div>`:'<div class="pr-empty-favorite"><span>☆</span><div><strong>把常用的日志与监控入口放在手边</strong><p>创建应用后点击收藏，即可从这里直接打开。</p></div><button class="button" data-portal-space="applications">前往应用中心</button></div>'}</div>`}
+function platformTools(){const q=platformUi.query.toLowerCase();const list=platformSpaces.filter(s=>s.id!=='environments'&&(s.name+s.desc+s.links.map(l=>l[1]).join('')).toLowerCase().includes(q));const favorites=appCenter.items.filter(a=>applicationFavorite(a.id));return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">WORKSPACE</div><h1>工具中心</h1><p>选择工作空间，或直接进入常用工具。</p></div><div class="pr-search"><span>⌕</span><input id="pr-search" placeholder="搜索工作空间或工具" value="${escapeHtml(platformUi.query)}" aria-label="搜索工具"></div></div>${platformApplicationNotice()}<div class="pr-space-grid">${!q||'知识中心资料库搜索归档知识问答AI'.includes(q)?`<article class="pr-space-card kc-entry-card" tabindex="0" role="link" data-kc-launch="home" aria-label="进入知识中心"><div class="pr-space-head"><span class="pr-space-icon tone-knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v15M3 4.5c3-1 6-.6 9 1.5 3-2.1 6-2.5 9-1.5v14c-3-1-6-.6-9 1.5-3-2.1-6-2.5-9-1.5z"/><path d="M6 8h2m-2 4h3m7-4h2m-3 4h3"/></svg></span><span class="pr-space-tag">团队知识</span></div><h2><button data-kc-launch="home">知识中心</button></h2><p>集中整理业务资料、流程规范与问题经验，让团队知识随时可查、方便复用。</p><div class="pr-shortcuts"><button data-kc-launch="library">资料库<span>多层目录</span></button><button data-kc-launch="chat">知识问答<span>带来源回答</span></button></div><div class="pr-space-foot"><span>归档 · 搜索 · 预览</span><button data-kc-launch="home">进入空间 →</button></div></article>`:''}${list.map((s,i)=>`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="${s.id}" aria-label="进入${s.name}"><div class="pr-space-head"><span class="pr-space-icon tone-${s.id}">${navIcon(s.icon)}</span><span class="pr-space-tag">${s.tag}</span></div><h2><button data-portal-space="${s.id}">${s.name}</button></h2><p>${s.desc}</p><div class="pr-shortcuts">${s.links.map(([page,label])=>`<button data-portal-target="${s.id}:${page}">${label}<span>↗</span></button>`).join('')||`<span>${s.id==='applications'?appCenter.items.length+' 个已配置应用':'现有预留空间'}</span>`}</div><div class="pr-space-foot"><span>${s.id==='issue-repair'?'复现 · 修复 · 验证':s.id==='automation'?'治理 · 检视 · 调度':s.id==='environments'?'版本 · 环境 · 连接测试':s.id==='container'?'构建 · 部署 · 运维':s.id==='applications'?'网站接入 · 关联空间':'按需扩展'}</span><button data-portal-space="${s.id}">进入空间 →</button></div></article>`).join('')||'<div class="pr-no-result">没有匹配的工作空间或工具</div>'}</div><div class="pr-section-head"><div><h2>常用入口</h2><p>跨空间直达，减少重复切换。</p></div><button class="qw-link" data-portal-space="applications">管理应用 →</button></div><div class="pr-quick-grid">${[['automation','auto-ut','UT 治理','自动化空间','tools'],['automation','group-mr','MR 检视与合入','自动化空间','tasks'],['container','resources','环境管理','容器运维','resources'],['container','deploy','部署','容器运维','deploy']].map(([d,p,n,s,icon])=>`<button class="pr-quick" data-portal-target="${d}:${p}">${navIcon(icon)}<span><strong>${n}</strong><small>${s}</small></span><b>→</b></button>`).join('')}</div><div class="pr-section-head"><div><h2>收藏的应用 <small>${favorites.length}</small></h2><p>在应用中心收藏后，入口会出现在这里。</p></div></div>${favorites.length?`<div class="pr-quick-grid">${favorites.map(a=>`<button class="pr-quick" data-pr-app="${a.id}">${navIcon('tools')}<span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.category)}</small></span><b>${a.openMode==='newtab'?'↗':'→'}</b></button>`).join('')}</div>`:'<div class="pr-empty-favorite"><span>☆</span><div><strong>把常用的日志与监控入口放在手边</strong><p>创建应用后点击收藏，即可从这里直接打开。</p></div><button class="button" data-portal-space="applications">前往应用中心</button></div>'}</div>`}
     function platformOverview(){
       const s=platformUi.summary,unavailable=!s,error=platformUi.summaryError;
       return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">PLATFORM OVERVIEW</div><h1>全局概览</h1><p>先看需要处理的事项，再进入对应工作空间。</p></div><button class="button" data-pr-refresh ${platformUi.summaryLoading?'disabled':''}>${platformUi.summaryLoading?'正在刷新…':'刷新状态'}</button></div>${error?`<div class="qw-notice" role="alert">概览读取失败：${escapeHtml(error)}${s?'；以下为上次成功读取的数据。':''}</div>`:''}<div class="pr-stats">${[['需要处理',s?.attention,'待审核 MR、失败或待确认任务'],['正在执行',s?.running,'自动化与构建部署任务'],['环境连接',s?s.environments.reachable+' / '+s.environments.total:null,'以最近一次连接测试为准'],['接入应用',s?.applications,'应用入口，不计入业务任务']].map(([n,v,sub])=>`<div class="pr-stat"><span>${n}</span><strong>${v??'—'}</strong><small>${sub}</small></div>`).join('')}</div><div class="pr-overview-cols"><section class="panel pr-panel"><div class="pr-section-head"><div><h2>待处理事项</h2><p>进入原有业务页面继续处理。</p></div><span class="badge">${unavailable?'未加载':s.attention+' 项'}</span></div>${s?.todos.length?s.todos.map(i=>`<div class="pr-todo"><span class="pr-todo-dot"></span><div><strong>${escapeHtml(i.title)}</strong><small>${i.domain==='automation'?'自动化空间':'容器运维'} · ${escapeHtml(i.reason)}</small></div><button class="qw-link" data-platform-todo="${escapeHtml(i.kind+':'+i.id)}">去处理 →</button></div>`).join(''):`<div class="pr-no-data"><span>◎</span><h3>${unavailable?(platformUi.summaryLoading?'正在加载真实任务状态…':'尚未读取任务状态'):'当前没有需要处理的事项'}</h3><p>${unavailable?'请确认后端正常运行后刷新。':'UT 治理、MR 审核和交付任务仍在各自空间中处理。'}</p><button class="button" data-portal-space="automation">进入自动化空间</button></div>`}${s&&s.attention>s.todos.length?'<p class="qw-muted">展示最近 100 条待处理事项，可进入对应空间查看全部。</p>':''}</section><div><section class="panel pr-panel"><h2>各空间概览</h2><p class="pr-panel-copy">保留专业视角，全局页面负责汇总与跳转。</p>${[['automation','catalog','自动化成果与待办','查看治理成果和 MR 指标'],['container','dashboard','容器运维工作台','查看环境与构建部署情况']].map(([d,p,n,c])=>`<button class="pr-context-row" data-portal-target="${d}:${p}"><span><strong>${n}</strong><small>${c}</small></span><b>→</b></button>`).join('')}</section><section class="panel pr-panel"><h2>执行与调度</h2><button class="pr-context-row" data-portal-target="automation:tasks"><span><strong>执行记录</strong><small>查看任务详情与处理结果</small></span><b>→</b></button><button class="pr-context-row" data-portal-target="automation:schedules"><span><strong>定时计划</strong><small>查看自动化任务的执行计划</small></span><b>→</b></button></section></div></div>${s?`<p class="pr-overview-updated">更新时间：${escapeHtml(new Date(s.updatedAt).toLocaleString('zh-CN'))}</p>`:''}</div>`;
@@ -17820,7 +17839,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.241 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.242 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-kmodel="open">${kcIcon('settings')}全局模型配置</button><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -18997,6 +19016,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 		};
 		const typeMap = {
 			BUILD: "build",
+			VM: "vm",
 			CONTAINER: "container"
 		};
 		async function request(url, options) {
@@ -19022,7 +19042,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 				name: item.name,
 				ip: item.host,
 				port: String(item.sshPort),
-				user: item.type === "BUILD" ? "huawei" : "sopuser",
+				user: item.type === "VM" ? item.sshUser : item.type === "BUILD" ? "huawei" : "sopuser",
 				password: item.password,
 				rootPassword: item.rootPassword || "",
 				workdir: item.workDirectory || "",
@@ -19042,6 +19062,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			};
 		}
 		function selectedSshUser(environment) {
+            if (environment.type === "vm") return environment.user;
 			if (environment.type === "build") return "HUAWEI";
 			return document.querySelector("[data-test-user=\"" + environment.id + "\"]")?.value || "SOPUSER";
 		}
@@ -19050,7 +19071,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 				HUAWEI: "huawei",
 				SOPUSER: "sopuser",
 				ROOT: "root"
-			}[user];
+			}[user] || user;
 		}
 		function normalizeAddress(address) {
 			if (!address) return "";
@@ -19064,7 +19085,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 		}
 		function sshCell(environment) {
 			const rootLine = environment.type === "container" ? "<span class=\"credential-line\"><span>root / " + escapeHtml(environment.rootPassword || "未配置") + "</span></span>" : "";
-			return "<div data-label=\"SSH 地址\"><strong class=\"mono\">" + escapeHtml(environment.ip) + ":" + escapeHtml(environment.port) + "</strong><span class=\"credential-line\"><span>" + escapeHtml(environment.user) + " / " + escapeHtml(environment.password) + "</span></span>" + rootLine + "</div>";
+			return "<div data-label=\"SSH 地址\"><strong class=\"mono\">" + escapeHtml(environment.ip) + ":" + escapeHtml(environment.port) + "</strong><span class=\"credential-line\"><span>" + escapeHtml(environment.user) + (environment.type === "vm" ? "" : " / " + escapeHtml(environment.password)) + "</span></span>" + rootLine + "</div>";
 		}
 		const expandedContainerEnvironments = /* @__PURE__ */ new Set();
 		function compactServiceEntry(environment, prefix, label) {
@@ -19101,7 +19122,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			const head = container ? "<div class=\"environment-row container-compact-row head\"><span>环境</span><span>SSH 地址</span><span>业务面 / 管理面</span><span>连接状态</span><span>最近测试</span><span style=\"text-align:right\">操作</span></div>" : "<div class=\"environment-row head\"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style=\"text-align:right\">操作</span></div>";
 			const rows = items.map((item) => {
 				const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size);
-				const name = "<div class=\"environment-row-name\"><span class=\"environment-kind-icon\">" + (item.type === "build" ? "构" : "容") + "</span><div><strong>" + escapeHtml(item.name) + "</strong>" + (item.type === "build" ? "<span class=\"mono\">" + escapeHtml(item.workdir) + "</span>" : "<span class=\"badge environment-architecture " + (item.architecture === "aarch64" ? "violet" : item.architecture === "x86_64" ? "brand" : "") + "\" data-label=\"系统架构\">" + architectureLabel(item.architecture) + "</span>") + "</div></div>";
+				const name = "<div class=\"environment-row-name\"><span class=\"environment-kind-icon\">" + (item.type === "vm" ? "虚" : item.type === "build" ? "构" : "容") + "</span><div><strong>" + escapeHtml(item.name) + "</strong>" + (item.type !== "container" ? "<span class=\"mono\">" + escapeHtml(item.workdir) + "</span>" : "<span class=\"badge environment-architecture " + (item.architecture === "aarch64" ? "violet" : item.architecture === "x86_64" ? "brand" : "") + "\" data-label=\"系统架构\">" + architectureLabel(item.architecture) + "</span>") + "</div></div>";
 				const architecture = "<div data-label=\"系统架构\"><span class=\"badge " + (item.architecture === "aarch64" ? "violet" : "brand") + "\">" + architectureLabel(item.architecture) + "</span></div>";
 				const connectionStatus = "<div data-label=\"连接状态\">" + environmentStatus(item) + "</div>";
 				const lastTest = "<div data-label=\"最近测试\"><strong>" + escapeHtml(item.lastTest) + "</strong><span class=\"environment-cell-copy\">" + escapeHtml(item.latency) + "</span></div>";
@@ -19177,7 +19198,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			render(false);
 			const results = await Promise.all(targets.map(async (environment) => {
 				try {
-					const user = environment.type === "build" ? "HUAWEI" : "SOPUSER";
+					const user = selectedSshUser(environment);
 					const result = await request("/api/environments/" + environment._apiId + "/connection-test", {
 						method: "POST",
 						body: JSON.stringify({ user })
@@ -19234,7 +19255,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			}
 			const body = {
 				releaseVersionId: selectedVersion._apiId,
-				type: type === "build" ? "BUILD" : "CONTAINER",
+				type: type.toUpperCase(),
+                sshUser: values.sshUser,
 				name: values.name,
 				host: values.ip,
 				sshPort: Number(values.port),
@@ -19256,7 +19278,9 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 					body: JSON.stringify(body)
 				});
 				state.resourceDrawer = null;
-				await loadResources();
+                state.resourceVersion = values.version;
+                if (state.resourceType !== type) navigateApp("environments",type);
+                await loadResources();
 				showToast(existing ? "环境配置已保存" : "环境已新增");
 			} catch (error) {
 				showToast(error.message || "保存失败");
@@ -19283,15 +19307,16 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			const existing = environments.find((item) => item.id === form.dataset.environmentId);
 			const result = document.querySelector("#drawer-test-result");
 			const button = document.querySelector("[data-drawer-test]");
-			const user = form.dataset.environmentType === "build" ? "HUAWEI" : values.sshTestUser || "SOPUSER";
-			const password = user === "ROOT" ? values.rootPassword || existing?.rootPassword || "" : values.password || existing?.password || "";
+			if (form.elements.sshUser && !form.elements.sshUser.reportValidity()) return;
+            const user = values.sshUser || (form.dataset.environmentType === "build" ? "HUAWEI" : values.sshTestUser || "SOPUSER");
+			const password = form.dataset.environmentType === "container" && user === "ROOT" ? values.rootPassword || existing?.rootPassword || "" : values.password || existing?.password || "";
 			const body = {
 				user,
 				host: values.ip,
 				sshPort: Number(values.port),
 				password
 			};
-			const passwordField = user === "ROOT" ? form.elements.rootPassword : form.elements.password;
+			const passwordField = form.dataset.environmentType === "container" && user === "ROOT" ? form.elements.rootPassword : form.elements.password;
 			passwordField.setCustomValidity("");
 			if (!body.host || !body.password) {
 				passwordField.setCustomValidity("请输入 " + username(user) + " 密码");
@@ -19299,7 +19324,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 				return;
 			}
 			result.className = "drawer-test-result visible testing";
-			result.textContent = "正在检查 ssh " + username(user) + "@" + body.host + " 的真实连接…";
+			result.textContent = "正在模拟检查 ssh " + username(user) + "@" + body.host + " 的连接…";
 			button.disabled = true;
 			try {
 				const response = await request("/api/connection-tests/preview", {
@@ -19378,7 +19403,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			]) {
 				const input = form.elements[name];
 				if (input) {
-					input.type = "text";
+					if (form.dataset.environmentType === "vm") continue;
+                    input.type = "text";
 					if (existing && !input.value) input.value = existing[name] || "";
 				}
 			}
@@ -21663,7 +21689,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			}
 		}
 		function enhance(main, key) {
-			if (!key.startsWith("container/")) {
+			if (!key.startsWith("container/") && !key.startsWith("environments/")) {
 				enhanceCreateDialog();
 				return;
 			}
@@ -22047,11 +22073,9 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 				"命名空间、资源、YAML 和变更预览"
 			],
 			[
-				"container/resources",
-				"环境管理",
-				"容器运维",
-				"版本、构建环境与容器环境"
-			],
+				"environments/build","构建环境","环境管理","版本、工作目录与 SSH 连接测试"],
+                ["environments/vm","虚机环境","环境管理","虚拟机、SSH 账号、工作目录与连接测试"],
+                ["environments/container","容器环境","环境管理","版本、业务面、管理面与 SSH 连接测试"],
 			["issue-repair/new","修复与验证","问题单修复","复现问题、自动修复与回归验证"],
 			["issue-repair/history","修复记录","问题单修复","查看本次会话的验证结果"],
 			[
@@ -22270,7 +22294,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-kc-folder]
 			const sidebar = shell.querySelector(".variant-a-sidebar");
 			if (!sidebar || sidebar.querySelector(".ux-space-name")) return;
 			sidebar.id = "ux-navigation";
-			const group = key.startsWith("issue-repair") ? "问题单修复" : key.startsWith("container") ? "容器运维" : key.startsWith("automation") ? "研发自动化" : key.startsWith("tools") ? "开发工具" : "应用工作区";
+			const group = key.startsWith("environments/") ? "环境管理" : key.startsWith("issue-repair") ? "问题单修复" : key.startsWith("container") ? "容器运维" : key.startsWith("automation") ? "研发自动化" : key.startsWith("tools") ? "开发工具" : "应用工作区";
 			const head = make("div", "ux-space-name");
 			head.append(make("span", "ux-space-mark", group.slice(0, 1)), make("div", "", group));
 			head.append(make("small", "", "WORKSPACE"));

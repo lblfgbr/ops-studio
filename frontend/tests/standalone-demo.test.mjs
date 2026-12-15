@@ -43,7 +43,7 @@ test('root demo is one self-contained offline HTML artifact with the current pro
 test('file URL demo renders production routes, edits mock state and isolates external transports',async t=>{
   const s=await openDemo();t.after(s.close);
   assert.match(s.d.querySelector('#prototype-mode-note').textContent,/离线交互演示.*刷新重置/);
-  for(const route of ['home/tools','home/overview','container/dashboard','container/build','container/deploy','container/resources','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog']){
+  for(const route of ['home/tools','home/overview','container/dashboard','container/build','container/deploy','container/resources','environments/build','environments/container','environments/vm','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog']){
     await s.route(route);assert.ok(s.d.querySelector('#app').textContent.trim(),'Page is populated: '+route);
   }
   await s.route('automation/group-mr');
@@ -75,11 +75,11 @@ test('reopening the demo restores seed data and resets browser-only demo changes
   try{
     await first.w.fetch('/api/environments/1',{method:'DELETE'});
     first.w.localStorage.setItem('demo-session-check','changed');
-    assert.equal((await(await first.w.fetch('/api/environments')).json()).length,5);
+    assert.equal((await(await first.w.fetch('/api/environments')).json()).length,8);
   }finally{first.close()}
   const second=await openDemo();
   try{
-    assert.equal((await(await second.w.fetch('/api/environments')).json()).length,6);
+    assert.equal((await(await second.w.fetch('/api/environments')).json()).length,9);
     assert.equal(second.w.localStorage.getItem('demo-session-check'),null);
     assert.deepEqual(second.errors,[]);
   }finally{second.close()}

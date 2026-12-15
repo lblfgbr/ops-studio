@@ -68,7 +68,7 @@ export const enhanceContainerWorkspace=(()=>{
     const panel=main.querySelector('.ux-deploy-input');if(panel){const services=panel.querySelector('.deployment-service-options');if(services)services.setAttribute('aria-label','本次部署服务');}
   }
   function enhance(main,key){
-    if(!key.startsWith('container/')){enhanceCreateDialog();return}main.classList.add('cx-workspace');
+    if(!key.startsWith('container/')&&!key.startsWith('environments/')){enhanceCreateDialog();return}main.classList.add('cx-workspace');
     if(key==='container/build')buildLayout(main);
     if(key==='container/deploy')deployLayout(main);
     if(key==='container/operations')resourceLayout(main);

@@ -29,7 +29,7 @@ test('application creation writes once, favorite stays browser local, embedded r
  const submit=()=>form.dispatchEvent(new dom.window.Event('submit',{cancelable:true}));submit();submit();await pause();assert.equal(calls.filter(x=>x.method==='POST').length,1);assert.equal(d.querySelector('.ac-card h2').textContent,sample.name);assert.equal(d.querySelector('.ac-card img'),null);assert.equal(d.querySelector('.ac-card script'),null);
  d.querySelector('[data-app-favorite]').click();assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('ops-application-favorites')),[sample.id]);assert.equal(calls.filter(x=>x.method).length,1);
  d.querySelector('[data-platform-domain="container"]').click();d.querySelector('.pr-related [data-pr-app]').click();assert.equal(dom.window.location.hash,'#/container/app/'+sample.id);const frame=d.querySelector('#ac-frame');assert.equal(frame.getAttribute('src'),sample.url);dom.window.render(false);assert.equal(d.querySelector('#ac-frame'),frame);
- d.querySelector('[data-app-back]').click();assert.equal(dom.window.location.hash,'#/container/resources');await pause();
+ d.querySelector('[data-app-back]').click();assert.equal(dom.window.location.hash,'#/container/dashboard');await pause();
  }finally{dom.window.close();}
 });
 test('embedded deep link loads stored app; external app opens independently',async()=>{

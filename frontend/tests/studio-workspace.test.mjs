@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createStudio} from './helpers/studio-harness.mjs';
 
-const routes=['home/tools','home/overview','container/dashboard','container/build','container/deploy','container/resources','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog'];
+const routes=['environments/build','environments/container','environments/vm','home/tools','home/overview','container/dashboard','container/build','container/deploy','container/resources','container/operations','automation','automation/tools','automation/group-mr','automation/auto-ut','automation/quality','automation/tasks','automation/schedules','automation/settings','automation/knowledge','applications','tools','tools/json','tools/binlog'];
 function actions(d) {
   const map=new Map();
   for(const node of d.querySelectorAll('button,input,select,textarea,a,form,summary'))for(const attr of node.attributes) {
@@ -11,7 +11,7 @@ function actions(d) {
   }
   return map;
 }
-test('all 20 production routes preserve original business controls after layout changes',async t=>{
+test('all production routes preserve original business controls after layout changes',async t=>{
   for(const route of routes) await t.test(route,async()=>{
     const old=await createStudio({route,enhanced:false}),current=await createStudio({route});
     try{

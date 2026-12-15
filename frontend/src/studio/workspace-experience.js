@@ -10,7 +10,9 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['container/build','构建','容器运维','单分支、双分支对比、产物、日志'],
     ['container/deploy','部署','容器运维','快速部署、审阅 Values、服务进度'],
     ['container/operations','服务资源','容器运维','命名空间、资源、YAML 和变更预览'],
-    ['container/resources','环境管理','容器运维','版本、构建环境与容器环境'],
+    ['environments/build','构建环境','环境管理','版本、工作目录与 SSH 连接测试'],
+    ['environments/container','容器环境','环境管理','版本、业务面、管理面与 SSH 连接测试'],
+    ['environments/vm','虚机环境','环境管理','虚拟机、SSH 账号、工作目录与连接测试'],
     ['automation','自动化概览','自动化','执行情况与治理入口'],
     ['automation/tools','自动化工具','自动化','UT 治理、MR 检视与质量检查'],
     ['automation/group-mr','MR 检视','自动化','手动提交或群监听，查看代码、意见并审核合入'],
@@ -77,7 +79,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
   function addNavigation(shell,key){
     const sidebar=shell.querySelector('.variant-a-sidebar');if(!sidebar||sidebar.querySelector('.ux-space-name'))return;
     sidebar.id='ux-navigation';
-    const group=key.startsWith('container')?'容器运维':key.startsWith('automation')?'研发自动化':key.startsWith('tools')?'开发工具':'应用工作区';
+    const group=key.startsWith('environments/')?'环境管理':key.startsWith('container')?'容器运维':key.startsWith('automation')?'研发自动化':key.startsWith('tools')?'开发工具':'应用工作区';
     const head=make('div','ux-space-name');head.append(make('span','ux-space-mark',group.slice(0,1)),make('div','',group));head.append(make('small','','WORKSPACE'));sidebar.prepend(head);
     if(key.startsWith('automation')){
       const original=shell.querySelector('.capability-switch');

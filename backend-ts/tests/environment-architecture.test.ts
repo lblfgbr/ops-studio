@@ -31,3 +31,25 @@ test('connection test normalizes architecture, persists it and clears it after h
     assert.ok(unknown.architectureError);
   } finally {store.db.close();}
 });
+
+test('VM connection uses its configured account and invalidates results on account change', async () => {
+  const store = new TaskStore(':memory:');
+  try {
+    const service = new EnvironmentService(store, new Probe());
+    const base = {releaseVersionId:1, type:'VM', name:'vm', host:'vm.example', sshPort:2222, password:'test'};
+    assert.equal(environmentInput.safeParse(base).success, false);
+    assert.equal(environmentInput.safeParse({...base,sshUser:'bad name'}).success, false);
+    const input = environmentInput.parse({...base,sshUser:'ossuser'});
+    const vm = service.create(input);
+    assert.deepEqual(service.target(vm,'VM'), {host:base.host,port:2222,username:'ossuser',password:'test'});
+    assert.throws(() => service.target(vm,'SOPUSER'));
+    const result = await service.testSaved(vm.id,'VM');
+    assert.equal(service.get(vm.id).architecture,'aarch64');
+    const edited = service.update(vm.id,{...input,sshUser:'operator',version:result.version});
+    assert.equal(edited.connectionStatus,'UNTESTED');
+    assert.equal(edited.architecture,null);
+    assert.equal(service.target(edited).username,'operator');
+    service.delete(vm.id);
+    assert.equal(service.list().length,0);
+  } finally {store.db.close();}
+});

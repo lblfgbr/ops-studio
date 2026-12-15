@@ -43,6 +43,9 @@ export class TaskStore {
         updated_at TEXT NOT NULL, PRIMARY KEY(domain,id));
       CREATE INDEX IF NOT EXISTS domain_records_list ON domain_records(domain,created_at DESC);
       COMMIT;`);
+      if (!this.db.prepare('PRAGMA table_info(environments)').all().some(column => column.name === 'ssh_user')) {
+        this.db.exec('ALTER TABLE environments ADD COLUMN ssh_user TEXT');
+      }
     } catch (error) {this.db.close(); throw error;}
   }
   create(input: TaskInput): Task {

@@ -5,7 +5,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
 
 (function () {
   const statusMap = {UNTESTED: 'untested', REACHABLE: 'online', FAILED: 'error'}
-  const typeMap = {BUILD: 'build', CONTAINER: 'container'}
+  const typeMap = {BUILD: 'build', CONTAINER: 'container', VM: 'vm'}
 
   async function request(url, options) {
     const headers = new Headers(options?.headers)
@@ -28,7 +28,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       name: item.name,
       ip: item.host,
       port: String(item.sshPort),
-      user: item.type === 'BUILD' ? 'huawei' : 'sopuser',
+      user: item.type === 'VM' ? item.sshUser : item.type === 'BUILD' ? 'huawei' : 'sopuser',
       password: item.password,
       rootPassword: item.rootPassword || '',
       workdir: item.workDirectory || '',
@@ -49,6 +49,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
   }
 
   function selectedSshUser(environment) {
+    if (environment.type === 'vm') return 'VM'
     if (environment.type === 'build') return 'HUAWEI'
     const selector = document.querySelector('[data-test-user="' + environment.id + '"]')
     return selector?.value || 'SOPUSER'
@@ -88,7 +89,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       ? '<span class="credential-line"><span>root / ' + escapeHtml(environment.rootPassword || '未配置') + '</span></span>'
       : ''
     return '<div data-label="SSH 地址"><strong class="mono">' + escapeHtml(environment.ip) + ':' + escapeHtml(environment.port) + '</strong>'
-      + '<span class="credential-line"><span>' + escapeHtml(environment.user) + ' / ' + escapeHtml(environment.password) + '</span></span>' + rootLine + '</div>'
+      + '<span class="credential-line"><span>' + escapeHtml(environment.user) + (environment.type === 'vm' ? '' : ' / ' + escapeHtml(environment.password)) + '</span></span>' + rootLine + '</div>'
   }
 
   const expandedContainerEnvironments = new Set()
@@ -146,7 +147,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       : '<div class="environment-row head"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style="text-align:right">操作</span></div>'
     const rows = items.map(item => {
       const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size)
-      const name = '<div class="environment-row-name"><span class="environment-kind-icon">' + (item.type === 'build' ? '构' : '容') + '</span><div><strong>' + escapeHtml(item.name) + '</strong>' + (item.type === 'build' ? '<span class="mono">' + escapeHtml(item.workdir) + '</span>' : '<span class="badge environment-architecture ' + (item.architecture === 'aarch64' ? 'violet' : item.architecture === 'x86_64' ? 'brand' : '') + '" data-label="系统架构">' + architectureLabel(item.architecture) + '</span>') + '</div></div>'
+      const name = '<div class="environment-row-name"><span class="environment-kind-icon">' + (item.type === 'vm' ? '虚' : item.type === 'build' ? '构' : '容') + '</span><div><strong>' + escapeHtml(item.name) + '</strong>' + (item.type !== 'container' ? '<span class="mono">' + escapeHtml(item.workdir) + '</span>' : '<span class="badge environment-architecture ' + (item.architecture === 'aarch64' ? 'violet' : item.architecture === 'x86_64' ? 'brand' : '') + '" data-label="系统架构">' + architectureLabel(item.architecture) + '</span>') + '</div></div>'
       const architecture = '<div data-label="系统架构"><span class="badge ' + (item.architecture === 'aarch64' ? 'violet' : 'brand') + '">' + architectureLabel(item.architecture) + '</span></div>'
       const connectionStatus = '<div data-label="连接状态">' + environmentStatus(item) + '</div>'
       const lastTest = '<div data-label="最近测试"><strong>' + escapeHtml(item.lastTest) + '</strong><span class="environment-cell-copy">' + escapeHtml(item.latency) + '</span></div>'
@@ -173,7 +174,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       environments.splice(0, environments.length, ...result[1].map(mapEnvironment))
       if (releaseVersions.length && !releaseVersions.some(item => item.id === state.resourceVersion)) state.resourceVersion = releaseVersions[0].id
       render(false)
-      if (state.page === 'build') loadBuildStorage()
+      if (state.platformDomain === 'container' && state.page === 'build') loadBuildStorage()
     } catch (error) {
       releaseVersions.splice(0, releaseVersions.length)
       environments.splice(0, environments.length)
@@ -200,7 +201,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       environment.status = statusMap[result.status]
       environment.lastTest = '刚刚'
       environment.latency = result.latencyMs != null ? result.latencyMs + ' ms' : result.error || '—'
-      showToast(result.status === 'REACHABLE' ? environment.name + '（' + username(user) + '）可以连接' : result.error || environment.name + ' 连接失败')
+      showToast(result.status === 'REACHABLE' ? environment.name + '（' + (user === 'VM' ? environment.user : username(user)) + '）可以连接' : result.error || environment.name + ' 连接失败')
     } catch (error) {
       showToast(error.message || '连接测试失败')
     } finally {
@@ -219,7 +220,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     render(false)
     const results = await Promise.all(targets.map(async environment => {
       try {
-        const user = environment.type === 'build' ? 'HUAWEI' : 'SOPUSER'
+        const user = selectedSshUser(environment)
         const result = await request('/api/environments/' + environment._apiId + '/connection-test', {method: 'POST', body: JSON.stringify({user})})
         environment.architecture = result.architecture || ''
         environment._version = result.version ?? environment._version
@@ -267,14 +268,15 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     }
     const body = {
       releaseVersionId: selectedVersion._apiId,
-      type: type === 'build' ? 'BUILD' : 'CONTAINER',
+      type: type.toUpperCase(),
+      sshUser: values.sshUser,
       name: values.name,
       host: values.ip,
       sshPort: Number(values.port),
       password: values.password || existing?.password || '',
       rootPassword: type === 'container' ? values.rootPassword || existing?.rootPassword || '' : null,
       workDirectory: values.workdir || '',
-      architecture: form.dataset.detectedConnection === JSON.stringify([values.ip, Number(values.port)]) ? form.dataset.detectedArchitecture || null : null,
+      architecture: form.dataset.detectedConnection === JSON.stringify([values.ip, Number(values.port), values.sshUser]) ? form.dataset.detectedArchitecture || null : null,
       businessPlaneUrl: values.businessPlaneUrl || '',
       businessPlaneUser: values.businessPlaneUser || '',
       businessPlanePassword: values.businessPlanePassword || existing?.businessPlanePassword || '',
@@ -286,6 +288,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     try {
       await request(existing ? '/api/environments/' + existing._apiId : '/api/environments', {method: existing ? 'PUT' : 'POST', body: JSON.stringify(body)})
       state.resourceDrawer = null
+      state.resourceVersion = values.version
+      if (state.resourceType !== type) navigateApp('environments', type)
       await loadResources()
       showToast(existing ? '环境配置已保存' : '环境已新增')
     } catch (error) {
@@ -315,24 +319,25 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     const existing = environments.find(item => item.id === form.dataset.environmentId)
     const result = document.querySelector('#drawer-test-result')
     const button = document.querySelector('[data-drawer-test]')
-    const user = form.dataset.environmentType === 'build' ? 'HUAWEI' : values.sshTestUser || 'SOPUSER'
+    if (form.elements.sshUser && !form.elements.sshUser.reportValidity()) return
+    const user = form.dataset.environmentType === 'vm' ? 'VM' : form.dataset.environmentType === 'build' ? 'HUAWEI' : values.sshTestUser || 'SOPUSER'
     const password = user === 'ROOT' ? values.rootPassword || existing?.rootPassword || '' : values.password || existing?.password || ''
-    const body = {user, host: values.ip, sshPort: Number(values.port), password}
+    const body = {user, sshUser: values.sshUser, host: values.ip, sshPort: Number(values.port), password}
     const passwordField = user === 'ROOT' ? form.elements.rootPassword : form.elements.password
     passwordField.setCustomValidity('')
     if (!body.host || !body.password) {
-      passwordField.setCustomValidity('请输入 ' + username(user) + ' 密码')
+      passwordField.setCustomValidity('请输入 ' + (values.sshUser || username(user)) + ' 密码')
       passwordField.reportValidity()
       return
     }
     result.className = 'drawer-test-result visible testing'
-    result.textContent = '正在检查 ssh ' + username(user) + '@' + body.host + ' 的真实连接…'
+    result.textContent = '正在检查 ssh ' + (values.sshUser || username(user)) + '@' + body.host + ' 的真实连接…'
     button.disabled = true
     try {
       const response = await request('/api/connection-tests/preview', {method: 'POST', body: JSON.stringify(body)})
       result.className = 'drawer-test-result visible ' + (response.status === 'REACHABLE' ? 'success' : 'error')
       form.dataset.detectedArchitecture = response.architecture || ''
-      form.dataset.detectedConnection = JSON.stringify([values.ip, Number(values.port)])
+      form.dataset.detectedConnection = JSON.stringify([values.ip, Number(values.port), values.sshUser])
       form.querySelector('[data-detected-architecture]').textContent = architectureLabel(response.architecture)
       result.textContent = response.status === 'REACHABLE' ? 'SSH 连接成功 · ' + (response.architectureError || architectureLabel(response.architecture)) : response.error || 'SSH 连接失败'
     } catch (error) {
@@ -370,6 +375,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     for (const name of ['password', 'businessPlanePassword', 'managementPlanePassword']) {
       const input = form.elements[name]
       if (input) {
+        if (form.dataset.environmentType === 'vm') continue
         input.type = 'text'
         if (existing && !input.value) input.value = existing[name] || ''
       }
@@ -409,7 +415,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
 
   copySshCommand = function (environment) {
     const user = selectedSshUser(environment)
-    const command = 'ssh ' + username(user) + '@' + environment.ip + ' -p ' + environment.port
+    const command = 'ssh ' + (user === 'VM' ? environment.user : username(user)) + '@' + environment.ip + ' -p ' + environment.port
     copyText(command, '已复制：' + command)
   }
 
