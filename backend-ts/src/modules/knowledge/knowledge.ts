@@ -5,7 +5,7 @@ import {rasterType,isTable,readSheets,markdownPreview,wordPreview} from './previ
 import {slides} from './slides.js';
 import {officeEnabled,officePdf} from './office-pdf.js';
 import {buildPrompt} from './budget.js';
-import {Models,complete,localSettings,invalid} from './models.js';
+import {Models,complete,modelRoutes,invalid} from '../models/models.js';
 import {pdfImage,ocrPrompt,type Describe} from './vision.js';
 import {Retrieval,type Embed} from './retrieval.js';
 import {randomUUID} from 'node:crypto';
@@ -253,9 +253,7 @@ export class KnowledgeCenter {
  close(){this.controller.abort();}
 }
 export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const service=new KnowledgeCenter(store);app.addHook('onClose',async()=>service.close());const id=(value:unknown)=>z.object({id:z.uuid()}).parse(value).id;
- app.get('/api/knowledge/models',async req=>{localSettings(req);return service.models.publicSettings();});
- app.put('/api/knowledge/models',async req=>{localSettings(req);return service.models.save(req.body);});
- app.post('/api/knowledge/models/test',async req=>{localSettings(req);return service.testModel(req.body);});
+ modelRoutes(app,service.models,body=>service.testModel(body));
  app.get('/api/knowledge/capabilities',async()=>{
   const {text,vision}=service.models.current();
   return {text:text.active?text.model:'Pi CLI',vision:vision.active?vision.model:'',docs:vision.active&&vision.docs,images:vision.active&&vision.images};

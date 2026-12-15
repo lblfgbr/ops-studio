@@ -1,3 +1,5 @@
+import {openModels} from './model-settings.js';
+import './model-settings.css';
 import './knowledge-center.css';
 // Shared visual language from the accepted prototype; data comes from the knowledge API.
 const kcIcons={download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',picture:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>',book:'<path d="M3 4h6a4 4 0 0 1 3 2 4 4 0 0 1 3-2h6v15h-6a4 4 0 0 0-3 2 4 4 0 0 0-3-2H3z"/><path d="M12 6v15"/>',chat:'<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-9A9 9 0 1 1 21 11.5Z"/><path d="M7 9h9M7 13h6"/>',grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',layers:'<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',spark:'<path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4zM20 2v4m-2-2h4"/>',upload:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',plus:'<path d="M12 5v14M5 12h14"/>',folder:'<path d="M3 7V4h6l2 3h10v13H3z"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',shield:'<path d="m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z"/><path d="m8 12 3 3 5-6"/>',file:'<path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h6"/>',wrench:'<path d="M14 5a5 5 0 0 0-5 7L3 18a2 2 0 0 0 3 3l7-7a5 5 0 0 0 7-6l-4 3-3-3 3-4z"/>',grad:'<path d="m2 9 10-5 10 5-10 5zM6 11v6c3 3 9 3 12 0v-6M22 9v8"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',check:'<path d="m5 12 4 4L19 6"/>',chev:'<path d="m9 5 7 7-7 7"/>',filter:'<path d="M3 5h18l-7 8v7l-4-2v-5z"/>',pin:'<path d="m8 3 8 0-1 7 3 4H6l3-4zM12 14v8"/>',thumb:'<path d="M7 10 12 3c3 0 2 4 1 6h6c2 0 2 2 1 4l-2 7H7zM3 10h4v10H3z"/>',copy:'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V3H3v12h5"/>',alert:'<path d="m12 3 10 18H2zM12 9v5m0 3h.01"/>',settings:'<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="white"/><circle cx="16" cy="17" r="3" fill="white"/>',link:'<path d="m10 13 4-4M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 3a3 3 0 0 1 0-4l5-5a3 3 0 0 1 4 4l-2 2"/>',back:'<path d="M20 12H4m6-6-6 6 6 6"/>',light:'<path d="M9 18h6m-6 3h6M8 14a7 7 0 1 1 8 0l-1 2H9z"/>'};
@@ -403,8 +405,8 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({png:'图',jpg:'图',jpeg:'图',webp:'图',gif:'图',docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.240</small></div></div></aside>
-<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.241</small></div></div></aside>
+<div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}全局模型配置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
 function render(){
@@ -453,7 +455,7 @@ function updatePicture(file){
  if(!preview||!input||state.busy)return;
  preview.querySelector('[role=alert]')?.remove();
  let issue='';
- if(file&&!capabilities.images)issue='请在模型设置中启用带图提问';
+ if(file&&!capabilities.images)issue='请在全局模型配置中启用带图提问';
  else if(file&&(!file.size||file.size>5*1024*1024||!['image/jpeg','image/png','image/webp'].includes(file.type))){
   issue='请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片';
  }
@@ -585,131 +587,6 @@ async function ask(question){
   const askDoc=dialog?.querySelector('[data-action=ask-doc]');
   if(askDoc)askDoc.disabled=!state.documents.some(d=>d.id===askDoc.dataset.value&&d.status==='ready');
  }
-}
-async function openModels(){
- const draft=await api('/models');
- for(const c of [draft.text,draft.vision]){
-  c.contextWindow=String(c.contextWindow??'');
-  c.maxOutputTokens=String(c.maxOutputTokens??'');
- }
- const dialog=document.querySelector('#dialog');
- let tab='text',busy=false;
- function draw(){
-  const m={tab,draft,notice:''};
-  dialog.innerHTML=kcModelDialog(m);
- }
- function payload(kind){
-  const {active,url,model,key}=draft[kind];
-  const {contextWindow,maxOutputTokens}=draft[kind];
-  if(!active&&kcTokenError(draft[kind]))return {active,url,model,key};
-  return {active,url,model,key,
-   contextWindow:contextWindow?Number(contextWindow):undefined,
-   maxOutputTokens:maxOutputTokens?Number(maxOutputTokens):undefined};
- }
- function notice(message){dialog.querySelector('.km-notice').textContent=message;}
- dialog.oninput=e=>{
-  const name=e.target.dataset.mfield;
-  if(!name)return;
-  const c=draft[tab];
-  c[name]=name==='active'?e.target.value==='api':e.target.type==='checkbox'?e.target.checked:e.target.value;
-  if(name==='active')draw();
-  if(name==='contextWindow'||name==='maxOutputTokens'){
-   const tip=dialog.querySelector('#km-budget');
-   tip.textContent=kcTokenBudget(c,tab==='vision');
-   tip.dataset.invalid=String(Boolean(kcTokenError(c)));
-  }
-  if(name==='model')dialog.querySelector('[data-summary="'+tab+'"]').textContent=c.model||'待配置';
-  notice('');
- };
- dialog.onclick=async e=>{
-  const action=e.target.closest('[data-kmodel]')?.dataset.kmodel;
-  if(!action||busy)return;
-  if(action==='close'){dialog.close();return;}
-  if(['text','vision'].includes(action)){tab=action;draw();return;}
-  if(action==='clear'){draft[tab].key='';draft[tab].hasKey=false;draw();return;}
-  for(const k of action==='check'?[tab]:['text','vision']){
-   const issue=kcModelProblem(k,draft[k]);
-   if(issue){tab=k;draw();notice(issue);return;}
-  }
-  busy=true;
-  for(const el of dialog.querySelectorAll('button,input,select'))el.disabled=true;
-  try{
-   if(action==='check'){
-    notice('正在测试连接…');
-    await api('/models/test','POST',draft[tab].active?{kind:tab,provider:payload(tab)}:{kind:'pi'});
-    notice('连接成功，模型已返回结果。');
-   }else{
-    const {docs,images}=draft.vision;
-    await api('/models','PUT',{text:payload('text'),vision:{...payload('vision'),docs,images}});
-    Object.assign(capabilities,{text:draft.text.active?draft.text.model:'Pi CLI',vision:draft.vision.active?draft.vision.model:'',
-     docs:draft.vision.active&&docs,images:draft.vision.active&&images});
-    dialog.close();
-    state.error='';render();
-   }
-  }catch(err){notice(err.message);}
-  finally{
-   busy=false;
-   for(const el of dialog.querySelectorAll('button,input,select'))el.disabled=false;
-   const test=dialog.querySelector('[data-kmodel="check"]');
-   if(test)test.disabled=tab==='vision'&&!draft.vision.active;
-  }
- };
- dialog.oncancel=e=>{if(busy)e.preventDefault();};
- dialog.onclose=()=>{
-  dialog.oninput=dialog.onclick=dialog.oncancel=dialog.onclose=null;
-  dialog.removeAttribute('aria-labelledby');dialog.replaceChildren();
- };
- dialog.setAttribute('aria-labelledby','kc-modal-title');
- draw();dialog.showModal();
-}
-function kcTokenError(c){
- for(const value of [c.contextWindow,c.maxOutputTokens]){
-  if(value!==''&&(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<1))return 'Token 数量必须为正整数。';
- }
- if(c.contextWindow&&c.maxOutputTokens&&Number(c.maxOutputTokens)>=Number(c.contextWindow))return '最大输出 Token 必须小于上下文窗口。';
- return '';
-}
-function kcTokenBudget(c,vision){
- const issue=kcTokenError(c);
- if(issue)return issue;
- if(!c.contextWindow||!c.maxOutputTokens)return '按模型实际规格填写。留空时不额外限制该项。';
- const remaining=Number(c.contextWindow)-Number(c.maxOutputTokens);
- return '输入预算 '+remaining.toLocaleString('en-US')+' Token · '+(vision?'包含提示词和图片，图片用量由模型决定。':'包含提示词、问题、历史对话和检索资料。');
-}
-function kcModelDialog(m){
- const vision=m.tab==='vision',c=m.draft[m.tab];
- const status=(k)=>m.draft[k].active?m.draft[k].model||'待配置':k==='text'?'Pi CLI':'未启用';
- const toggle=(name,label)=>`<label><input type="checkbox" data-mfield="${name}" ${c[name]?'checked':''}>${label}</label>`;
- return `<section class="kc-models">
- <div class="kc-dialog-header"><div><h2 id="kc-modal-title">模型设置</h2><p>仅用于知识中心 · 向量检索始终使用本地 BGE</p></div><button class="kc-btn quiet icon" data-kmodel="close" aria-label="关闭">${kcIcon('close')}</button></div>
- <div class="kc-dialog-content">
- <div class="km-tabs">${['text','vision'].map(k=>`<button data-kmodel="${k}" aria-pressed="${k===m.tab}">${kcIcon(k==='text'?'chat':'picture')}<span>${k==='text'?'文本模型':'视觉模型'}<small data-summary="${k}">${kcEsc(status(k))}</small></span></button>`).join('')}</div>
- <div class="km-line"><strong>${vision?'图片识别':'回答生成'}</strong><select aria-label="接入方式" data-mfield="active"><option value="off" ${!c.active?'selected':''}>${vision?'不启用':'Pi CLI'}</option><option value="api" ${c.active?'selected':''}>OpenAI 兼容 API</option></select></div>
- ${c.active?`<div class="km-fields">
- <label>接口地址 <small>完整的 Chat Completions 地址</small><input data-mfield="url" type="url" value="${kcEsc(c.url)}" placeholder="https://${m.tab}.example.com/v1/chat/completions" autocomplete="off"></label>
- <label>模型 ID<input data-mfield="model" value="${kcEsc(c.model)}" placeholder="${vision?'vision-model':'text-model'}" maxlength="120" autocomplete="off"></label>
- <label>API Key <small>${c.hasKey?'已设置，留空保留':'可选'}</small><input type="password" autocomplete="new-password" data-mfield="key" placeholder="${c.hasKey?'••••••••':'无需认证可留空'}" value="${esc(c.key||'')}"></label>
- ${c.hasKey?'<button class="kc-link" data-kmodel="clear">清除已保存的密钥</button>':''}
- <label>上下文窗口 <small>Token</small><input data-mfield="contextWindow" type="text" inputmode="numeric" placeholder="模型默认" value="${kcEsc(c.contextWindow)}" aria-describedby="km-budget"></label>
- <label>最大输出 Token<input data-mfield="maxOutputTokens" type="text" inputmode="numeric" placeholder="模型默认" value="${kcEsc(c.maxOutputTokens)}" aria-describedby="km-budget"></label>
- <div id="km-budget" role="status" data-invalid="${!!kcTokenError(c)}">${kcEsc(kcTokenBudget(c,vision))}</div>
- </div>${vision?`<div class="km-tasks">${toggle('docs','识别文档插图和扫描页')}${toggle('images','允许带图提问')}</div>`:''}`:
- `<div class="km-default">${kcIcon(vision?'picture':'chat')}<div><strong>${vision?'仅处理可提取的文字':'使用本机 Pi 的模型、上下文窗口和输出设置'}</strong><p>${vision?'选择 OpenAI 兼容 API 后，可以独立开启文档识别和带图提问。':'也可以切换到 OpenAI 兼容 API，直接指定回答问题的模型。'}</p></div></div>`}
- <p class="km-hint">${vision?(c.active?'图片发给视觉模型。文档识别结果加入知识库，提问配图仅用于当前问答。':'未启用时，扫描页和图片不参与检索。'):'文本模型接收问题、对话历史和检索到的资料。配图只传识别文字。'}</p>
- <div class="km-line"><small>测试仅发送示例内容</small><button class="kc-btn" data-kmodel="check" ${vision&&!c.active?'disabled':''}>测试连接</button></div>
- <p class="km-notice" role="status">${kcEsc(m.notice)}</p>
- </div><div class="kc-dialog-footer"><small>当前实例共享设置</small><button class="kc-btn" data-kmodel="close">取消</button><button class="kc-btn primary" data-kmodel="save">保存设置</button></div></section>`;
-}
-function kcModelProblem(k,c){
- if(!c.active)return '';
- const tokenError=kcTokenError(c);
- if(tokenError)return tokenError;
- let url;
- try{url=new URL(c.url.trim())}catch{return '请输入完整的接口地址。'}
- if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||!url.pathname.endsWith('/v1/chat/completions'))return '请使用以 /v1/chat/completions 结尾的 HTTP(S) 地址，不要包含密钥或参数。';
- if(!c.model.trim())return '请填写模型 ID。';
- if(k==='vision'&&!c.docs&&!c.images)return '请选择至少一种图片用途，或关闭视觉模型。';
- return '';
 }
 function openUpload(){
  const dialog=document.querySelector('#dialog');
@@ -922,7 +799,12 @@ root.addEventListener('click',async event=>{
     if(state.page==='library')navigate('library',d.folderId,'',d.id);
     else await openPreview(d,current.messages[b.dataset.message]?.sources?.[b.dataset.source]);
     break;
-   case 'models':await openModels();break;
+   case 'models':await openModels(document.querySelector('#dialog'),(draft,docs,images)=>{
+    Object.assign(capabilities,{text:draft.text.active?draft.text.model:'Pi CLI',vision:draft.vision.active?draft.vision.model:'',
+     docs:draft.vision.active&&docs,images:draft.vision.active&&images});
+
+    state.error='';render();
+   });break;
    case 'upload':openUpload();break;
   }
  }catch(e){state.error=e.message;render();}

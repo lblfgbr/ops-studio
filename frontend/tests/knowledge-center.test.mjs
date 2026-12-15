@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
-const source=readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace("import './knowledge-center.css';",'');
+const models=readFileSync(new URL('../src/model-settings.js',import.meta.url),'utf8').replace('export async function','async function');
+const source=models+readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
 async function waitForQuestion(d){
  for(let attempt=0;attempt<100;attempt++){

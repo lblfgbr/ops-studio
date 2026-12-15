@@ -50,11 +50,23 @@ test('Vite release excludes fixture modules, mock data hooks, test network inter
 test('compiled release boots the redesigned tools without replacing real browser transport functions',async()=>{
   const assetDom=new JSDOM(html),moduleNode=assetDom.window.document.querySelector('script[type="module"][src]');
   const entry=assets.get(moduleNode.getAttribute('src').replace(/^\//,''));
-  assert.equal(entry.type,'chunk');assert.deepEqual(entry.imports,[],'Startup smoke test expects the current single release entry chunk');
+  assert.equal(entry.type,'chunk');
   moduleNode.remove();
-  // JSDOM does not execute module tags. Run the already-built entry at its deferred position,
-  // retaining module-local scope; the other inline production scripts are unchanged.
-  const compiled=entry.code.replaceAll('</script','<\\/script');
+  // JSDOM only runs classic scripts. Bundle the built entry and its shared chunks in memory.
+  const smoke=await build({
+    configFile:false,logLevel:'silent',publicDir:false,
+    plugins:[{
+      name:'release-chunks',
+      resolveId(id,importer){
+        const path=importer?resolve(dirname(importer),id):resolve(root,id);
+        assert.ok(assets.has(path.slice(root.length+1).replaceAll('\\','/')),id);
+        return path;
+      },
+      load(id){return assets.get(id.slice(root.length+1).replaceAll('\\','/'))?.code}
+    }],
+    build:{write:false,lib:{entry:resolve(root,entry.fileName),name:'Studio',formats:['iife']}}
+  });
+  const compiled=[smoke].flat().flatMap(result=>result.output).find(item=>item.isEntry).code.replaceAll('</script','<\\/script');
   const executable=assetDom.serialize().replace('</body>',()=>'<script>(()=>{'+compiled+'})();</script></body>');assetDom.window.close();
   const errors=[],requests=[],vc=new VirtualConsole();vc.on('jsdomError',error=>{if(!error.message.includes('Not implemented'))errors.push(error.message)});
   const fetch=async(url,options={})=>{requests.push({url,method:options.method||'GET'});return {ok:true,status:200,json:async()=>[]}};

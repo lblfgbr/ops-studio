@@ -125,7 +125,8 @@ test('model settings are local only and hide secrets in responses',async()=>{
  const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
  const store=new TaskStore(':memory:');const app=Fastify();knowledgeCenterRoutes(app,store);
  try{
-  const url='/api/knowledge/models';
+  const url='/api/models';
+  assert.equal((await app.inject({url:'/api/models/test',method:'POST',headers:{'x-kc-remote':'1'},payload:{kind:'pi'}})).statusCode,403);
   assert.equal((await app.inject({url,headers:{'x-kc-remote':'1'}})).statusCode,403);
   assert.equal((await app.inject({url,headers:{origin:'https://external.example'}})).statusCode,403);
   const result=await app.inject({url,method:'PUT',payload:{
@@ -134,6 +135,8 @@ test('model settings are local only and hide secrets in responses',async()=>{
   }});
   assert.equal(result.statusCode,200);
   assert.doesNotMatch(result.body,/secret-example/);
+  assert.deepEqual((await app.inject('/api/knowledge/models')).json(),result.json());
+  assert.equal((await app.inject('/api/knowledge/capabilities')).json().text,'example');
   assert.doesNotMatch((await app.inject(url)).body,/secret-example/);
  }finally{await app.close();store.close();}
 });
@@ -364,5 +367,21 @@ test('standalone raster originals remain previewable without indexing and valida
   assert.deepEqual(await extract(png,'截图.png',async()=>'故障截图'),[{location:'图片',text:'故障截图'}]);
   await assert.rejects(extract(png,'截图.jpg'),/格式/);
   await assert.rejects(extract(Buffer.from('broken'),'legacy.ppt'));
+ }finally{store.close();}
+});
+
+test('global models migrate once and isolate system accounts',async()=>{
+ const {Models}=await import('../src/modules/models/models.js');
+ const store=new TaskStore(':memory:');
+ try{
+  store.putRecord('kc-models','default',{
+   text:{active:true,url:'https://text.example/v1/chat/completions',model:'old',key:'legacy-key'},
+   vision:{active:false,url:'',model:'',docs:true,images:true}
+  });
+  const first=new Models(store,'one');
+  assert.equal(first.current().text.key,'legacy-key');
+  assert.equal(new Models(store,'two').publicSettings().text.hasKey,false);
+  assert.equal(new Models(store,'one').publicSettings().text.model,'old');
+  assert.ok(!store.getRecord('kc-models','default'));
  }finally{store.close();}
 });
