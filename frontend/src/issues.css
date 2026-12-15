@@ -56,3 +56,36 @@
 .ix #ixprogress span:last-child{color:#60776f;font-size:12px}
 .ix .ixworking{color:#53716c;font-size:13px;white-space:nowrap}
 .ix .ixworking:before{display:inline-block;content:'';background:#36a98c;width:6px;height:6px;margin-right:7px;vertical-align:middle;border-radius:50%}
+.ix .kc-heading{flex-wrap:wrap;gap:12px}
+.ix .kc-heading .kc-btn{white-space:nowrap}
+.ix [data-ix=refresh][aria-busy] svg{animation:ixrefresh .75s linear infinite}
+@keyframes ixrefresh{to{transform:rotate(360deg)}}
+.ix .ixbox input.ixpick{width:15px;height:15px;vertical-align:middle;accent-color:#087660;cursor:pointer;margin:0 12px 2px 0}
+.ix .ixbox tr.ixselected td{background:#eef8f4}
+.ix .ixbox tr.ixselected:hover td{background:#e6f5ef}
+.ix #ixregular,.ix #ixbatch{flex:1 1 auto;gap:10px}
+.ix #ixbatch[hidden],.ix #ixregular[hidden]{display:none}
+.ix #ixselected{color:#087660;font-size:13px;white-space:nowrap}
+.ix #ixbatch .kc-btn{padding-inline:12px}
+.ix #ixbatch [data-ix=discard]{color:#b54238}
+.ix #ixbatch [data-ix=clear]{background:none;border:0;font:inherit;cursor:pointer;color:#49665d;padding:7px}
+.ix #ixbatch [data-ix=clear]:hover{text-decoration:underline}
+.ix .ixactions [data-ix=drop]{background:#b54238;color:white;border-color:#b54238}
+.ix .ixchosen{font-size:13px;max-height:190px;overflow:auto;list-style:none;background:#f4f8f7;padding:10px 14px;border-radius:8px}
+.ix .ixchosen li{padding:6px 0;line-height:1.6}
+.ix .ixchosen b{color:#346656;margin-right:8px}
+@media(max-width:620px){
+ .ix .kc-heading p{max-width:none;margin-bottom:0}
+ .ix .kc-heading .kc-btn{padding-inline:9px;font-size:12px;gap:4px}
+ .ix .kc-heading .kc-btn .kc-icon{display:none}
+ .ix .ixbar{padding:14px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+ .ix #ixquery{min-width:0;width:100%}
+ .ix #ixregular,.ix #ixbatch{grid-column:1/-1}
+ .ix #ixbatch{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:6px}
+ .ix #ixselected{grid-column:1/3}
+ .ix #ixbatch [data-ix=clear]{grid-area:1/3;justify-self:end}
+ .ix #ixbatch .kc-btn{font-size:12px;padding-inline:3px;white-space:nowrap}
+ .ix #ixprogress:not(:empty){margin:0 12px 10px;gap:6px}
+ .ix #ixprogress span:last-child{display:none}
+ .ix #ixprogress progress{flex:1}
+}

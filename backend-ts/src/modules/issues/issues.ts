@@ -26,7 +26,8 @@ const correction=z.object({
 const rerun=z.object({
  ids:z.array(ticketId).min(1),version:z.boolean(),module:z.boolean(),category:z.boolean().default(false),overwrite:z.boolean().default(false)
 }).strict().refine(input=>input.version||input.module||input.category);
-const batch=z.object({ids:z.array(ticketId).min(1).max(20)}).strict();
+const selection=z.object({ids:z.array(ticketId).min(1)}).strict();
+const batch=selection.extend({ids:selection.shape.ids.max(20),selectedOnly:z.boolean().default(false)});
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
@@ -333,6 +334,18 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(!ticket)throw fail('本地记录不存在，请刷新列表',404);
   return ticket;
  }
+ app.post(base+'/remove',async req=>{
+  const ids=[...new Set(selection.parse(req.body).ids)];
+  for(const id of ids)existing(id);
+  store.db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const id of ids)store.deleteRecord('issue-data',id);
+   store.db.exec('COMMIT');
+  }catch(error){store.db.exec('ROLLBACK');throw error;}
+  for(const id of ids)queue.cancel(id);
+  queue.changed();
+  return {ids};
+ });
  app.delete(base+'/:id',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   existing(id);
@@ -391,7 +404,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }finally{busy=false;}
  });
  app.post(base+'/fetch',async req=>{
-  const ids=new Set(batch.parse(req.body).ids),cfg=config();
+  const input=batch.parse(req.body),ids=new Set(input.ids),cfg=config();
+  if(input.selectedOnly)for(const id of ids){
+   if(active(existing(id).job))throw fail('所选问题单仍在推断，请刷新列表后重试',409);
+  }
   if(busy)throw fail('已有抓取任务执行中',409);
   busy=true;
   try{

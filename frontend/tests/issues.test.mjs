@@ -118,3 +118,50 @@ test('后台任务刷新单元格和进度，保留搜索条件和编辑弹窗�
  assert.equal(d.querySelector('#ixmodule').value,'保留输入');
  assert.equal(d.querySelector('#ixdialog').open,true);
 });
+
+test('刷新保留勾选和筛选，批量删除须确认且只处理可见项',async t=>{
+ const {d,w,click,ticket,writes,syncs}=await page(t,true);
+ const other={...ticket,id:'DTS88888',title:'另一张单'};
+ const fetch=w.fetch;
+ w.fetch=async(url,options)=>url==='/api/issues'?{ok:true,json:async()=>({items:[other,ticket],modules:0})}:fetch(url,options);
+ click('local');click('refresh');await pause();
+ d.querySelector('[data-pick]').click();
+ assert.ok(d.querySelector('#ixcheckall').indeterminate);
+ d.querySelector('#ixcheckall').click();
+ assert.equal(d.querySelectorAll('[data-pick]:checked').length,2);
+ const q=d.querySelector('#ixquery');
+ q.value='OTDR';q.dispatchEvent(new w.Event('input',{bubbles:true}));
+ click('refresh');await pause();
+ assert.equal(d.querySelector('#ixquery').value,'OTDR');
+ assert.equal(d.querySelector('[data-pick]:checked').dataset.pick,ticket.id);
+ assert.equal(syncs(),1);
+ click('discard');click('close');assert.equal(writes.length,0);
+ click('discard');click('drop');await pause();
+ assert.deepEqual(writes[0],['/api/issues/remove',{ids:[ticket.id]}]);
+});
+
+test('多选跳过后台任务，重新抓取按20单分组，批量推断锁定确认名单',async t=>{
+ const {d,w,click,ticket,writes}=await page(t,true);
+ const items=Array.from({length:22},(_,i)=>({...ticket,id:'DTS'+(10000+i)}));
+ items[0].job={stage:'queued',batch:'test'};
+ const fetch=w.fetch;
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues')return {ok:true,json:async()=>({items,modules:0})};
+  if(url==='/api/issues/fetch'){
+   const data=JSON.parse(options.body);
+   writes.push([url,data]);
+   return {ok:true,json:async()=>({items:data.ids.map(id=>({id})),errors:[]})};
+  }
+  return fetch(url,options);
+ };
+ click('local');click('refresh');await pause();
+ d.querySelector('#ixcheckall').click();
+ click('reload');assert.equal(d.querySelectorAll('.ixchosen li').length,21);
+ click('pull');await pause();
+ assert.deepEqual(writes.map(([,v])=>v.ids.length),[20,1]);
+ assert.ok(writes.every(([,v])=>v.selectedOnly));
+ assert.equal(d.querySelector('[data-pick]:checked').dataset.pick,items[0].id);
+ d.querySelector('#ixcheckall').click();
+ click('picked');items[0].job.stage='done';click('run');await pause();
+ assert.deepEqual(writes[2][1].ids,items.slice(1).map(t=>t.id));
+});

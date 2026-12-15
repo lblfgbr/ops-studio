@@ -303,3 +303,26 @@ test('服务重启将未完成任务标为中断，不自动重放，未变化�
   assert.equal(connects,0);
  }finally{await app.close();store.close();}
 });
+
+test('批量删除仅作用于已确认的本地单号，缺失时整批保留，重新抓取不恢复已删除记录',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:');
+ const ids=['DTS11111','DTS22222','DTS33333'];
+ let calls=0;
+ issueRoutes(app,store,async()=>async()=>{
+  calls++;
+  return {content:[{text:JSON.stringify({status:'success',result:{datas:ids.map(dtsBizNo=>({dtsBizNo}))}})}]};
+ });
+ const post=(path:string,values:string[])=>app.inject({url:'/api/issues/'+path,method:'POST',payload:{ids:values,...(path==='fetch'?{selectedOnly:true}:{})}});
+ try{
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{mrs:false}});
+  await app.inject({method:'POST',url:'/api/issues/fetch',payload:{ids}});
+  const before=calls;
+  assert.equal((await post('remove',[ids[0]!,'DTS00000'])).statusCode,404);
+  assert.equal(store.records('issue-data').length,3);
+  assert.deepEqual((await post('remove',[ids[0]!,ids[1]!,ids[0]!])).json().ids,ids.slice(0,2));
+  assert.equal((await post('fetch',ids)).statusCode,404);
+  assert.equal(calls,before);
+  assert.deepEqual(store.records<{id:string}>('issue-data').map(t=>t.id),ids.slice(2));
+  assert.equal((await post('fetch',ids.slice(2))).statusCode,200);
+ }finally{await app.close();store.close();}
+});
