@@ -6,6 +6,7 @@ import {JSDOM} from 'jsdom';
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
 const pause=()=>new Promise(resolve=>setTimeout(resolve,20));
 async function page(t,configured){
+ let fetched=false;
  const writes=[],cfg={enabled:false,active:'27B',comments:false,mrs:true,documents:[]};
  const ticket={id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'待处理',handler:'',projects:[],warnings:[],version:{code:'27B',branch:'master',raw:'MAE-MIE V100R027C10'},module:{name:'',reason:'未启用知识注入',hints:[],candidates:[]}};
  const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only'});
@@ -14,11 +15,14 @@ async function page(t,configured){
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  w.fetch=async(url,options)=>{
-  if(options.method!=='GET')writes.push([url,JSON.parse(options.body)]);
+  if(options.method!=='GET')writes.push([url,options.body&&JSON.parse(options.body)]);
+  if(url==='/api/issues/fetch')fetched=true;
+  if(options.method==='DELETE')fetched=false;
   const data={
-   '/api/auto-ut/dts-settings':{configured},'/api/issues':{items:[],modules:0},
+   '/api/auto-ut/dts-settings':{configured},'/api/issues':{items:fetched?[ticket]:[],modules:0},'/api/issues/infer':{items:[ticket]},
    '/api/issues/settings':options.method==='PUT'?{modules:['探测'],terms:2}:cfg,
    '/api/knowledge':{folders:[],documents:[{id:'a',status:'ready',name:'业务.md'},{id:'b',status:'disabled',name:'禁用.md'}]},
+   '/api/issues/DTS2026121500011':{id:ticket.id},
    '/api/issues/fetch':{items:[ticket],errors:[{id:'DTS99999',message:'查无此单'}]}
   };
   return {ok:true,json:async()=>data[url]};
@@ -52,4 +56,22 @@ test('选择已就绪的知识资料，保存识别规则，批量查询去重�
  assert.equal(d.querySelector('#ixrows img'),null);
  click('view');assert.match(d.querySelector('dialog').textContent,/建议分支/);
  assert.equal(w.location.hash,'#/list');
+});
+
+test('单号独立首列，删除需确认，重新推断保留手动修正',async t=>{
+ const {d,click,writes}=await page(t,true);
+ click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
+ assert.equal(d.querySelector('#ixrows td').textContent,'DTS2026121500011');
+ assert.equal(d.querySelector('#ixrows td:nth-child(2)').textContent,'OTDR <img src=x>');
+ click('remove');click('close');assert.equal(writes.length,1);
+ click('again');
+ assert.equal(d.querySelector('#ixoverride').checked,false);
+ assert.equal(d.querySelector('#ixm').disabled,true);
+ click('run');await pause();
+ assert.deepEqual(writes[1],['/api/issues/infer',{ids:['DTS2026121500011'],version:true,module:false,overwrite:false}]);
+ assert.equal(d.querySelector('dialog').open,false);
+ click('remove');click('delete');await pause();
+ assert.equal(writes.length,3);
+ assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
+ assert.equal(d.querySelector('#ixrows td').colSpan,7);
 });

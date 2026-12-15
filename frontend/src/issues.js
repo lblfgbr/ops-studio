@@ -1,3 +1,4 @@
+import {version} from '../../shared/issue-version.ts';
 import './knowledge-center.css';
 import './issues.css';
 
@@ -17,24 +18,27 @@ const example=`### 1. 故障助手
 
 const root=document.querySelector('#issues-app');
 const base='/api/issues';
-let rows=[],cfg,docs=[],modules=0,filter='',query='',msg='',warning='',busy=false,dtsConfigured=false;
+let refreshProblem='',rows=[],moduleNames=[],cfg,docs=[],modules=0,filter='',query='',msg='',warning='',busy=false,dtsConfigured=false;
 function result(t){return {v:t.version,m:t.module,title:t.title,status:t.status};}
-function list(){
- return rows.filter(t=>{const {v,m,title}=result(t);return (!filter|| (filter==='?'?!m.name:v.code===filter))&&[title,t.id,v.raw,v.code,m.name].join(' ').toLowerCase().includes(query.toLowerCase());}).map(t=>{
+function visible(){
+ return rows.filter(t=>{const {v,m,title}=result(t);return (!filter|| (filter==='?'?!m.name:v.code===filter))&&[title,t.id,v.raw,v.code,m.name].join(' ').toLowerCase().includes(query.toLowerCase());});
+}
+function list(){return visible().map(t=>{
  const {v,m,title,status}=result(t);
- return `<tr><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button><small>${esc(t.id)}</small></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}</small></td><td>${esc(v.branch||"—")}</td><td><span class="${m.name?'ok':'pending'}">${esc(m.name|| (cfg.enabled?'待复核':'未启用'))}</span></td><td><button data-ix="view" data-id="${esc(t.id)}">查看依据</button><small>${esc(t.warnings.join("、"))}</small></td></tr>`;
- }).join('')||'<tr><td colspan="6">没有匹配的问题单，请调整筛选条件或抓取问题单</td></tr>';
+ return `<tr><td>${esc(t.id)}</td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.manual?.raw?' · 手动':''}</small></td><td>${esc(v.branch||"—")}</td><td><span class="${m.name?'ok':'pending'}">${esc(m.name|| (cfg.enabled?'待复核':'未启用'))}</span>${t.manual?.module?'<small>手动</small>':''}</td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc(t.warnings.join("、"))}</small></td></tr>`;
+ }).join('')||'<tr><td colspan="7">没有匹配的问题单，请调整筛选条件或抓取问题单</td></tr>';
 }
 function page(){
  const settings=location.hash==='#/settings';
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.244 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.245 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>批量抓取 DTS 问题单，识别发送版本和业务模块，复核修复分支。</p></div>
 ${settings?'':'<button class="kc-btn primary" data-ix="fetch">'+kcIcon('plus')+'抓取问题单</button>'}</div>
-<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-ix="settings" class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}</span></nav>
+<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-ix="settings" class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
+ ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
  ${!settings&&!dtsConfigured?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
  ${settings?`<form id="ixconfig" class="kc-panel ixform">
@@ -45,9 +49,9 @@ ${settings?'':'<button class="kc-btn primary" data-ix="fetch">'+kcIcon('plus')+'
  <div id="ixfiles">${docs.map(d=>`<label><input type="checkbox" value="${esc(d.id)}" name="doc" ${cfg.documents.includes(d.id)?'checked':''}> ${esc(d.name+" · "+(d.folder||"根目录"))}</label>`).join('')}</div>
  <div class="ixline"><label class="kc-btn">上传文档<input hidden type="file" id="ixupload" accept=".md,.txt"></label><a download="业务模块模板.md" href="data:text/plain;charset=utf-8,${encodeURIComponent(example)}">下载模板</a><span>上传至知识中心根目录 · UTF-8 MD / TXT，最多 8 份，合计 ≤ 1 MB</span></div></fieldset>
  <hr><div class="ixline"><button class="kc-btn primary">保存并编译</button><span role="status" id="ixmsg">${esc(msg)}</span></div></form>`:
- `<section class="kc-panel ixbox"><div class="ixline ixbar"><input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select aria-label="筛选问题单" id="ixfilter">${[['','全部问题单'],...(cfg.enabled?[['?','待复核']]:[]),...Array.from(new Set(rows.map(t=>result(t).v.code).filter(Boolean)),v=>[v,v])].map(([v,n])=>`<option value="${esc(v)}" ${filter===v?'selected':''}>${esc(n)}</option>`).join('')}</select><span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
- <div style="overflow:auto"><table><thead><tr>${['问题单 / 单号','DTS 状态','发送版本','建议修复分支','业务模块','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
- <div class="ixfoot">共 ${rows.length} 单　·　${cfg.enabled?rows.filter(t=>!result(t).m.name).length+' 单待复核':'仅解析版本'}　　${esc(msg)}</div></section>`}
+ `<section class="kc-panel ixbox"><div class="ixline ixbar"><input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select aria-label="筛选问题单" id="ixfilter">${[['','全部问题单'],...(cfg.enabled?[['?','待复核']]:[]),...Array.from(new Set(rows.map(t=>result(t).v.code).filter(Boolean)),v=>[v,v])].map(([v,n])=>`<option value="${esc(v)}" ${filter===v?'selected':''}>${esc(n)}</option>`).join('')}</select><button class="kc-btn" data-ix="all">重新推断当前列表</button><span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
+ <div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
+ <div class="ixfoot" role="status">共 ${rows.length} 单　·　${cfg.enabled?rows.filter(t=>!result(t).m.name).length+' 单待复核':'仅解析版本'}　　${esc(msg)}</div></section>`}
  <dialog id="ixdialog" aria-labelledby="ixhead"></dialog></main></div></div>`;
 }
 document.addEventListener('input',e=>{
@@ -68,7 +72,7 @@ async function request(path,method='GET',body){
 function render(){root.innerHTML=page();}
 async function refresh(){
  const data=await request(base);
- rows=data.items;modules=data.modules;warning=data.warning;
+ rows=data.items;moduleNames=data.moduleNames||[];modules=data.modules;warning=data.warning;
 }
 function lock(form,value){
  busy=value;
@@ -115,6 +119,7 @@ root.addEventListener('submit',async e=>{
 function details(t){
  const v=t.version,m=t.module;
  return `<h2 id="ixhead">${esc(t.title||t.id)}</h2><p>${esc([t.id,t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
+ ${t.manual?.raw||t.manual?.module?`<p>已手动修正 · 原始推断为 ${esc(t.automatic.version.raw||'未知版本')} / ${esc(t.automatic.module.name||'待复核')}</p>`:''}
  <hr><h3>发送版本 · ${esc(v.code||'待确认')}</h3><p>${esc(v.raw||'无版本字段')}　${esc(v.source)}</p>
  <p>${esc([v.stage,v.basis].filter(Boolean).join(' · '))}</p><p>建议分支　<b>${esc(v.branch||'待确认')}</b></p>
  <hr><h3>业务模块 · ${esc(m.name||m.reason)}</h3>
@@ -145,6 +150,33 @@ async function runFetch(dialog){
  }catch(error){note.textContent=error.message;}
  finally{lock(dialog,false);}
 }
+async function change(d,key,ticket){
+ const error=d.querySelector('#ixerr');
+ const checked=id=>d.querySelector('#'+id).checked;
+ let path,method,payload,message;
+ if(key==='delete'){
+  path='/'+ticket.id;method='DELETE';message='已删除本地记录';
+ }else if(key==='apply'){
+  path='/'+ticket.id+'/correction';method='PUT';message='识别结果已更新';
+  payload={raw:d.querySelector('#ixraw').value.trim(),module:d.querySelector('#ixmodule').value.trim()};
+ }else{
+  path='/infer';method='POST';
+  const ids=(ticket?[ticket]:visible()).map(t=>t.id);
+  payload={ids,version:checked('ixv'),module:checked('ixm'),overwrite:checked('ixoverride')};
+  if(!payload.version&&!payload.module)return error.textContent='请至少选择一项';
+  message='已重新推断 '+ids.length+' 单'+(payload.overwrite?' · 已采用自动结果':' · 保留手动修正');
+ }
+ lock(d,true);
+ try{
+  await request(base+path,method,payload);
+  msg=message;
+  if(key==='delete')rows=rows.filter(t=>t!==ticket);
+  try{await refresh();}catch{warning='操作已完成，列表刷新失败，请刷新页面';}
+  if(!visible().length)query=filter='';
+  d.close();render();
+ }catch(e){error.textContent=e.message;}
+ finally{lock(d,false);}
+}
 root.addEventListener('click',e=>{
  const button=e.target.closest('[data-ix]');
  if(!button||busy)return;
@@ -152,17 +184,45 @@ root.addEventListener('click',e=>{
  if(key==='settings'||key==='back'){location.hash=key==='settings'?'#/settings':'#/list';return;}
  if(key==='close')return d.close();
  if(key==='go')return void runFetch(d);
- if(key==='fetch'||key==='view'){
-  d.innerHTML=key==='fetch'?fetchDialog():details(rows.find(t=>t.id===button.dataset.id));
-  d.oncancel=e=>{if(busy)e.preventDefault();};
-  d.showModal();
+ const ticket=rows.find(t=>t.id===button.dataset.id);
+ if(['delete','apply','run'].includes(key))return void change(d,key,ticket);
+ if(key==='fetch')d.innerHTML=fetchDialog();
+ if(key==='view')d.innerHTML=details(ticket);
+ const actions=(id,text)=>`<p id="ixerr" role="alert"></p><div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary" data-ix="${id}" data-id="${esc(ticket?.id||'')}">${text}</button></div>`;
+ if(key==='remove')d.innerHTML=`<h2 id="ixhead">删除本地记录？</h2><p>${esc(ticket.id)} · ${esc(ticket.title)}</p><p>同时清除本地修正。DTS 原单不受影响，之后可重新抓取。</p>${actions('delete','确认删除')}`;
+ if(key==='edit'){
+  const auto={...result(ticket.automatic||ticket),title:ticket.title};
+  d.innerHTML=`<h2 id="ixhead">编辑识别结果</h2><p>${esc(ticket.id)} · ${esc(auto.title)}</p>
+  <div class="ixedit"><label>发送版本<input id="ixraw" maxlength="160" value="${esc(ticket.manual?.raw||'')}" placeholder="${esc(auto.v.raw)}"></label>
+  <small>自动推断 · ${esc(auto.v.raw)}　${auto.v.code}</small>
+  <p id="ixpreview"></p>
+  <label>业务模块<input id="ixmodule" list="ixoptions" maxlength="80" value="${esc(ticket.manual?.module||'')}" placeholder="${esc(auto.m.name||'选择或输入模块')}"></label>
+  <datalist id="ixoptions">${moduleNames.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>
+  <small>自动推断 · ${esc(auto.m.name||'待复核')}</small><p>留空的字段使用自动推断结果。手动修正仅在本地生效。</p></div>${actions('apply','保存修正')}`;
+  const input=d.querySelector('#ixraw');
+  input.oninput=()=>{const v=input.value.trim()?version(input.value.trim(),'',cfg.active):auto.v;
+   d.querySelector('#ixpreview').textContent=v.code?v.code+' · 建议分支 '+v.branch:'请填写完整版本，例如 MAE-MIE V100R027C10B041';
+   d.querySelector('[data-ix=apply]').disabled=!!input.value.trim()&&!v.code;};
+  input.oninput();
  }
+ if(key==='again'||key==='all'){
+  const targets=ticket?[ticket]:visible();
+  if(!targets.length)return root.querySelector('.ixfoot').textContent='当前没有可推断的问题单';
+  const auto=ticket&&{...result(ticket.automatic||ticket),title:ticket.title};
+  d.innerHTML=`<h2 id="ixhead">重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。</p>
+  ${ticket?`<p>${esc(ticket.id)} · ${esc(auto.title)}</p><p>自动结果　${auto.v.code} · ${esc(auto.m.name||'待复核')}</p>`:''}
+  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 发送版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（知识注入已关闭）'}</label>
+  <label><input type="checkbox" id="ixoverride"> 覆盖所选字段的手动修正</label></div>${actions('run','确认推断')}`;
+ }
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ d.showModal();
 });
 async function start(){
  root.textContent='正在读取问题单…';
  try{
-  const [settings,status,kb]=await Promise.all([request(base+'/settings'),request('/api/auto-ut/dts-settings'),request('/api/knowledge').catch(()=>null),refresh()]);
+  const [settings,status,kb,renew]=await Promise.all([request(base+'/settings'),request('/api/auto-ut/dts-settings'),request('/api/knowledge').catch(()=>null),request('/api/auto-ut/dts-settings/refresh').catch(()=>null),refresh()]);
   cfg=settings;dtsConfigured=status.configured;
+  refreshProblem=renew?.enabled?renew.problem:'';
   if(!kb)warning='知识中心读取失败，请刷新后再配置知识文档';
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));

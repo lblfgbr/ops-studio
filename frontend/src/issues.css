@@ -5,7 +5,7 @@
 .ix th{background:#f6f8fb;color:#556477;font-size:12px}
 .ix small{display:block;margin-top:6px;color:#758398;font-size:12px}
 .ix td button,.ix a[download]{background:none;border:none;padding:0;color:#1766c4;cursor:pointer;font-weight:500;font-size:13px}
-.ix td:first-child button{color:#182e47;font-weight:600}
+.ix td:first-child{font-variant-numeric:tabular-nums;color:#425770}.ix td:nth-child(2) button{white-space:normal;text-align:left;min-width:150px;line-height:1.55;color:#182e47;font-weight:600}
 .ix tr:hover td{background:#f9fbff}.ix :is(.pending,.ok){padding:4px 9px;border-radius:6px;background:#e7f7f2;color:#117760}
 .ix .pending{background:#fff4df;color:#995712}
 .ix :is(input:not([type=checkbox],[type=file]),select,textarea){border:1px solid #d8e0e9;padding:9px 12px;background:white;border-radius:7px;font:inherit;width:auto;max-width:100%;color:#203549}
@@ -35,3 +35,6 @@
 .ix .ixline .kc-btn:disabled{opacity:.55;cursor:wait}
 .ix .ixfoot{overflow-wrap:anywhere}
 .ix #ixerr,.ix #ixmsg.error{color:#a23122}
+.ix td.ixops button+button{margin-left:14px}.ix .ixops [data-ix=remove]{color:#b54238}.ix .ixactions{justify-content:flex-end;margin-top:24px}.ix .ixactions [data-ix=delete]{background:#b54238;color:white;border-color:#b54238}
+.ix .ixedit{display:grid;gap:12px;background:#f6f9fa;border-radius:10px;padding:18px;font-size:14px}
+.ix .ixedit label{display:flex;align-items:center;gap:10px}.ix .ixedit input:not([type=checkbox]){flex:1;min-width:0}.ix .ixedit p,.ix .ixedit small{margin:0}.ix #ixpreview,.ix [data-dts-link]{color:#087660}.ix .ixbar{flex-wrap:wrap}.ix #ixdialog p{font-size:14px;line-height:1.65}

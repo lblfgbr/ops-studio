@@ -56,6 +56,21 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.equal(res.json().errors.length,1);
   assert.equal(res.json().items[0].warnings.length,1);
   assert.equal(calls.filter(n=>n==='getDtsRelMrList').length,2);
+  const edit=()=>app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'MAE-MIE V100R027C00B041',module:'手动模块'}});
+  assert.equal((await edit()).statusCode,200);
+  const corrected=(await run()).json().items[0];
+  assert.equal(corrected.module.name,'手动模块');
+  assert.equal(corrected.automatic.module.name,'故障助手');
+  assert.equal(corrected.version.code,'27A');
+  const before=calls.length;
+  const infer=(overwrite:boolean,ids=[id])=>app.inject({url:'/api/issues/infer',method:'POST',payload:{ids,version:true,module:false,overwrite}});
+  assert.equal((await infer(false)).json().items[0].version.code,'27A');
+  assert.equal((await infer(true,[id,'DTS00000'])).statusCode,404);
+  assert.equal((await infer(false)).json().items[0].version.code,'27A');
+  assert.equal((await infer(true)).json().items[0].version.code,'27B');
+  assert.equal((await app.inject('/api/issues')).json().items[0].module.name,'手动模块');
+  assert.equal(calls.length,before);
+  assert.equal((await app.inject({url:'/api/issues/infer',method:'POST',payload:{ids:[id],version:false,module:true,overwrite:true}})).json().items[0].module.name,'故障助手');
   store.deleteRecord('kc-document',doc);
   assert.ok((await app.inject('/api/issues')).json().warning);
   assert.equal((await save({enabled:true,documents:[doc]})).statusCode,400);
@@ -63,6 +78,13 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   await run();assert.deepEqual(calls,['batchQueryTicket','batchQueryTicket']);
   const list=(await app.inject('/api/issues')).json().items;
   assert.equal(list.length,1);assert.equal(list[0].module.name,'');
+  await edit();calls.length=0;
+  const remove=()=>app.inject({method:'DELETE',url:'/api/issues/'+id});
+  assert.equal((await remove()).statusCode,200);
+  assert.equal((await remove()).statusCode,404);
+  assert.deepEqual((await app.inject('/api/issues')).json().items,[]);
+  assert.equal(calls.length,0);
+  assert.equal((await run()).json().items[0].module.name,'');
  }finally{await app.close();store.close();}
 });
 test('DTS 客户端通过 JSON 和 SSE 读取单据，认证失败不泄露响应内容或覆盖历史',async()=>{

@@ -21,12 +21,12 @@ const defaults:Settings={
  vision:{active:false,url:'',model:'',docs:true,images:true}
 };
 export const invalid=(message:string)=>Object.assign(Error(message),{statusCode:400});
-export function localSettings(req:FastifyRequest){
+export function localSettings(req:FastifyRequest,subject='模型'){
  const local=['127.0.0.1','::1','::ffff:127.0.0.1'];
  const host=req.headers.host??'';
  if(!local.includes(req.ip)||req.headers['x-kc-remote']||! /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)
   ||(req.headers.origin&&!['http://'+host,'https://'+host].includes(req.headers.origin))){
-  throw Object.assign(Error('请在运行 Ops Studio 的电脑上使用本机地址管理模型'),{statusCode:403});
+  throw Object.assign(Error('请在运行 Ops Studio 的电脑上使用本机地址管理'+subject),{statusCode:403});
  }
 }
 function resolveProvider<T extends Provider>(next:T,old:Provider):T{

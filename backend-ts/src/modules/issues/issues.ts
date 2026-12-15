@@ -12,7 +12,15 @@ const settings=z.object({
  comments:z.boolean().default(false),mrs:z.boolean().default(true)
 }).strict();
 type Settings=z.infer<typeof settings>;
-const batch=z.object({ids:z.array(z.string().trim().toUpperCase().regex(/^DTS\d{5,24}$/)).min(1).max(20)}).strict();
+const ticketId=z.string().trim().toUpperCase().regex(/^DTS\d{5,24}$/);
+const correction=z.object({
+ raw:z.string().trim().max(160).refine(raw=>!raw||!!version(raw,'').code),
+ module:z.string().trim().max(80)
+}).strict();
+const rerun=z.object({
+ ids:z.array(ticketId).min(1),version:z.boolean(),module:z.boolean(),overwrite:z.boolean().default(false)
+}).strict().refine(input=>input.version||input.module);
+const batch=z.object({ids:z.array(ticketId).min(1).max(20)}).strict();
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
@@ -70,10 +78,15 @@ async function fetchOne(call:Call,id:string,cfg:Settings){
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
   detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments,projects:[...projects],warnings,updated:new Date().toISOString()};
 }
-type Ticket=Awaited<ReturnType<typeof fetchOne>>;
+type Ticket=Awaited<ReturnType<typeof fetchOne>>&{manual?:z.infer<typeof correction>};
 function analyze(t:Ticket,cfg:Settings,kb:ReturnType<typeof knowledge>){
  const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
- return {...t,version:version(t.b,t.c,cfg.active),module:identify(kb,fields,cfg.mrs?t.projects:[])};
+ const manual=t.manual??{raw:'',module:''};
+ const automatic={version:version(t.b,t.c,cfg.active),module:identify(kb,fields,cfg.mrs?t.projects:[])};
+ return {...t,manual,automatic,
+  version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
+  module:manual.module?{...automatic.module,name:manual.module,reason:'手动修正'}:automatic.module};
+
 }
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token())){
@@ -91,7 +104,49 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const cfg=config();
   let kb:ReturnType<typeof knowledge>,warning='';
   try{kb=knowledge(store,cfg);}catch{warning='知识文档不可用，请重新编译';}
-  return {warning,modules:kb?.cards.length??0,items:store.records<Ticket>('issue-data').map(t=>analyze(t,cfg,kb)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,cfg,kb)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+ });
+ function existing(id:string){
+  if(busy)throw fail('正在抓取问题单，请稍后操作',409);
+  const ticket=store.getRecord<Ticket>('issue-data',id);
+  if(!ticket)throw fail('本地记录不存在，请刷新列表',404);
+  return ticket;
+ }
+ app.delete(base+'/:id',async req=>{
+  const {id}=z.object({id:ticketId}).parse(req.params);
+  existing(id);
+  store.deleteRecord('issue-data',id);
+  return {id};
+ });
+ app.put(base+'/:id/correction',async req=>{
+  const {id}=z.object({id:ticketId}).parse(req.params);
+  const ticket=existing(id);
+  ticket.manual=correction.parse(req.body);
+  store.putRecord('issue-data',id,ticket);
+  return {id};
+ });
+ app.post(base+'/infer',async req=>{
+  const input=rerun.parse(req.body),cfg=config();
+  const tickets=Array.from(new Set(input.ids),existing);
+  if(input.module&&!cfg.enabled)throw fail('请先在识别配置中启用知识注入');
+  const kb=input.module?knowledge(store,cfg):undefined;
+  const results=tickets.map(ticket=>{
+   const manual=ticket.manual;
+   if(input.overwrite&&manual){
+    if(input.version)manual.raw='';
+    if(input.module)manual.module='';
+   }
+   const result=analyze(ticket,cfg,kb);
+   return {id:ticket.id,version:input.version?result.version:undefined,module:input.module?result.module:undefined};
+  });
+  if(input.overwrite){
+   store.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const t of tickets)if(t.manual)store.putRecord('issue-data',t.id,t);
+    store.db.exec('COMMIT');
+   }catch(error){store.db.exec('ROLLBACK');throw error;}
+  }
+  return {items:results};
  });
  app.post(base+'/fetch',async req=>{
   const ids=new Set(batch.parse(req.body).ids),cfg=config();
@@ -106,6 +161,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     let ticket:Ticket;
     try{ticket=await fetchOne(call,id,cfg);}
     catch(err){errors.push({id,message:err instanceof Error&&'statusCode' in err&&err.statusCode===404?'未查到对应单号':'查询失败，请检查 DTS 权限及网络'});continue;}
+    const previous=store.getRecord<Ticket>('issue-data',id);
+    if(previous?.manual)ticket.manual=previous.manual;
     store.putRecord('issue-data',id,ticket);items.push(ticket);
    }
    let kb:ReturnType<typeof knowledge>,warning='';
