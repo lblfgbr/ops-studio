@@ -190,6 +190,16 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 
 在「解决任务」中点行尾「删除」，或勾选多条后点「删除所选」。按任务编号核对后确认，同一问题单的其他任务不会一起删除。只删除本地任务记录，保留问题单、工作目录、分支和远端 MR。排队中、执行中和待核对的记录不可删除。批量删除时，若任一任务已不存在或不可删除，整批不执行。
 
+所有解决任务按时间追加到同一个 UTF-8 文件 `data/logs/issues/solutions.jsonl`。设置 `PLATFORM_LOG_DIR` 时，用其替换 `data/logs`。每行包含时间、DTS 单号 `id`、任务编号 `seq`、尝试次数、阶段和状态。重试时用 `previousSeq` 关联上一次任务。删除任务记录不改写日志。默认目录会在下次运行 `start.bat` 时清空，排查前请先保留需要的记录。
+
+在项目根目录用 PowerShell 跟踪指定单号（将示例换成实际单号，单次运行也可改用任务编号过滤）。
+
+```powershell
+Get-Content .\data\logs\issues\solutions.jsonl -Encoding UTF8 -Wait | Select-String -SimpleMatch 'DTS10001'
+```
+
+先找 `finished` 的状态和失败原因，再按同一 `seq` 查看前面的 `command_end`、`command_error`、`test_report` 和 `upload_recovery`。日志记录命令用途、耗时、退出码、超时或截断标记、测试统计及 MR 核对过程。仅提取已知错误类别，省略命令实参、单据正文、修复要求、模型原文和工具原始输出。
+
 ### 后台推断
 
 同步待处理单或按单号抓取时，先保存基础资料，展示单号、标题、状态、版本和建议分支。后台最多同时处理两张单，按配置补充评论和关联 MR，再分析截图、推断业务模块和分类。业务模块先完成就先展示。列表和已打开的详情会自动更新，搜索、人工编辑和删除可继续使用。
@@ -250,6 +260,7 @@ SQLite 默认写入 `data/platform/tasks.sqlite`。数据库使用进程独占�
 - `build/{taskId}.jsonl`：构建步骤和远程命令输出
 - `deployment/{taskId}.jsonl`：分析、编辑、渲染和部署输出
 - `automation/group-mr-monitor.jsonl`：群组 MR 监听轮询、过滤数量、命令状态和错误（不记录群消息正文）；页面“群组 MR 检视 → 监听日志”展示最近 100 条
+- `issues/solutions.jsonl` 汇总问题单解决任务从排队到创建 MR 的诊断事件
 - `auto-ut/{taskId}.jsonl`：Auto-UT 阶段与实时事件
 - `auto-ut/details/{taskId}/*.log`：Git、Maven、npm/Jest、Agent 和 CodeHub 命令的完整输出
 

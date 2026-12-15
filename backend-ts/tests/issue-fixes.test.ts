@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,readdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
+import {z} from 'zod';
+import {FileLogs} from '../src/infrastructure/file-logs.js';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
@@ -16,6 +18,7 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
  };
  const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
  const app=Fastify(),store=new TaskStore(':memory:');
+ const logs=new FileLogs(join(root,'logs')),directory=join(logs.root,'issues');
  store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root}});
  const base='/api/issues/runs',id='DTS10001';
  let fail=true,uploads=0,linked=false,title='old';
@@ -24,7 +27,7 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   await writeFile(join(root,src),'class Demo {int a=1;}');
   await git(root,'init','-b','main');await git(root,'add','src');
   await git(root,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
-  fixRoutes(app,store,()=>({title:'修复错误',context:'test'}),async(args,cwd,timeout)=>{
+  fixRoutes(app,store,()=>({title:'修复错误',context:'private-ticket-context'}),async(args,cwd,timeout)=>{
    const ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
    if(args[0]==='git'&&args[1]==='clone'){
     await git(cwd,...args.slice(1,-2),root,'Demo');
@@ -38,18 +41,18 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
     {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
    ]});
    if(args[0]==='mvn'){
-    if(fail)return {exitCode:1,output:'failed'};
+    if(fail)return {exitCode:1,output:'failed: authorization=Bearer private-maven-key'};
     const dir=join(cwd,'target/surefire-reports');
     await mkdir(dir,{recursive:true});await writeFile(join(dir,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test"/></testsuite>');
     return ok({});
    }
    const mr={iid:7,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/7',state:'opened',target_branch:'main',source_branch:await git(cwd,'branch','--show-current'),title,e2e_issues:linked?[{id,title:'修复错误'}]:[]};
-   if(args[2]==='upload'){uploads++;return {exitCode:1,output:''};}
+   if(args[2]==='upload'){uploads++;return {exitCode:1,output:'cookie: private-codehub-session'};}
    if(args[2]==='list')return ok([mr]);
    if(args.includes('--e2e-issues'))linked=true;
    if(args.includes('--title'))title='修复错误';
    return ok(mr);
-  });
+  },logs);
   const post=(url:string,payload:object)=>app.inject({method:'POST',url,payload});
   const wait=async()=>{
    for(let i=0;i<500;i++){
@@ -61,9 +64,11 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   };
   const item={id,branch:'main',repo:'Demo'};
   assert.equal((await post(base,{items:[item,item]})).statusCode,409);
-  assert.equal((await post(base,{items:[item]})).statusCode,200);
+  assert.equal((await post(base,{items:[item],note:'private-repair-note'})).statusCode,200);
   const first=await wait();
   assert.equal(first.state,'UT 失败',first.message);assert.equal(uploads,0);
+  const path=join(directory,'solutions.jsonl'),initial=await readFile(path,'utf8');
+  assert.ok(initial.includes(first.seq));
   fail=false;
   assert.equal((await post(base+'/'+first.seq+'/retry',{})).statusCode,200);
   const second=await wait();
@@ -72,6 +77,28 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal(await git(second.dir,'log','-1','--format=%s'),'[DTS10001][fix] 修复错误');
   assert.equal(await git(second.dir,'show','HEAD:'+src),'class Demo {int a=2;}');
   assert.match(second.url,/merge_requests\/7$/);
+  assert.deepEqual(await readdir(directory),['solutions.jsonl']);
+  const content=await readFile(path,'utf8');
+  assert.ok(content.startsWith(initial));
+  assert.doesNotMatch(content,/private-|初始值错误|assertEquals|修复错误/);
+  const log=z.object({
+   time:z.string().datetime(),id:z.literal(id),seq:z.string(),stage:z.string().min(1),event:z.string(),state:z.string(),attempt:z.number(),
+   label:z.string().optional(),exitCode:z.number().optional(),durationMs:z.number().nonnegative().optional(),
+   previousSeq:z.string().optional(),reason:z.string().optional()
+  });
+  const events=content.trim().split('\n').map(line=>log.parse(JSON.parse(line)));
+  const failed=events.filter(e=>e.seq===first.seq),success=events.filter(e=>e.seq===second.seq);
+  assert.ok(failed.some(e=>e.event==='command_end'&&e.label==='定向 UT'&&e.exitCode===1&&e.durationMs!==undefined));
+  assert.equal(failed.at(-1)?.event,'finished');assert.equal(failed.at(-1)?.state,'UT 失败');
+  assert.ok(failed.at(-1)?.reason);
+  assert.equal(success[0]?.event,'queued');assert.equal(success[0]?.previousSeq,first.seq);
+  assert.ok(success.every(e=>e.attempt===2));
+  assert.ok(success.some(e=>e.event==='started'));
+  assert.equal(success.filter(e=>e.event==='test_report').length,2);
+  const recovery=success.findIndex(e=>e.event==='upload_recovery');
+  assert.ok(recovery>=0&&success.slice(recovery+1).some(e=>e.event==='command_start'&&e.label==='核对已有MR'));
+  assert.equal(success.at(-1)?.event,'finished');assert.equal(success.at(-1)?.state,'已创建 MR');
+  assert.ok(success.at(-1)?.durationMs!==undefined);
   assert.deepEqual((await post(base+'/remove',{seqs:[second.seq]})).json(),{removed:[second.seq]});
   const remaining=(await app.inject(base)).json().runs;
   assert.equal(remaining.length,1);assert.equal(remaining[0].seq,first.seq);
@@ -80,6 +107,23 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal(await git(second.dir,'rev-parse','HEAD'),second.sha);
   assert.equal(uploads,1);
  }finally{await app.close();store.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('重启记录解决任务中断，日志写入异常不影响恢复状态或触发重放',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),events:unknown[]=[];
+ let calls=0;
+ try{
+  for(const [seq,step] of [['aaaaaaaaaaaa',1],['bbbbbbbbbbbb',4]] as const){
+   store.putRecord('issue-fix',seq,{seq,id:'DTS12345',repo:'Demo',branch:'main',state:'执行中',step,attempt:1,created:new Date().toISOString()});
+  }
+  fixRoutes(app,store,()=>{throw Error('不应读取单据');},async()=>{calls++;return {exitCode:0,output:''};},{
+   task(_category,_id,event){events.push(event);if(events.length===1)throw Error('模拟磁盘已满');}
+  });
+  assert.equal(store.getRecord<{state:string}>('issue-fix','aaaaaaaaaaaa')?.state,'已中断');
+  assert.equal(store.getRecord<{state:string}>('issue-fix','bbbbbbbbbbbb')?.state,'待核对');
+  assert.equal(events.length,2);assert.equal(calls,0);
+  for(const event of events)assert.equal(z.object({event:z.string()}).parse(event).event,'interrupted');
+ }finally{await app.close();store.close();}
 });
 
 test('解决任务仅删除勾选的本地记录，缺失、无效或受保护的任务使整批保留',async()=>{
@@ -170,4 +214,34 @@ test('Pi 输出格式异常仅重新生成一次，解析最终助手消息，�
    assert.equal(calls,count);
   }
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('并行解决任务的失败日志按单号和任务编号区分，仅提取可公开的错误原因',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'fix-logs-')),app=Fastify(),store=new TaskStore(':memory:');
+ const logs=new FileLogs(root),base='/api/issues/runs';
+ store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root}});
+ try{
+  fixRoutes(app,store,()=>({title:'private-title',context:'private-context'}),async args=>{
+   if(args.at(-1)==='DemoA')return {exitCode:128,output:'fatal: Authentication failed for https://user:private-token@host/'};
+   throw Object.assign(Error('private-spawn-message'),{code:'ENOENT'});
+  },logs);
+  const items=['DemoA','DemoB'].map((repo,i)=>({id:'DTS1000'+i,repo,branch:'main'}));
+  const start=await app.inject({method:'POST',url:base,payload:{items}});
+  assert.equal(start.statusCode,200);
+  for(let i=0;i<100;i++){
+   if(store.records<{state:string}>('issue-fix').every(r=>r.state==='失败'))break;
+   await delay(10);
+  }
+  const text=await readFile(join(root,'issues','solutions.jsonl'),'utf8');
+  assert.doesNotMatch(text,/private-|https:|user:/);
+  const schema=z.object({id:z.string(),seq:z.string(),event:z.string(),hint:z.string().optional(),reason:z.string().optional()});
+  const events=text.trim().split('\n').map(line=>schema.parse(JSON.parse(line)));
+  for(const [i,item] of items.entries()){
+   const rows=events.filter(e=>e.id===item.id);
+   assert.equal(rows.at(-1)?.event,'finished');
+   assert.ok(rows.every(e=>e.seq===start.json().ids[i]));
+  }
+  assert.ok(events.some(e=>e.id===items[0]!.id&&e.hint==='认证失败或权限不足'));
+  assert.ok(events.some(e=>e.id===items[1]!.id&&e.event==='command_error'&&e.reason==='ENOENT'));
+ }finally{await app.close();store.close();await rm(root,{recursive:true,force:true});}
 });

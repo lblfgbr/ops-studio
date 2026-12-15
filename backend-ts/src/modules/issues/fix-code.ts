@@ -1,3 +1,4 @@
+import {FixError} from './fix-log.js';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,readFile,readdir,realpath,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,resolve} from 'node:path';
@@ -34,9 +35,9 @@ function parsePlan(output:string){
  const plan=plans.filter(v=>candidate.safeParse(v).success).at(-1);
  const parsed=patch.safeParse(plan);
  if(parsed.success)return parsed.data;
- if(!output.trim())throw Error('Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型');
+ if(!output.trim())throw new FixError('Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型');
  const edits=candidate.safeParse(plan).data?.edits;
- if(Array.isArray(edits)&&!edits.length)throw Error('Pi 未定位到可修改的代码（edits 为空），请核对仓库、目标分支并补充复现步骤');
+ if(Array.isArray(edits)&&!edits.length)throw new FixError('Pi 未定位到可修改的代码（edits 为空），请核对仓库、目标分支并补充复现步骤');
  if(!plan)return plans.length?'缺少 edits 字段':'未返回完整的 JSON 对象';
  const issue=parsed.error.issues[0]!;
  return '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过长度或数量限制':'缺失或格式错误');
@@ -54,7 +55,7 @@ async function requestPlan(dir:string,run:Execute,context:string){
  if(typeof first!=='string')return first;
  const retry=await run(args,'Pi 修正返回格式 · '+first,dir,prompt+'\n上次输出'+first+'。请重新分析，逐项检查字段后仅返回完整 JSON。');
  const corrected=parsePlan(retry);
- if(typeof corrected==='string')throw Error('Pi 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
+ if(typeof corrected==='string')throw new FixError('Pi 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
  return corrected;
 }
 export async function editCode(dir:string,run:Execute,context:string){
@@ -62,32 +63,32 @@ export async function editCode(dir:string,run:Execute,context:string){
  const files=new Map<string,{content:string;fresh:boolean}>();
  const root=await realpath(dir);
  for(const {path,before,after} of result.edits){
-  if(!allowed.test(path)||/\.(spec|test)\.[jt]sx?$/.test(path)&&!utTestFile(path,'JS')||path.split('/').some(part=>!part||part.startsWith('.')||part.endsWith('.')||/^(node_modules|dist|build|target|coverage)$/i.test(part))||/\b(?:babel|jest|webpack|vite|eslint)\.config\./i.test(path))throw Error('修改超出源码或测试范围');
+  if(!allowed.test(path)||/\.(spec|test)\.[jt]sx?$/.test(path)&&!utTestFile(path,'JS')||path.split('/').some(part=>!part||part.startsWith('.')||part.endsWith('.')||/^(node_modules|dist|build|target|coverage)$/i.test(part))||/\b(?:babel|jest|webpack|vite|eslint)\.config\./i.test(path))throw new FixError('修改超出源码或测试范围');
   let current=root;
   for(const part of path.split('/')){
    current=join(current,part);
    const stat=await exists(current);
-   if(stat&&(stat.isSymbolicLink()||(!stat.isFile()&&!stat.isDirectory())))throw Error('禁止通过链接修改文件');
+   if(stat&&(stat.isSymbolicLink()||(!stat.isFile()&&!stat.isDirectory())))throw new FixError('禁止通过链接修改文件');
   }
   const previous=files.get(path);
   const fresh=previous?.fresh??!(await exists(current));
   const content=previous?.content??(fresh?'':await readFile(current,'utf8'));
   const normalize=(value:string)=>value.replace(/\r?\n/g,content.includes('\r\n')?'\r\n':'\n');
   const original=normalize(before),replacement=normalize(after);
-  if((!original&&(!fresh||previous))||(original&&content.split(original).length!==2))throw Error('Pi 修改片段与当前代码不唯一匹配，请重新核对');
+  if((!original&&(!fresh||previous))||(original&&content.split(original).length!==2))throw new FixError('Pi 修改片段与当前代码不唯一匹配，请重新核对');
   const next=original?content.replace(original,()=>replacement):replacement;
-  if(next===content||next.includes('\0'))throw Error('修改为空或包含二进制内容');
+  if(next===content||next.includes('\0'))throw new FixError('修改为空或包含二进制内容');
   files.set(path,{content:next,fresh});
  }
  const paths=[...files.keys()],js=paths[0]!.startsWith('website/');
- if(paths.some(p=>p.startsWith('website/')!==js))throw Error('单次任务仅支持一个语言的代码和测试');
+ if(paths.some(p=>p.startsWith('website/')!==js))throw new FixError('单次任务仅支持一个语言的代码和测试');
  const tests=paths.filter(p=>utTestFile(p,js?'JS':'Java'));
- if(!tests.length||tests.length===paths.length)throw Error('必须同时提供业务代码和回归 UT');
+ if(!tests.length||tests.length===paths.length)throw new FixError('必须同时提供业务代码和回归 UT');
  for(const path of tests){
   const file=files.get(path)!;
-  if(!file.fresh)throw Error('回归测试需新增独立测试文件，保留原有用例');
+  if(!file.fresh)throw new FixError('回归测试需新增独立测试文件，保留原有用例');
   if(js?(!/\bexpect\s*\(/.test(file.content)||jsTestViolations('',file.content,file.content).length>0):
-    (!/Test[s]?\.java$/.test(path)||!/@Test\b/.test(file.content)||!/(assert\w*|verify)\s*\(/.test(file.content)||/@(?:Ignore|Disabled)/.test(file.content)))throw Error('回归 UT 缺少可执行测试或有效断言');
+    (!/Test[s]?\.java$/.test(path)||!/@Test\b/.test(file.content)||!/(assert\w*|verify)\s*\(/.test(file.content)||/@(?:Ignore|Disabled)/.test(file.content)))throw new FixError('回归 UT 缺少可执行测试或有效断言');
  }
  for(const [path,file] of files){
   const target=resolve(root,path);
@@ -119,7 +120,7 @@ async function reports(root:string,before:Map<string,string>){
  }
  return readUtXml(documents);
 }
-export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<typeof editCode>>){
+export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<typeof editCode>>,reportResult?:(fields:Record<string,number|string|boolean>)=>void){
  const website=join(dir,'website');
  const tests=change.tests.map(p=>change.js?p.slice(8):basename(p,'.java'));
  const maven=['mvn','-B','-ntp',...await exists(join(dir,'.ci','settings.xml'))?['-s','.ci/settings.xml']:[]];
@@ -134,7 +135,9 @@ export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<ty
   if(change.js)await run([...jestCommand(report),...targeted?['--runTestsByPath',...tests]:[]],label,website);
   else await run([...maven,'clean','test','-Djacoco.skip=true',...targeted?['-Dtest='+tests.join(','),'-Dsurefire.failIfNoSpecifiedTests=false']:[]],label);
   const result=change.js?readJestReport(await readFile(report,'utf8'),website):await reports(dir,before);
-  if(result.errors||result.failures||!result.passedIds.length||tests.some(name=>!result.passedIds.some(id=>change.js?id.startsWith('jest:["'+name+'"'):id.split('::')[1]?.split('#')[0]?.split('.').pop()===name)))throw Error(label+' 未通过或未找到新增用例的通过记录');
+  const missing=tests.filter(name=>!result.passedIds.some(id=>change.js?id.startsWith('jest:["'+name+'"'):id.split('::')[1]?.split('#')[0]?.split('.').pop()===name));
+  reportResult?.({label,tests:result.tests,passed:result.passedIds.length,failures:result.failures,errors:result.errors,skipped:result.skipped,missing:missing.length});
+  if(result.errors||result.failures||!result.passedIds.length||missing.length)throw new FixError(label+' 未通过或未找到新增用例的通过记录');
   return result.passedIds.length;
  }
  const targeted=await check(true),full=await check(false);

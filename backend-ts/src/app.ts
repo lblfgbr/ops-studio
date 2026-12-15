@@ -61,6 +61,6 @@ export async function createApp(config: Config) {
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
-  issueRoutes(app,store);
+  issueRoutes(app,store,undefined,logs);
   return app;
 }

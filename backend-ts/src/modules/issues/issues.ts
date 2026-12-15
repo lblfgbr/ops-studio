@@ -1,3 +1,4 @@
+import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes} from './fixes.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -306,7 +307,7 @@ function analyze(t:Ticket,{cfg,kb,stamp}:Context){
 
 }
 
-export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token())){
+export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
  const models=new Models(store),queue=issueQueue(store,app.log);
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
@@ -319,7 +320,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {title:t.title,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module:view.module,
    ai:view.ai,knowledge:ctx.kb?.fullText})};
- });
+ },undefined,logs);
  const base='/api/issues';
  let busy=false;
  app.get(base+'/settings',async()=>{

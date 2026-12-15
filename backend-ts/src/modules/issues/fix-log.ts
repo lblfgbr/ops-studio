@@ -1,0 +1,60 @@
+import type {LogSink} from '../../infrastructure/file-logs.js';
+import type {ProcessResult} from '../../infrastructure/process.js';
+import {redactDiagnostic} from '../autout/diagnostics.js';
+
+type LogRun={id:string;seq:string;step:number;state:string;attempt:number};
+const stages=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR','已完成'];
+type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'finished'|'interrupted';
+
+// Only messages constructed by this workflow may be recorded verbatim.
+export class FixError extends Error {}
+
+export function failureReason(error:unknown,aborted=false){
+ if(aborted)return '任务已中断';
+ if(error instanceof FixError)return redactDiagnostic(error.message).slice(0,250);
+ if(error instanceof Error){
+  if('code' in error&&typeof error.code==='string'&&/^(?:ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)$/.test(error.code))return error.code;
+  if(error.message.startsWith('核验受阻：Jest'))return 'Jest 测试套件或报告校验失败';
+  if(error.message.includes('多个 opened MR'))return '修复分支匹配到多个 MR，请人工核对';
+  if(error.message.includes('授权名单'))return 'MR 人员配置未通过授权校验';
+  if(error.message.includes('尚未确认生效'))return 'MR 更新未确认生效，请核对权限或配置';
+  if(error instanceof SyntaxError||error.name==='ZodError')return '返回数据格式异常';
+ }
+ return '操作失败，请核对当前阶段及工具配置';
+}
+
+// Match diagnostics without persisting raw command lines, tool output, ticket text or code.
+const hints:Array<[RegExp,string]>=[
+ [/context (?:window|length)|too many tokens|上下文窗口不足/i,'模型上下文不足'],
+ [/rate limit|too many requests|\b429\b/i,'请求限流'],
+ [/authentication failed|permission denied|unauthorized|forbidden|invalid api key|\b40[13]\b/i,'认证失败或权限不足'],
+ [/remote branch [^\r\n]{1,240} not found|couldn.t find remote ref/i,'目标分支不存在'],
+ [/could not resolve host|ENOTFOUND|EAI_AGAIN/i,'域名解析失败'],
+ [/certificate verify failed|SSL certificate|unable to get local issuer/i,'证书校验失败'],
+ [/timed? ?out|ETIMEDOUT/i,'连接超时'],
+ [/connection refused|ECONNREFUSED/i,'连接被拒绝'],
+ [/no space left|ENOSPC/i,'磁盘空间不足'],
+ [/could not resolve dependencies|ERESOLVE|could not transfer artifact/i,'依赖解析失败'],
+ [/compilation error|compilation failure|cannot find symbol/i,'编译失败'],
+ [/there are test failures|AssertionFailedError|Tests:\s+\d+ failed/i,'测试用例失败']
+];
+export function commandResult(result:ProcessResult,emptyReply:boolean){
+ const {output,exitCode,terminationReason}=result;
+ const timedOut=terminationReason==='timeout'||exitCode===124;
+ const hint=timedOut?'命令执行超时':exitCode!==0||emptyReply?hints.find(([pattern])=>pattern.test(output))?.[1]:undefined;
+ return {exitCode,timedOut,outputChars:result.outputChars??output.length,truncated:!!result.outputTruncated,hint};
+}
+
+export function fixLogger(logs:LogSink,r:LogRun){
+ return (event:Event,fields:Record<string,string|number|boolean|undefined>={})=>{
+  try{
+   logs.task('issues','solutions',{
+    time:new Date().toISOString(),id:r.id,seq:r.seq,attempt:r.attempt,event,state:r.state,
+    stage:event==='queued'?'排队':stages[r.step],...fields
+   });
+  }catch{
+   // A broken diagnostic sink must never turn an upload into a retry.
+   process.stderr.write('[issues] 解决任务日志写入失败，请检查日志目录。\n');
+  }
+ };
+}
