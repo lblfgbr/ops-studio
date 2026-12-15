@@ -12,6 +12,16 @@
     "preview:fixtures": "npm run build && node scripts/preview-studio-fixtures.mjs"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
+    "@meshesha/pptxjs": "^2.0.0",
+    "docx-preview": "^0.4.1",
+    "dompurify": "^3.5.1",
+    "exceljs": "^4.4.0",
+    "fflate": "^0.8.4",
+    "highlight.js": "^11.12.0",
+    "marked": "^18.4.1",
+    "mermaid": "^11.17.2",
+    "pdfjs-dist": "^6.5.438",
     "typescript": "~5.9.3",
     "vite": "latest"
   },

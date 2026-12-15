@@ -1,6 +1,7 @@
 import {Worker} from 'node:worker_threads';
 import {fileURLToPath} from 'node:url';
-import {isTable,readSheets,markdownPreview,wordPreview} from './preview.js';
+import {legacySlides} from './legacy-slides.js';
+import {rasterType,isTable,readSheets,markdownPreview,wordPreview} from './preview.js';
 import {slides} from './slides.js';
 import {officeEnabled,officePdf} from './office-pdf.js';
 import {buildPrompt} from './budget.js';
@@ -70,7 +71,11 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
   const text=await describe(bytes);
   sections.push({location,text});
  }
- if(isTable(filename)){
+ if(ext&&/^(png|jpe?g|webp|gif)$/.test(ext)){
+  if(rasterType(buffer)!==(ext==='jpg'?'jpeg':ext))throw fail('图片格式与扩展名不符');
+  if(!describe||ext==='gif'||buffer.length>5*1024*1024)return [];
+  await readImage(buffer,'图片');
+ }else if(isTable(filename)){
   sections=readSheets(buffer,filename).map(sheet=>({
    location:sheet.name,text:sheet.rows.map(row=>row.join('\t')).join('\n')
   }));
@@ -95,7 +100,8 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
   sections=[{location:'正文',text:body}];
   for(const [i,image] of embedded.entries())await readImage(image,`插图 ${i+1}`);
  }else if(ext==='ppt'){
-  return extract(await officePdf(buffer,'ppt'),'slides.pdf',describe);
+  if(officeEnabled())return extract(await officePdf(buffer,'ppt'),'slides.pdf',describe);
+  sections=legacySlides(buffer);
  }else if(ext==='pdf'){
   await withPdf(buffer,async pdf=>{
    for(let i=1;i<=pdf.numPages;i++){
@@ -124,7 +130,7 @@ export async function extract(buffer:Buffer,filename:string,describe?:Describe):
    if(key.includes('/media/'))await readImage(Buffer.from(bytes),'插图 · '+key.split('/').pop());
   }
  }
- else throw fail('支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS');
+ else throw fail('支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS、PNG、JPEG、GIF、WebP');
  const result=sections.flatMap(s=>{const text=s.text.trim();return Array.from({length:Math.ceil(text.length/1800)},(_,i)=>({location:s.location,text:text.slice(i*1800,(i+1)*1800)}));});
  if(!result.length)throw fail('未提取到文字，扫描件需要先进行 OCR');if(result.length>2000)throw fail('正文过长，请拆分文档');return result;
 }
@@ -137,11 +143,12 @@ export class KnowledgeCenter {
  documents(){return this.store.records<Document>('kc-document');}
  folder(id:string|null){if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);}
  saveFolder(value:unknown,id?:string){const input=folderInput.parse(value);this.folder(input.parentId);if(id&&!this.folders().some(f=>f.id===id))throw fail('目录不存在',404);if(id&&directoryScope(this.folders(),id).has(input.parentId))throw fail('目录不能移动到自身或子目录');if(this.folders().some(f=>f.id!==id&&f.parentId===input.parentId&&f.name===input.name))throw fail('同级目录已存在',409);const f={id:id??randomUUID(),...input};this.store.putRecord('kc-folder',f.id,f);return f;}
- async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(txt|docx?|pptx?|pdf|md|csv|xlsx?)$/i.test(filename))throw fail('仅支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS');this.uploads++;
+ async upload(buffer:Buffer,filename:string,parentId:string|null){name.parse(filename);this.folder(parentId);if(this.uploads>=2)throw fail('正在解析其他资料，请稍后上传',429);if(buffer.length>50*1024*1024)throw fail('文件不能超过 50 MB',413);if(!/\.(txt|docx?|pptx?|pdf|md|csv|xlsx?|png|jpe?g|gif|webp)$/i.test(filename))throw fail('仅支持 TXT、DOC、DOCX、PDF、PPT、PPTX、Markdown (.md)、CSV、XLSX、XLS、PNG、JPEG、GIF、WebP');this.uploads++;
   try{const doc:Document={id:randomUUID(),name:filename,folderId:parentId,status:'ready',error:'',updatedAt:new Date().toISOString(),sections:[]};const {vision}=this.models.current();
   try{
    doc.sections=await extract(buffer,filename,vision.active&&vision.docs?
     image=>complete(vision,ocrPrompt,this.controller.signal,image):undefined);
+   if(!doc.sections.length)doc.status='disabled';
   }catch(error){doc.status='failed';doc.error=error instanceof Error&&'statusCode' in error&&[400,502].includes(Number(error.statusCode))?error.message:'正文提取失败：文件可能损坏、加密、过大或为扫描件；请转换为可提取文字的文件后重试。';}
   this.folder(parentId); // The directory may have been removed during extraction.
   doc.createdAt=doc.updatedAt;
@@ -262,7 +269,7 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
  app.post('/api/knowledge/documents',async req=>{let buffer:Buffer|undefined;let filename='';let folderId:string|null=null;for await(const part of req.parts({limits:{fileSize:50*1024*1024,files:1,fields:1}})){if(part.type==='file'){filename=part.filename;buffer=await part.toBuffer();}else if(part.fieldname==='folderId')folderId=z.uuid().nullable().parse(part.value||null);}if(!buffer)throw fail('请选择文件');return service.upload(buffer,filename,folderId);});
  app.get('/api/knowledge/documents/:id',async req=>{const doc=service.documents().find(d=>d.id===id(req.params));if(!doc)throw fail('资料不存在',404);return doc;});
  function original(params:unknown){
-  const doc=service.documents().find(d=>d.id===id(params));
+  const doc=store.getRecord<Document>('kc-document',id(params));
   if(!doc)throw fail('资料不存在',404);
   const row=store.db.prepare('SELECT content FROM knowledge_files WHERE id=?').get(doc.id);
   if(!row||!(row.content instanceof Uint8Array))throw fail('原文件不存在',404);
@@ -302,7 +309,7 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
     const html=await wordPreview(buffer);
     if(html)return {...metadata,html};
    }
-   if(ext==='pdf'||ext==='ppt'||(officeEnabled()&&(ext==='pptx'||ext==='doc'))){
+   if(ext==='pdf'||(ext==='ppt'&&officeEnabled())||(officeEnabled()&&(ext==='pptx'||ext==='doc'))){
     const pages=await withPdf(await pageSource(doc,buffer),async pdf=>pdf.numPages);
     return {...metadata,pages};
    }

@@ -352,3 +352,17 @@ test('slides follow presentation order and resolve only embedded images',async()
  assert.match(pages[0]!.items[1]!.src,/^data:image\/png/);
  assert.deepEqual((await extract(buffer,'顺序.pptx')).map(s=>s.text),['第一页','第二页']);
 });
+
+test('standalone raster originals remain previewable without indexing and validate signatures',async()=>{
+ const store=new TaskStore(':memory:');
+ try{
+  const service=new KnowledgeCenter(store);
+  const png=Buffer.from('89504e470d0a1a0a','hex');
+  const original=await service.upload(png,'截图.PNG',null);
+  assert.equal(original.status,'disabled');
+  assert.deepEqual(original.sections,[]);
+  assert.deepEqual(await extract(png,'截图.png',async()=>'故障截图'),[{location:'图片',text:'故障截图'}]);
+  await assert.rejects(extract(png,'截图.jpg'),/格式/);
+  await assert.rejects(extract(Buffer.from('broken'),'legacy.ppt'));
+ }finally{store.close();}
+});

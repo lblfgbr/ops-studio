@@ -1,4 +1,5 @@
 import {defineConfig} from 'vite'
+import {readFileSync,readdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -7,6 +8,19 @@ const frontendDirectory=resolve(fileURLToPath(import.meta.url),'..')
 export default defineConfig({
  root:frontendDirectory,
  plugins:[{
+  name:'knowledge-pdf-assets',
+  apply:'build',
+  buildStart(){
+   const pdfDirectory=resolve(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json')),'..')
+   for(const directory of ['cmaps','standard_fonts','wasm']){
+    const base=resolve(pdfDirectory,directory)
+    for(const name of readdirSync(base)){
+     if(!/^(LICENSE|.*\.(bcmap|ttf|pfb|wasm)$)/.test(name))continue
+     this.emitFile({type:'asset',fileName:'assets/pdf/'+directory+'/'+name,source:readFileSync(resolve(base,name))})
+    }
+   }
+  }
+ },{
   name:'studio-runtime',
   transformIndexHtml:{
    order:'pre',

@@ -480,3 +480,31 @@ test('original preview keeps inline images, literal TXT and selectable PDF pages
   assert.match(find('.kv-page-image').src,/\/pdf\/preview\/pages\/2$/);
  }finally{dom.window.close();}
 });
+
+test('原件阅读器接收文档字节和所点引用，关闭后不影响对话',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div><dialog id="dialog"></dialog>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
+ const w=dom.window,d=w.document;
+ const file={id:'word',folderId:null,name:'方案.docx',status:'ready',updatedAt:'2026-12-15'};
+ const refs=['首页','目标章节'].map((text,i)=>({documentId:file.id,name:file.name,location:'第 '+(i+1)+' 页',text}));
+ let received;
+ try{
+  w.URL.createObjectURL=()=> 'blob:local';
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
+  w.reader={mountReader:async(host,options)=>{received=options;host.textContent='原文';}};
+  w.fetch=async url=>{
+   if(url.endsWith('/download'))return new Response('example');
+   return Response.json(url.endsWith('/ask')?{answer:'引用',sources:refs}:{documents:[file],folders:[]});
+  };
+  w.eval(source.replace("import('./reader/index.js')",'Promise.resolve(window.reader)'));
+  await tick();
+  d.querySelector('textarea').value='说明';
+  d.querySelector('.kc-composer').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await waitForQuestion(d);
+  d.querySelectorAll('.kc-source-card')[1].click();await tick();
+  assert.equal(received.source.text,'目标章节');
+  assert.equal(received.bytes.byteLength,7);
+  d.querySelector('[data-dismiss]').click();
+  assert.equal(d.querySelectorAll('.kc-source-card').length,2);
+ }finally{w.close();}
+});

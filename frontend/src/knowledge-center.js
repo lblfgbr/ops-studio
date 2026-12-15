@@ -123,7 +123,7 @@ function previewRenderer(data,id){
    `<div class="kv-scroll kv-paper-wrap" tabindex="0"><article class="kv-paper">${body}</article></div>`;
  };
 }
-async function openPreview(d){
+async function openPreview(d,source){
  const dialog=document.querySelector('#dialog');
  const ext=d.name.split('.').pop().toLowerCase();
  dialog.setAttribute('aria-labelledby','kv-title');
@@ -131,7 +131,7 @@ async function openPreview(d){
   <div class="kv-head">${kcFile({ext})}<div class="kv-ident"><h2 id="kv-title">${esc(d.name)}</h2><small>${esc(path(d.folderId))}</small></div>
    ${downloadLink(d,true)}<button class="kc-btn icon quiet" data-dismiss aria-label="关闭原文预览">${kcIcon('close')}</button></div>
   <div class="kv-content"><p class="kv-empty">正在读取资料…</p></div>
-  <div class="kv-bottom">${kcBadge({ready:'可检索',disabled:'已停用',failed:'解析失败'}[d.status])}
+  <div class="kv-bottom">${kcBadge(statusName(d))}
    ${button('移动','move',d.id,'kc-btn quiet')}
    <button class="kc-btn" data-action="ask-doc" data-value="${esc(d.id)}" ${d.status==='ready'&&!state.busy?'':'disabled'}>${kcIcon('chat')}基于此资料提问</button></div>
  </section>`;
@@ -145,11 +145,43 @@ async function openPreview(d){
   dialog.onclose=null;
  };
  dialog.showModal();
- await loadContent(d,content,panel.querySelector('small'));
+ await loadContent(d,content,panel.querySelector('small'),source);
 }
-async function loadContent(d,content,size){
+async function loadContent(d,content,size,source){
+ const base='/documents/'+encodeURIComponent(d.id);
+ const legacy=/\.(doc|ppt)$/i.test(d.name);
+ let fallback;
+ if(typeof URL.createObjectURL==='function'){
+  const request=new AbortController();
+  const watch=new MutationObserver(()=>{
+   if(!content.isConnected){request.abort();watch.disconnect();}
+  });
+  watch.observe(document.body,{childList:true,subtree:true});
+  try{
+   const {mountReader}=await import('./reader/index.js');
+   let bytes,plain;
+   if(legacy){
+    fallback=await api(base+'/preview');
+    if(fallback.pages||!fallback.sections?.length)throw Error('使用兼容预览');
+    plain=fallback.sections.map(s=>s.text).join('\n\n');
+    bytes=new ArrayBuffer(0);
+   }else{
+    const response=await fetch('/api/knowledge'+base+'/download',{signal:request.signal});
+    if(!response.ok)throw Error('无法读取原件');
+    bytes=await response.arrayBuffer();
+   }
+   if(!content.isConnected)return;
+   content.replaceChildren();
+   await mountReader(content,{bytes,name:d.name,id:d.id,source,plain});
+   size.append((size.textContent?' · ':'')+Math.ceil((fallback?.size||bytes.byteLength)/1024)+' KB'+(legacy?' · 兼容文本预览':''));
+   return;
+  }catch{
+   if(!content.isConnected)return;
+   content.textContent='正在读取兼容预览…';
+  }finally{watch.disconnect();}
+ }
  try{
-  const data=await api('/documents/'+encodeURIComponent(d.id)+'/preview');
+  const data=fallback||await api(base+'/preview');
   if(!content.isConnected)return;
   size.append((size.textContent?' · ':'')+Math.ceil(data.size/1024)+' KB');
   const view=previewRenderer(data,d.id);
@@ -183,12 +215,12 @@ function saveTree(){
 const isDoc=item=>'folderId' in item;
 const parentOf=item=>isDoc(item)?item.folderId:item.parentId;
 const itemById=id=>state.folders.find(f=>f.id===id)||state.documents.find(d=>d.id===id);
-const statusName=d=>({ready:'可检索',failed:'解析失败',disabled:'已停用'}[d.status]);
+const statusName=d=>d.status==='disabled'&&d.sectionCount===0&&/\.(png|jpe?g|webp|gif)$/i.test(d.name)?'仅预览':({ready:'可检索',failed:'解析失败',disabled:'已停用'}[d.status]);
 const menuButton=item=>`<button type="button" class="kn-btn kn-plain" aria-label="${esc(item.name)}的更多操作" data-action="${isDoc(item)?'file-menu':'folder-menu'}" data-value="${esc(item.id)}">•••</button>`;
 function itemIcon(item){
  if(!isDoc(item))return '<span class="kn-folder"><svg viewBox="0 0 24 20"><path d="M2 5V3Q2 2 4 2H10L12 5H21Q22 5 22 7V16Q22 18 20 18H4Q2 18 2 16Z" stroke="#cf9e50" fill="#ffe1a1"/><path d="M2 7H22" stroke="#d8ad5a"/></svg></span>';
  const ext=item.name.split('.').pop().toLowerCase();
- const label=({docx:'W',doc:'W',pdf:'P',ppt:'P',pptx:'P',xlsx:'X',xls:'X',md:'M',csv:'C'})[ext]||'T';
+ const label=({png:'图',jpg:'图',jpeg:'图',webp:'图',gif:'图',docx:'W',doc:'W',pdf:'P',ppt:'P',pptx:'P',xlsx:'X',xls:'X',md:'M',csv:'C'})[ext]||'T';
  return `<span class="kn-type ${esc(ext)}">${esc(label)}</span>`;
 }
 function treeIndex(){
@@ -292,7 +324,7 @@ function openMenu(item,x,y){
  pop.innerHTML=isDoc(item)?
   (item.status==='ready'?button('基于此资料提问','ask-doc',id):'')+
   button('移动到…','move',id)+button('重命名','rename-file',id)+
-  (item.status==='failed'||item.error?'':button(item.status==='disabled'?'启用':'停用','status',id))+
+  (item.status==='failed'||item.error||item.sectionCount===0?'':button(item.status==='disabled'?'启用':'停用','status',id))+
   button('删除资料','delete-file',id,'danger'):
   button('新建子目录','new-folder',id)+button('基于此目录提问','ask-folder',id)+
   button('重命名或移动目录','rename',id)+button('删除目录','delete-folder',id,'danger');
@@ -361,10 +393,10 @@ for(const type of ['dragover','drop'])root.addEventListener(type,async e=>{
 });
 const kcEsc=esc;const kcChildren=id=>state.folders.filter(f=>f.parentId===id);
 function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已停用':'gray','待解析':'warn','待确认':'warn'}[s]||'')+'">'+(s==='可检索'?kcIcon('check'):'')+kcEsc(s)+'</span>';}
-function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
+function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({png:'图',jpg:'图',jpeg:'图',webp:'图',gif:'图',docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.236</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.237</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
@@ -472,12 +504,12 @@ function selectChat(index){
   render();
  }
 }
-function message(m){
+function message(m,messageIndex){
  if(m.role==='user')return `<div class="kc-user-msg">${m.picture?`<img class="kc-sent-picture" src="${esc(m.picture)}" alt="已发送的图片">`:''}<p>${esc(m.text)}</p></div>`;
  return `<article class="kc-answer"><div class="kc-answer-brand">${kcIcon('spark')}知识助手</div>
  <p style="white-space:pre-wrap">${esc(m.text)}</p>
  ${m.sources?.length?`<div class="kc-source-title">引用来源 · 点击查看原文</div><div class="kc-sources">${m.sources.map((s,i)=>
- button(`<span><strong>[${i+1}] ${esc(s.name)}</strong><small>${esc(s.location)}</small></span>`,'preview',s.documentId,'kc-source-card')).join('')}</div>`:''}</article>`;
+ button(`<span><strong>[${i+1}] ${esc(s.name)}</strong><small>${esc(s.location)}</small></span>`,'preview',s.documentId,'kc-source-card').replace('<button','<button data-message="'+messageIndex+'" data-source="'+i+'"')).join('')}</div>`:''}</article>`;
 }
 function chat(){
  const disabled=state.busy?'disabled':'';
@@ -680,13 +712,13 @@ function openUpload(){
    <button type="button" class="kc-btn quiet icon" data-dismiss aria-label="关闭弹窗">${kcIcon('close')}</button></div>
   <div class="kc-dialog-content">
    <div class="kc-drop" id="kc-drop">${kcIcon('upload')}<p>拖放文件到这里</p>
-    <small>TXT · Markdown (.md) · DOC · DOCX · PDF · PPT · PPTX · CSV · XLSX · XLS　每个文件 ≤ 50 MB</small>
+    <small>TXT · Markdown (.md) · DOC · DOCX · PDF · PPT · PPTX · CSV · XLSX · XLS · PNG · JPEG · GIF · WebP　每个文件 ≤ 50 MB</small>
     <div class="kc-upload-buttons">
      <button type="button" class="kc-btn primary" data-picker="files" autofocus>选择文件</button>
      <button type="button" class="kc-btn" data-picker="directory">${kcIcon('folder')}选择文件夹</button>
     </div>
     ${capabilities.docs?`<div class="km-route">文档插图与扫描页 → ${esc(capabilities.vision)} → 本地 BGE 检索</div>`:''}
-    <input type="file" id="files"  multiple hidden accept=".txt,.md,.doc,.docx,.pdf,.ppt,.pptx,.csv,.xlsx,.xls">
+    <input type="file" id="files"  multiple hidden accept=".txt,.md,.doc,.docx,.pdf,.ppt,.pptx,.csv,.xlsx,.xls,.png,.jpeg,.jpg,.gif,.webp">
     <input type="file" id="directory" webkitdirectory multiple hidden>
    </div>
    <div class="kc-field"><label for="upload-folder">归档到目录</label><select class="kc-select" id="upload-folder">${options(state.folderId)}</select></div>
@@ -719,7 +751,7 @@ function openUpload(){
   const warnings=[];
   for(const file of files){
    const key=file.webkitRelativePath||file.name;
-   if(!/\.(txt|md|pdf|pptx?|docx?|csv|xlsx?)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
+   if(!/\.(txt|md|pdf|pptx?|docx?|csv|xlsx?|png|jpe?g|gif|webp)$/i.test(file.name))warnings.push('暂不支持 '+file.name);
    else if(file.size>50*1024*1024)warnings.push(file.name+' 超过 50 MB');
    else if(key.split('/').some(part=>!part||part==='.'||part==='..'||part.includes('\\')))warnings.push('目录路径无效');
    else if(pending.has(key))warnings.push(file.name+' 已在清单中');
@@ -748,6 +780,7 @@ function openUpload(){
   error.textContent='';
   const total=pending.size;
   const destination=folder.value||null;
+  let uploaded;
   drawQueue();
   for(const control of form.elements)control.disabled=true;
   try{
@@ -765,7 +798,7 @@ function openUpload(){
     const body=new FormData();
     body.append('folderId',parentId||'');
     body.append('file',file);
-    await api('/documents','POST',body);
+    uploaded=await api('/documents','POST',body);
     pending.delete(key);
    }
   }catch(err){
@@ -776,8 +809,10 @@ function openUpload(){
    return;
   }
   dialog.close();
-  navigate('library',destination);
-  try{await refresh();}catch(err){state.error=err.message;render();}
+  try{
+   await refresh(false);
+   navigate('library',uploaded?.folderId??destination,'',uploaded?.id);
+  }catch(err){state.error=err.message;render();}
  };
  dialog.showModal();
 }
@@ -878,7 +913,7 @@ root.addEventListener('click',async event=>{
     break;
    case 'preview':if(!d)throw Error('该资料已移除');remember('recent',value);
     if(state.page==='library')navigate('library',d.folderId,'',d.id);
-    else await openPreview(d);
+    else await openPreview(d,current.messages[b.dataset.message]?.sources?.[b.dataset.source]);
     break;
    case 'models':await openModels();break;
    case 'upload':openUpload();break;

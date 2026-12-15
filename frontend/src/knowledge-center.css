@@ -351,3 +351,9 @@ dialog.kv-zoom{margin:auto;max-width:96vw;max-height:95vh;overflow:auto;padding:
 .kv-zoom::backdrop{background:#101b18bb}
 .kv-zoom img{display:block;max-width:none;cursor:zoom-out;min-width:min(85vw,900px)}
 .kv-zoom button{position:fixed;top:12px;right:16px;border:0;border-radius:50%;cursor:pointer;background:#173d33;color:white;width:36px;height:36px;font-size:24px}
+
+/* Keep document styles and controls inside the existing reading surface. */
+.kn .kn-article .kv-content:has(.kc-reader){height:max(365px,calc(100dvh - 485px));overflow:visible}
+.kv-dialog:has(.kc-reader){width:min(1400px,96vw);height:90dvh}
+.kv-dialog .kv-content:has(.kc-reader){overflow:visible}
+.kv-content>.kc-reader{height:100%;min-height:0}

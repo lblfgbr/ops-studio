@@ -69,12 +69,16 @@ export function readSheets(buffer:Buffer,name:string):Sheet[]{
  });
 }
 
-export function raster(bytes:Uint8Array){
+export function rasterType(bytes:Uint8Array){
  const data=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
  const type=data.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'png':
   data.subarray(0,3).toString('hex')==='ffd8ff'?'jpeg':
   /^GIF8[79]a/.test(data.toString('latin1',0,6))?'gif':
   /^RIFF[\s\S]{4}WEBP/.test(data.toString('latin1',0,12))?'webp':'';
+ return type;
+}
+export function raster(bytes:Uint8Array){
+ const type=rasterType(bytes),data=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
  return type?'data:image/'+type+';base64,'+data.toString('base64'):'';
 }
 
