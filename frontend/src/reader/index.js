@@ -60,7 +60,7 @@ export async function mountReader(host,{bytes,name,id,source,plain}){
  function scale(mode,value=1){
   fit=mode;
   const y=stage.scrollTop/zoom,x=stage.scrollLeft/zoom;
-  const factor=mode?Math.min((stage.clientWidth-30)/(ctx.width||840),mode==='page'?(stage.clientHeight-30)/(ctx.height||1):1.5):value;
+  const factor=mode?Math.min((stage.clientWidth-30)/(ctx.width||840),mode==='page'?(stage.clientHeight-30)/(ctx.height||1):4):value;
   zoom=Math.min(4,Math.max(.1,factor));
   pages.style.zoom=zoom;ratio.value=Math.round(zoom*100)+'%';
   stage.scrollTo(x*zoom,y*zoom);ctx.onScale?.();
@@ -114,7 +114,7 @@ export async function mountReader(host,{bytes,name,id,source,plain}){
   if(!box.isConnected){dispose();return;}
   if(ctx.grid)query.placeholder='查找当前表';
   const multi=items.length>1;
-  nav.hidden=!nav.childElementCount||reader.clientWidth<850;toggle.hidden=!nav.childElementCount;
+  nav.hidden=true;toggle.hidden=!nav.childElementCount;
   num.hidden=total.hidden=!multi;num.max=String(items.length);total.textContent='/ '+items.length;
   if(ctx.image)query.hidden=find.hidden=true;
   const observer=new ResizeObserver(()=>{if(fit)scale(fit);});
