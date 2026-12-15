@@ -1,3 +1,4 @@
+import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
 import sanitize from 'sanitize-html';
@@ -55,19 +56,14 @@ async function read(call:Call,name:string,args:Record<string,unknown>){
  return obj.parse(data.result);
 }
 
-async function fetchOne(call:Call,id:string,cfg:Settings){
- const data=await read(call,'batchQueryTicket',{arg0:[id],arg1:['sSolutionDesign'],arg2:true});
- const t=rows.parse(data.datas).find(item=>item.dtsBizNo===id);
- if(!t)throw fail('未查到对应单号',404);
- return {ticket:await ticketFromRow(call,id,cfg,t),html:t.detailDesc??''};
-}
-async function ticketFromRow(call:Call,id:string,cfg:Settings,t:Record<string,unknown>){
+async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  const warnings:string[]=[],projects=new Set<string>();
  let comments='';
  if(cfg.comments)try{
   const res=await read(call,'getCommentList',{arg0:id,arg1:1,arg2:200});
   comments=rows.parse(res.resultList).sort((a,b)=>String(a.created).localeCompare(String(b.created))).slice(-10).map(r=>plain(r.comment,800)).join('\n');
  }catch{warnings.push('评论抓取失败');}
+ signal.throwIfAborted();
  if(cfg.mrs)try{
   for(let page=1;page<=10;page++){
    const res=await read(call,'getDtsRelMrList',{arg0:id,arg1:50,arg2:page});
@@ -81,12 +77,17 @@ async function ticketFromRow(call:Call,id:string,cfg:Settings,t:Record<string,un
    if(page===10)warnings.push('仅查询前 10 页 MR');
   }
  }catch{warnings.push('关联 MR 抓取失败');}
+ return {comments,projects:[...projects],warnings};
+}
+function ticketFromRow(id:string,t:Record<string,unknown>){
  return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
-  detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments,projects:[...projects],warnings,updated:new Date().toISOString()};
+  detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
 }
-type Ticket=Awaited<ReturnType<typeof ticketFromRow>>&{ai?:Prediction;manual?:z.infer<typeof correction>;syncKey?:string};
+type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
+type Job={batch:string;stage:Stage;module:boolean;category:boolean};
+type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;syncKey?:string};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
 const todoFields=['currentHandler','creator','createAt','updateAt','closedTime','sFeatureNoName','defectowner','sSuspendReason'];
 async function listTodos(call:Call){
@@ -111,27 +112,137 @@ async function listTodos(call:Call){
  throw Error('待处理列表不完整');
 }
 
-function context(store:TaskStore,cfg:Settings,signal:AbortSignal){
+function context(store:TaskStore,cfg:Settings){
  const providers=new Models(store).current();
  let kb:ReturnType<typeof knowledge>,warning='';
  try{kb=knowledge(store,cfg);}catch{warning='知识文档不可用，请重新编译';}
  const stamp=signature(cfg,providers,kb);
- const run=async(t:Ticket,html:unknown)=>{
-  t.ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:true},{},html);
- };
- return {cfg,providers,kb,warning,stamp,run};
+ return {cfg,providers,kb,warning,stamp};
 }
 type Context=ReturnType<typeof context>;
+type Work={ticket:Ticket;html?:unknown;call?:Call};
+const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
-async function syncTodos(call:Call,store:TaskStore,ctx:Context){
- const {cfg,stamp}=ctx;
+function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
+ const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
+ const running=new Map<string,AbortController>();
+ let closed=false,revision=randomUUID();
+ function changed(){revision=randomUUID();}
+ for(const t of store.records<Ticket>('issue-data')){
+  if(t.job&&active(t.job)){
+   t.job.stage='interrupted';
+   store.putRecord('issue-data',t.id,t);
+  }
+ }
+ function cancel(id:string){
+  waiting.delete(id);
+  running.get(id)?.abort();
+ }
+ function pump(){
+  if(closed)return;
+  for(const [id,run] of waiting){
+   if(running.size>=2)break;
+   if(running.has(id))continue;
+   waiting.delete(id);
+   const controller=new AbortController();
+   running.set(id,controller);
+   void run(controller.signal).catch(()=>appLog.error('问题单推断状态保存失败')).finally(()=>{running.delete(id);pump();});
+  }
+ }
+ function submit(work:Work[],ctx:Context,selection={module:true,category:true,overwrite:false},snapshot?:TodoSnapshot){
+  const {cfg,kb,providers,stamp}=ctx;
+  const batch=randomUUID();
+  store.db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const {ticket,call} of work){
+    const mod=cfg.enabled&&selection.module,category=cfg.text&&cfg.category&&selection.category;
+    if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category){
+     ticket.job={batch,stage:'queued',module:mod,category};
+    }else delete ticket.job;
+    store.putRecord('issue-data',ticket.id,ticket);
+   }
+   if(snapshot)store.putRecord('issue-todos','current',snapshot);
+   store.db.exec('COMMIT');
+  }catch(error){store.db.exec('ROLLBACK');throw error;}
+  changed();
+  for(const {ticket,call,html} of work){
+   const {id,job,revision}=ticket;
+   cancel(id);
+   if(!job)continue;
+   waiting.set(id,async signal=>{
+    // Only patch the current generation. Manual corrections may change during any await.
+    function patch(stage:Stage,update?:(t:Ticket,j:Job)=>void){
+     if(signal.aborted||closed)return;
+     const t=store.getRecord<Ticket>('issue-data',id);
+     if(t?.job?.batch!==batch)return;
+     t.job.stage=stage;
+     update?.(t,t.job);
+     store.putRecord('issue-data',id,t);
+     changed();
+     return t;
+    }
+    try{
+     let t=patch(call&&(cfg.comments||cfg.mrs)?'enriching':job.module?'module':'category');
+     if(!t)return;
+     if(call&&(cfg.comments||cfg.mrs)){
+      const extra=await supplement(call,id,cfg,signal);
+      t=patch('enriching',row=>{
+       row.comments=extra.comments;row.projects=extra.projects;row.warnings.push(...extra.warnings);
+      });
+      if(!t)return;
+     }
+     let failed=false;
+     if(job.module){
+      t=patch('module');
+      if(!t)return;
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false},t.ai,html);
+      failed=!!ai.business?.error;
+      t=patch(job.category?'category':'module',(row,j)=>{
+       row.ai=ai;j.module=false;
+       if(selection.overwrite&&row.manual&&row.revision===revision&&!failed)row.manual.module='';
+      });
+      if(!t)return;
+     }
+     if(job.category){
+      t=patch('category');
+      if(!t)return;
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,job.module?undefined:html);
+      failed||=!!ai.category?.error;
+      patch('category',(row,j)=>{row.ai=ai;j.category=false;});
+     }
+     patch(failed?'failed':'done');
+    }catch{patch('failed');}
+   });
+  }
+  if(waiting.size)setImmediate(pump);
+ }
+ function interrupt(){
+  for(const id of new Set([...waiting.keys(),...running.keys()])){
+   cancel(id);
+   const t=store.getRecord<Ticket>('issue-data',id);
+   if(t?.job&&active(t.job)){
+    t.job.stage='interrupted';
+    store.putRecord('issue-data',id,t);
+   }
+  }
+  changed();
+ }
+ return {submit,cancel,interrupt,changed,get revision(){return revision;},close(){closed=true;waiting.clear();for(const controller of running.values())controller.abort();}};
+}
+
+async function batchDetails(call:Call,ids:string[]){
+ const data=await read(call,'batchQueryTicket',{arg0:ids,arg1:['sSolutionDesign'],arg2:true});
+ return new Map(rows.parse(data.datas).map(row=>[String(row.dtsBizNo),row]));
+}
+async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<typeof issueQueue>){
+ const {stamp}=ctx;
  let account='';
  try{
   const info=await read(call,'getUserInfo',{});
   account=plain(info.displayName||info.name||info.uid,100);
  }catch{/* myTodos 由服务端按 Token 过滤，显示名可缺省。 */}
  const list=await listTodos(call);
- const pending:Ticket[]=[];
+ const pending:Work[]=[];
  let added=0,partial=0;
  const ids=[...list.keys()];
  for(let offset=0;offset<ids.length;offset+=20){
@@ -140,38 +251,31 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context){
    const row=list.get(id)!;
    const previous=store.getRecord<Ticket>('issue-data',id);
    if(!previous)added++;
-   const key=row.updateAt?JSON.stringify([row.updateAt,row.dtsStatus,row.currentHandler,stamp]):'';
+   const key=createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,stamp])).digest('hex');
    return {id,row,previous,key};
-  }).filter(({previous,key})=>!key||previous?.syncKey!==key||previous.warnings.length);
+  }).filter(({previous,key})=>previous?.syncKey!==key||(!active(previous.job)&&previous.job?.stage!=='interrupted'&&previous.warnings.includes('详情未更新')));
   if(!work.length)continue;
-  const details=new Map<string,Record<string,unknown>>();
+  let details=new Map<string,Record<string,unknown>>();
   try{
-   const data=await read(call,'batchQueryTicket',{arg0:work.map(t=>t.id),arg1:['sSolutionDesign'],arg2:true});
-   for(const row of rows.parse(data.datas))details.set(String(row.dtsBizNo),row);
+   details=await batchDetails(call,work.map(t=>t.id));
   }catch{/* 单据详情不可用时保留列表信息和已有详情。 */}
   for(const {id,row,previous,key} of work){
    const detail=details.get(id);
-   const ticket:Ticket=await ticketFromRow(call,id,cfg,{...row,...detail});
+   const ticket:Ticket=ticketFromRow(id,{...row,...detail});
    if(previous?.manual)ticket.manual=previous.manual;
    if(!detail){
     ticket.warnings.push('详情未更新');
     ticket.detail||=previous?.detail||'';
     ticket.solution||=previous?.solution||'';
    }
-   await ctx.run(ticket,detail?.detailDesc??row.detailDesc??'');
-   if(ticket.warnings.length||ticket.ai?.business?.error||ticket.ai?.category?.error)partial++;
+   if(ticket.warnings.length)partial++;
    ticket.syncKey=key;
-   pending.push(ticket);
+   pending.push({ticket,call,html:detail?.detailDesc??row.detailDesc??''});
   }
  }
  const snapshot:TodoSnapshot={ids,account,at:new Date().toISOString(),added,updated:pending.length-added,partial};
  // Publish membership only after every page was read successfully.
- store.db.exec('BEGIN IMMEDIATE');
- try{
-  for(const ticket of pending)store.putRecord('issue-data',ticket.id,ticket);
-  store.putRecord('issue-todos','current',snapshot);
-  store.db.exec('COMMIT');
- }catch(error){store.db.exec('ROLLBACK');throw error;}
+ queue.submit(pending,ctx,undefined,snapshot);
  return snapshot;
 }
 
@@ -186,8 +290,9 @@ function analyze(t:Ticket,{cfg,kb,stamp}:Context){
   automatic.module.name=business?.result?.业务||'';
   automatic.module.reason=business?.error||(!business?'待重新推断':business.review?'待复核':'模型识别');
  }
- const review=(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
-  (cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低'));
+ const pending=active(t.job);
+ const review=!pending&&(t.job?.stage==='interrupted'||t.job?.stage==='failed'||(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
+  (cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低')));
  return {...t,ai:{business,category,images},review,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:manual.module?{...automatic.module,name:manual.module,reason:'手动修正'}:automatic.module};
@@ -195,9 +300,8 @@ function analyze(t:Ticket,{cfg,kb,stamp}:Context){
 }
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token())){
- const models=new Models(store),controller=new AbortController();
- const {signal}=controller;
- app.addHook('onClose',async()=>controller.abort());
+ const models=new Models(store),queue=issueQueue(store,app.log);
+ app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
   return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main')});
@@ -209,15 +313,19 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {...config(),modelNames:{text:text.active?text.model:'Pi CLI',vision:vision.active&&vision.images?vision.model:'未启用图片识别'}};
  });
  app.put(base+'/settings',async req=>{
-  if(busy)throw fail('正在抓取或推断，请稍后保存',409);
+  if(busy)throw fail('正在抓取，请稍后保存',409);
   const cfg=settings.parse(req.body),kb=knowledge(store,cfg);
   if(new Set(cfg.documents).size!==cfg.documents.length)throw fail('请勿重复选择资料');
+  if(JSON.stringify(cfg)!==JSON.stringify(config()))queue.interrupt();
   store.putRecord('issue-settings','main',cfg);
+  queue.changed();
   return {...cfg,modules:kb?.cards.map(c=>c.name)??[],terms:kb?.count??0};
  });
- app.get(base,async()=>{
-  const ctx=context(store,config(),signal),{kb,warning}=ctx;
-  return {todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+ app.get(base,async req=>{
+  const {since}=z.object({since:z.string().optional()}).parse(req.query);
+  if(since===queue.revision)return {unchanged:true};
+  const ctx=context(store,config()),{kb,warning}=ctx;
+  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -228,14 +336,18 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.delete(base+'/:id',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   existing(id);
+  queue.cancel(id);
   store.deleteRecord('issue-data',id);
+  queue.changed();
   return {id};
  });
  app.put(base+'/:id/correction',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   const ticket=existing(id);
   ticket.manual=correction.parse(req.body);
+  ticket.revision=(ticket.revision??0)+1;
   store.putRecord('issue-data',id,ticket);
+  queue.changed();
   return {id};
  });
  app.post(base+'/infer',async req=>{
@@ -243,27 +355,24 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const tickets=Array.from(new Set(input.ids),existing);
   if(input.module&&!cfg.enabled)throw fail('请先在识别配置中启用知识注入');
   if(input.category&&(!cfg.text||!cfg.category))throw fail('请先启用文本模型与问题分类');
-  const ctx=context(store,cfg,signal);
+  const ctx=context(store,cfg);
   if(input.module&&ctx.warning)throw fail(ctx.warning);
-  busy=true;
-  try{
-   const results=[];
-   for(const ticket of tickets){
-    const manual=ticket.manual;
-    if(input.overwrite&&manual&&input.version)manual.raw='';
-    ticket.ai=await predict(ticket,cfg,ctx.kb,ctx.providers,ctx.stamp,signal,input,ticket.ai);
-    if(input.overwrite&&manual&&input.module&&(!cfg.text||!ticket.ai.business?.error))manual.module='';
-    const result=analyze(ticket,ctx);
-    results.push({id:ticket.id,version:input.version?result.version:undefined,module:input.module?result.module:undefined,
-     category:input.category?result.ai.category:undefined,failed:!!((input.module&&result.ai.business?.error)||(input.category&&result.ai.category?.error))});
+  const modelRun=cfg.text&&(input.module||input.category);
+  if(modelRun&&tickets.some(t=>active(t.job)))throw fail('所选问题单仍在推断，请等待完成后重试',409);
+  for(const t of tickets){
+   if(input.overwrite&&t.manual){
+    if(input.version)t.manual.raw='';
+    if(input.module&&!cfg.text)t.manual.module='';
    }
-   store.db.exec('BEGIN IMMEDIATE');
-   try{
-    for(const t of tickets)store.putRecord('issue-data',t.id,t);
-    store.db.exec('COMMIT');
-   }catch(error){store.db.exec('ROLLBACK');throw error;}
-   return {items:results};
-  }finally{busy=false;}
+  }
+  if(modelRun)queue.submit(tickets.map(ticket=>({ticket})),ctx,input);
+  else if(input.overwrite)for(const t of tickets)store.putRecord('issue-data',t.id,t);
+  queue.changed();
+  return {queued:modelRun,items:tickets.map(t=>{
+   const result=analyze(t,ctx);
+   return {id:t.id,version:input.version?result.version:undefined,module:input.module?result.module:undefined,
+    category:input.category?result.ai.category:undefined,job:t.job};
+  })};
  });
  async function initialize(){
   try{
@@ -277,7 +386,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   busy=true;
   try{
    const call=await initialize();
-   try{return await syncTodos(call,store,context(store,config(),signal));}
+   try{return await syncTodos(call,store,context(store,config()),queue);}
    catch{throw fail('待处理同步失败，已保留上次结果。请检查 DTS 权限及网络。',424);}
   }finally{busy=false;}
  });
@@ -287,18 +396,21 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   busy=true;
   try{
    const call=await initialize();
-   const ctx=context(store,cfg,signal),{warning}=ctx;
-   const items:Ticket[]=[],errors=[];
+   const ctx=context(store,cfg),{warning}=ctx;
+   const work:Work[]=[],errors=[];
+   let details:Awaited<ReturnType<typeof batchDetails>>;
+   try{details=await batchDetails(call,[...ids]);}
+   catch{return {items:[],errors:[...ids].map(id=>({id,message:'查询失败，请检查 DTS 权限及网络'})),warning};}
    for(const id of ids){
-    let ticket:Ticket,html:unknown;
-    try{({ticket,html}=await fetchOne(call,id,cfg));}
-    catch(err){errors.push({id,message:err instanceof Error&&'statusCode' in err&&err.statusCode===404?'未查到对应单号':'查询失败，请检查 DTS 权限及网络'});continue;}
+    const row=details.get(id);
+    if(!row){errors.push({id,message:'未查到对应单号'});continue;}
+    const ticket:Ticket=ticketFromRow(id,row);
     const previous=store.getRecord<Ticket>('issue-data',id);
     if(previous?.manual)ticket.manual=previous.manual;
-    await ctx.run(ticket,html);
-    store.putRecord('issue-data',id,ticket);items.push(ticket);
+    work.push({ticket,call,html:row.detailDesc??''});
    }
-   return {items:items.map(t=>analyze(t,ctx)),errors,warning};
+   queue.submit(work,ctx);
+   return {items:work.map(({ticket})=>analyze(ticket,ctx)),errors,warning};
   }finally{busy=false;}
  });
 }

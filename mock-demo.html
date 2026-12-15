@@ -2243,7 +2243,13 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .ix p.ixask{color:#8e560d;background:#fff5e4;padding:10px;border-radius:8px}.ix .ixbox :is(td,th){padding:15px 12px}.ix .ixbox td:first-child,.ix .ixbox th:first-child{padding-left:18px}
 .ix #ixdialog:has(.ixtrace){width:min(645px,94vw);max-height:90vh}.ix #ixdialog .ixactions{position:sticky;bottom:-28px;padding:14px 0;background:white;border-top:1px solid #e6eeea}
 @media(max-width:850px){.ix .ixmodels{grid-template-columns:1fr}.ix .ixbar{flex-wrap:wrap}}
-</style><style>.ix a.ixticket{color:#087660;text-decoration:none}.ix a.ixticket:hover{text-decoration:underline}</style></head>
+</style><style>.ix a.ixticket{color:#087660;text-decoration:none}.ix a.ixticket:hover{text-decoration:underline}</style><style>
+.ix #ixprogress:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 20px 16px;color:#09715b;font-size:13px}
+.ix #ixprogress progress{height:8px;width:140px;accent-color:#09715b}
+.ix #ixprogress span:last-child{color:#60776f;font-size:12px}
+.ix .ixworking{color:#53716c;font-size:13px;white-space:nowrap}
+.ix .ixworking:before{display:inline-block;content:'';background:#36a98c;width:6px;height:6px;margin-right:7px;vertical-align:middle;border-radius:50%}
+</style></head>
 <body>
   <div id="app"></div>
   <script>(function() {
@@ -15816,20 +15822,76 @@ let rows=samples.map((a,i)=>({id:'DTS20261215000'+(11+i),a})),cfg={enabled:true,
 let mine=true,syncing=false,lastSync='',syncNote='';
 const remoteTodos=samples.slice(0,3).map((a,i)=>({id:'DTS20261215000'+(11+i),a}));
 const isMine=t=>remoteTodos.some(r=>r.id===t.id);
+const waiting=[];
+let running=0;
+function progress(){
+ const scope=rows.filter(t=>(!mine||isMine(t))&&t.job);
+ const active=scope.filter(t=>t.job.stage!=='完成');
+ if(!scope.length)return '';
+ const done=scope.length-active.length;
+ return `<span>${active.length?'后台推断':'推断完成'}　${done} / ${scope.length}</span><progress value="${done}" max="${scope.length}"></progress><span>${active.length?'可继续查看、搜索和编辑单据':'结果已更新'}</span>`;
+}
+function repaint(){
+ const table=document.querySelector('#ixrows');
+ if(!table)return;
+ table.innerHTML=list();
+ document.querySelector('#ixprogress').innerHTML=progress();
+ document.querySelector('.ix .ixfoot').textContent='当前显示 '+visible().length+' 单　·　'+visible().filter(needsReview).length+' 单待复核　　'+msg;
+ const panel=document.querySelector('[data-live-ticket]');
+ if(panel){
+  const t=rows.find(t=>t.id===panel.dataset.liveTicket);
+  if(t)panel.innerHTML=analysisPanel(t);
+ }
+}
+function pump(){
+ while(running<2&&waiting.length){
+  const job=waiting.shift(),t=job.ticket;
+  if(t.job!==job||!rows.includes(t))continue;
+  running++;
+  const advance=()=>{
+   if(t.job!==job||!rows.includes(t)){running--;pump();return;}
+   job.stage=job.steps.shift()||'完成';
+   if(job.stage==='分类中'||job.stage==='完成')job.module=false;
+   if(job.stage==='完成'){job.category=false;running--;pump();}
+   else setTimeout(advance,1500+samples.indexOf(t.a)*280);
+   repaint();
+  };
+  advance();
+ }
+}
+function enqueue(targets,mod=true,cat=true,fetching=true){
+ for(const t of targets){
+  const module=cfg.text&&cfg.enabled&&(mod||t.job?.module);
+  const category=cfg.text&&cfg.category&&(cat||t.job?.category);
+  if(!module&&!category)continue;
+  const steps=[];
+  if(fetching&&(cfg.comments||cfg.mrs||cfg.vision))steps.push('补充资料中');
+  if(module)steps.push('推断中');
+  if(category)steps.push('分类中');
+  t.job={ticket:t,module,category,steps,stage:'排队中'};
+  waiting.push(t.job);
+ }
+ pump();
+}
 function syncTodos(){
  if(syncing)return;
  syncing=true;
+ let added=0;
+ const changed=[];
+ for(const record of remoteTodos){
+  let t=rows.find(t=>t.id===record.id);
+  if(!t){t={...record};rows.unshift(t);added++;}
+  if(!lastSync||t.a!==record.a||!t.job){t.a=record.a;changed.push(t);}
+ }
+ enqueue(changed);
  setTimeout(()=>{
-  let added=0;
-  for(const record of remoteTodos){
-   const old=rows.find(t=>t.id===record.id);
-   if(old)old.a=record.a;
-   else{rows.unshift({...record});added++;}
-  }
   syncing=false;lastSync=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  syncNote='新增 '+added+' 单，更新 '+(remoteTodos.length-added)+' 单';
-  if(state.platformDomain==='issues'&&issuePage==='list'&&!document.querySelector('#ixdialog[open]'))render(false);
- },650);
+  syncNote='已抓取 '+remoteTodos.length+' 单 · '+changed.length+' 单更新';
+  const status=document.querySelector('.ix .todo-head [role=status]');
+  if(status)status.textContent='演示账号 · 上次同步 '+lastSync+'　'+syncNote;
+  const btn=document.querySelector('[data-ix=sync]');
+  if(btn){btn.disabled=false;btn.textContent='同步我的待处理';}
+ },450);
 }
 function infer({a:[title,b,c,status,repo,comment]}){
  return {title,status,v:version(b,c,cfg.active),m:identify(cfg.enabled?kb:undefined,{简要描述:title,评论:cfg.comments?comment:''},cfg.mrs?[repo]:[])};
@@ -15858,8 +15920,10 @@ function decision(t){
  if(!t.ai)t.ai=predict(t);
  return t.ai;
 }
-function needsReview(t){const a=decision(t);return !t.module&&(a.text?a.review:cfg.enabled&&!infer(t).m.name);}
+function needsReview(t){if(t.job?.module)return false;const a=decision(t);return !t.module&&(a.text?a.review:cfg.enabled&&!infer(t).m.name);}
 function analysisPanel(t){
+ if(t.job?.module||t.job?.category)return `<section class="ixtrace"><strong>后台推断 · ${t.job.stage}</strong><p>单据已保存，关闭窗口后仍会继续推断。</p>
+ <p>业务模块　${esc(t.module||(t.job.module?t.job.stage:result(t).m.name||'待复核'))}<br>问题单类型　${esc(t.job.category?'等待分类':decision(t).kind||'未启用')}</p></section>`;
  const a=decision(t),rule=infer(t).m;
  return `<section class="ixtrace"><div class="ixline"><strong>识别记录</strong><span class="ixsample">离线模拟</span></div>
  <p>文本模型　${esc(a.text||'未调用 · 仅规则扫描')}<br>视觉模型　${esc(a.vision||a.image)}</p>
@@ -15876,17 +15940,17 @@ function analysisPanel(t){
  ${a.kind?`<p>${a.certainty}置信度 · ${esc(a.reason)}</p><p>建议方案　${esc(a.plan)}</p>`:'<p>启用文本模型和问题单类型分类后，可重新推断。</p>'}`;
 }
 function result(t){
- const auto=infer(t);const a=decision(t);if(a.text)auto.m={...auto.m,name:a.name};
+ const auto=infer(t);const a=decision(t);if(a.text)auto.m={...auto.m,name:t.job?.module?'':a.name};
  if(t.raw)auto.v=version(t.raw,'',cfg.active);
  if(t.module)auto.m={...auto.m,name:t.module};
  return auto;
 }
 function visible(){
- return rows.filter(t=>{if(mine&&!isMine(t))return false;const {v,m,title}=result(t);return (!filter|| (filter==='?'?needsReview(t):v.code===filter))&&[title,t.id,v.raw,v.code,m.name,decision(t).kind].join(' ').toLowerCase().includes(query.toLowerCase());});
+ return rows.filter(t=>{if(mine&&!isMine(t))return false;const {v,m,title}=result(t);return (!filter|| (filter==='?'?needsReview(t):v.code===filter))&&[title,t.id,v.raw,v.code,m.name,t.job?.category?'':decision(t).kind].join(' ').toLowerCase().includes(query.toLowerCase());});
 }
 function list(){return visible().map(t=>{
  const {v,m,title,status}=result(t),a=decision(t);
- return `<tr><td><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${t.id}">${esc(title)}</button></td><td>${status}</td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.raw?' · 手动':''}</small></td><td>${esc(v.branch)}</td><td><button data-ix="view" data-id="${t.id}" class="${m.name?'ok':'pending'}">${esc(m.name|| (needsReview(t)?'待复核':'未启用'))}</button><small>${t.module?'手动修正':a.text?'AI · '+a.confidence+'置信度':'规则扫描'}</small></td><td>${esc(a.kind||'—')}<small>${a.kind?a.certainty+'置信度':'未分类'}</small></td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button data-ix="${k}" data-id="${t.id}">${n}</button>`).join('')}</td></tr>`;
+ return `<tr><td><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${t.id}">${esc(title)}</button></td><td>${status}</td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.raw?' · 手动':''}</small></td><td>${esc(v.branch)}</td><td>${t.job?.module&&!t.module?'<span class="ixworking">'+t.job.stage+'</span>':`<button data-ix="view" data-id="${t.id}" class="${m.name?'ok':'pending'}">${esc(m.name|| (needsReview(t)?'待复核':'未启用'))}</button><small>${t.module?'手动修正':a.text?'AI · '+a.confidence+'置信度':'规则扫描'}</small>`}</td><td>${t.job?.category?'<span class="ixworking">'+(t.job.stage==='分类中'?'分类中':t.job.stage==='排队中'?'排队中':'等待分类')+'</span>':`${esc(a.kind||'—')}<small>${a.kind?a.certainty+'置信度':'未分类'}</small>`}</td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button data-ix="${k}" data-id="${t.id}">${n}</button>`).join('')}</td></tr>`;
  }).join('')||'<tr><td colspan="8">没有匹配的问题单</td></tr>';
 }
 function page(){
@@ -15895,7 +15959,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.247 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.248 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 刷新重置</span><div class="kc-avatar">王</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings?'':`<div class="ixline"><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -15916,7 +15980,7 @@ ${settings?'':`<div class="ixline"><button class="kc-btn" data-ix="fetch">${kcIc
  <div class="ixline"><label class="kc-btn">上传文档<input hidden type="file" id="ixupload" accept=".md,.txt"></label><a download="业务模块模板.md" href="data:text/plain;charset=utf-8,${encodeURIComponent(example)}">下载模板</a><span>MD / TXT，合计 ≤ 1 MB</span></div></fieldset>
  <hr><div class="ixline"><button class="kc-btn primary">保存并编译</button><span role="status" id="ixmsg">${esc(msg||('已编译 '+kb.cards.length+' 个模块 · '+kb.count+' 个关键词及仓库名'))}</span></div></form>`:
  `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(isMine).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">演示账号 · ${syncing?'正在同步待处理单…':'上次同步 '+lastSync+'　'+syncNote}</span></div><div class="ixline ixbar"><input type="search" id="ixquery" placeholder="搜索单号、标题、版本、模块或类型" value="${esc(query)}"><select id="ixfilter">${[['','全部问题单'],['?','待复核'],...Array.from(new Set(rows.map(t=>result(t).v.code)),v=>[v,v])].map(([v,n])=>`<option value="${v}" ${filter===v?'selected':''}>${n}</option>`).join('')}</select><button class="kc-btn" data-ix="all">重新推断当前列表</button><span style="margin-left:auto">${cfg.text?'AI 推断 · 离线模拟':'仅规则扫描'}　·　在研 ${cfg.active||'自动推断'}</span></div>
- <div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','问题单类型','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
+ <div role="status" id="ixprogress">${progress()}</div><div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','问题单类型','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
  <div class="ixfoot">当前显示 ${visible().length} 单　·　${visible().filter(needsReview).length} 单待复核　　${esc(msg)}</div></section>`}
  <dialog id="ixdialog"></dialog></main></div></div>`;
 }
@@ -15946,7 +16010,7 @@ document.addEventListener('submit',e=>{
   try{kb=compile(source);}catch(err){note.textContent=err.message;return;}
   docs.forEach((d,i)=>d.on=ids.includes(String(i)));
  }
- cfg={active,enabled,mrs:f.has('mrs'),comments:f.has('comments'),text:f.has('text'),vision:f.has('vision'),category:f.has('category')};rows.forEach(t=>t.ai=predict(t));
+ cfg={active,enabled,mrs:f.has('mrs'),comments:f.has('comments'),text:f.has('text'),vision:f.has('vision'),category:f.has('category')};rows.forEach(t=>{delete t.job;t.ai=predict(t);});
  msg=enabled?'编译成功 · '+kb.cards.length+' 个模块，'+kb.count+' 个关键词及仓库名':'已关闭知识注入';note.textContent=msg;
 });
 document.addEventListener('click',e=>{
@@ -15998,7 +16062,8 @@ document.addEventListener('click',e=>{
    if(m)t.ai={...next,...(!classify?{kind:previous.kind,reason:previous.reason,certainty:previous.certainty,plan:previous.plan}:{})};
    else if(classify)t.ai={...previous,kind:next.kind,reason:next.reason,certainty:next.certainty,plan:next.plan};
   }
-  return done('已重新推断 '+targets.length+' 单'+(d.querySelector('#ixoverride').checked?' · 已采用自动结果':' · 保留手动修正'));
+  if(m||classify)enqueue(targets,m,classify,false);
+  return done((m||classify?'已提交后台推断 ':'已重新解析版本 ')+targets.length+' 单'+(d.querySelector('#ixoverride').checked?' · 已采用自动结果':' · 保留手动修正'));
  }
  if(['mine','local','sync'].includes(key)){
   mine=key!=='local';query=filter=msg='';
@@ -16010,11 +16075,12 @@ document.addEventListener('click',e=>{
   const ids=[...new Set(document.querySelector('#ixids').value.trim().toUpperCase().split(/[\s,，]+/))];
   if(ids.length>20||!ids.every(i=>/^DTS\d{5,24}$/.test(i)))return document.querySelector('#ixerr').textContent='请检查单号或数量';
   ids.forEach((id,i)=>{if(!rows.some(t=>t.id===id))rows.unshift({id,a:samples[i%samples.length]});});
+  enqueue(rows.filter(t=>ids.includes(t.id)));
   mine=false;msg='模拟抓取完成 · '+ids.length+' 单';query=filter='';d.close();render(false);return;
  }
  if(key==='view'){
   const t=rows.find(r=>r.id===btn.dataset.id),{v,m,title}=result(t);
-  d.innerHTML=`<h2>${esc(title)}</h2><p>${t.id} · ${esc(t.a[3])}</p>${analysisPanel(t)}
+  d.innerHTML=`<h2>${esc(title)}</h2><p>${t.id} · ${esc(t.a[3])}</p><div data-live-ticket="${t.id}">${analysisPanel(t)}</div>
   <hr><h3>发送版本 · ${esc(v.code)} · 规则解析</h3><p>${esc(v.raw)}　${t.raw?'手动修正':v.source}<br>${esc(v.stage)}　·　${esc(v.basis)}<br>建议分支　<b>${esc(v.branch)}</b></p>
   <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button><button class="kc-btn" data-ix="edit" data-id="${t.id}">手动修正</button><button class="kc-btn primary" data-ix="again" data-id="${t.id}">重新推断</button></div>`;
  }
@@ -16296,7 +16362,7 @@ return page;
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.247</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.247</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.248</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.248</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -18287,7 +18353,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.247 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.248 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}

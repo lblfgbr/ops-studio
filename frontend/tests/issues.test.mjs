@@ -5,11 +5,11 @@ import {JSDOM} from 'jsdom';
 
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
 const pause=()=>new Promise(resolve=>setTimeout(resolve,20));
-async function page(t,configured){
+async function page(t,configured,job){
  let fetched=false,syncs=0;
  const writes=[],cfg={enabled:false,active:'27B',comments:false,mrs:true,documents:[]};
- const ticket={id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'待处理',handler:'',projects:[],warnings:[],version:{code:'27B',branch:'master',raw:'MAE-MIE V100R027C10'},module:{name:'',reason:'未启用知识注入',hints:[],candidates:[]}};
- const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only'});
+ const ticket={job,id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'待处理',handler:'',projects:[],warnings:[],version:{code:'27B',branch:'master',raw:'MAE-MIE V100R027C10'},module:{name:'',reason:'未启用知识注入',hints:[],candidates:[]}};
+ const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only',pretendToBeVisual:true});
  t.after(()=>dom.window.close());
  const w=dom.window,d=w.document;
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
@@ -29,10 +29,10 @@ async function page(t,configured){
    '/api/issues/DTS2026121500011':{id:ticket.id},
    '/api/issues/fetch':{items:[ticket],errors:[{id:'DTS99999',message:'查无此单'}]}
   };
-  return {ok:true,json:async()=>data[url]};
+  return {ok:true,json:async()=>structuredClone(data[url])};
  };
  w.eval(source);await pause();
- return {w,d,writes,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
+ return {w,d,writes,ticket,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
 
 test('未配置 Token 时指向首页配置中心，不在业务页输入凭据',async t=>{
@@ -96,4 +96,25 @@ test('首次打开按当前账号同步，按单号抓取进入全部记录，�
  click('local');assert.equal(syncs(),1);
  click('sync');await pause();assert.equal(syncs(),2);
  assert.match(d.querySelector('#ixrows').textContent,/当前没有待处理/);
+});
+
+test('后台任务刷新单元格和进度，保留搜索条件和编辑弹窗内容',async t=>{
+ const {w,d,click,ticket}=await page(t,true,{stage:'queued',batch:'sample',module:true,category:true});
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ assert.match(d.querySelector('#ixprogress').textContent,/0 \/ 1/);
+ assert.match(d.querySelector('#ixrows').textContent,/排队中/);
+ assert.equal(d.querySelector('[data-ix=again]').disabled,true);
+ const search=d.querySelector('#ixquery');
+ search.value='OTDR';search.dispatchEvent(new w.Event('input',{bubbles:true}));
+ click('edit');d.querySelector('#ixmodule').value='保留输入';
+ ticket.job.stage='category';ticket.job.module=false;ticket.module.name='近端探测';
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.match(d.querySelector('#ixrows').textContent,/近端探测/);
+ assert.match(d.querySelector('#ixrows').textContent,/分类中/);
+ ticket.job.stage='done';ticket.job.category=false;
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.match(d.querySelector('#ixprogress').textContent,/推断完成/);
+ assert.equal(search.value,'OTDR');
+ assert.equal(d.querySelector('#ixmodule').value,'保留输入');
+ assert.equal(d.querySelector('#ixdialog').open,true);
 });

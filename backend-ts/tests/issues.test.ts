@@ -1,11 +1,26 @@
 import {z} from 'zod';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import Fastify from 'fastify';
+import Fastify,{type FastifyInstance} from 'fastify';
+import {setTimeout as delay} from 'node:timers/promises';
+import {Models} from '../src/modules/models/models.js';
 import {TaskStore} from '../src/platform/store.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
 import {compile,identify,version} from '../src/modules/issues/rules.js';
 
+function gate(){
+ let resolve!:()=>void;
+ const promise=new Promise<void>(r=>{resolve=r;});
+ return {promise,resolve};
+}
+async function settled(app:FastifyInstance){
+ for(let i=0;i<200;i++){
+  const items=(await app.inject('/api/issues')).json().items;
+  if(items.every((t:{job?:{stage:string}})=>!t.job||['done','failed','interrupted'].includes(t.job.stage)))return items;
+  await delay(10);
+ }
+ throw Error('推断未结束');
+}
 const sample=`### 1. 故障助手
 - **典型关键词**：FM、告警
 - [服务](ssh://example.org/org/FaultService.git)
@@ -52,13 +67,16 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   const run=()=>app.inject({url:'/api/issues/fetch',method:'POST',payload:{ids:[id,id,'DTS99999']}});
   const res=await run();
   assert.doesNotMatch(res.body,/secret|signed/);
-  assert.equal(res.json().items[0].module.name,'故障助手');
+  assert.equal(res.json().items[0].job.stage,'queued');
+  const [finished]=await settled(app);
+  assert.equal(finished.module.name,'故障助手');
   assert.equal(res.json().errors.length,1);
-  assert.equal(res.json().items[0].warnings.length,1);
+  assert.equal(finished.warnings.length,1);
   assert.equal(calls.filter(n=>n==='getDtsRelMrList').length,2);
   const edit=()=>app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'MAE-MIE V100R027C00B041',module:'手动模块'}});
   assert.equal((await edit()).statusCode,200);
-  const corrected=(await run()).json().items[0];
+  await run();
+  const [corrected]=await settled(app);
   assert.equal(corrected.module.name,'手动模块');
   assert.equal(corrected.automatic.module.name,'故障助手');
   assert.equal(corrected.version.code,'27A');
@@ -75,7 +93,7 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.ok((await app.inject('/api/issues')).json().warning);
   assert.equal((await save({enabled:true,documents:[doc]})).statusCode,400);
   await save({enabled:false,mrs:false});calls.length=0;
-  await run();assert.deepEqual(calls,['batchQueryTicket','batchQueryTicket']);
+  await run();assert.deepEqual(calls,['batchQueryTicket']);
   const list=(await app.inject('/api/issues')).json().items;
   assert.equal(list.length,1);assert.equal(list[0].module.name,'');
   await edit();calls.length=0;
@@ -169,7 +187,7 @@ test('我的待处理按 Token 分页去重，缓存未变单据，失败保持�
 
 test('唯一强词也调用模型，注入全文和截图摘要，分类独立重跑且列表只读',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:'),doc=crypto.randomUUID(),id='DTS12345';
- const {Models}=await import('../src/modules/models/models.js');
+
  const text={active:true,url:'https://text.example/v1/chat/completions',model:'example',key:'api-secret'};
  new Models(store).save({text,vision:{...text,model:'vision',images:true,docs:true}});
  store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
@@ -192,7 +210,8 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   await app.inject({method:'PUT',url:'/api/issues/settings',payload:{text:true,vision:true,enabled:true,mrs:false,documents:[doc]}});
   const result=await post('fetch',{ids:[id]});
   assert.doesNotMatch(result.body,/api-secret|signed|知识末尾/);
-  assert.equal(result.json().items[0].module.name,'光路检测');
+  assert.equal(result.json().items[0].job.stage,'queued');
+  assert.equal((await settled(app))[0].module.name,'光路检测');
   assert.equal(requests.length,4);
   assert.match(requests[2]!,/知识末尾/);
   assert.match(requests[2]!,/唯一强匹配/);
@@ -202,10 +221,85 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.equal(requests.length,4);
   invalid=true;
   await post('infer',{ids:[id],version:false,module:false,category:true});
-  const item=(await app.inject('/api/issues')).json().items[0];
+  const [item]=await settled(app);
   assert.equal(requests.length,6);
   assert.match(item.ai.category.error,/格式/);
   assert.equal(item.review,true);
   assert.equal(item.module.name,'光路检测');
  }finally{globalThis.fetch=original;await app.close();store.close();}
+});
+
+test('抓取立即返回，最多两单并行，分步保存，删除与人工修改优先，重复同步不重跑',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),doc=crypto.randomUUID();
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'test'};
+ new Models(store).save({text,vision:{...text,active:false,images:false,docs:false}});
+ store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
+ store.db.prepare('INSERT INTO knowledge_files VALUES (?,?)').run(doc,Buffer.from(sample));
+ store.putRecord('kc-document',doc,{name:'业务.md',status:'ready'});
+ const ids=['DTS10001','DTS10002','DTS10003','DTS10004'];
+ const datas=ids.map(dtsBizNo=>({dtsBizNo,updateAt:'1',briefDesc:'FM',sProdBNoName:'MAE-MIE V100R027C10B041'}));
+ let batches=0,started=0;
+ const modules=gate(),categories=gate();
+ issueRoutes(app,store,async()=>async(_,params)=>{
+  if(params.name==='batchQueryTicket')batches++;
+  return {content:[{text:JSON.stringify({status:'success',result:{datas,total:ids.length}})}]};
+ });
+ const original=globalThis.fetch;
+ globalThis.fetch=async(_,options)=>{
+  const body=String(options?.body),business=body.includes('<knowledge>');
+  if(business){started++;await modules.promise;}else await categories.promise;
+  if(body.includes(ids[3]!))throw Error('forced failure');
+  return Response.json({choices:[{message:{content:JSON.stringify(business?
+   {业务:'故障助手',置信度:'高',判断依据:['FM']}:{分类:'功能单',置信度:'高',理由:'异常',分析依据:['异常'],方案:'定位'})}}]});
+ };
+ try{
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{text:true,enabled:true,mrs:false,documents:[doc]}});
+  const sync=()=>app.inject({method:'POST',url:'/api/issues/sync'});
+  const list=async()=>(await app.inject('/api/issues')).json().items;
+  assert.equal((await sync()).json().added,4);
+  await delay(25);
+  assert.equal(started,2);
+  assert.equal((await list())[0].version.code,'27B');
+  assert.equal((await list()).filter((t:{job:{stage:string}})=>t.job.stage==='queued').length,2);
+  assert.equal((await sync()).json().updated,0);
+  assert.equal(batches,1);
+  assert.equal((await app.inject({method:'DELETE',url:'/api/issues/'+ids[1]})).statusCode,200);
+  const edit=(module:string)=>app.inject({method:'PUT',url:'/api/issues/'+ids[0]+'/correction',payload:{raw:'',module}});
+  await edit('手动');
+  modules.resolve();
+  await delay(25);
+  const current=store.getRecord<{job:{stage:string};ai:{business:{result:{业务:string}}}}>('issue-data',ids[0]!);
+  assert.equal(current?.job.stage,'category');
+  assert.equal(current.ai.business.result.业务,'故障助手');
+  categories.resolve();
+  const items=await settled(app);
+  assert.equal(items.length,3);
+  assert.equal(store.getRecord('issue-data',ids[1]!),undefined);
+  assert.equal(items.find((t:{id:string})=>t.id===ids[0]).module.name,'手动');
+  assert.equal(items.find((t:{id:string})=>t.id===ids[3]).job.stage,'failed');
+  const retry=gate();
+  const success=globalThis.fetch;
+  globalThis.fetch=async(...args)=>{await retry.promise;return success(...args);};
+  const rerun=()=>app.inject({method:'POST',url:'/api/issues/infer',payload:{ids:[ids[0]],module:true,version:false,overwrite:true}});
+  assert.equal((await rerun()).json().queued,true);
+  assert.equal((await rerun()).statusCode,409);
+  await edit('新修正');retry.resolve();
+  assert.equal((await settled(app)).find((t:{id:string})=>t.id===ids[0]).module.name,'新修正');
+ }finally{modules.resolve();categories.resolve();globalThis.fetch=original;await app.close();store.close();}
+});
+
+test('服务重启将未完成任务标为中断，不自动重放，未变化轮询只返回标记',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS99999';
+ store.putRecord('issue-data',id,{id,b:'',c:'',title:'',feature:'',solution:'',detail:'',projects:[],warnings:[],job:{batch:'previous',stage:'queued',module:true,category:true}});
+ let connects=0;
+ issueRoutes(app,store,async()=>{connects++;throw Error();});
+ try{
+  const result=(await app.inject('/api/issues')).json();
+  assert.equal(result.items[0].job.stage,'interrupted');
+  assert.equal(result.items[0].review,true);
+  assert.deepEqual((await app.inject('/api/issues?since='+result.revision)).json(),{unchanged:true});
+  await app.inject({method:'DELETE',url:'/api/issues/'+id});
+  assert.deepEqual((await app.inject('/api/issues?since='+result.revision)).json().items,[]);
+  assert.equal(connects,0);
+ }finally{await app.close();store.close();}
 });

@@ -51,3 +51,8 @@
 .ix #ixdialog:has(.ixtrace){width:min(645px,94vw);max-height:90vh}.ix #ixdialog .ixactions{position:sticky;bottom:-28px;padding:14px 0;background:white;border-top:1px solid #e6eeea}
 @media(max-width:850px){.ix .ixmodels{grid-template-columns:1fr}.ix .ixbar{flex-wrap:wrap}}
 .ix a.ixticket{color:#087660;text-decoration:none}.ix a.ixticket:hover{text-decoration:underline}.ix .ixmodels{overflow-wrap:anywhere}.ix dialog p{white-space:pre-line}
+.ix #ixprogress:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 20px 16px;color:#09715b;font-size:13px}
+.ix #ixprogress progress{height:8px;width:140px;accent-color:#09715b}
+.ix #ixprogress span:last-child{color:#60776f;font-size:12px}
+.ix .ixworking{color:#53716c;font-size:13px;white-space:nowrap}
+.ix .ixworking:before{display:inline-block;content:'';background:#36a98c;width:6px;height:6px;margin-right:7px;vertical-align:middle;border-radius:50%}
