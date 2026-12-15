@@ -94,18 +94,83 @@ function fixConfig(targets){
 function fixStatus(r){
  return r.state==='执行中'?fixSteps[r.step]:r.state;
 }
+const fixPicked=new Set();
+const removable=r=>['已创建 MR','UT 失败','失败','已中断'].includes(r.state);
+const protect=r=>removable(r)?'':r.state==='待核对'?'请先核对远端 MR 状态，保留记录以防重复上传':'任务尚未结束，暂不可删除';
+function fixSelection(){
+ const all=root.querySelector('#fxall');
+ if(!all)return;
+ const inputs=[...root.querySelectorAll('#fxrows [data-fxpick]:enabled')];
+ for(const input of inputs){
+  input.checked=fixPicked.has(input.dataset.fxpick);
+  input.closest('tr').classList.toggle('ixselected',input.checked);
+ }
+ const count=inputs.filter(el=>el.checked).length;
+ all.disabled=!inputs.length;
+ all.checked=count>0&&count===inputs.length;
+ all.indeterminate=count>0&&!all.checked;
+ const button=root.querySelector('[data-fx=removeMany]');
+ button.hidden=!count;
+ button.textContent='删除所选（'+count+'）';
+}
+root.addEventListener('change',e=>{
+ if(!e.target.matches('#fxall,[data-fxpick]'))return;
+ const inputs=e.target.id==='fxall'?root.querySelectorAll('#fxrows [data-fxpick]:enabled'):[e.target];
+ for(const input of inputs){
+  if(e.target.checked)fixPicked.add(input.dataset.fxpick);
+  else fixPicked.delete(input.dataset.fxpick);
+ }
+ fixSelection();
+});
+function confirmFixRemoval(d,targets){
+ if(!targets.length||!targets.every(removable))return;
+ d.innerHTML=`<h2 id="ixhead">删除 ${targets.length} 条解决任务记录？</h2>
+ <ul class="ixchosen">${targets.map(r=>`<li><b>${esc(r.id)}</b>任务 #${r.seq} · ${esc(r.state)}<br>${esc(r.repo)} · ${esc(r.branch)} · ${esc(r.title)}</li>`).join('')}</ul>
+ <p>仅删除本地任务记录，删除后无法恢复。问题单、工作目录、代码分支和远端 MR 均保留。</p>
+ <p role="alert" id="fxerr"></p>
+ <div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn" data-fx="confirmRemove">确认删除</button></div>`;
+ d.querySelector('[data-fx=confirmRemove]').dataset.seqs=targets.map(r=>r.seq).join(',');
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ d.showModal();
+}
+async function removeFixes(button){
+ const d=button.closest('dialog'),seqs=button.dataset.seqs.split(',');
+ lock(d,true);
+ // Ignore any older in-flight list read, even if it completes after deletion.
+ fixGeneration++;
+ clearTimeout(fixTimer);
+ try{
+  const {removed}=await request(base+'/runs/remove','POST',{seqs});
+  const deleted=new Set(removed);
+  if(deleted.size!==seqs.length||seqs.some(seq=>!deleted.has(seq)))throw Error('删除结果未确认');
+  fixRuns=fixRuns.filter(r=>!deleted.has(r.seq));
+  for(const seq of deleted)fixPicked.delete(seq);
+  d.close();
+ }catch(e){
+  d.querySelector('#fxerr').textContent=e.message+'。请先核对列表，系统不会自动重试。';
+  button.remove();
+  d.querySelector('[data-ix=close]').textContent='关闭';
+ }finally{
+  lock(d,false);
+  if(location.hash!=='#/runs')showPage();
+  else{
+   if(!d.open)render();
+   void loadFixes();
+  }
+ }
+}
 function fixRows(){
- return fixRuns.map(r=>`<tr><td><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${r.id}">${r.id}</a><small>任务 #${r.seq}</small></td>
+ return fixRuns.map(r=>`<tr><td><input type="checkbox" class="ixpick" data-fxpick="${r.seq}" aria-label="选择任务 #${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${r.id}">${r.id}</a><small>任务 #${r.seq}</small></td>
  <td><button data-fx="detail" data-seq="${r.seq}">${esc(r.title)}</button></td>
  <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
  <td><span class="${['UT 失败','失败','已中断','待核对'].includes(r.state)?'pending':'ok'}">${fixStatus(r)}</span><small>${r.step} / 5 步完成</small></td>
  <td>${r.step>2?'通过':r.state==='UT 失败'?'失败':'—'}</td>
  <td>${r.url?`<a class="ixticket" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">!${esc(r.iid)} · ${r.step===5?"待评审":"待核对"}</a>`:'—'}</td>
- <td class="ixops"><button data-fx="detail" data-seq="${r.seq}">查看详情</button></td></tr>`).join('');
+ <td class="ixops"><button data-fx="detail" data-seq="${r.seq}">查看详情</button><button data-fx="remove" data-seq="${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`).join('');
 }
 function fixPanel(){
- return `<section class="kc-panel ixbox"><div class="ixline ixbar"><strong id="fxsummary">${fixSummary()}</strong><span>最多并行 2 单</span><button style="margin-left:auto" class="kc-btn" data-ix="back">返回选单</button></div>
- ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始解决」。</p>'}</section>`;
+ return `<section class="kc-panel ixbox"><div class="ixline ixbar"><strong id="fxsummary">${fixSummary()}</strong><span>最多并行 2 单</span><button hidden class="kc-btn" data-fx="removeMany"></button><button style="margin-left:auto" class="kc-btn" data-ix="back">返回选单</button></div>
+ ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr><th><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务" title="全选可删除的任务" ${fixRuns.some(removable)?'':'disabled'}>单号</th>${['问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始解决」。</p>'}</section>`;
 }
 function fixSummary(){
  return ['执行中','排队中','UT 失败','失败','待核对','已创建 MR'].map(v=>v+' '+fixRuns.filter(r=>r.state===v).length).join('　·　');
@@ -122,7 +187,7 @@ function fixDetail(r){
  }).join('')}</div>
  <p>${esc(r.message)}</p>
  <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button>
- ${r.state==='UT 失败'&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" '+(reason?'disabled title="'+esc(reason)+'"':'')+' data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
+ ${r.state==='UT 失败'&&!r.superseded&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" '+(reason?'disabled title="'+esc(reason)+'"':'')+' data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
 }
 async function loadFixes(){
  const generation=++fixGeneration;
@@ -132,18 +197,21 @@ async function loadFixes(){
   if(generation!==fixGeneration)return;
   const changed=JSON.stringify(data.runs)!==JSON.stringify(fixRuns);
   fixError='';fixRuns=data.runs;fixRepos=data.repositories;
+  const selectable=new Set(fixRuns.filter(removable).map(r=>r.seq));
+  for(const seq of fixPicked)if(!selectable.has(seq))fixPicked.delete(seq);
   const count=root.querySelector('[data-fx=runs] .kc-count');
   if(count)count.textContent=fixRuns.length;
   if(location.hash!=='#/runs')return;
   const list=root.querySelector('#fxrows');
-  if(!list&&fixRuns.length)render();
+  if(!!list!==!!fixRuns.length)render();
   else if(list){
    root.querySelector('#fxsummary').textContent=fixSummary();
    if(!changed||busy)return;
-   list.innerHTML=fixRows();
+   list.innerHTML=fixRows();fixSelection();
    const panel=root.querySelector('[data-fix-detail]');
    const run=panel&&fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
    if(run)panel.innerHTML=fixDetail(run);
+   else if(panel)panel.closest('dialog').close();
   }
  }catch(e){
   fixError=e.message;
@@ -179,10 +247,13 @@ root.addEventListener('click',async e=>{
   if(targets.length>100)return root.querySelector('.ixfoot').textContent='一次最多启动 100 单，请分批选择';
   return fixConfig(targets);
  }
+ if(action==='confirmRemove')return removeFixes(btn);
+ if(action==='removeMany')return confirmFixRemoval(root.querySelector('#ixdialog'),fixRuns.filter(t=>fixPicked.has(t.seq)));
  if(action==='retry')return launchFix(null,btn.dataset.seq);
  const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
  if(!r)return;
  const d=root.querySelector('#ixdialog');
+ if(action==='remove')return confirmFixRemoval(d,[r]);
  d.oncancel=e=>{if(busy)e.preventDefault();};
  d.innerHTML=`<div data-fix-detail="${r.seq}">${fixDetail(r)}</div>`;d.showModal();
 });
@@ -227,7 +298,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.251 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.252 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -280,7 +351,7 @@ async function request(path,method='GET',body){
  if(!response.ok||!data)throw Error(data?.message||'请求失败，请检查服务连接');
  return data;
 }
-function render(){trimSelection();root.innerHTML=page();checkState();schedule();}
+function render(){trimSelection();root.innerHTML=page();checkState();fixSelection();schedule();}
 function schedule(ms=1200){
  clearTimeout(timer);
  if(rows.some(working)&&root.querySelector('#ixrows')&&!document.hidden)timer=setTimeout(poll,ms);
@@ -353,6 +424,7 @@ async function sync(){
 }
 function showPage(){
  if(location.hash==='#/runs'){render();void loadFixes();return;}
+ fixPicked.clear();
  if(location.hash!=='#/settings'&&dtsConfigured&&!attempted)void sync();
  else render();
 }

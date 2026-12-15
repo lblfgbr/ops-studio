@@ -102,3 +102,7 @@
 .ix .kc-tabs button{white-space:nowrap;flex-shrink:0}
 @media(max-width:650px){.ix .fxfields{grid-template-columns:1fr}.ix #ixbatch{grid-template-columns:1fr 1fr}.ix #ixselected{grid-column:1}.ix #ixbatch [data-ix=clear]{grid-area:1/2}.ix .kc-tabs{gap:12px}.ix .kc-tabs button{font-size:13px}.ix .kc-tabs .kc-icon{display:none}}
 .ix #fxerr{color:#b54238}.ix #fixForm .fxfields input{width:100%;min-width:0}
+.ix .ixops [data-fx=remove],.ix [data-fx=removeMany]{color:#b54238}
+.ix .ixactions [data-fx=confirmRemove]{background:#b54238;color:white;border-color:#b54238}
+.ix #fxrows :disabled,.ix #fxall:disabled{opacity:.45;cursor:not-allowed}
+.ix [data-fx=removeMany][hidden]{display:none}

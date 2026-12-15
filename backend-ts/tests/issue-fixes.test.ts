@@ -72,7 +72,42 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal(await git(second.dir,'log','-1','--format=%s'),'[DTS10001][fix] 修复错误');
   assert.equal(await git(second.dir,'show','HEAD:'+src),'class Demo {int a=2;}');
   assert.match(second.url,/merge_requests\/7$/);
+  assert.deepEqual((await post(base+'/remove',{seqs:[second.seq]})).json(),{removed:[second.seq]});
+  const remaining=(await app.inject(base)).json().runs;
+  assert.equal(remaining.length,1);assert.equal(remaining[0].seq,first.seq);
+  assert.equal(remaining[0].superseded,true);
+  assert.equal((await post(base+'/'+first.seq+'/retry',{})).statusCode,409);
+  assert.equal(await git(second.dir,'rev-parse','HEAD'),second.sha);
+  assert.equal(uploads,1);
  }finally{await app.close();store.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('解决任务仅删除勾选的本地记录，缺失、无效或受保护的任务使整批保留',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),base='/api/issues/runs',domain='issue-fix';
+ const id='DTS12345',done='aaaaaaaaaaaa',older='bbbbbbbbbbbb',blocked='cccccccccccc',missing='dddddddddddd';
+ const remove=(seqs:unknown)=>app.inject({method:'POST',url:base+'/remove',payload:{seqs}});
+ try{
+  fixRoutes(app,store,()=>{throw Error('不应读取问题单');},async()=>{throw Error('不应执行外部命令');});
+  store.putRecord('issue-data',id,{id});
+  store.putRecord(domain,done,{seq:done,id,state:'失败',created:'2026-12-15T01:00:00Z'});
+  store.putRecord(domain,older,{seq:older,id,state:'已中断',created:'2026-12-15T00:00:00Z'});
+  for(const seqs of [[],done,[done,'------------'],[done,'../other'],[done,id]]){
+   assert.equal((await remove(seqs)).statusCode,400);
+  }
+  assert.equal((await remove([done,missing])).statusCode,404);
+  for(const state of ['排队中','执行中','待核对','未知']){
+   store.putRecord(domain,blocked,{seq:blocked,id,state,created:'2026-12-15T02:00:00Z'});
+   assert.equal((await remove([done,blocked])).statusCode,409);
+   assert.equal(store.records(domain).length,3);
+   if(state==='待核对'){
+    const payload={items:[{id,repo:'Demo',branch:'main'}]};
+    assert.equal((await app.inject({method:'POST',url:base,payload})).statusCode,409);
+   }
+  }
+  assert.deepEqual((await remove([done,older,done])).json(),{removed:[done,older]});
+  assert.equal(store.records(domain).length,1);assert.ok(store.getRecord(domain,blocked));
+  assert.deepEqual(store.getRecord('issue-data',id),{id});
+ }finally{await app.close();store.close();}
 });
 
 test('Jest 定向和全量均需包含新增用例，越界编辑拒绝落盘',async()=>{

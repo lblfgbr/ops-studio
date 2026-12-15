@@ -210,3 +210,97 @@ test('缺少类型、识别中或待复核不可单独启动，混选整批禁�
  d.querySelector('[data-pick=DTS12340]').click();
  assert.equal(batch.disabled,false);
 });
+
+async function runList(t,states){
+ const {d,w,ticket,click}=await page(t,false);
+ const original=w.fetch,writes=[];
+ const data={runs:states.map((state,i)=>({
+  id:ticket.id,seq:(i+1).toString(16).padStart(12,'0'),title:ticket.title,repo:'Demo',branch:'master',
+  state,step:state==='已创建 MR'?5:2,files:[]
+ }))};
+ let poll;
+ const timeout=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>{
+  if(ms===2000){poll=fn;return 0;}
+  return timeout(fn,ms,...args);
+ };
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs')return {ok:true,json:async()=>({runs:structuredClone(data.runs),repositories:[]})};
+  if(url==='/api/issues/runs/remove'){
+   const {seqs}=JSON.parse(options.body);
+   writes.push([options.method,seqs]);
+   if(data.fail)throw Error('响应中断');
+   data.runs=data.runs.filter(r=>!seqs.includes(r.seq));
+   return {ok:true,json:async()=>({removed:seqs})};
+  }
+  return original(url,options);
+ };
+ d.querySelector('[data-fx=runs]').click();await pause();
+ return {d,w,writes,data,click,poll:()=>poll(),action:key=>d.querySelector('[data-fx='+key+']').click()};
+}
+
+test('解决任务按编号单删，取消保留选择，删除最后一条后同步计数和空态',async t=>{
+ const {d,writes,data,click,action}=await runList(t,['已创建 MR','UT 失败']);
+ const [newer,older]=data.runs;
+ older.superseded=true;
+ d.querySelector('#fxall').click();
+ action('remove');
+ assert.equal(d.querySelectorAll('dialog .ixchosen li').length,1);
+ assert.equal(d.querySelector('dialog img'),null);
+ assert.match(d.querySelector('dialog').textContent,/工作目录、代码分支和远端 MR 均保留/);
+ click('close');
+ assert.equal(writes.length,0);
+ assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,2);
+ action('remove');
+ const button=d.querySelector('[data-fx=confirmRemove]');
+ button.click();button.click();await pause();
+ assert.deepEqual(writes,[['POST',[newer.seq]]]);
+ assert.equal(d.querySelector('[data-fxpick]:checked').dataset.fxpick,older.seq);
+ action('detail');
+ assert.equal(d.querySelector('[data-fx=retry]'),null);
+ click('close');
+ action('removeMany');action('confirmRemove');await pause();
+ assert.deepEqual(writes[1],['POST',[older.seq]]);
+ assert.equal(d.querySelector('[data-fx=runs] .kc-count').textContent,'0');
+ assert.match(d.querySelector('.ixfoot').textContent,/暂无解决任务/);
+ assert.equal(d.querySelector('#fxrows'),null);
+});
+
+test('批删仅选可删任务，进度轮询及新增任务不改变已确认的编号',async t=>{
+ const {data,d,writes,poll,action}=await runList(t,['执行中','待核对','排队中','失败','已中断']);
+ assert.equal(d.querySelectorAll('[data-fx=remove]:disabled').length,3);
+ d.querySelector('#fxall').click();
+ assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,2);
+ const seqs=data.runs.slice(3).map(r=>r.seq);
+ action('removeMany');
+ data.runs[0].state='失败';
+ data.runs.unshift({...data.runs[0],seq:'aaaaaaaaaaaa'});
+ await poll();
+ assert.equal(d.querySelectorAll('dialog .ixchosen li').length,2);
+ assert.equal(d.querySelector('#fxall').indeterminate,true);
+ action('confirmRemove');await pause();
+ assert.deepEqual(writes,[['POST',seqs]]);
+ assert.equal(d.querySelectorAll('#fxrows tr').length,4);
+ assert.equal(d.querySelector('[data-fx=removeMany]').hidden,true);
+});
+
+test('删除响应中断保留提示并仅刷新，迟到的旧列表不能恢复已删除记录',async t=>{
+ const {data,d,w,writes,poll,action,click}=await runList(t,['失败','UT 失败']);
+ data.fail=true;
+ action('remove');action('confirmRemove');await pause();
+ assert.match(d.querySelector('#fxerr').textContent,/响应中断/);
+ assert.equal(d.querySelector('[data-fx=confirmRemove]'),null);
+ await poll();
+ assert.equal(writes.length,1);
+ click('close');
+ data.fail=false;
+ const current=w.fetch,stale=structuredClone(data.runs);
+ let release;
+ w.fetch=()=>new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({runs:stale,repositories:[]})});});
+ const pending=poll();
+ w.fetch=current;
+ action('remove');action('confirmRemove');await pause();
+ release();await pending;
+ assert.equal(writes.length,2);
+ assert.equal(d.querySelectorAll('#fxrows tr').length,1);
+});

@@ -17,9 +17,12 @@ const target=z.object({
  branch:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/).refine(v=>!v.includes('..')&&!v.includes('//')&&!v.endsWith('/')&&!v.endsWith('.'))
 }).strict();
 const start=z.object({items:z.array(target).min(1).max(100),note:z.string().trim().max(4000).default('')}).strict();
+const runId=z.string().regex(/^[a-f0-9]{12}$/);
+const removal=z.object({seqs:z.array(runId).min(1)}).strict();
+const removable=new Set(['已创建 MR','失败','UT 失败','已中断']);
 type Run=z.infer<typeof target>&{
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
- files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;
+ files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;superseded?:boolean;
 };
 const active=(r:Run)=>r.state==='执行中'||r.state==='排队中';
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
@@ -67,10 +70,32 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const input=start.parse(req.body);
   return launch(input.items,input.note);
  });
+ app.post(base+'/remove',async(req,reply)=>{
+  const input=removal.safeParse(req.body);
+  if(!input.success)return reply.code(400).send({message:'请选择有效的解决任务记录'});
+  const selected=new Set(input.data.seqs);
+  const latest=new Map<string,string>();
+  store.db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const seq of selected){
+    const r=store.getRecord<Run>(domain,seq);
+    if(!r)throw Object.assign(Error('解决任务记录不存在，请刷新后重试'),{statusCode:404});
+    if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
+    if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
+   }
+   for(const seq of selected)store.deleteRecord(domain,seq);
+   // Removing a newer attempt must not make a previous UT failure retryable again.
+   for(const r of all()){
+    if(r.state==='UT 失败'&&!r.superseded&&r.created<=(latest.get(r.id)??''))save({...r,superseded:true});
+   }
+   store.db.exec('COMMIT');
+  }catch(error){store.db.exec('ROLLBACK');throw error;}
+  return {removed:[...selected]};
+ });
  app.post(base+'/:seq/retry',async req=>{
-  const {seq}=z.object({seq:z.string().regex(/^[a-f0-9-]{12}$/)}).parse(req.params);
+  const {seq}=z.object({seq:runId}).parse(req.params);
   const r=store.getRecord<Run>(domain,seq);
-  if(!r||r.state!=='UT 失败'||all().some(t=>t.id===r.id&&t.created>r.created))throw fail('只能重新修复最近一次 UT 失败任务');
+  if(!r||r.superseded||r.state!=='UT 失败'||all().some(t=>t.id===r.id&&t.created>r.created))throw fail('只能重新修复最近一次 UT 失败任务');
   return launch([{id:r.id,repo:r.repo,branch:r.branch}],r.note,r);
  });
  async function work(r:Run,url:string,context:string,previous?:Run){
