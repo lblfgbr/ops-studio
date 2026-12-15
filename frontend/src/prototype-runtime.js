@@ -4,6 +4,7 @@ import {loadDeploymentSelection, saveDeploymentSelection as persistDeploymentSel
 import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deploymentProgress, deploymentReviewBlockers, deploymentReviewWarnings} from './deployment-presentation.js'
 
 (function () {
+  if (document.getElementById('issues-app')) return
   const statusMap = {UNTESTED: 'untested', REACHABLE: 'online', FAILED: 'error'}
   const typeMap = {BUILD: 'build', CONTAINER: 'container', VM: 'vm'}
 

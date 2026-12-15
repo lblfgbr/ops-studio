@@ -19,8 +19,10 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
  const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
  const app=Fastify(),store=new TaskStore(':memory:');
  const logs=new FileLogs(join(root,'logs')),directory=join(logs.root,'issues');
- store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root}});
+ store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root,username:'w00000001'}});
  const base='/api/issues/runs',id='DTS10001';
+ const source='main_w00000001_DTS10001',subject='[DTS10001][fix]使用 2';
+ let uploadArgs:string[]=[];
  let fail=true,uploads=0,linked=false,title='old';
  try{
   await mkdir(join(root,'src/main/java'),{recursive:true});
@@ -36,6 +38,10 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
     await git(dir,'config','user.email','test@example.com');await git(dir,'config','user.name','test');
     return ok({});
    }
+   if(args[0]==='git'&&args[1]==='ls-remote'){
+    assert.deepEqual(args.slice(2),['--heads','origin','refs/heads/'+source]);
+    return {exitCode:0,output:''};
+   }
    if(args[0]==='git')return runProcess(args,cwd,timeout);
    if(args[0]==='pi')return ok({cause:'初始值错误',solution:'使用 2',edits:[
     {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
@@ -47,7 +53,11 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
     return ok({});
    }
    const mr={iid:7,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/7',state:'opened',target_branch:'main',source_branch:await git(cwd,'branch','--show-current'),title,e2e_issues:linked?[{id,title:'修复错误'}]:[]};
-   if(args[2]==='upload'){uploads++;return {exitCode:1,output:'cookie: private-codehub-session'};}
+   if(args[2]==='upload'){
+    uploads++;
+    uploadArgs=args.slice(3,11);
+    return {exitCode:1,output:'cookie: private-codehub-session'};
+   }
    if(args[2]==='list')return ok([mr]);
    if(args.includes('--e2e-issues'))linked=true;
    if(args.includes('--title'))title='修复错误';
@@ -74,13 +84,16 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   const second=await wait();
   assert.equal(second.state,'已创建 MR',second.message);
   assert.notEqual(first.dir,second.dir);assert.equal(uploads,1);assert.equal(linked,true);assert.equal(title,'修复错误');
-  assert.equal(await git(second.dir,'log','-1','--format=%s'),'[DTS10001][fix] 修复错误');
+  assert.equal(first.source,source);assert.equal(second.source,source);
+  assert.deepEqual(uploadArgs,['--dest','main','--br',source,'--topic',source,'-T',subject]);
+  assert.equal(await git(second.dir,'branch','--show-current'),source);
+  assert.equal(await git(second.dir,'log','-1','--format=%s'),subject);
   assert.equal(await git(second.dir,'show','HEAD:'+src),'class Demo {int a=2;}');
   assert.match(second.url,/merge_requests\/7$/);
   assert.deepEqual(await readdir(directory),['solutions.jsonl']);
   const content=await readFile(path,'utf8');
   assert.ok(content.startsWith(initial));
-  assert.doesNotMatch(content,/private-|初始值错误|assertEquals|修复错误/);
+  assert.doesNotMatch(content,/w00000001|private-|初始值错误|assertEquals|修复错误/);
   const log=z.object({
    time:z.string().datetime(),id:z.literal(id),seq:z.string(),stage:z.string().min(1),event:z.string(),state:z.string(),attempt:z.number(),
    label:z.string().optional(),exitCode:z.number().optional(),durationMs:z.number().nonnegative().optional(),
@@ -219,7 +232,7 @@ test('Pi 输出格式异常仅重新生成一次，解析最终助手消息，�
 test('并行解决任务的失败日志按单号和任务编号区分，仅提取可公开的错误原因',async()=>{
  const root=await mkdtemp(join(tmpdir(),'fix-logs-')),app=Fastify(),store=new TaskStore(':memory:');
  const logs=new FileLogs(root),base='/api/issues/runs';
- store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root}});
+ store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root,username:'w00000001'}});
  try{
   fixRoutes(app,store,()=>({title:'private-title',context:'private-context'}),async args=>{
    if(args.at(-1)==='DemoA')return {exitCode:128,output:'fatal: Authentication failed for https://user:private-token@host/'};
@@ -233,7 +246,7 @@ test('并行解决任务的失败日志按单号和任务编号区分，仅提�
    await delay(10);
   }
   const text=await readFile(join(root,'issues','solutions.jsonl'),'utf8');
-  assert.doesNotMatch(text,/private-|https:|user:/);
+  assert.doesNotMatch(text,/w00000001|private-|https:|user:/);
   const schema=z.object({id:z.string(),seq:z.string(),event:z.string(),hint:z.string().optional(),reason:z.string().optional()});
   const events=text.trim().split('\n').map(line=>schema.parse(JSON.parse(line)));
   for(const [i,item] of items.entries()){

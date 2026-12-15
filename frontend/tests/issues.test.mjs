@@ -183,7 +183,7 @@ test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据
  assert.equal(d.querySelector('[name=branch]').value,'master');
  d.querySelector('[name=repo]').value='Demo';d.querySelector('[name=branch]').value='main';
  d.querySelector('#fixForm button.primary').click();await pause();await pause();
- assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'Demo',branch:'main'}],note:''}]);
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'Demo',branch:'main'}],note:'',review:true}]);
  assert.equal(w.location.hash,'#/runs');
  assert.equal(d.querySelector('#fxrows img'),null);
  d.querySelector('[data-fx=detail]').click();
@@ -303,4 +303,83 @@ test('删除响应中断保留提示并仅刷新，迟到的旧列表不能恢�
  release();await pending;
  assert.equal(writes.length,2);
  assert.equal(d.querySelectorAll('#fxrows tr').length,1);
+});
+
+test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打开 MR',async t=>{
+ const {d,w,click,ticket}=await page(t,true);
+ ticket.module.name='探测';
+ ticket.ai={category:{result:{分类:'功能单'}}};
+ const original=w.fetch,requests=[],seq='cb01a23456ff';
+ const plan={version:1,cause:'渲染结果为空',solution:'修正字段映射',files:['src/main/java/A.java','src/test/java/ATest.java'],baseSha:'1234567890',risks:'保持结果顺序',validation:'执行定向测试与全量回归',evidence:['A.java · 第 7 行','<img src=x>']};
+ const r={id:ticket.id,title:ticket.title,seq,repo:'Demo',branch:'main',step:1,state:'待确认',review:true,plan,files:[]};
+ let launched=false;
+ w.fetch=async(url,options)=>{
+  if(!url.startsWith('/api/issues/runs'))return original(url,options);
+  if(options.method==='GET')return {ok:true,json:async()=>({repositories:['Demo'],runs:launched?[structuredClone(r)]:[]})};
+  const body=JSON.parse(options.body);
+  requests.push([url,body]);
+  if(url.endsWith('/runs'))launched=true;
+  if(url.endsWith('/revise')){
+   r.previousPlan={...r.plan};
+   r.plan={...r.plan,version:2,solution:'保留空记录'};
+   r.note=body.note;
+  }
+  if(url.endsWith('/hold'))r.state='已暂缓';
+  if(url.endsWith('/approve'))Object.assign(r,{state:'已创建 MR',step:5,tests:'定向通过 2 条，全量通过 13 条',iid:'32',url:'https://example.com/merge_requests/32'});
+  return {ok:true,json:async()=>({ids:[seq]})};
+ };
+ const action=key=>d.querySelector('[data-fx='+key+']').click();
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ d.querySelector('#ixrows [data-fx=start]').click();await pause();
+ d.querySelector('[name=repo]').value='Demo';d.querySelector('[name=branch]').value='main';d.querySelector('#fixForm .primary').click();await pause();
+ assert.equal(requests.length,1);
+ assert.equal(requests[0][1].review,true);
+ assert.match(d.querySelector('.ip-review').textContent,/第 7 行/);
+ assert.equal(d.querySelector('.ip-review img'),null);
+ action('adjust');d.querySelector('#ip-note').value='保留空记录';action('revise');await pause();
+ assert.deepEqual(requests.at(-1),['/api/issues/runs/'+seq+'/revise',{version:1,note:'保留空记录'}]);
+ assert.match(d.querySelector('.ip-revised').textContent,/修正字段映射/);
+ action('hold');await pause();
+ assert.equal(requests.at(-1)[0],'/api/issues/runs/'+seq+'/hold');
+ assert.match(d.querySelector('#fxrows').textContent,/已暂缓/);
+ action('plan');
+ const approve=d.querySelector('[data-fx=approve]');approve.click();approve.click();await pause();
+ assert.equal(requests.length,4);
+ assert.deepEqual(requests.at(-1),['/api/issues/runs/'+seq+'/approve',{version:2}]);
+ assert.equal(d.querySelectorAll('.it-step.done').length,5);
+ assert.equal(d.querySelector('.it-callout a').href,r.url);
+ assert.match(d.querySelector('.it-info').textContent,/通过 13 条/);
+ click('close');click('back');await pause();
+ assert.equal(d.querySelector('#ixrows .ixops a').textContent,'查看 MR');
+ assert.equal(d.querySelector('#ixrows .ixops [data-fx=start]'),null);
+});
+
+test('任务明细保留展开的执行信息，未知 MR 状态仅提示核对且过滤危险链接',async t=>{
+ const {d,data,action,poll}=await runList(t,['执行中']);
+ action('detail');
+ const info=d.querySelector('.it-info details');info.open=true;
+ Object.assign(data.runs[0],{state:'待核对',step:4,source:'feature/branch',url:'javascript:alert(1)',message:'请核对 <img src=x>'});
+ await poll();
+ assert.ok(d.querySelector('.it-info details').open);
+ assert.equal(d.querySelectorAll('.it-step.done').length,4);
+ assert.equal(d.querySelectorAll('.it-view img,.it-view a,#fxrows a[href^="javascript:"],[data-fx=retry]').length,0);
+ assert.ok(d.querySelector('[data-fix-locate]'));
+ assert.match(d.querySelector('.it-info').textContent,/feature\/branch/);
+});
+
+test('仅在当前任务结束只读分析时自动打开方案，其他任务刷新不打断详情',async t=>{
+ const {d,data,action,poll,click}=await runList(t,['分析中','执行中']);
+ action('detail');
+ const [run,other]=data.runs;
+ run.state='待确认';run.step=1;
+ run.plan={version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['website/demo.ts'],evidence:[]};
+ await poll();
+ assert.ok(d.querySelector('.ip-review'));
+ action('leave-plan');await pause();
+ action('detail');
+ other.step=3;
+ await poll();
+ assert.ok(d.querySelector('dialog[open] .it-view'));
+ assert.equal(d.querySelector('.ip-review'),null);
+ click('close');
 });

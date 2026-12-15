@@ -5,6 +5,7 @@ import { enhanceContainerWorkspace } from './container-experience.js';
 import { enhanceAutomationRefinements } from './automation-refinements.js';
 import { enhancePortalRefinements } from './portal-refinements.js';
 (() => {
+  if (document.getElementById('issues-app')) return;
   const routes = [
     ['container/dashboard','容器工作台','容器运维','任务与环境总览'],
     ['container/build','构建','容器运维','单分支、双分支对比、产物、日志'],

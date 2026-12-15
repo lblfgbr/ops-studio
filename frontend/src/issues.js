@@ -2,7 +2,7 @@ import {version} from '../../shared/issue-version.ts';
 import './knowledge-center.css';
 import './issues.css';
 
-const icons={"layers": "<path d=\"m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>", "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "settings": "<path d=\"M4 7h16M4 17h16\"/><circle cx=\"9\" cy=\"7\" r=\"3\" fill=\"white\"/><circle cx=\"16\" cy=\"17\" r=\"3\" fill=\"white\"/>", "shield": "<path d=\"m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z\"/><path d=\"m8 12 3 3 5-6\"/>"};
+const icons={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',check:'<path d="m5 12 4 4L19 6"/>',link:'<path d="m10 13 4-4M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 3a3 3 0 0 1 0-4l5-5a3 3 0 0 1 4 4l-2 2"/>',alert:'<path d="m12 3 10 18H2zM12 9v5m0 3h.01"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',"layers": "<path d=\"m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>", "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "settings": "<path d=\"M4 7h16M4 17h16\"/><circle cx=\"9\" cy=\"7\" r=\"3\" fill=\"white\"/><circle cx=\"16\" cy=\"17\" r=\"3\" fill=\"white\"/>", "shield": "<path d=\"m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z\"/><path d=\"m8 12 3 3 5-6\"/>"};
 function kcIcon(n){return '<span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true">'+(icons[n])+'</svg></span>';}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const example=`### 1. 故障助手
@@ -57,7 +57,7 @@ function visible(){
 let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
 const fixSteps=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR'];
 
-const fixBusy=id=>fixRuns.some(r=>r.id===id&&['排队中','执行中','待核对'].includes(r.state));
+const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'));
 function blocked(t){
  if(!t)return '问题单不存在';
  if(t.fixBlocked)return t.fixBlocked;
@@ -65,28 +65,30 @@ function blocked(t){
  if(t.review)return '请先复核识别结果';
  return '';
 }
-function fixConfig(targets){
- if(targets.some(blocked))return root.querySelector('.ixfoot').textContent='请先完成业务模块和问题单类型识别并复核';
+function fixConfig(targets,previous){
+ const notice=root.querySelector('#ixdialog[open] #fxerr,.ixfoot');
+ if(targets.some(blocked))return notice.textContent='请先完成业务模块和问题单类型识别并复核';
  const available=targets.filter(t=>!fixBusy(t.id));
- if(!available.length)return root.querySelector('.ixfoot').textContent='所选单据均有执行中或待核对任务';
+ if(!available.length)return notice.textContent='所选单据已有任务，请先查看进度或审阅原方案';
  const d=document.querySelector('#ixdialog');
- d.innerHTML=`<form id="fixForm"><h2 id="ixhead">开始解决 · ${available.length} 单</h2>
- <p>每单独立目录、修复分支和 MR，最多并行 2 单。请逐单确认仓库与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
+ d.innerHTML=`<form id="fixForm"><h2 id="ixhead">开始分析 · ${available.length} 单</h2>
+ <p>每单使用独立目录，最多并行分析 2 单。请逐单核对仓库与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
  ${available.map(t=>{
   const v=t.version,card=fixCards.find(c=>c.name===t.module.name);
   const candidates=[...new Set([...(card?.repos||[]),...(cfg.mrs?t.projects:[])])];
   const repos=[...new Set([...candidates,...fixRepos])];
-  const repo=candidates.length===1?candidates[0]:'';
+  const repo=previous?.repo||(candidates.length===1?candidates[0]:'');
   return `<section class="fxitem" data-id="${esc(t.id)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
+  <p>${esc(t.ai?.category?.result?.理由||t.module.reason)} ${esc(t.ai?.category?.result?.方案)}</p>
   <div class="fxfields"><label>代码仓<input required name="repo" list="repos-${esc(t.id)}" placeholder="选择或输入代码仓名" value="${esc(repo)}"><datalist id="repos-${esc(t.id)}">${repos.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label>
-  <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(v.branch)}" placeholder="请填写目标分支"></label></div>
+  <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(previous?.branch||v.branch)}" placeholder="请填写目标分支"></label></div>
   <small>工作目录　issues/${t.id}/run-〈任务号〉/</small>
-  <small>修复分支　fix/${t.id}-〈任务号〉</small></section>`;
+  </section>`;
  }).join('')}
- <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" placeholder="例如，保持接口兼容，补充边界场景 UT"></textarea></label>
- <p>UT 通过后提交代码，由 CodeHub 上传分支并创建 MR。关联原 DTS、同步标题，沿用 UT 治理中的检视人、审核人和合并人配置。创建后等待评审。请确认已授权向所选仓库提交修改。</p>
+ <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
+ <p>先拉取指定分支，由 Pi 只读分析并生成修复方案。每单确认方案后才会修改代码，验证通过后自动提交、推送并创建 MR。</p>
  <p id="fxerr" role="alert"></p>
- <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">启动解决任务</button></div></form>`;
+ <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
  d.scrollTop=0;
@@ -95,7 +97,7 @@ function fixStatus(r){
  return r.state==='执行中'?fixSteps[r.step]:r.state;
 }
 const fixPicked=new Set();
-const removable=r=>['已创建 MR','UT 失败','失败','已中断'].includes(r.state);
+const removable=r=>awaitingPlan(r)||['已创建 MR','UT 失败','失败','已中断'].includes(r.state);
 const protect=r=>removable(r)?'':r.state==='待核对'?'请先核对远端 MR 状态，保留记录以防重复上传':'任务尚未结束，暂不可删除';
 function fixSelection(){
  const all=root.querySelector('#fxall');
@@ -163,73 +165,267 @@ function fixRows(){
  return fixRuns.map(r=>`<tr><td><input type="checkbox" class="ixpick" data-fxpick="${r.seq}" aria-label="选择任务 #${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${r.id}">${r.id}</a><small>任务 #${r.seq}</small></td>
  <td><button data-fx="detail" data-seq="${r.seq}">${esc(r.title)}</button></td>
  <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
- <td><span class="${['UT 失败','失败','已中断','待核对'].includes(r.state)?'pending':'ok'}">${fixStatus(r)}</span><small>${r.step} / 5 步完成</small></td>
+ <td><span class="${['待确认','已暂缓','UT 失败','失败','已中断','待核对'].includes(r.state)?'pending':'ok'}">${esc(fixStatus(r))}</span><small>${r.step} / 5 步完成</small></td>
  <td>${r.step>2?'通过':r.state==='UT 失败'?'失败':'—'}</td>
- <td>${r.url?`<a class="ixticket" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">!${esc(r.iid)} · ${r.step===5?"待评审":"待核对"}</a>`:'—'}</td>
- <td class="ixops"><button data-fx="detail" data-seq="${r.seq}">查看详情</button><button data-fx="remove" data-seq="${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`).join('');
+ <td>${safeMrUrl(r)?`<a class="ixticket" href="${esc(safeMrUrl(r))}" target="_blank" rel="noopener noreferrer">!${esc(r.iid)} · ${r.step===5?"待评审":"待核对"}</a>`:'—'}</td>
+ <td class="ixops">${awaitingPlan(r)?`<button data-fx="plan" data-seq="${r.seq}">审阅方案</button>`:''}<button data-fx="detail" data-seq="${r.seq}">查看详情</button><button data-fx="remove" data-seq="${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`).join('');
 }
 function fixPanel(){
  return `<section class="kc-panel ixbox"><div class="ixline ixbar"><strong id="fxsummary">${fixSummary()}</strong><span>最多并行 2 单</span><button hidden class="kc-btn" data-fx="removeMany"></button><button style="margin-left:auto" class="kc-btn" data-ix="back">返回选单</button></div>
- ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr><th><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务" title="全选可删除的任务" ${fixRuns.some(removable)?'':'disabled'}>单号</th>${['问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始解决」。</p>'}</section>`;
+ ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr><th><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务" title="全选可删除的任务" ${fixRuns.some(removable)?'':'disabled'}>单号</th>${['问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始分析」。</p>'}</section>`;
 }
 function fixSummary(){
- return ['执行中','排队中','UT 失败','失败','待核对','已创建 MR'].map(v=>v+' '+fixRuns.filter(r=>r.state===v).length).join('　·　');
+ const groups=['待确认','分析中','执行中','排队中','已暂缓','UT 失败','失败','已中断','待核对','已创建 MR'];
+ return groups.filter(v=>fixRuns.some(r=>r.state===v)).map(v=>v+' '+fixRuns.filter(r=>r.state===v).length).join('　·　')||'解决任务';
 }
 
-function fixDetail(r){
- const reason=blocked(rows.find(t=>t.id===r.id));
- const report=[r.dir+' · '+r.branch+' → '+r.source,[r.summary,...r.files].filter(Boolean).join(' · '),r.tests,r.sha,r.url];
- return `<h2 id="ixhead">${esc(r.id)} · ${esc(fixStatus(r))}</h2><p>${esc(r.title)}<br>${esc(r.repo)} · ${esc(r.branch)} · 任务 #${esc(r.seq)}</p>
- ${r.note?'<p>修复要求　'+esc(r.note)+'</p>':''}
- <div class="fxsteps">${fixSteps.map((name,i)=>{
-  const state=i<r.step?'已完成':i===r.step?r.state:['排队中','执行中'].includes(r.state)?'等待中':'未执行';
-  return `<div><b>${i+1}. ${name}</b><span class="${state==='已完成'?'ok':'pending'}">${esc(state)}</span>${report[i]?'<small>'+esc(report[i])+'</small>':''}</div>`;
- }).join('')}</div>
- <p>${esc(r.message)}</p>
- <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button>
- ${r.state==='UT 失败'&&!r.superseded&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" '+(reason?'disabled title="'+esc(reason)+'"':'')+' data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
+let planReview=null;
+const awaitingPlan=r=>!!r?.plan&&['待确认','已暂缓'].includes(r.state);
+const fixing=r=>['排队中','分析中','执行中'].includes(r.state);
+function issueAction(t){
+ const latest=fixRuns.find(r=>r.id===t.id);
+ const reason=blocked(t);
+ const start=label=>`<button data-fx="start" data-id="${esc(t.id)}" title="${esc(reason)}" ${syncing||reason?'disabled':''}>${label}</button>`;
+ if(!latest)return start(working(t)?'识别中':reason?'待复核':'开始分析');
+ const url=safeMrUrl(latest);
+ if(latest.state==='已创建 MR'&&url)return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR</a>`;
+ if(awaitingPlan(latest))return `<button data-fx="plan" data-seq="${esc(latest.seq)}">${latest.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
+ const label=fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':latest.state==='已创建 MR'?'查看详情':'查看原因';
+ return `<button data-fx="detail" data-seq="${esc(latest.seq)}">${label}</button>`;
 }
+function reviewMarkup(){
+ const {run:r,editing}=planReview;
+ const plan=r.plan,t=rows.find(t=>t.id===r.id);
+ const facts=t?.ai?.category?.result;
+ const source=[t?.detail,t?.ai?.images?.notes,facts?.分析依据||facts?.理由].flat().filter(Boolean).join('\n');
+ const context=[r.id,t?.module?.name,facts?.分类,r.repo+' / '+r.branch+' @ '+plan.baseSha.slice(0,9)].filter(Boolean);
+ const blockedReason=blocked(t);
+ const paused=r.state==='已暂缓';
+ return `<div class="ip-review">
+ <div class="ip-line ip-controls"><button class="kc-btn quiet" data-fx="leave-plan">← ${location.hash==='#/runs'?'解决任务':'问题单列表'}</button><span>任务 #${esc(r.seq)}</span></div>
+ <div class="kc-heading"><div><h1>${esc(r.title)}</h1><p>${esc(context.join('　·　'))}</p></div></div>
+ <div class="ip-flow"><div aria-current="step"><span>1</span>审阅方案</div><div><span>2</span>自动修复与验证</div><div><span>3</span>创建 MR</div></div>
+ <p class="ip-note" role="status">先核对证据和方案，再决定是否让 AI 改代码。当前未修改任何文件。</p>
+ <div class="ip-pair">
+ <section class="kc-panel ip-panel">
+ <div class="ip-line"><h2>AI 分析</h2><span class="ok">只读分析</span></div>
+ <h3>原因判断</h3><p>${esc(plan.cause)}</p>
+ ${source?`<details class="ip-evidence"><summary>问题单与识别依据</summary><p>${esc(source)}</p></details>`:''}
+ <details class="ip-evidence" open><summary>代码定位</summary>
+ ${plan.evidence.map(line=>`<pre>${esc(line)}</pre>`).join('')}</details>
+ ${r.note?`<div class="ip-evidence"><b>修复要求</b><p>${esc(r.note)}</p></div>`:''}
+ </section>
+ <section class="kc-panel ip-panel">
+ <div class="ip-line"><h2>修复方案 <em>V${plan.version}</em></h2><span class="pending">${paused?'已暂缓':'待你确认'}</span></div>
+ ${r.previousPlan?`<details class="ip-revised"><summary>查看上版方案 V${esc(r.previousPlan.version)}</summary><p>${esc(r.previousPlan.solution)}</p><p>${esc(r.previousPlan.files.join('、'))}</p></details>`:''}
+ <h3>建议修改</h3><p>${esc(plan.solution)}</p>
+ <details class="ip-evidence" open><summary>计划修改 ${plan.files.length} 个文件</summary>
+ ${plan.files.map(file=>`<p><code>${esc(file)}</code></p>`).join('')}</details>
+ <div class="ip-evidence"><b>风险与验证</b><p>${esc(plan.risks)}</p><p>${esc(plan.validation)}</p></div>
+ ${editing?`<div class="ip-adjust"><label for="ip-note"><b>调整方案</b></label><p>补充约束或修改要求，重新分析后再确认。</p>
+ <textarea maxlength="4000" id="ip-note" rows="4" placeholder="例如，保持接口兼容，增加边界场景测试">${esc(r.note)}</textarea>
+ <div class="ip-buttons"><button class="kc-btn" data-fx="cancel-adjust">取消</button><button class="kc-btn primary" data-fx="revise">更新方案</button></div></div>`:
+ `<div class="ip-decision"><p>确认后自动修复并运行定向和全量 UT。通过后自动提交、推送并创建 MR，等待人工评审。</p>
+ <div class="ip-buttons">${paused?'':'<button class="kc-btn" data-fx="hold">暂不修复</button>'}
+ <button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>
+ <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled':''}>确认方案并启动</button></div></div>`}
+ <p role="alert" id="ip-alert">${esc(blockedReason)}</p>
+ </section></div></div>`;
+}
+function openPlan(run){
+ if(!awaitingPlan(run))return showFixDetail(run);
+ clearTimeout(fixTimer);
+ planReview={run,editing:false};
+ render();
+ root.querySelector('.ip-review h1')?.scrollIntoView?.({block:'nearest'});
+}
+async function decidePlan(action){
+ const panel=root.querySelector('.ip-review'),alert=panel.querySelector('#ip-alert');
+ const {run}=planReview,body={version:run.plan.version};
+ if(action==='revise'){
+  body.note=panel.querySelector('#ip-note').value.trim();
+  if(!body.note||body.note===run.note){alert.textContent='请先调整修复要求。';return;}
+ }
+ lock(panel,true);
+ try{
+  await request(base+'/runs/'+encodeURIComponent(run.seq)+'/'+action,'POST',body);
+  planReview=null;busy=false;
+  await goToFixes(action==='hold'?null:run.seq);
+ }catch(e){
+  // An interrupted decision must be checked against the server before another approval.
+  alert.textContent=e.message+'。请返回列表核对最新状态，系统不会自动重试。';
+  panel.querySelector('[data-fx=leave-plan]').disabled=false;
+ }finally{
+  busy=false;
+ }
+}
+
+function safeMrUrl(r){
+ if(!r.url)return '';
+ try{
+  const url=new URL(r.url);
+  return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
+ }catch{return '';}
+}
+function fixDetailAction(r){
+ const url=safeMrUrl(r);
+ if(url&&['已创建 MR','待核对'].includes(r.state)){
+  return `<a class="kc-btn primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR ${kcIcon('link')}</a>`;
+ }
+ if(r.state==='待核对')return '<button class="kc-btn" data-fix-locate>查看分支</button>';
+ if(['待确认','已暂缓'].includes(r.state)&&r.plan){
+  return `<button class="kc-btn primary" data-fx="plan" data-seq="${esc(r.seq)}">审阅方案</button>`;
+ }
+ if(['失败','已中断'].includes(r.state)&&!fixBusy(r.id)&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq){
+  const reason=blocked(rows.find(t=>t.id===r.id));
+  return `<button class="kc-btn primary" data-fx="reanalyze" data-seq="${esc(r.seq)}" ${reason?'disabled title="'+esc(reason)+'"':''}>补充要求，重新分析</button>`;
+ }
+ if(r.state!=='UT 失败'||r.superseded||fixBusy(r.id)||fixRuns.find(t=>t.id===r.id)?.seq!==r.seq)return '';
+ const reason=blocked(rows.find(t=>t.id===r.id));
+ return `<button class="kc-btn primary" data-fx="retry" data-seq="${esc(r.seq)}" ${reason?'disabled title="'+esc(reason)+'"':''}>重新分析方案</button>`;
+}
+function fixTestResults(r){
+ const counts=/^定向通过 (\d+) 条，全量通过 (\d+) 条$/.exec(r.tests);
+ if(counts)return `<dl><dt>定向 UT</dt><dd>通过 ${counts[1]} 条</dd><dt>全量 UT</dt><dd>通过 ${counts[2]} 条</dd></dl>`;
+ if(r.tests)return '<p>'+esc(r.tests)+'</p>';
+ const stopped=['失败','已中断'].includes(r.state);
+ const status=r.state==='UT 失败'?'验证未通过':r.step>2?'验证通过':stopped?'未完成':r.step===2?'验证中':'待执行';
+ return '<p>'+status+'</p>';
+}
+function fixDetail(r){
+ const ready=r.state==='已创建 MR',check=r.state==='待核对',queued=r.state==='排队中';
+ const failed=['失败','已中断','UT 失败'].includes(r.state);
+ const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
+ const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
+ const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','单元测试','提交代码','推送与创建 MR'];
+ const summary={
+  '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
+  '待核对':'MR 状态待核对','排队中':'任务已排队','UT 失败':'验证未通过，已停止提交',
+  '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
+  '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
+ }[r.state]||'正在'+steps[r.step];
+ const next=reviewing?'确认方案后才会修改代码。验证通过后自动提交、推送并创建 MR。':
+  queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
+  analyzing?'只读检查目标分支并生成方案。确认前不会修改业务代码。':
+  r.message||(ready?'请在 CodeHub 查看合并请求。':failed?'请核对任务记录。':'关闭详情后，任务仍会在后台继续。');
+ const reports=['已检出 '+r.branch+'。',r.summary,'定向与全量测试通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
+ const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改业务代码和回归测试。','先执行定向测试，通过后再跑全量回归。','核对工作区与验证快照。','正在向 CodeHub 提交合并请求。'];
+ const timeline=steps.map((name,i)=>{
+  const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
+  const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
+  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing||check?r.message:failed?'':running[i];
+  const mark=state==='done'?kcIcon('check'):state==='failed'?kcIcon('close'):state==='uncertain'?'!':i+1;
+  return `<div class="it-step ${state}"><span class="it-dot" aria-label="${esc(label)}">${mark}</span>
+   <div><div class="it-stage">${name}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
+ }).join('');
+ return `<div class="it-view">
+ <div class="it-head"><div><div class="it-kicker it-flex">${kcIcon('layers')}<b>解决任务 #${esc(r.seq)}</b><i></i>${esc(r.id)}${r.attempt>1?' · 第 '+esc(r.attempt)+' 次尝试':''}</div>
+  <h2 id="ixhead" tabindex="-1" autofocus>${esc(r.title||r.id)}</h2></div>
+  <button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
+ <div class="it-callout ${tone}" role="status"><div class="it-badge">${kcIcon(ready?'check':failed||check?'alert':'clock')}</div>
+  <div><strong>${esc(summary)}</strong><p>${esc(next)}</p></div>${fixDetailAction(r)}</div>
+ <div class="it-body">
+  <section class="it-track"><div class="it-flex"><h3>执行流程</h3><span>${esc(r.step)} / ${steps.length} 步完成</span></div>${timeline}</section>
+  <div class="it-info"><h3>任务信息</h3>
+   <dl><dt>代码仓</dt><dd>${esc(r.repo)}</dd><dt>目标分支</dt><dd><code>${esc(r.branch)}</code></dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
+   ${r.note?'<section class="it-group"><h3>修复要求</h3><p>'+esc(r.note)+'</p></section>':''}
+   <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}</section>
+   <details><summary>执行信息</summary><dl>
+    <dt>修复分支</dt><dd><code>${esc(r.source||'—')}</code></dd>
+    <dt>工作目录</dt><dd>${esc(r.dir||'—')}</dd>
+    ${r.files?.length?'<dt>修改文件</dt><dd>'+r.files.map(esc).join('<br>')+'</dd>':''}
+    ${r.sha?'<dt>提交号</dt><dd><code>'+esc(r.sha)+'</code></dd>':''}
+   </dl></details>
+   <div id="fxerr" role="alert"></div>
+  </div>
+ </div></div>`;
+}
+function showFixDetail(r){
+ const d=root.querySelector('#ixdialog');
+ if(!d||!r)return;
+ d.innerHTML=`<div data-fix-detail="${esc(r.seq)}">${fixDetail(r)}</div>`;
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ if(!d.open)d.showModal();
+ d.querySelector('#ixhead').focus({preventScroll:true});
+ d.scrollTop=0;
+}
+function updateFixDetail(r){
+ const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
+ if(!panel||busy||panel.dataset.fixDetail!==r.seq)return;
+ const d=panel.closest('dialog'),top=d.scrollTop,expanded=panel.querySelector('details').open;
+ const selector=['#ixhead','[data-ix=close]','[data-fx=retry]','[data-fx=plan]','[data-fix-locate]','a','summary'].find(key=>panel.querySelector(key)===document.activeElement);
+ const message=panel.querySelector('#fxerr').textContent;
+ panel.innerHTML=fixDetail(r);
+ panel.querySelector('details').open=expanded;
+ panel.querySelector('#fxerr').textContent=message;
+ if(selector)(panel.querySelector(selector)||panel.querySelector('#ixhead')).focus({preventScroll:true});
+ d.scrollTop=top;
+}
+root.addEventListener('click',event=>{
+ const button=event.target.closest('[data-fix-locate]');
+ if(!button)return;
+ const details=button.closest('.it-view').querySelector('details');
+ details.open=true;
+ details.querySelector('summary').focus();
+ details.scrollIntoView?.({block:'nearest'});
+});
+
 async function loadFixes(){
  const generation=++fixGeneration;
  clearTimeout(fixTimer);
  try{
   const data=await request(base+'/runs');
   if(generation!==fixGeneration)return;
-  const changed=JSON.stringify(data.runs)!==JSON.stringify(fixRuns);
+  const previous=fixRuns;
+  const changed=JSON.stringify(data.runs)!==JSON.stringify(previous);
   fixError='';fixRuns=data.runs;fixRepos=data.repositories;
   const selectable=new Set(fixRuns.filter(removable).map(r=>r.seq));
   for(const seq of fixPicked)if(!selectable.has(seq))fixPicked.delete(seq);
   const count=root.querySelector('[data-fx=runs] .kc-count');
   if(count)count.textContent=fixRuns.length;
-  if(location.hash!=='#/runs')return;
-  const list=root.querySelector('#fxrows');
-  if(!!list!==!!fixRuns.length)render();
-  else if(list){
-   root.querySelector('#fxsummary').textContent=fixSummary();
-   if(!changed||busy)return;
-   list.innerHTML=fixRows();fixSelection();
-   const panel=root.querySelector('[data-fix-detail]');
-   const run=panel&&fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
-   if(run)panel.innerHTML=fixDetail(run);
-   else if(panel)panel.closest('dialog').close();
+  if(planReview)return;
+  if(location.hash==='#/runs'){
+   const list=root.querySelector('#fxrows');
+   if(!!list!==!!fixRuns.length)render();
+   else if(list){
+    root.querySelector('#fxsummary').textContent=fixSummary();
+    if(changed&&!busy){list.innerHTML=fixRows();fixSelection();}
+   }
+  }else if(changed&&root.querySelector('#ixrows')&&!busy)repaint();
+  const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
+  if(panel&&!busy&&changed){
+   const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
+   if(!run)panel.closest('dialog').close();
+   else if(awaitingPlan(run)&&previous.some(t=>t.seq===run.seq&&fixing(t)))openPlan(run);
+   else updateFixDetail(run);
   }
  }catch(e){
+  if(generation!==fixGeneration)return;
   fixError=e.message;
   const status=root.querySelector('#fxsummary');
-  if(status)status.textContent=fixError;
+  if(status)status.textContent='未能更新任务状态 · '+fixError;
  }finally{
-  if(generation===fixGeneration&&location.hash==='#/runs')fixTimer=setTimeout(loadFixes,fixError?5000:2000);
+  if(generation===fixGeneration&&!planReview&&(location.hash==='#/runs'||(root.querySelector('#ixrows')&&fixRuns.some(fixing))))fixTimer=setTimeout(loadFixes,fixError?5000:2000);
  }
+}
+async function goToFixes(seq){
+ if(location.hash!=='#/runs')history.pushState(null,'','#/runs');
+ render();
+ await loadFixes();
+ if(fixError||!seq||location.hash!=='#/runs')return;
+ const run=fixRuns.find(r=>r.seq===seq);
+ if(run)awaitingPlan(run)?openPlan(run):showFixDetail(run);
 }
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
  const items=form?[...form.querySelectorAll('.fxitem')].map(el=>({id:el.dataset.id,repo:el.querySelector('[name=repo]').value.trim(),branch:el.querySelector('[name=branch]').value.trim()})):[];
- const body=form?{items,note:form.elements.note.value.trim()}:{};
+ const body=form?{items,note:form.elements.note.value.trim(),review:true}:{review:true};
  lock(d,true);
  try{
-  await request(base+'/runs'+(retry?'/'+retry+'/retry':''),'POST',body);
+  const result=await request(base+'/runs'+(retry?'/'+encodeURIComponent(retry)+'/retry':''),'POST',body);
   for(const item of items)picked.delete(item.id);
-  d.close();location.hash='#/runs';await loadFixes();render();
+  d.close();busy=false;
+  await goToFixes(result.ids?.length===1?result.ids[0]:null);
  }catch(e){
   const target=d.querySelector('#fxerr')||d.querySelector('p');
   target.textContent=e.message+'。若请求中断，请先到解决任务核对状态。';
@@ -239,12 +435,22 @@ root.addEventListener('click',async e=>{
  const btn=e.target.closest('[data-fx]');if(!btn||busy)return;
  const action=btn.dataset.fx;
  if(action==='runs'){location.hash='#/runs';return;}
+ if(action==='leave-plan'){planReview=null;render();void loadFixes();return;}
+ if(action==='adjust'||action==='cancel-adjust'){
+  planReview.editing=action==='adjust';
+  root.querySelector('.ip-review').outerHTML=reviewMarkup();
+  root.querySelector('#ip-note')?.focus();return;
+ }
+ if(['approve','revise','hold'].includes(action))return decidePlan(action);
  if(action==='start'){
   const targets=btn.dataset.id?rows.filter(t=>t.id===btn.dataset.id):selectedRows();
   await loadFixes();
-  if(!btn.isConnected||busy||root.querySelector('dialog[open]'))return;
+  if(!root.querySelector('#ixrows')||busy||root.querySelector('dialog[open]')||syncing)return;
   if(fixError)return root.querySelector('.ixfoot').textContent=fixError;
   if(targets.length>100)return root.querySelector('.ixfoot').textContent='一次最多启动 100 单，请分批选择';
+  const existing=targets.length===1&&fixRuns.find(r=>r.id===targets[0].id);
+  if(existing&&awaitingPlan(existing))return openPlan(existing);
+  if(existing&&fixBusy(existing.id))return showFixDetail(existing);
   return fixConfig(targets);
  }
  if(action==='confirmRemove')return removeFixes(btn);
@@ -254,8 +460,9 @@ root.addEventListener('click',async e=>{
  if(!r)return;
  const d=root.querySelector('#ixdialog');
  if(action==='remove')return confirmFixRemoval(d,[r]);
- d.oncancel=e=>{if(busy)e.preventDefault();};
- d.innerHTML=`<div data-fix-detail="${r.seq}">${fixDetail(r)}</div>`;d.showModal();
+ if(action==='plan')return openPlan(r);
+ if(action==='reanalyze')return fixConfig([rows.find(t=>t.id===r.id)],r);
+ showFixDetail(r);
 });
 
 const picked=new Set();
@@ -290,7 +497,7 @@ function list(){return visible().map(t=>{
  const biz=t.ai?.business,kind=t.ai?.category;
  const pending=!t.manual?.module&&cfg.enabled&&(!m.name||biz?.review);
  return `<tr data-row="${esc(t.id)}" class="${picked.has(t.id)?'ixselected':''}"><td><input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}" ${picked.has(t.id)?'checked':''}><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.manual?.raw?' · 手动':''}</small></td><td>${esc(v.branch||"—")}</td><td>${working(t)&&t.job.module&&!t.manual?.module?`<span class="ixworking">${stages[t.job.stage]}</span>`:`<span class="${pending?'pending':'ok'}">${esc(m.name||(cfg.enabled?'待复核':'未启用'))}</span><small>${esc(t.manual?.module?'手动':biz?.error?'调用失败':biz?.result?[biz.result.置信度+'置信度',pending?'待复核':''].filter(Boolean).join(' · '):m.reason)}</small>`}</td>
- <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops"><button data-fx="start" data-id="${esc(t.id)}" title="${esc(blocked(t))}" ${syncing||blocked(t)?'disabled':''}>解决</button>${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
+ <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops">${issueAction(t)}${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
  }).join('')||'<tr><td colspan="8">'+(mine&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取')+'</td></tr>';
 }
 function page(){
@@ -298,9 +505,9 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.253 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.255 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
-<main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
+<main class="kc-content">${planReview?reviewMarkup():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
 <nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings||runs?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-fx="runs" class="${runs?'active':''}">${kcIcon('layers')}解决任务<span class="kc-count">${fixRuns.length}</span></button><button data-ix="settings"  class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
  ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
@@ -325,7 +532,7 @@ ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh
  `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(t=>todoIds.has(t.id)).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">${esc(syncStatus())}</span></div><div class="ixline ixbar"><input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select aria-label="筛选问题单" id="ixfilter">${[['','全部问题单'],...(cfg.enabled||cfg.text&&cfg.category?[['?','待复核']]:[]),...Array.from(new Set(inScope().map(t=>result(t).v.code).filter(Boolean)),v=>[v,v])].map(([v,n])=>`<option value="${esc(v)}" ${filter===v?'selected':''}>${esc(n)}</option>`).join('')}</select><div class="ixline" id="ixregular"><button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button><span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
  <div id="ixbatch" hidden class="ixline">
   <strong id="ixselected" role="status"></strong>
-  <button class="kc-btn primary" data-fx="start" ${syncing?'disabled':''}>开始解决</button>
+  <button class="kc-btn primary" data-fx="start" ${syncing?'disabled':''}>开始分析</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="picked">重新推断</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="reload">重新抓取</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="discard">删除本地记录</button>
@@ -333,6 +540,7 @@ ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh
  </div></div>
  <div id="ixprogress" role="status">${progress()}</div><div style="overflow:auto"><table><thead><tr><th><input class="ixpick" type="checkbox" id="ixcheckall" aria-label="全选当前筛选结果" title="全选当前筛选结果">单号</th>${['问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','问题单类型','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
  <div class="ixfoot" role="status">${esc(summary())}</div></section>`}
+`}
  <dialog id="ixdialog" aria-labelledby="ixhead"></dialog></main></div></div>`;
 }
 document.addEventListener('input',e=>{
@@ -414,7 +622,7 @@ async function sync(){
  }catch(error){syncError=error.message;}
  finally{
   syncing=false;
-  if(location.hash!=='#/settings'&&location.hash!=='#/runs'&&!root.querySelector('dialog[open]')){
+  if(!planReview&&location.hash!=='#/settings'&&location.hash!=='#/runs'&&!root.querySelector('dialog[open]')){
    const input=document.activeElement,search=input?.id==='ixquery';
    const caret=search?input.selectionStart:0;
    render();
@@ -423,10 +631,12 @@ async function sync(){
  }
 }
 function showPage(){
+ planReview=null;
  if(location.hash==='#/runs'){render();void loadFixes();return;}
  fixPicked.clear();
  if(location.hash!=='#/settings'&&dtsConfigured&&!attempted)void sync();
  else render();
+ if(location.hash!=='#/settings')void loadFixes();
 }
 function lock(form,value){
  if(value)epoch++;
@@ -680,7 +890,6 @@ async function start(){
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));
   showPage();
-  if(location.hash!=='#/runs')void loadFixes();
  }catch(error){root.innerHTML='<p class="ixnote">'+esc(error.message)+'　<a href="/index.html#/home/tools">返回工具中心</a> · <a href="">重试</a></p>';}
 }
 window.addEventListener('hashchange',()=>{if(cfg&&!busy)showPage();});

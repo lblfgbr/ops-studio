@@ -1,0 +1,255 @@
+import test,{type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import Fastify from 'fastify';
+import {TaskStore} from '../src/platform/store.js';
+import {runProcess} from '../src/infrastructure/process.js';
+import {fixRoutes} from '../src/modules/issues/fixes.js';
+
+const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
+const source='main_w00000001_DTS10001';
+const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
+const original='class Demo {int a=1;}';
+type Run={
+ seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
+ previousPlan?:{version:number;solution:string};
+ plan?:{version:number;cause:string;solution:string;files:string[];evidence:string[];risks:string;validation:string;baseSha:string};
+};
+
+async function git(cwd:string,...args:string[]){
+ const result=await runProcess(['git',...args],cwd,10000);
+ assert.equal(result.exitCode,0,result.output);
+ return result.output.trim();
+}
+
+async function fixture(t:TestContext){
+ const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
+ const app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ const configure=(username?:string)=>store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root,username}});
+ configure('w00000001');
+ await mkdir(join(origin,'src/main/java'),{recursive:true});
+ await writeFile(join(origin,src),original);
+ await git(origin,'init','-b','main');
+ await git(origin,'add','src');
+ await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
+ const head=await git(origin,'rev-parse','HEAD');
+ const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0};
+ const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
+ fixRoutes(app,store,()=>({title,context:state.context}),async(args,cwd,timeout,_file,_line,input)=>{
+  if(args[0]==='git'){
+   if(args[1]==='clone'){
+    await git(cwd,'clone','--single-branch','--branch','main','--',origin,'Demo');
+    const dir=join(cwd,'Demo');
+    await git(dir,'remote','set-url','origin',args.at(-2)!);
+    await git(dir,'config','user.email','test@example.com');
+    await git(dir,'config','user.name','test');
+    return ok({});
+   }
+   if(args[1]==='ls-remote'){
+    if(args.includes('--heads')){
+     assert.deepEqual(args.slice(2),['--heads','origin','refs/heads/'+source]);
+     return {exitCode:0,output:++state.branchChecks===state.occupiedAt?head+'\trefs/heads/'+source+'\n':''};
+    }
+    assert.deepEqual(args.slice(2),['--exit-code','--refs','origin','refs/heads/main']);
+    return {exitCode:0,output:state.remoteHead+'\trefs/heads/main\n'};
+   }
+   assert.ok(['branch','rev-parse','switch','diff','status','remote','add','write-tree','commit','show'].includes(args[1]!));
+   return runProcess(args,cwd,timeout);
+  }
+  if(args[0]==='pi'){
+   assert.ok(args.includes('read,grep,find,ls'));
+   state.analyses++;
+   const value=input?.includes('改为 3')?3:2;
+   return ok({cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'新增默认值测试',edits:[
+    {path:src,before:'a=1',after:'a='+value},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
+   ]});
+  }
+  if(args[0]==='mvn'){
+   state.tests++;
+   if(state.fail)return {exitCode:1,output:'failed'};
+   const dir=join(cwd,'target/surefire-reports');
+   await mkdir(dir,{recursive:true});
+   await writeFile(join(dir,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test"/></testsuite>');
+   return ok({});
+  }
+  assert.equal(args[1],'mr');
+  if(args[2]==='upload')state.uploads++;
+  return ok({iid:9,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/9',state:'opened',
+   source_branch:await git(cwd,'branch','--show-current'),target_branch:'main',title,e2e_issues:[{id:item.id,title}]});
+ });
+ const post=(suffix:string,payload:object)=>app.inject({method:'POST',url:base+suffix,payload});
+ async function wait(seq:string){
+  for(let i=0;i<500;i++){
+   const result=await app.inject(base);
+   assert.doesNotMatch(result.body,/"edits"|assertEquals|ticket-v1/);
+   const run=result.json<{runs:Run[]}>().runs.find(r=>r.seq===seq);
+   assert.ok(run);
+   if(!['排队中','执行中','分析中'].includes(run.state))return run;
+   await delay(20);
+  }
+  throw Error('等待解决任务超时');
+ }
+ async function begin(suffix=''){
+  const res=await post(suffix,suffix?{}:{items:[item],review:true});
+  assert.equal(res.statusCode,200,res.body);
+  const run=await wait(res.json<{ids:[string]}>().ids[0]);
+  assert.equal(run.review,true);
+  assert.equal(run.source,source);
+  assert.equal(run.state,'待确认',run.message);
+  assert.equal(run.step,1);
+  assert.equal(run.plan?.baseSha,head);
+  assert.equal(await git(run.dir,'branch','--show-current'),'main');
+  assert.equal(await git(run.dir,'status','--porcelain'),'');
+  assert.equal(await readFile(join(run.dir,src),'utf8'),original);
+  return run;
+ }
+ return {state,begin,wait,post,store,configure};
+}
+
+test('只读分析可暂缓和调整，旧版本无法确认，重复确认只应用一次已审阅的修改',async t=>{
+ const {state,begin,wait,post}=await fixture(t);
+ const first=await begin(),path='/'+first.seq;
+ assert.ok(first.plan);
+ assert.equal(first.plan.version,1);
+ assert.equal(first.plan.cause,'默认值错误');
+ assert.equal(first.plan.solution,'使用 2');
+ assert.deepEqual(first.plan.files,[src,ut]);
+ assert.ok(first.plan.evidence.includes(src+' · 第 1 行'));
+ assert.equal(first.plan.risks,'影响默认值');
+ assert.equal(first.plan.validation,'新增默认值测试');
+ assert.equal((await post(path+'/approve',{version:'1'})).statusCode,400);
+ assert.equal((await post(path+'/approve',{version:1,edits:[]})).statusCode,400);
+ assert.equal((await post(path+'/revise',{version:1,note:'  '})).statusCode,400);
+ assert.equal((await post(path+'/hold',{version:1})).statusCode,200);
+ assert.equal((await wait(first.seq)).state,'已暂缓');
+ assert.equal((await post('',{items:[item]})).statusCode,409);
+ assert.equal((await post(path+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ const second=await wait(first.seq);
+ assert.equal(second.state,'待确认',second.message);
+ assert.ok(second.plan);
+ assert.equal(second.plan.version,2);
+ assert.equal(second.plan.solution,'使用 3');
+ assert.deepEqual(second.previousPlan,first.plan);
+ assert.equal(await git(second.dir,'status','--porcelain'),'');
+ assert.equal((await post(path+'/approve',{version:1})).statusCode,409);
+ assert.equal(state.tests,0);
+ assert.equal(state.uploads,0);
+ const approve=()=>post(path+'/approve',{version:2});
+ const responses=await Promise.all([approve(),approve()]);
+ assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,409]);
+ const done=await wait(first.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.match(done.url,/merge_requests\/9$/);
+ assert.equal(await git(done.dir,'branch','--show-current'),source);
+ assert.equal(await git(done.dir,'log','-1','--format=%s'),'[DTS10001][fix]使用 3');
+ assert.equal(await git(done.dir,'show','HEAD:'+src),'class Demo {int a=3;}');
+ assert.equal(state.analyses,2);
+ assert.equal(state.tests,2);
+ assert.equal(state.uploads,1);
+});
+
+test('缺少或非法工号不创建任务，工号变化和旧命名的待确认方案不可启动',async t=>{
+ const {configure,post,store,begin,state}=await fixture(t);
+ for(const username of [undefined,'invalid/name']){
+  configure(username);
+  const res=await post('',{items:[item],review:true});
+  assert.equal(res.statusCode,409);
+  assert.match(res.body,/工号/);
+  assert.equal(store.records('issue-fix').length,0);
+ }
+ configure('w00000001');
+ const run=await begin();
+ for(const username of ['w00000002','w00000001']){
+  configure(username);
+  if(username==='w00000001')store.putRecord('issue-fix',run.seq,{...run,source:'fix/'+item.id+'-'+run.seq});
+  const res=await post('/'+run.seq+'/approve',{version:1});
+  assert.equal(res.statusCode,409);
+  assert.match(res.body,/工号|分支/);
+ }
+ assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+for(const occupiedAt of [1,2])test((occupiedAt===1?'建分支':'上传')+'前发现同名远端分支时停止，不推送 MR',async t=>{
+ const {state,begin,post,wait}=await fixture(t);
+ const run=await begin();
+ state.occupiedAt=occupiedAt;
+ assert.equal((await post('/'+run.seq+'/approve',{version:1})).statusCode,200);
+ const result=await wait(run.seq);
+ assert.equal(result.state,'失败',result.message);
+ assert.match(result.message,/分支/);
+ assert.equal(state.tests,occupiedAt===1?0:2);
+ assert.equal(state.uploads,0);
+});
+
+test('方案确认前工作区被修改，保留本地内容且不写入其他文件',async t=>{
+ const {state,begin,post,wait}=await fixture(t);
+ const run=await begin();
+ const local='class Demo {int a=1; int b=4;}';
+ await writeFile(join(run.dir,src),local);
+ const response=await post('/'+run.seq+'/approve',{version:1});
+ if(response.statusCode===200)assert.equal((await wait(run.seq)).state,'失败');
+ else assert.equal(response.statusCode,409);
+ assert.equal(await readFile(join(run.dir,src),'utf8'),local);
+ await assert.rejects(readFile(join(run.dir,ut)),{code:'ENOENT'});
+ assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('远端目标分支前移后不能应用过期方案',async t=>{
+ const {state,begin,post,wait}=await fixture(t);
+ const run=await begin();
+ state.remoteHead='a'.repeat(40);
+ const response=await post('/'+run.seq+'/approve',{version:1});
+ if(response.statusCode===200)assert.equal((await wait(run.seq)).state,'失败');
+ else assert.equal(response.statusCode,409);
+ assert.equal(await git(run.dir,'status','--porcelain'),'');
+ assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('已变更的单据不能沿用旧方案，暂缓或待确认的任务可删除',async t=>{
+ const {state,begin,post,wait,store}=await fixture(t);
+ const first=await begin();
+ state.context='ticket-v2';
+ const response=await post('/'+first.seq+'/approve',{version:1});
+ if(response.statusCode===200)assert.equal((await wait(first.seq)).state,'失败');
+ else assert.equal(response.statusCode,409);
+ assert.equal(await git(first.dir,'status','--porcelain'),'');
+ assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ const second=await begin();
+ assert.equal((await post('/'+second.seq+'/hold',{version:1})).statusCode,200);
+ assert.equal((await post('/remove',{seqs:[second.seq]})).statusCode,200);
+ assert.equal(store.getRecord('issue-fix-draft',second.seq),undefined);
+ assert.notEqual((await post('/'+second.seq+'/approve',{version:1})).statusCode,200);
+ assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('只读方案的编辑快照被意外替换时拒绝应用',async t=>{
+ const {state,begin,post,wait,store}=await fixture(t);
+ const run=await begin();
+ const draft=store.getRecord<{proposal:{edits:{after:string}[]}}>('issue-fix-draft',run.seq);
+ assert.ok(draft);
+ draft.proposal.edits[0]!.after='a=99';
+ store.putRecord('issue-fix-draft',run.seq,draft);
+ assert.equal((await post('/'+run.seq+'/approve',{version:1})).statusCode,200);
+ assert.equal((await wait(run.seq)).state,'失败');
+ assert.equal(await readFile(join(run.dir,src),'utf8'),original);
+ assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('方案确认后 UT 失败不会上传，手动重试进入新的只读审阅',async t=>{
+ const {state,begin,post,wait}=await fixture(t);
+ const first=await begin();
+ state.fail=true;
+ assert.equal((await post('/'+first.seq+'/approve',{version:1})).statusCode,200);
+ assert.equal((await wait(first.seq)).state,'UT 失败');
+ state.fail=false;
+ const retry=await begin('/'+first.seq+'/retry');
+ assert.notEqual(retry.seq,first.seq);
+ assert.notEqual(retry.dir,first.dir);
+ assert.equal(state.analyses,2);
+ assert.equal(state.tests,1);
+ assert.equal(state.uploads,0);
+});
