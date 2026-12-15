@@ -1,8 +1,11 @@
 import {el,norm} from './index.js';
 import {read,utils,SSF} from '@e965/xlsx';
-import {checkArchive} from './office.js';
+import {workbook} from './workbook.js';
 
-const rgb=color=>color?.argb?.match(/^[a-f\d]{8}$/i)?'#'+color.argb.slice(2):'';
+const rgb=color=>{
+ const hex=color?.argb||color?.rgb;
+ return /^(?:[a-f\d]{2})?[a-f\d]{6}$/i.test(hex)?'#'+hex.slice(-6):'';
+};
 function style(node,c){
  const s=node.style,font=c.font||{};
  if(font.bold)s.fontWeight='bold';
@@ -23,22 +26,13 @@ function formatted(c){
  try{
   if(c.numFmt&&(typeof v==='number'||v instanceof Date))return SSF.format(c.numFmt,v);
  }catch{/* Use Excel's cached text. */}
- return c.text;
+ return String(c.text??'');
 }
 export async function grid(ctx){
  const {pages,stage,button,bytes,ext}=ctx;
  let sheets;
  if(ext==='xlsx'){
-  checkArchive(bytes);
-  const {default:Excel}=await import('exceljs/dist/exceljs.min.js');
-  const book=new Excel.Workbook();
-  await book.xlsx.load(bytes);
-  sheets=book.worksheets.map(ws=>({
-   name:ws.name,rows:ws.rowCount,cols:ws.columnCount,
-   width:i=>ws.getColumn(i).hidden?0:(ws.getColumn(i).width||12)*7.4+6,
-   height:i=>ws.findRow(i)?.hidden?0:(ws.findRow(i)?.height||17)*4/3,
-   get:(r,c)=>ws.findRow(r)?.findCell(c),merges:ws.model.merges.map(utils.decode_range)
-  }));
+  sheets=await workbook(ctx);
  }else{
   let csv='';
   if(ext==='csv'){
@@ -50,8 +44,8 @@ export async function grid(ctx){
    return {name,rows:end.r+1,cols:end.c+1,width:()=>125,height:()=>25,merges:ws['!merges']||[],
     get:(r,c)=>({text:utils.format_cell(ws['!data']?.[r-1]?.[c-1])})};
   });
+  if(!sheets.length||sheets.length>100||sheets.some(s=>s.rows>50000||s.cols>256)||sheets.reduce((n,s)=>n+s.rows*s.cols,0)>200000)throw Error('工作表超出预览范围');
  }
- if(!sheets.length||sheets.length>100||sheets.some(s=>s.rows>50000||s.cols>256)||sheets.reduce((n,s)=>n+s.rows*s.cols,0)>200000)throw Error('工作表超出预览范围');
  ctx.grid=true;pages.style.padding=0;
  let draw,frame;
  const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);};
@@ -69,47 +63,87 @@ export async function grid(ctx){
   grid.style.cssText='width:'+ctx.width+'px;height:'+ctx.height+'px';
   const spans=new Map();
   for(const {s,e} of merges)spans.set(s.r+1+','+(s.c+1),e);
-  let match='',last='',start=0;
-  function row(r){
-   const line=el(grid,'div','row');
+  const header=el(grid,'div','row');
+  const body=el(grid,'div','grid-body');
+  const position=(axis,n)=>{
+   const i=Math.floor(n)+1;
+   return axis[i]+(n%1?(axis[i+1]-axis[i])*(n%1):0);
+  };
+  for(const {range:{tl,br,ext},url} of sheet.images||[]){
+   const left=position(x,tl.col),top=position(y,tl.row);
+   const w=br?position(x,br.col)-left:ext?.width,h=br?position(y,br.row)-top:ext?.height;
+   if(!(w>0&&h>0))continue;
+   const img=el(grid,'img','grid-picture');
+   img.style.cssText='left:'+left+'px;top:'+top+'px;width:'+w+'px;height:'+h+'px';
+   img.loading='lazy';img.src=url;
+  }
+  let match='',last='',start=0,hits=[];
+  function row(r,columns){
+   const line=r?el(body,'div','row'):header;
    line.style.cssText='top:'+y[r]+'px;height:'+(y[r+1]-y[r])+'px';
-   for(let c=0;c<=cols;c++){
-    const value=r&&c?get(r,c):null;
-    const node=el(line,'div',r&&c?'cell':'cell head',!c?(r||''):!r?utils.encode_col(c-1):value?formatted(value):'');
-    node.style.width=x[c+1]-x[c]+'px';
-    if(!r||!c)continue;
+   const label=el(line,'div','cell head',r||'');
+   label.style.width=x[1]+'px';
+   for(const c of columns){
+    const value=r?get(r,c):null,end=spans.get(r+','+c);
+    if(value?.isMerged&&value.master!==value)continue;
+    const node=el(line,'div',r?'cell':'cell head',!r?utils.encode_col(c-1):value?formatted(value):'');
+    node.style.position='absolute';node.style.left=x[c]+'px';
+    node.style.width=x[end?end.c+2:c+1]-x[c]+'px';
+    if(!r)continue;
     if(value)style(node,value);
-    if(value?.isMerged&&value.master!==value)node.textContent='';
-    const end=spans.get(r+','+c);
     if(end){
-     node.style.position='relative';node.style.zIndex=2;
-     node.style.width=x[end.c+2]-x[c]+'px';node.style.marginRight=x[c+1]-x[end.c+2]+'px';
+     node.style.zIndex=2;
      node.style.height=y[end.r+2]-y[r]+'px';
     }
+    const url=sheet.picture?.(value);
+    if(url){node.textContent='';el(node,'img','cell-picture').src=url;}
     if(match===r+','+c)node.classList.add('hit');
    }
   }
-  row(0);
+  function first(axis,min){
+   let lo=1,hi=axis.length-1;
+   while(lo<hi){const mid=(lo+hi)>>1;if(axis[mid+1]<=min)lo=mid+1;else hi=mid;}
+   return lo;
+  }
+  let previous='';
   draw=()=>{
-   const top=stage.scrollTop/ctx.zoom(),bottom=top+stage.clientHeight/ctx.zoom()+100;
-   let lo=1,hi=rows;
-   while(lo<hi){const mid=(lo+hi)>>1;if(y[mid+1]<top-100)lo=mid+1;else hi=mid;}
-   while(grid.childElementCount>1)grid.lastChild.remove();
-   const crossing=new Set(merges.filter(m=>m.s.r+1<lo&&m.e.r+1>=lo).map(m=>m.s.r+1));
-   for(const r of crossing)row(r);
-   for(let i=lo;i<=rows&&y[i]<bottom;i++)if(y[i+1]>y[i])row(i);
+   const zoom=ctx.zoom(),top=stage.scrollTop/zoom,left=stage.scrollLeft/zoom;
+   const bottom=top+stage.clientHeight/zoom+100,right=left+stage.clientWidth/zoom+100;
+   const lo=first(y,top-100),from=first(x,left-100);
+   const key=[from,first(x,right),lo,first(y,bottom),match].join(':');
+   if(key===previous)return;
+   previous=key;
+   const columns=[],extra=new Map();
+   for(let c=from;c<=cols&&x[c]<=right;c++)if(x[c+1]>x[c])columns.push(c);
+   // Keep the master cell when only the right or bottom part of a merge is visible.
+   for(const {s,e} of merges){
+    const r=s.r+1,c=s.c+1;
+    if(x[c]>right||y[r]>bottom||e.r+1<lo||e.c+1<from)continue;
+    if(r>=lo&&c>=from&&x[c+1]>x[c]&&y[r+1]>y[r])continue;
+    if(!extra.has(r))extra.set(r,[]);
+    extra.get(r).push(c);
+   }
+   header.replaceChildren();body.replaceChildren();
+   row(0,columns);
+   for(const [r,cells] of extra)if(r<lo||y[r+1]===y[r])row(r,cells);
+   for(let i=lo;i<=rows&&y[i]<=bottom;i++)if(y[i+1]>y[i])row(i,extra.has(i)?columns.concat(extra.get(i)):columns);
   };
   draw();
-  ctx.reset=()=>{match=last='';draw();};
+  ctx.reset=()=>{match=last='';hits=[];draw();};
   ctx.find=(q,info)=>{
-   if(q!==last){last=q;start=0;}
-   for(let i=0;i<rows*cols;i++){
-    const index=(start+i)%(rows*cols),r=Math.floor(index/cols)+1,c=index%cols+1,cell=get(r,c);
-    if(!cell||(cell.isMerged&&cell.master!==cell)||!norm(formatted(cell)).includes(q))continue;
-    match=r+','+c;start=index+1;stage.scrollTo((x[c]-54)*ctx.zoom(),(y[r]-26)*ctx.zoom());draw();
-    info.textContent=utils.encode_col(c-1)+r;return;
+   if(q!==last){
+    last=q;start=0;hits=[];
+    const visit=(cell,r,c)=>{
+     if(!cell||cell.isMerged&&cell.master!==cell||x[c]===x[c+1]||y[r]===y[r+1])return;
+     if(norm(formatted(cell)).includes(q))hits.push({r,c});
+    };
+    if(sheet.each)sheet.each(visit);
+    else for(let r=1;r<=rows;r++)for(let c=1;c<=cols;c++)visit(get(r,c),r,c);
    }
-   info.textContent='未找到';
+   if(!hits.length){match='';draw();info.textContent='未找到';return;}
+   const {r,c}=hits[start++%hits.length];
+   match=r+','+c;stage.scrollTo((x[c]-54)*ctx.zoom(),(y[r]-26)*ctx.zoom());draw();
+   info.textContent=utils.encode_col(c-1)+r;
   };
  }
  for(const sheet of sheets)button(sheet.name,()=>{open(sheet);ctx.resize();},ctx.tabs);

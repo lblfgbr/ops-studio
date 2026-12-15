@@ -169,7 +169,7 @@ test('library previews worksheet values safely, pages rows and asks about only t
  try{
   const w=dom.window,d=w.document;
   w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
-  const file={id:'a',folderId:null,name:'数据.xlsx',status:'ready',updatedAt:'2026-12-13'};
+  const file={id:'a',folderId:null,name:'数据.csv',status:'ready',updatedAt:'2026-12-13'};
   let asked;
   w.fetch=async(url,options)=>{
    if(url.endsWith('/ask'))asked=JSON.parse(options.body);
@@ -507,4 +507,24 @@ test('原件阅读器接收文档字节和所点引用，关闭后不影响对�
   d.querySelector('[data-dismiss]').click();
   assert.equal(d.querySelectorAll('.kc-source-card').length,2);
  }finally{w.close();}
+});
+
+test('XLSX 解析失败显示原因并保留下载入口，不再请求旧表格预览',async()=>{
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#library',runScripts:'outside-only'});
+ try{
+  const w=dom.window,d=w.document,requests=[];
+  const file={id:'a',folderId:null,name:'数据.XLSX',status:'ready',updatedAt:'2026-12-15'};
+  w.fetch=async url=>{
+   requests.push(url);
+   return url.endsWith('/download')?new Response('invalid'):Response.json({folders:[],documents:[file]});
+  };
+  w.reader={mountReader:async()=>{throw Object.assign(Error(),{previewReason:'工作簿中没有可显示的工作表'});}};
+  w.eval(source.replace("import('./reader/index.js')",'Promise.resolve(window.reader)'));
+  await tick();
+  d.querySelector('[data-action=preview]').click();
+  await tick();
+  assert.match(d.querySelector('.kv-content').textContent,/没有可显示的工作表/);
+  assert.equal(d.querySelector('.kn-head a').download,file.name);
+  assert.equal(requests.some(url=>url.endsWith('/preview')),false);
+ }finally{dom.window.close();}
 });

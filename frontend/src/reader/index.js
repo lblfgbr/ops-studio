@@ -117,7 +117,7 @@ export async function mountReader(host,{bytes,name,id,source,plain}){
   nav.hidden=true;toggle.hidden=!nav.childElementCount;
   num.hidden=total.hidden=!multi;num.max=String(items.length);total.textContent='/ '+items.length;
   if(ctx.image)query.hidden=find.hidden=true;
-  const observer=new ResizeObserver(()=>{if(fit)scale(fit);});
+  const observer=new ResizeObserver(()=>{if(fit)scale(fit);else ctx.onScale?.();});
   observer.observe(stage);clean.push(()=>observer.disconnect());
   scale(saved.fit??(ctx.grid?'':'width'),saved.zoom||1);
   function track(){

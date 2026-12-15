@@ -151,7 +151,7 @@ async function loadContent(d,content,size,source){
  const base='/documents/'+encodeURIComponent(d.id);
  const legacy=/\.(doc|ppt)$/i.test(d.name);
  let fallback;
- if(typeof URL.createObjectURL==='function'){
+ if(typeof URL.createObjectURL==='function'||/\.xlsx$/i.test(d.name)){
   const request=new AbortController();
   const watch=new MutationObserver(()=>{
    if(!content.isConnected){request.abort();watch.disconnect();}
@@ -167,7 +167,7 @@ async function loadContent(d,content,size,source){
     bytes=new ArrayBuffer(0);
    }else{
     const response=await fetch('/api/knowledge'+base+'/download',{signal:request.signal});
-    if(!response.ok)throw Error('无法读取原件');
+    if(!response.ok)throw Object.assign(Error('无法读取原件'),{previewReason:'无法读取原件（HTTP '+response.status+'）'});
     bytes=await response.arrayBuffer();
    }
    if(!content.isConnected)return;
@@ -175,8 +175,15 @@ async function loadContent(d,content,size,source){
    await mountReader(content,{bytes,name:d.name,id:d.id,source,plain});
    size.append((size.textContent?' · ':'')+Math.ceil((fallback?.size||bytes.byteLength)/1024)+' KB'+(legacy?' · 兼容文本预览':''));
    return;
-  }catch{
+  }catch(error){
    if(!content.isConnected)return;
+   if(/\.xlsx$/i.test(d.name)){
+    const message=document.createElement('p');
+    message.className='kv-empty';
+    message.textContent=(error?.previewReason||'无法加载 XLSX 预览，请检查网络或文件是否损坏、加密')+'，可下载原件查看。';
+    content.replaceChildren(message);
+    return;
+   }
    content.textContent='正在读取兼容预览…';
   }finally{watch.disconnect();}
  }
@@ -396,7 +403,7 @@ function kcBadge(s){return '<span class="kc-pill '+({'解析失败':'error','已
 function kcFile(d){return '<span class="kc-file-icon '+kcEsc(d.ext)+'">'+({png:'图',jpg:'图',jpeg:'图',webp:'图',gif:'图',docx:'W',doc:'W',pdf:'PDF',pptx:'P',ppt:'P',md:'MD',csv:'CSV',xls:'X',xlsx:'X'}[d.ext]||'TXT')+'</span>';}
 function renderShell(){
 const p=state.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.238</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">知</div><div><strong>团队知识</strong><small>V0.2.239</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><button class="kc-btn" data-action="models">${kcIcon('settings')}模型设置</button><span class="kc-demo">团队知识空间</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">知</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-action="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-action="page" data-value="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${state.documents.length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 团队知识 · 团队可见</span></nav>${state.error?`<p class="error" role="alert">${esc(state.error)}</p>`:''}${p==='home'?home():p==='chat'?chat():library()}</main></div><dialog id="dialog"></dialog></div>`;
 }
 
