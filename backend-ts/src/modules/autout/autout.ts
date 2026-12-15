@@ -77,6 +77,12 @@ export function autoUtWorkspace(task:Pick<AutoUtTask,'workspaceRoot'|'repository
  if(relative(root,workspace).startsWith('..'))throw new Error('服务工作目录越界');return workspace;
 }
 
+export function mrUploadCommand(task:Pick<AutoUtTask,'baseBranch'|'repairBranch'>,title:string,description:string){
+ return [settings.codehub,'mr','upload','--dest',task.baseBranch,'--br',task.repairBranch,'--topic',task.repairBranch,'-T',title,'-D',description,'-y','--format','json'];
+}
+export function repositoryUrl(store:TaskStore,name:string){
+ return store.getRecord<{url:string}>('auto-ut-repository',name.toLowerCase())?.url??`ssh://git@szv-y.codehub.huawei.com:2222/MAE-M/Access/${name}.git`;
+}
 export class AutoUtService{
  readonly languageSettings:AutomationLanguageSettings;readonly mrConfiguration:MrConfiguration;private readonly mrWorkflow:MrWorkflow;private closing=false;private monitoring=false;
  private readonly cleaningWorkspaces=new Set<string>();
@@ -171,7 +177,7 @@ export class AutoUtService{
  async removeExecutionRecord(id:string){if(this.store.getRecord<AutoUtTask>('auto-ut-task',id))await this.deleteTask(id);this.store.putRecord('automation-record-hidden',id,{id,deletedAt:new Date().toISOString()});return{id};}
  async cleanup(retentionDays:number,now=new Date()){const days=z.number().int().min(1).max(365).parse(retentionDays),cutoff=now.getTime()-days*86_400_000;const candidates=this.tasks().filter(task=>task.governance?.mrState!=='PENDING'&&Date.parse(task.updatedAt)<cutoff&&['RESOLVED','MR_CLOSED','NO_CHANGE','RETRY_PENDING','WAITING_EXTERNAL','WAITING_REPOSITORY'].includes(task.status));const deleted:string[]=[],failed:Array<{id:string;message:string}>=[];for(const task of candidates)try{await this.deleteTask(task.id);deleted.push(task.id);}catch(error){failed.push({id:task.id,message:error instanceof Error?error.message:'清理失败'});}return{retentionDays,cutoff:new Date(cutoff).toISOString(),deleted,failed};}
  private terminalStatus(status:Status){return!['DISCOVERED','PREPARING','BASELINE_RUNNING','REPAIRING','VERIFYING','PR_CREATING','MR_PENDING','MR_REPAIRING','WAITING_CONFIRMATION','WAITING_EXTERNAL'].includes(status);}
- private repository(name:string):Repository|undefined{if(!/^[A-Za-z0-9._-]+$/.test(name))return;const key=name.toLowerCase();const custom=this.store.getRecord<{url:string;updatedAt:string}>('auto-ut-repository',key);return{name:key,url:custom?.url??`ssh://git@szv-y.codehub.huawei.com:2222/MAE-M/Access/${name}.git`,testCommand,verificationCommand,coverageReport:'.codecovcli/report/result.json',customized:!!custom,updatedAt:custom?.updatedAt??null};}
+ private repository(name:string):Repository|undefined{if(!/^[A-Za-z0-9._-]+$/.test(name))return;const key=name.toLowerCase();const custom=this.store.getRecord<{url:string;updatedAt:string}>('auto-ut-repository',key);return{name:key,url:repositoryUrl(this.store,name),testCommand,verificationCommand,coverageReport:'.codecovcli/report/result.json',customized:!!custom,updatedAt:custom?.updatedAt??null};}
  saveRepository(name:string,url:string){if(!/^[A-Za-z0-9._-]+$/.test(name))throw Object.assign(new Error('代码仓名称格式无效'),{statusCode:400});let parsed:URL;try{parsed=new URL(url.trim());}catch{throw Object.assign(new Error('请输入有效的 CodeHub clone URL'),{statusCode:400});}
   if(!['ssh:','https:','http:'].includes(parsed.protocol)||!parsed.hostname.toLowerCase().endsWith('.codehub.huawei.com')||!parsed.pathname.endsWith('.git'))throw Object.assign(new Error('请输入有效的 CodeHub clone URL'),{statusCode:400});
   const updatedAt=new Date().toISOString();this.store.putRecord('auto-ut-repository',name.toLowerCase(),{url:url.trim(),updatedAt});return{repository:name,url:url.trim(),customized:true,updatedAt};}
@@ -472,7 +478,7 @@ export class AutoUtService{
   task.mr.sha=(await git(['rev-parse','HEAD'],'记录发布提交')).trim();
   if(task.mr.uploadAttempted&&await this.mrWorkflow.recoverUpload(task)){this.initialPermits.get(task.id)?.();await this.mrWorkflow.setup(task);return;}
   task.mr.uploadAttempted=true;task.mr.writePending='upload';this.save(task);
-  const command=[settings.codehub,'mr','upload','--dest',task.baseBranch,'--br',task.repairBranch,'--topic',task.repairBranch,'-T',title,'-D',`实际修复 ${task.governance?.fixedIds?.length??0} 个失败用例，新增 ${task.governance?.addedIds?.length??0} 个通过用例。完整 UT 回归通过。`,'-y','--format','json'];
+  const command=mrUploadCommand(task,title,`实际修复 ${task.governance?.fixedIds?.length??0} 个失败用例，新增 ${task.governance?.addedIds?.length??0} 个通过用例。完整 UT 回归通过。`);
   const uploaded=await this.command(task,command,workspace,600000,'创建CodeHub-MR');
   await this.mrWorkflow.confirmUpload(task,uploaded.output);task.governance!.mrState='PENDING';delete task.governance!.completedAt;this.save(task);
   this.initialPermits.get(task.id)?.();await this.mrWorkflow.setup(task);

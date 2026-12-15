@@ -1,3 +1,4 @@
+import {fixRoutes} from './fixes.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
@@ -307,6 +308,12 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {text,vision}=models.current();
   return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main')});
  };
+ fixRoutes(app,store,id=>{
+  const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
+  return {title:t.title,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
+   comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module:view.module,
+   ai:view.ai,knowledge:ctx.kb?.fullText})};
+ });
  const base='/api/issues';
  let busy=false;
  app.get(base+'/settings',async()=>{
@@ -326,7 +333,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx;
-  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,repos})=>({name,repos}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);

@@ -89,3 +89,16 @@
  .ix #ixprogress span:last-child{display:none}
  .ix #ixprogress progress{flex:1}
 }
+.ix #ixdialog:has(#fixForm,.fxsteps){width:min(680px,95vw)}
+.ix .fxitem,.ix .fxsteps>div{background:#f4f8f7;border-radius:9px;padding:14px 16px;margin-top:10px;font-size:14px;overflow-wrap:anywhere}
+.ix .fxfields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.ix .fxfields label,.ix .fxnote{font-size:13px;display:grid;gap:6px;color:#52655e;min-width:0}
+.ix .fxnote{margin-top:12px;display:block}
+.ix #fixForm textarea,.ix #fixForm select,.ix #fixForm .fxfields input{width:100%;min-width:0}
+.ix .fxsteps>div{display:grid;grid-template-columns:1fr auto;align-items:center}
+.ix .fxsteps small{grid-column:1/-1;line-height:1.6}
+.ix .ixops [data-fx=start]{font-weight:600;color:#087660}
+.ix .kc-tabs{overflow-x:auto}
+.ix .kc-tabs button{white-space:nowrap;flex-shrink:0}
+@media(max-width:650px){.ix .fxfields{grid-template-columns:1fr}.ix #ixbatch{grid-template-columns:1fr 1fr}.ix #ixselected{grid-column:1}.ix #ixbatch [data-ix=clear]{grid-area:1/2}.ix .kc-tabs{gap:12px}.ix .kc-tabs button{font-size:13px}.ix .kc-tabs .kc-icon{display:none}}
+.ix #fxerr{color:#b54238}.ix #fixForm .fxfields input{width:100%;min-width:0}

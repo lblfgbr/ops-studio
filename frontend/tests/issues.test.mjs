@@ -165,3 +165,25 @@ test('多选跳过后台任务，重新抓取按20单分组，批量推断锁定
  click('picked');items[0].job.stage='done';click('run');await pause();
  assert.deepEqual(writes[2][1].ids,items.slice(1).map(t=>t.id));
 });
+
+test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据',async t=>{
+ const {d,w,click,ticket}=await page(t,true);
+ const fetch=w.fetch,submitted=[];
+ w.fetch=async(url,options)=>{
+  if(url!=='/api/issues/runs')return fetch(url,options);
+  if(options.method==='POST')submitted.push(JSON.parse(options.body));
+  const r={id:ticket.id,seq:'test',repo:'Demo',title:ticket.title,source:'fix/dts',step:5,branch:'main',state:'已创建 MR',files:['Demo.java'],iid:'7',tests:'全量通过 8 条',url:'https://example.com/merge_requests/7'};
+  return {ok:true,json:async()=>({repositories:['Demo'],runs:submitted.length?[r]:[]})};
+ };
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ d.querySelector('#ixcheckall').click();
+ d.querySelector('#ixbatch [data-fx=start]').click();await pause();
+ assert.equal(d.querySelector('[name=branch]').value,'master');
+ d.querySelector('[name=repo]').value='Demo';d.querySelector('[name=branch]').value='main';
+ d.querySelector('#fixForm button.primary').click();await pause();await pause();
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'Demo',branch:'main'}],note:''}]);
+ assert.equal(w.location.hash,'#/runs');
+ assert.equal(d.querySelector('#fxrows img'),null);
+ d.querySelector('[data-fx=detail]').click();
+ assert.match(d.querySelector('dialog').textContent,/全量通过 8 条/);
+});

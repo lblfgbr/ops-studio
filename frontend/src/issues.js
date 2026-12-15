@@ -54,6 +54,130 @@ function result(t){return {v:t.version,m:t.module,title:t.title,status:t.status}
 function visible(){
  return inScope().filter(t=>{const {v,m,title}=result(t);return (!filter|| (filter==='?'?t.review:v.code===filter))&&[title,t.id,v.raw,v.code,m.name,t.ai?.category?.result?.分类].join(' ').toLowerCase().includes(query.toLowerCase());});
 }
+let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
+const fixSteps=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR'];
+
+const fixBusy=id=>fixRuns.some(r=>r.id===id&&['排队中','执行中','待核对'].includes(r.state));
+function fixConfig(targets){
+ const available=targets.filter(t=>!fixBusy(t.id));
+ if(!available.length)return root.querySelector('.ixfoot').textContent='所选单据均有执行中或待核对任务';
+ const d=document.querySelector('#ixdialog');
+ d.innerHTML=`<form id="fixForm"><h2 id="ixhead">开始解决 · ${available.length} 单</h2>
+ <p>每单独立目录、修复分支和 MR，最多并行 2 单。请逐单确认仓库与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
+ ${available.map(t=>{
+  const v=t.version,card=fixCards.find(c=>c.name===t.module.name);
+  const candidates=[...new Set([...(card?.repos||[]),...(cfg.mrs?t.projects:[])])];
+  const repos=[...new Set([...candidates,...fixRepos])];
+  const repo=candidates.length===1?candidates[0]:'';
+  return `<section class="fxitem" data-id="${esc(t.id)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
+  <div class="fxfields"><label>代码仓<input required name="repo" list="repos-${esc(t.id)}" placeholder="选择或输入代码仓名" value="${esc(repo)}"><datalist id="repos-${esc(t.id)}">${repos.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label>
+  <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(v.branch)}" placeholder="请填写目标分支"></label></div>
+  <small>工作目录　issues/${t.id}/run-〈任务号〉/</small>
+  <small>修复分支　fix/${t.id}-〈任务号〉</small></section>`;
+ }).join('')}
+ <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" placeholder="例如，保持接口兼容，补充边界场景 UT"></textarea></label>
+ <p>UT 通过后提交代码，由 CodeHub 上传分支并创建 MR。关联原 DTS、同步标题，沿用 UT 治理中的检视人、审核人和合并人配置。创建后等待评审。请确认已授权向所选仓库提交修改。</p>
+ <p id="fxerr" role="alert"></p>
+ <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">启动解决任务</button></div></form>`;
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ if(!d.open)d.showModal();
+ d.scrollTop=0;
+}
+function fixStatus(r){
+ return r.state==='执行中'?fixSteps[r.step]:r.state;
+}
+function fixRows(){
+ return fixRuns.map(r=>`<tr><td><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${r.id}">${r.id}</a><small>任务 #${r.seq}</small></td>
+ <td><button data-fx="detail" data-seq="${r.seq}">${esc(r.title)}</button></td>
+ <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
+ <td><span class="${['UT 失败','失败','已中断','待核对'].includes(r.state)?'pending':'ok'}">${fixStatus(r)}</span><small>${r.step} / 5 步完成</small></td>
+ <td>${r.step>2?'通过':r.state==='UT 失败'?'失败':'—'}</td>
+ <td>${r.url?`<a class="ixticket" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">!${esc(r.iid)} · ${r.step===5?"待评审":"待核对"}</a>`:'—'}</td>
+ <td class="ixops"><button data-fx="detail" data-seq="${r.seq}">查看详情</button></td></tr>`).join('');
+}
+function fixPanel(){
+ return `<section class="kc-panel ixbox"><div class="ixline ixbar"><strong id="fxsummary">${fixSummary()}</strong><span>最多并行 2 单</span><button style="margin-left:auto" class="kc-btn" data-ix="back">返回选单</button></div>
+ ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr>${['单号','问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始解决」。</p>'}</section>`;
+}
+function fixSummary(){
+ return ['执行中','排队中','UT 失败','失败','待核对','已创建 MR'].map(v=>v+' '+fixRuns.filter(r=>r.state===v).length).join('　·　');
+}
+
+function fixDetail(r){
+ const report=[r.dir+' · '+r.branch+' → '+r.source,[r.summary,...r.files].filter(Boolean).join(' · '),r.tests,r.sha,r.url];
+ return `<h2 id="ixhead">${esc(r.id)} · ${esc(fixStatus(r))}</h2><p>${esc(r.title)}<br>${esc(r.repo)} · ${esc(r.branch)} · 任务 #${esc(r.seq)}</p>
+ ${r.note?'<p>修复要求　'+esc(r.note)+'</p>':''}
+ <div class="fxsteps">${fixSteps.map((name,i)=>{
+  const state=i<r.step?'已完成':i===r.step?r.state:['排队中','执行中'].includes(r.state)?'等待中':'未执行';
+  return `<div><b>${i+1}. ${name}</b><span class="${state==='已完成'?'ok':'pending'}">${esc(state)}</span>${report[i]?'<small>'+esc(report[i])+'</small>':''}</div>`;
+ }).join('')}</div>
+ <p>${esc(r.message)}</p>
+ <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button>
+ ${r.state==='UT 失败'&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq?'<button class="kc-btn primary" data-fx="retry" data-seq="'+esc(r.seq)+'">重新修复并验证</button>':''}</div>`;
+}
+async function loadFixes(){
+ const generation=++fixGeneration;
+ clearTimeout(fixTimer);
+ try{
+  const data=await request(base+'/runs');
+  if(generation!==fixGeneration)return;
+  const changed=JSON.stringify(data.runs)!==JSON.stringify(fixRuns);
+  fixError='';fixRuns=data.runs;fixRepos=data.repositories;
+  const count=root.querySelector('[data-fx=runs] .kc-count');
+  if(count)count.textContent=fixRuns.length;
+  if(location.hash!=='#/runs')return;
+  const list=root.querySelector('#fxrows');
+  if(!list&&fixRuns.length)render();
+  else if(list){
+   root.querySelector('#fxsummary').textContent=fixSummary();
+   if(!changed||busy)return;
+   list.innerHTML=fixRows();
+   const panel=root.querySelector('[data-fix-detail]');
+   const run=panel&&fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
+   if(run)panel.innerHTML=fixDetail(run);
+  }
+ }catch(e){
+  fixError=e.message;
+  const status=root.querySelector('#fxsummary');
+  if(status)status.textContent=fixError;
+ }finally{
+  if(generation===fixGeneration&&location.hash==='#/runs')fixTimer=setTimeout(loadFixes,fixError?5000:2000);
+ }
+}
+async function launchFix(form,retry){
+ const d=root.querySelector('#ixdialog');
+ const items=form?[...form.querySelectorAll('.fxitem')].map(el=>({id:el.dataset.id,repo:el.querySelector('[name=repo]').value.trim(),branch:el.querySelector('[name=branch]').value.trim()})):[];
+ const body=form?{items,note:form.elements.note.value.trim()}:{};
+ lock(d,true);
+ try{
+  await request(base+'/runs'+(retry?'/'+retry+'/retry':''),'POST',body);
+  for(const item of items)picked.delete(item.id);
+  d.close();location.hash='#/runs';await loadFixes();render();
+ }catch(e){
+  const target=d.querySelector('#fxerr')||d.querySelector('p');
+  target.textContent=e.message+'。若请求中断，请先到解决任务核对状态。';
+ }finally{lock(d,false);}
+}
+root.addEventListener('click',async e=>{
+ const btn=e.target.closest('[data-fx]');if(!btn||busy)return;
+ const action=btn.dataset.fx;
+ if(action==='runs'){location.hash='#/runs';return;}
+ if(action==='start'){
+  const targets=btn.dataset.id?rows.filter(t=>t.id===btn.dataset.id):selectedRows();
+  await loadFixes();
+  if(!btn.isConnected||busy||root.querySelector('dialog[open]'))return;
+  if(fixError)return root.querySelector('.ixfoot').textContent=fixError;
+  if(targets.length>100)return root.querySelector('.ixfoot').textContent='一次最多启动 100 单，请分批选择';
+  return fixConfig(targets);
+ }
+ if(action==='retry')return launchFix(null,btn.dataset.seq);
+ const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
+ if(!r)return;
+ const d=root.querySelector('#ixdialog');
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ d.innerHTML=`<div data-fix-detail="${r.seq}">${fixDetail(r)}</div>`;d.showModal();
+});
+
 const picked=new Set();
 function selectedRows(){return visible().filter(t=>picked.has(t.id));}
 function trimSelection(){
@@ -84,24 +208,24 @@ function list(){return visible().map(t=>{
  const biz=t.ai?.business,kind=t.ai?.category;
  const pending=!t.manual?.module&&cfg.enabled&&(!m.name||biz?.review);
  return `<tr data-row="${esc(t.id)}" class="${picked.has(t.id)?'ixselected':''}"><td><input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}" ${picked.has(t.id)?'checked':''}><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.manual?.raw?' · 手动':''}</small></td><td>${esc(v.branch||"—")}</td><td>${working(t)&&t.job.module&&!t.manual?.module?`<span class="ixworking">${stages[t.job.stage]}</span>`:`<span class="${pending?'pending':'ok'}">${esc(m.name||(cfg.enabled?'待复核':'未启用'))}</span><small>${esc(t.manual?.module?'手动':biz?.error?'调用失败':biz?.result?[biz.result.置信度+'置信度',pending?'待复核':''].filter(Boolean).join(' · '):m.reason)}</small>`}</td>
- <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops">${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
+ <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops"><button data-fx="start" data-id="${esc(t.id)}" ${syncing?'disabled':''}>解决</button>${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
  }).join('')||'<tr><td colspan="8">'+(mine&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取')+'</td></tr>';
 }
 function page(){
- const settings=location.hash==='#/settings';
+ const settings=location.hash==='#/settings',runs=location.hash==='#/runs';
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.249 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.250 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
-${settings?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
-<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-ix="settings" class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
+${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
+<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings||runs?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-fx="runs" class="${runs?'active':''}">${kcIcon('layers')}解决任务<span class="kc-count">${fixRuns.length}</span></button><button data-ix="settings"  class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
  ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
  ${!settings&&syncError?`<div class="ixnote" role="alert">${esc(syncError)}</div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
  ${!settings&&!dtsConfigured?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
- ${settings?`<form id="ixconfig" class="kc-panel ixform">
+ ${runs?fixPanel():settings?`<form id="ixconfig" class="kc-panel ixform">
  <div class="ixline"><h3 style="margin:0">DTS 连接</h3><span>${dtsConfigured?'Token 已配置':'Token 未配置'}</span><a href="/index.html#/home/settings">前往配置中心 ↗</a></div><hr><h3>抓取范围</h3><div class="ixline"><span>单据详情、版本与方案设计</span>${check('comments','最近 10 条评论')}${check('mrs','关联 MR')}</div>
  <hr><h3>模型识别</h3>
  <div class="ixmodels">
@@ -119,6 +243,7 @@ ${settings?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${sy
  `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(t=>todoIds.has(t.id)).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">${esc(syncStatus())}</span></div><div class="ixline ixbar"><input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select aria-label="筛选问题单" id="ixfilter">${[['','全部问题单'],...(cfg.enabled||cfg.text&&cfg.category?[['?','待复核']]:[]),...Array.from(new Set(inScope().map(t=>result(t).v.code).filter(Boolean)),v=>[v,v])].map(([v,n])=>`<option value="${esc(v)}" ${filter===v?'selected':''}>${esc(n)}</option>`).join('')}</select><div class="ixline" id="ixregular"><button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button><span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
  <div id="ixbatch" hidden class="ixline">
   <strong id="ixselected" role="status"></strong>
+  <button class="kc-btn primary" data-fx="start" ${syncing?'disabled':''}>开始解决</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="picked">重新推断</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="reload">重新抓取</button>
   <button class="kc-btn" ${syncing?'disabled':''} data-ix="discard">删除本地记录</button>
@@ -177,7 +302,7 @@ function repaint(){
 }
 function accept(data){
  snapshot=data.todos||null;todoIds=new Set(snapshot?.ids||[]);
- rows=data.items;moduleNames=data.moduleNames||[];modules=data.modules;warning=data.warning;
+ fixCards=data.repositories||[];rows=data.items;moduleNames=data.moduleNames||[];modules=data.modules;warning=data.warning;
  revision=data.revision||'';
  track();schedule();
 }
@@ -207,7 +332,7 @@ async function sync(){
  }catch(error){syncError=error.message;}
  finally{
   syncing=false;
-  if(location.hash!=='#/settings'&&!root.querySelector('dialog[open]')){
+  if(location.hash!=='#/settings'&&location.hash!=='#/runs'&&!root.querySelector('dialog[open]')){
    const input=document.activeElement,search=input?.id==='ixquery';
    const caret=search?input.selectionStart:0;
    render();
@@ -216,6 +341,7 @@ async function sync(){
  }
 }
 function showPage(){
+ if(location.hash==='#/runs'){render();void loadFixes();return;}
  if(location.hash!=='#/settings'&&dtsConfigured&&!attempted)void sync();
  else render();
 }
@@ -251,6 +377,7 @@ root.addEventListener('change',async e=>{
 root.addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy)return;
+ if(e.target.id==='fixForm')return launchFix(e.target);
  const f=e.target,data=new FormData(f),note=f.querySelector('#ixmsg');
  const enabled=data.has('enabled'),active=data.get('active').trim().toUpperCase();
  const documents=data.getAll('doc');
@@ -470,6 +597,7 @@ async function start(){
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));
   showPage();
+  if(location.hash!=='#/runs')void loadFixes();
  }catch(error){root.innerHTML='<p class="ixnote">'+esc(error.message)+'　<a href="/index.html#/home/tools">返回工具中心</a> · <a href="">重试</a></p>';}
 }
 window.addEventListener('hashchange',()=>{if(cfg&&!busy)showPage();});
