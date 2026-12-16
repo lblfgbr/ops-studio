@@ -190,6 +190,71 @@ test('已创建 MR 的人员配置失败保留地址，手动重试并发互斥�
  assert.equal((await control()).statusCode,409);
 });
 
+async function mrHeartbeat(t:TestContext,...errors:string[]){
+ t.mock.timers.enable({apis:['setInterval']});
+ const {run,mr,state,wait,configure}=await mrFixture(t,['private-output',...errors]);
+ assert.equal(run.state,'失败');assert.equal(run.iid,'9');
+ assert.partialDeepStrictEqual(run.diagnostic,{code:'MR_SETUP_FAILED',operation:'配置 MR 合并人',exitCode:1});
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+ async function tick(){
+  mr.calls.length=0;
+  t.mock.timers.tick(60_000);
+  const result=await wait(run.seq);
+  const remote=mr.calls.filter(c=>c.startsWith('codehub-cli'));
+  assert.equal(remote[0],'codehub-cli mr view',mr.calls.join(','));
+  assert.ok(remote.every(c=>c==='codehub-cli mr view'||c==='codehub-cli mr update'));
+  assert.ok(!mr.calls.includes('git commit'));
+  assert.equal(state.analyses,1);assert.equal(state.tests,2);assert.equal(state.uploads,1);
+  assert.equal(result.iid,run.iid);assert.equal(result.url,run.url);assert.equal(result.sha,run.sha);
+  assert.doesNotMatch(JSON.stringify([result,mr.events]),/private-output|noAuthUsers|x00000123|y00000456/);
+  return result;
+ }
+ return {mr,tick,configure};
+}
+
+test('人员写入已接受但确认查询失败，下一轮即使仍缺人也不会自动重复写入',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const {run,mr,wait}=await mrFixture(t,[],assignees,{readback:n=>n===1?undefined:[]});
+ assert.equal(run.state,'失败');
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+ t.mock.timers.tick(60_000);
+ const checked=await wait(run.seq);
+ assert.equal(checked.state,'失败');
+ assert.ok(mr.calls.includes('codehub-cli mr view'));
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+});
+
+test('合并人配置失败后心跳只读确认远端已生效，保留原 MR 和提交',async t=>{
+ const {mr,tick}=await mrHeartbeat(t);
+ mr.members=new Set(assignees);
+ const done=await tick();
+ assert.equal(done.state,'已创建 MR',done.message);assert.equal(done.diagnostic,undefined);
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+});
+
+for(const rejected of [false,true])test('心跳确认远端仍缺合并人后按原名单补写一次'+(rejected?'，点名拒绝后只写剩余人员':''),async t=>{
+ const {mr,tick,configure}=await mrHeartbeat(t,...(rejected?[denied]:[]));
+ configure(['z00000789']);
+ const done=await tick();
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual(mr.updates,[assignees.join(','),assignees.join(','),...rejected?['y00000456']:[]]);
+ assert.deepEqual([...mr.members],rejected?['y00000456']:assignees);
+ if(rejected)assert.match(done.message,/已跳过/);
+});
+
+test('心跳补写合并人再次失败后只读核对，第 3 次确认远端补齐时恢复，未重复写入',async t=>{
+ const {mr,tick}=await mrHeartbeat(t,'private-output: update failed');
+ assert.equal((await tick()).state,'失败');
+ const twice=[assignees.join(','),assignees.join(',')];
+ assert.deepEqual(mr.updates,twice);
+ assert.equal((await tick()).state,'失败');
+ assert.deepEqual(mr.updates,twice);
+ mr.members=new Set(assignees);
+ const done=await tick();
+ assert.equal(done.state,'已创建 MR',done.message);assert.equal(done.diagnostic,undefined);
+ assert.deepEqual(mr.updates,twice);
+});
+
 test('重试沿用原任务人员，应用新配置时读取该仓库最新设置，普通错误不剔除人员',async t=>{
  const {mr,resume,configure,state}=await mrFixture(t,denied.replace('CH.00201400','CH.UNKNOWN'));
  configure(['z00000789']);
