@@ -112,7 +112,8 @@ async function fixture(t:TestContext){
   assert.equal(response.statusCode,200,response.body);
   return wait();
  };
- return {parent,heads,checks,approve,request,wait,analyses};
+ const input=async()=>(await app.inject(base+'/'+run.seq+'/input')).json();
+ return {parent,heads,checks,approve,request,wait,analyses,input};
 }
 
 test('所有关联仓只读分析生成一个方案，确认后仅写入并验证定位的仓库',async t=>{
@@ -140,12 +141,14 @@ test('辅助仓远端基线改变时拒绝执行，不切换分支或写入任�
 });
 
 test('调整方案重新核对全部仓库，定位变化后旧版本不能批准',async t=>{
- const {parent,heads,checks,request,wait,approve,analyses}=await fixture(t);
+ const {parent,heads,checks,request,wait,approve,analyses,input}=await fixture(t);
+ assert.deepEqual(await input(),{input:{title:info.title,detail:'',note:''}});
  assert.equal((await request('revise',1)).statusCode,200);
  const next=await wait();
  assert.equal(next.state,'待确认',next.message);
  assert.deepEqual(analyses,[parent,parent]);
  assert.equal(next.repo,'First');
+ assert.deepEqual(await input(),{input:{title:info.title,detail:'',note:'补充边界条件，请重新核对调用方'}});
  assert.equal(next.plan?.version,2);
  assert.equal(next.plan?.baseSha,heads.get('First'));
  assert.equal((await request('approve',1)).statusCode,409);

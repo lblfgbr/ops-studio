@@ -59,8 +59,15 @@ document.addEventListener('click',closeRange);
 document.addEventListener('focusin',closeRange);
 document.addEventListener('keydown',event=>{if(event.key==='Escape')closeRange(event)});
 root.addEventListener('click',event=>{
- const button=event.target.closest('[data-issue-copy]');
- if(button){event.preventDefault();void issueDiagnostics.copy(button)}
+ const button=event.target.closest('button');
+ if(!button)return;
+ if(button.matches('[data-issue-copy]')){event.preventDefault();void issueDiagnostics.copy(button)}
+ if(button.matches('[data-issue-report-copy]'))void issueDiagnostics.copyReport(button);
+ if(button.matches('[data-input-reload]')){
+  const slot=button.closest('[data-fix-input]');
+  const run=fixRuns.find(r=>r.seq===slot.closest('[data-fix-detail]').dataset.fixDetail);
+  if(run)void loadFixInput(slot,run);
+ }else if(button.matches('[data-issue-report-reset]'))issueDiagnostics.resetReport(button);
 });
 
 const stages={queued:'排队中',enriching:'补充资料中',module:'推断中',category:'分类中'};
@@ -499,12 +506,12 @@ function fixDetail(r){
   ${runNav(r)}<button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
  ${diagnostic?diagnostic+(action?'<div class="ir-followup">'+action+'</div>':''):`<div class="it-callout ${tone}" role="status"><div class="it-badge">${kcIcon(ready?'check':failed||check?'alert':'clock')}</div>
   <div><strong>${esc(summary)}</strong><p>${esc(next)}</p></div>${action}</div>`}
+ <div data-fix-input></div>
  <div class="it-body">
   <section class="it-track"><div class="it-flex"><h3>执行流程</h3><span>${esc(r.step)} / ${steps.length} 步完成</span></div>${timeline}</section>
   <div class="it-info"><h3>任务信息</h3>
    <dl>${r.repositories?.length?'<dt>分析范围</dt><dd>'+esc(r.repositories.join('、'))+'</dd>':''}
     <dt>${r.repositories?.length?'目标仓库':'代码仓'}</dt><dd>${esc(r.repo||'尚未定位')}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
-   ${r.note?'<section class="it-group"><h3>修复要求</h3><p>'+esc(r.note)+'</p></section>':''}
    <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}<p>定向测试检查本次修复涉及的用例，全量回归检查整个项目的测试用例。</p></section>
    <details><summary>执行信息</summary><dl>
     <dt>修复分支</dt><dd><code>${esc(r.source||'—')}</code></dd>
@@ -516,6 +523,22 @@ function fixDetail(r){
   </div>
  </div></div>`;
 }
+// Each drawer owns its request. A late response cannot populate a different task.
+async function loadFixInput(slot,run){
+ slot.innerHTML='<p role="status">正在读取分析输入…</p>';
+ try{
+  const {input}=await request(base+'/runs/'+encodeURIComponent(run.seq)+'/input');
+  if(!slot.isConnected)return;
+  if(input===undefined)throw Error('缺少任务输入');
+  const legacy=input===null;
+  const ticket=legacy?rows.find(t=>t.id===run.id):null;
+  const data=ticket?{detail:ticket.detail,images:ticket.ai?.images}:input;
+  slot.innerHTML=issueDiagnostics.inputs(run,data,legacy);
+ }catch{
+  if(!slot.isConnected)return;
+  slot.innerHTML='<div class="it-flex" role="alert">无法读取本次分析输入。<button type="button" class="kc-btn" data-input-reload>重新读取</button></div>';
+ }
+}
 function showFixDetail(r){
  const d=root.querySelector('#ixdialog');
  if(!d||!r)return;
@@ -524,15 +547,32 @@ function showFixDetail(r){
  if(!d.open)d.showModal();
  d.querySelector('#ixhead').focus({preventScroll:true});
  d.scrollTop=0;
+ void loadFixInput(d.querySelector('[data-fix-input]'),r);
 }
-function updateFixDetail(r){
+function updateFixDetail(r,previous){
  const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
  if(!panel||busy||panel.dataset.fixDetail!==r.seq)return;
  const d=panel.closest('dialog'),top=d.scrollTop,expanded=panel.querySelector('.it-info > details').open;
  const showing=panel.querySelector('.issue-diagnostic details')?.open;
  const selector=['#ixhead','[data-ix=close]','[data-fx=retry]','[data-fx=plan]','[data-fix-locate]','a','summary'].find(key=>panel.querySelector(key)===document.activeElement);
  const message=panel.querySelector('#fxerr');
+ const input=panel.querySelector('[data-fix-input]');
+ const focused=input.contains(document.activeElement)?document.activeElement:null;
+ const editor=input.querySelector('textarea');
+ const edited=editor&&editor.value!==editor.defaultValue;
+ const changed=previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||
+  previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic);
  panel.innerHTML=fixDetail(r);
+ const slot=panel.querySelector('[data-fix-input]');
+ if(changed&&!edited)void loadFixInput(slot,r);
+ else{
+  slot.replaceWith(input);
+  if(changed){
+   input.querySelector('[data-issue-report-reset]').setAttribute('data-input-reload','');
+   input.querySelector('.issue-privacy').textContent='任务已更新。已保留编辑稿，点击「恢复原文」可载入最新排查信息。';
+  }
+  focused?.focus({preventScroll:true});
+ }
  panel.querySelector('.it-info > details').open=expanded;
  if(showing&&panel.querySelector('.issue-diagnostic details'))panel.querySelector('.issue-diagnostic details').open=true;
  panel.querySelector('#fxerr').replaceWith(message);
@@ -573,10 +613,11 @@ async function loadFixes(){
   const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
   if(panel&&!busy&&changed){
    const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
+   const prior=previous.find(t=>t.seq===panel.dataset.fixDetail);
    if(!run)panel.closest('dialog').close();
-   else if(JSON.stringify(previous.find(t=>t.seq===run.seq))===JSON.stringify(run))return changed;
-   else if(awaitingPlan(run)&&previous.some(t=>t.seq===run.seq&&fixing(t)))openPlan(run);
-   else updateFixDetail(run);
+   else if(JSON.stringify(prior)===JSON.stringify(run))return changed;
+   else if(awaitingPlan(run)&&prior&&fixing(prior))openPlan(run);
+   else updateFixDetail(run,prior);
   }
   return changed;
  }catch(e){
@@ -802,7 +843,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.259 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.260 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -832,6 +873,7 @@ ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh
 }
 document.addEventListener('input',e=>{
  const el=e.target;
+ if(el.matches('.issue-inputs textarea'))issueDiagnostics.editReport(el);
  if(el.id==='ir-query'){runQuery=el.value;refreshRuns();return;}
  if(el.id==='ixquery'){query=el.value;repaint()}
  if(el.form?.id==='iv-target-form')issueTarget.preview(el.form,targetEdit,username);

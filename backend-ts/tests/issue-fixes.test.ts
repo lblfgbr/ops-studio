@@ -79,6 +79,7 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal((await post(base,{items:[item],note:'private-repair-note'})).statusCode,200);
   const first=await wait();
   assert.equal(first.state,'UT 失败',first.message);assert.equal(uploads,0);
+  assert.deepEqual((await app.inject(base+'/'+first.seq+'/input')).json(),{input:{title:'修复错误',detail:'',note:'private-repair-note'}});
   assert.equal(first.diagnostic.code,'UT_CASE_FAILED');
   assert.ok(z.string().datetime().safeParse(first.diagnostic.at).success);
   assert.equal(first.diagnostic.tool,'mvn');assert.equal(first.diagnostic.operation,'定向 UT');
@@ -143,6 +144,7 @@ test('重启记录解决任务中断，日志写入异常不影响恢复状态�
   assert.equal(store.getRecord<{state:string}>('issue-fix','aaaaaaaaaaaa')?.state,'已中断');
   assert.equal(store.getRecord<{state:string}>('issue-fix','bbbbbbbbbbbb')?.state,'待核对');
   const runs=(await app.inject('/api/issues/runs')).json<{runs:{diagnostic:{code:string}}[]}>().runs;
+  assert.deepEqual((await app.inject('/api/issues/runs/aaaaaaaaaaaa/input')).json(),{input:null});
   assert.deepEqual(runs.map(r=>r.diagnostic.code).sort(),['MR_RESULT_UNKNOWN','TASK_INTERRUPTED']);
   assert.equal(events.length,2);assert.equal(calls,0);
   for(const event of events)assert.equal(z.object({event:z.string()}).parse(event).event,'interrupted');

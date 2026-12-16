@@ -1,7 +1,9 @@
 import appMetadata from '../../package.json' with {type:'json'};
 
-// Build both the preview and the clipboard payload from the same small set of facts.
-// Never serialize a run, request/response body, raw command output or user note.
+// Compact diagnostics never include ticket text or notes. The separate, editable
+// report below explicitly selects the four analysis fields for sharing.
+const appTitle='【Ops Studio V'+appMetadata.version+' · 问题单自动化】';
+const copyIcon='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>';
 const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const codes=['UT_CASE_FAILED','UT_CHECK_FAILED','TASK_INTERRUPTED','MR_RESULT_UNKNOWN','CHECKOUT_FAILED','ANALYSIS_FAILED','REPAIR_FAILED','COMMIT_FAILED'];
@@ -58,7 +60,7 @@ function taskAdvice(step,hint){
  return ['检查仓库地址、目标分支和访问权限。','核对仓库、分支与工作区，补充复现步骤后重新分析。',
   '核对测试报告和未通过的用例，再补充要求并重新分析。','先核对本地提交和工作区与验证快照是否一致。'][step]||'请按任务编号核对后端记录。';
 }
-function run(r){
+function runDiagnostic(r){
  if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
  if(r.superseded&&r.state==='已中断'&&!r.diagnostic&&r.message==='目标分支已更换，旧方案已失效，未执行修复')return '';
  const d=r.diagnostic||{},uncertain=r.state==='待核对'||r.step===4;
@@ -79,16 +81,20 @@ function run(r){
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
  const next=outOfScope?'请在补充要求中限定仓库相对路径，仅修改 Java 源码并新增独立测试，或仅修改 website 下的 JS、TS 源码并新增 Jest 测试。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
- return card({title,stage,code,cause,impact,next,uncertain,evidence,context:r,
+ return {title,stage,code,cause,impact,next,uncertain,evidence,context:r,
   time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',
-  reports:testReports(d.reports),extra:runContext(r)});
+  reports:testReports(d.reports),extra:runContext(r)};
+}
+function run(r){
+ const diagnostic=runDiagnostic(r);
+ return diagnostic?card(diagnostic):'';
 }
 
 
 // Only copy known local routes. Drop query strings and never include request bodies.
 function requestPath(path){
  const route=typeof path==='string'?path.split(/[?#]/,1)[0]:'';
- return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
+ return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
 }
 const statusCauses={
  400:'请求参数未通过校验。',401:'当前身份认证失败。',403:'当前账号无权执行此操作。',
@@ -125,11 +131,14 @@ function validation(message,context={}){
   impact:'本次操作未提交。',next:'请修改后再提交。',context,time:'校验时间　'+timestamp(new Date().toISOString()),compact:true,validation:true});
 }
 
-function card({title,stage,code,cause,impact,uncertain,evidence,context,time,next,reports=[],extra=[],compact,validation}){
- const ref=references(context);
- const text=['【Ops Studio V'+appMetadata.version+' · 问题单自动化】',title,time,ref,...extra,'阶段　'+stage,'错误标识　'+code,
+function diagnosticText({title,stage,code,cause,impact,evidence,context,time,next,reports=[],extra=[]}){
+ return [appTitle,title,time,references(context),...extra,'阶段　'+stage,'错误标识　'+code,
   '原因　'+cause,evidence,...reports,'操作结果　'+impact,'建议　'+next].filter(Boolean).join('\n');
- const reference=[ref,time,code].filter(Boolean).join('　·　');
+}
+function card(diagnostic){
+ const {title,code,cause,impact,uncertain,evidence,context,time,next,reports=[],compact,validation}=diagnostic;
+ const text=diagnosticText(diagnostic);
+ const reference=[references(context),time,code].filter(Boolean).join('　·　');
  return `<section class="issue-diagnostic${uncertain?' is-uncertain':''}${compact?' is-compact':''}" aria-label="问题诊断">
   <h3><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>${escapeText(validation?cause:title)}</h3>
   ${validation?'':`<p>${escapeText(cause)}</p>
@@ -138,23 +147,69 @@ function card({title,stage,code,cause,impact,uncertain,evidence,context,time,nex
    <div class="issue-reference">${escapeText(reference)}</div>`}
   <div class="issue-copy">
    <div class="issue-copy-row">
-    <button type="button" data-issue-copy class="kc-btn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>复制诊断信息</button>
+    <button type="button" data-issue-copy class="kc-btn">${copyIcon}复制诊断信息</button>
     <span role="status" aria-live="polite">不含凭据、工号、原始日志或补充要求。</span>
    </div>
    <details><summary>查看复制内容</summary><textarea readonly spellcheck="false" aria-label="待复制的诊断信息" rows="9">${escapeText(text)}</textarea></details>
   </div>
  </section>`;
 }
-async function copy(button){
- const box=button.closest('.issue-copy'),field=box.querySelector('textarea'),status=box.querySelector('[role=status]');
+function inputs(r,input,legacy=false){
+ const diagnostic=runDiagnostic(r);
+ const ref=diagnostic?diagnosticText(diagnostic):[appTitle,references(r),...runContext(r)].filter(Boolean).join('\n');
+ const scope=Array.isArray(r.repositories)?r.repositories.map(name=>safeName(name)||'（仓库名已隐藏）'):[];
+ const heading=legacy?'问题单信息':'本次分析输入';
+ const source=legacy?'旧任务未保存完整输入。标题和补充要求来自任务记录。'+
+  (input?'描述和截图摘要来自当前单据，可能与分析时不同。':'当前单据不可用，无法读取描述和截图摘要。'):'';
+ const {title,note}=legacy?r:input;
+ const images=input?.images;
+ const notes=Array.isArray(images?.notes)?images.notes.map((s,i)=>'摘要 '+(i+1)+'　'+s).join('\n'):'';
+ const imageStatus=images?.status||(notes?'':input?'未提供截图摘要':'当前单据不可用');
+ const fields=[['问题标题',title||'未记录'],['问题描述',input?input.detail||'未填写':'当前单据不可用'],
+  ['截图摘要',notes,imageStatus],['补充要求',note||'未填写']];
+ const text=[ref,scope.length?'分析范围　'+scope.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
+  [key+(status?' · '+status:''),value].filter(Boolean).join('\n'))].filter(Boolean).join('\n\n');
+ return `<section class="issue-inputs" aria-label="${heading}">
+  <div class="issue-input-head"><h3><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h6"/></svg></span>${heading}</h3>
+   <button type="button" data-issue-report-copy class="kc-btn primary">${copyIcon}<span>复制排查信息</span></button></div>
+  ${source?'<p class="issue-input-source">'+source+'</p>':''}
+  <p class="issue-privacy">含下方四项和${diagnostic?'失败诊断':'任务信息'}。分享前请检查敏感内容。</p>
+  <div role="status" aria-live="polite"></div>
+  <details><summary>预览并编辑复制内容</summary>
+   <label>可删除敏感内容，修改仅用于本次复制。<textarea spellcheck="false" rows="12">${escapeText(text)}</textarea></label>
+   <div class="issue-input-actions"><button type="button" class="kc-btn quiet" data-issue-report-reset>恢复原文</button>
+    <button type="button" class="kc-btn" data-issue-report-copy>${copyIcon}复制当前内容</button></div>
+  </details>
+  <dl>${fields.map(([key,value,status])=>`<dt>${key}</dt><dd>${status?'<small>'+escapeText(status)+'</small>':''}${escapeText(value)}</dd>`).join('')}</dl>
+ </section>`;
+}
+function editReport(field){
+ const box=field.closest('.issue-inputs'),changed=field.value!==field.defaultValue;
+ box.querySelector('.issue-input-head button span').textContent=changed?'复制编辑稿':'复制排查信息';
+ box.querySelector('[role=status]').textContent=changed?'将复制编辑后的内容，原单和任务记录保持不变。':'';
+}
+function resetReport(button){
+ const field=button.closest('.issue-inputs').querySelector('textarea');
+ field.value=field.defaultValue;
+ editReport(field);
+}
+async function copyText(box){
+ const field=box.querySelector('textarea'),status=box.querySelector('[role=status]'),text=field.value;
+ if(!text.trim()){
+  box.querySelector('details').open=true;
+  status.textContent='复制内容为空，请填写或恢复原文。';field.focus();return;
+ }
  try{
-  await button.ownerDocument.defaultView.navigator.clipboard.writeText(field.value);
-  status.textContent='已复制，可粘贴到对话中。';
+  await box.ownerDocument.defaultView.navigator.clipboard.writeText(text);
+  status.textContent=field.value===text?'已复制，可粘贴到对话中。':'内容已更改，剪贴板仍是修改前的内容，请重新复制。';
  }catch{
+  if(field.value!==text)return;
   box.querySelector('details').open=true;
   field.focus();field.select();
   status.textContent='浏览器未允许自动复制，已选中内容。请按 Ctrl+C 或 ⌘C。';
  }
 }
 
-export const issueDiagnostics={run,http,error,validation,copy};
+const copy=button=>copyText(button.closest('.issue-copy'));
+const copyReport=button=>copyText(button.closest('.issue-inputs'));
+export const issueDiagnostics={run,http,error,validation,copy,inputs,copyReport,resetReport,editReport};

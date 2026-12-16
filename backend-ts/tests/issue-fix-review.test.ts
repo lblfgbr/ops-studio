@@ -41,9 +41,12 @@ async function fixture(t:TestContext){
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
- const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut};
+ const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
+  emptyEdits:false,images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
- fixRoutes(app,store,()=>({title,context:state.context}),async(args,cwd,timeout,_file,_line,input)=>{
+ fixRoutes(app,store,()=>({title,detail:state.context,images:state.images,
+  context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
+ }),async(args,cwd,timeout,_file,_line,input)=>{
   if(args[0]==='git'){
    if(args[1]==='clone'){
     await git(cwd,...args.slice(1,-2),origin,'Demo');
@@ -67,6 +70,7 @@ async function fixture(t:TestContext){
   if(args[0]==='pi'){
    assert.ok(args.includes('read,grep,find,ls'));
    state.analyses++;
+   if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
    return ok({cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'新增默认值测试',edits:[
     {path:src,before:'a=1',after:'a='+value},{path:state.testPath,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
@@ -89,7 +93,7 @@ async function fixture(t:TestContext){
  async function wait(seq:string){
   for(let i=0;i<500;i++){
    const result=await app.inject(base);
-   assert.doesNotMatch(result.body,/"edits"|assertEquals|ticket-v1/);
+   assert.doesNotMatch(result.body,/"edits"|assertEquals|ticket-v1|摘要一|private-doc/);
    const run=result.json<{runs:Run[]}>().runs.find(r=>r.seq===seq);
    assert.ok(run);
    if(!['排队中','执行中','分析中'].includes(run.state))return run;
@@ -113,6 +117,30 @@ async function fixture(t:TestContext){
  }
  return {app,state,begin,wait,post,store,configure};
 }
+
+test('空 edits 失败后按任务读取当时的四项分析输入，重新分析和删除互不影响',async t=>{
+ const {app,post,state,wait,store}=await fixture(t);
+ state.emptyEdits=true;
+ const start=async(note:string)=>wait((await post('',{items:[item],review:true,note})).json().ids[0]);
+ const input=(seq:string)=>app.inject(base+'/'+seq+'/input');
+ const first=await start('  补充测试  ');
+ assert.equal(first.diagnostic?.code,'ANALYSIS_FAILED');
+ state.context='ticket-v2';
+ state.images.notes.splice(0,2,'更新后的摘要');
+ state.images.status='已识别 1 张';
+ const second=await start('新要求');
+ const original=await input(first.seq);
+ assert.equal(original.headers['cache-control'],'no-store');
+ assert.deepEqual(original.json(),{input:{title:'修正默认值',detail:'ticket-v1',note:'补充测试',
+  images:{status:'已识别 2 张',notes:['摘要一','摘要二']}}});
+ assert.deepEqual((await input(second.seq)).json(),{input:{title:'修正默认值',detail:'ticket-v2',note:'新要求',
+  images:{status:'已识别 1 张',notes:['更新后的摘要']}}});
+ assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
+ assert.equal((await input(first.seq)).statusCode,404);
+ assert.equal((await input('not-a-seq')).statusCode,400);
+ assert.equal((await input(second.seq)).json().input.note,'新要求');
+});
 
 test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{
  const {state,post,wait,store}=await fixture(t);
@@ -221,7 +249,7 @@ test('最近一次 UT 失败可以换分支，移除新任务后旧任务仍不�
 });
 
 test('只读分析可暂缓和调整，旧版本无法确认，重复确认只应用一次已审阅的修改',async t=>{
- const {state,begin,wait,post}=await fixture(t);
+ const {app,state,begin,wait,post}=await fixture(t);
  const first=await begin(),path='/'+first.seq;
  assert.ok(first.plan);
  assert.equal(first.plan.version,1);
@@ -236,6 +264,7 @@ test('只读分析可暂缓和调整，旧版本无法确认，重复确认只�
  assert.equal((await post(path+'/revise',{version:1,note:'  '})).statusCode,400);
  assert.equal((await post(path+'/hold',{version:1})).statusCode,200);
  assert.equal((await wait(first.seq)).state,'已暂缓');
+ assert.equal((await app.inject(base+path+'/input')).json().input.note,'');
  assert.equal((await post('',{items:[item]})).statusCode,409);
  assert.equal((await post(path+'/revise',{version:1,note:'改为 3'})).statusCode,200);
  const second=await wait(first.seq);
@@ -243,6 +272,7 @@ test('只读分析可暂缓和调整，旧版本无法确认，重复确认只�
  assert.ok(second.plan);
  assert.equal(second.plan.version,2);
  assert.equal(second.plan.solution,'使用 3');
+ assert.equal((await app.inject(base+path+'/input')).json().input.note,'改为 3');
  assert.deepEqual(second.previousPlan,first.plan);
  assert.equal(await git(second.dir,'status','--porcelain'),'');
  assert.equal((await post(path+'/approve',{version:1})).statusCode,409);

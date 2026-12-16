@@ -724,3 +724,82 @@ test('另一窗口已发起任务时显示冲突诊断，旧分支表单不可�
  assert.ok(report.includes('PUT'));
  assert.match(form.textContent,/核对任务/);
 });
+
+test('排查信息按任务加载，切换任务后忽略迟到响应，轮询保留脱敏编辑',async t=>{
+ const {w,d,data,action,poll,writes}=await runList(t,['失败','失败']);
+ const [first,second]=data.runs;
+ const original=w.fetch,reads=[];
+ let release;
+ const response=title=>({ok:true,json:async()=>({input:{title,detail:'描述',images:{status:'已识别 1 张',notes:['图中报错']},note:'用户补充'}})});
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/input'))return original(url,options);
+  reads.push(url);assert.equal(options.method,'GET');
+  if(url.endsWith(first.seq+'/input'))return new Promise(resolve=>{release=()=>resolve(response('过期标题'))});
+  return response('当时的标题');
+ };
+ let copied;
+ Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async text=>{copied=text}}});
+ action('detail');
+ d.querySelector('[data-neighbor="'+second.seq+'"]').click();await pause();
+ release();await pause();
+ const box=d.querySelector('.issue-inputs'),editor=box.querySelector('textarea');
+ const full=editor.value;
+ assert.match(full,/当时的标题/);assert.match(full,/图中报错/);
+ assert.ok(full.includes(second.seq)&&!full.includes(first.seq)&&!full.includes('过期标题'));
+ box.querySelector('[data-issue-report-copy]').click();await pause();
+ assert.equal(copied,full);
+ box.querySelector('details').open=true;
+ editor.value='已手动脱敏';editor.dispatchEvent(new w.Event('input',{bubbles:true}));editor.focus();
+ second.superseded=true;await poll();
+ assert.equal(d.activeElement,editor);
+ assert.equal(d.querySelector('.issue-inputs details').open,true);
+ d.querySelector('[data-issue-report-copy]').click();await pause();
+ assert.equal(copied,'已手动脱敏');
+ d.querySelector('[data-issue-report-reset]').click();
+ assert.equal(editor.value,full);
+ assert.deepEqual(reads,[first,second].map(r=>'/api/issues/runs/'+r.seq+'/input'));
+ assert.deepEqual(writes,[]);
+});
+
+test('读取失败允许手动重试，旧任务只回填当前单据的描述和截图并注明来源',async t=>{
+ const {w,d,ticket,click}=await page(t,true);
+ ticket.detail='目前的描述';ticket.ai={images:{notes:['新截图摘要'],status:'已识别 1 张'}};
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ const previous=w.fetch;
+ const run={id:ticket.id,seq:'ba9876543210',state:'失败',step:1,review:true,title:'原任务标题',note:'原要求',branch:'master',repo:'Demo',files:[]};
+ let reads=0;
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs')return {ok:true,json:async()=>({runs:[run]})};
+  if(url.endsWith('/input')){
+   if(++reads===1)throw Error('本机连接中断');
+   return {ok:true,json:async()=>({input:null})};
+  }
+  return previous(url,options);
+ };
+ d.querySelector('[data-fx=runs]').click();await pause();
+ d.querySelector('[data-fx=detail]').click();await pause();
+ assert.equal(d.querySelector('.issue-inputs'),null);
+ assert.ok(d.querySelector('[data-issue-copy]'));
+ d.querySelector('[data-input-reload]').click();await pause();
+ const report=d.querySelector('.issue-inputs textarea').value;
+ for(const expected of ['原任务标题','原要求','目前的描述','新截图摘要','来自当前单据'])assert.ok(report.includes(expected),expected);
+ assert.ok(!report.includes(ticket.title));
+ assert.equal(reads,2);
+});
+
+test('分析中编辑复制稿时保留原稿，恢复原文会包含刚刚出现的失败诊断',async t=>{
+ const {w,d,action,data,poll}=await runList(t,['分析中']);
+ const original=w.fetch;
+ w.fetch=async(url,options)=>url.endsWith('/input')?
+  {ok:true,json:async()=>({input:{title:'原始标题',detail:'问题内容',note:''}})}:original(url,options);
+ action('detail');await pause();
+ const field=d.querySelector('.issue-inputs textarea');
+ field.value='保留编辑稿';field.dispatchEvent(new w.Event('input',{bubbles:true}));
+ Object.assign(data.runs[0],{state:'失败',step:1,review:true,diagnostic:{stage:'只读分析',code:'ANALYSIS_FAILED'}});
+ await poll();
+ assert.equal(d.querySelector('.issue-inputs textarea').value,'保留编辑稿');
+ d.querySelector('[data-issue-report-reset]').click();await pause();
+ const current=d.querySelector('.issue-inputs textarea').value;
+ assert.match(current,/ANALYSIS_FAILED/);
+ assert.match(current,/原始标题/);
+});

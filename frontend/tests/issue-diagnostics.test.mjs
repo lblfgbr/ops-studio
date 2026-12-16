@@ -128,3 +128,108 @@ test('输入校验可复制静态示例，剪贴板被拒时只选中所在卡�
  assert.equal(field.selectionEnd,text.length);
  assert.match(doc.querySelector('[role=status]').textContent,/Ctrl\+C 或 ⌘C/);
 });
+
+test('排查信息包含同一份失败诊断和四项输入，单据正文只按文字显示，简版仍不包含输入',async t=>{
+ const reason='Pi 未定位到可修改的代码（edits 为空），请核对仓库、目标分支并补充复现步骤';
+ const failed={...context,state:'失败',step:1,review:true,repo:'FMEMateService',branch:'master',
+  title:'其他标题',note:'其他要求',dir:'/private/folder',diagnostic:{stage:'只读分析',code:'ANALYSIS_FAILED',reason}};
+ const payload='</textarea><img src=x onerror=alert(1)> & "';
+ const input={title:'原始标题'+payload,detail:'复现步骤\n问题描述'+payload,note:'修复要求'+payload,
+  images:{status:'已识别 2 张 · 识别失败 1 张'+payload,notes:['第一张的文字',payload],model:'模型地址'},comments:'原始评论'};
+ const {doc,text,button}=render(t,diagnostics.run(failed)+diagnostics.inputs(failed,input));
+ const box=doc.querySelector('.issue-inputs'),field=box.querySelector('textarea');
+ assert.equal(doc.querySelector('img'),null);
+ assert.equal(box.querySelectorAll('textarea').length,1);
+ assert.equal(field.readOnly,false);
+ assert.deepEqual([...box.querySelectorAll('dt')].map(el=>el.textContent),['问题标题','问题描述','截图摘要','补充要求']);
+ assert.ok(field.value.startsWith(text+'\n\n【本次分析输入】'));
+ for(const part of [context.id,context.seq,'ANALYSIS_FAILED',reason,input.title,input.detail,input.note,input.images.status,'摘要 1　第一张的文字','摘要 2　'+payload]){
+  assert.ok(field.value.includes(part),part);
+ }
+ assert.doesNotMatch(field.value,/其他标题|其他要求|private|原始评论|模型地址/);
+ const sent=[];
+ doc.defaultView.navigator.clipboard={writeText:value=>sent.push(value)};
+ await diagnostics.copyReport(box.querySelector('[data-issue-report-copy]'));
+ await diagnostics.copy(button);
+ assert.deepEqual(sent,[field.value,text]);
+ assert.doesNotMatch(text,/原始标题|修复要求|复现步骤\n问题描述|第一张的文字|onerror/);
+});
+
+test('预览编辑仅影响当前任务的排查信息，恢复原文和拒绝访问剪贴板时使用当前文本',async t=>{
+ const active={...run,state:'待确认'},input={title:'标题',note:'补充要求内容',detail:'描述'};
+ const other={...active,seq:'aaaaaaaaaaaa'};
+ const {doc}=render(t,diagnostics.run(run)+diagnostics.inputs(active,input)+diagnostics.inputs(other,{...input,note:'另一条'}));
+ const [box,second]=doc.querySelectorAll('.issue-inputs'),field=box.querySelector('textarea');
+ const [copy,copyEdited]=box.querySelectorAll('[data-issue-report-copy]');
+ const original=field.value;
+ assert.match(original,/仓库　java-demo\n目标分支　release\/27A/);
+ assert.doesNotMatch(original,/UT_CASE_FAILED|另一条|aaaaaaaaaaaa/);
+ const sent=[];
+ doc.defaultView.navigator.clipboard={writeText:value=>sent.push(value)};
+ field.value='删改后的内容';
+ diagnostics.editReport(field);
+ assert.equal(copy.textContent,'复制编辑稿');
+ await diagnostics.copyReport(copy);
+ await diagnostics.copyReport(copyEdited);
+ assert.deepEqual(sent,[field.value,field.value]);
+ assert.equal(second.querySelector('textarea').value.includes('另一条'),true);
+ assert.equal(second.querySelector('[role=status]').textContent,'');
+ field.value=' ';
+ diagnostics.editReport(field);
+ await diagnostics.copyReport(copy);
+ assert.equal(sent.length,2);
+ assert.match(box.querySelector('[role=status]').textContent,/为空/);
+ diagnostics.resetReport(box.querySelector('[data-issue-report-reset]'));
+ assert.equal(field.value,original);
+ assert.equal(copy.textContent,'复制排查信息');
+ box.querySelector('details').open=false;
+ doc.defaultView.navigator.clipboard={writeText:async()=>{throw Error('denied')}};
+ field.value='仅选中这部分';
+ diagnostics.editReport(field);
+ await diagnostics.copyReport(copy);
+ assert.equal(doc.querySelectorAll('details[open]').length,1);
+ assert.equal(doc.activeElement,field);
+ assert.equal(field.selectionStart,0);
+ assert.equal(field.selectionEnd,field.value.length);
+ assert.match(box.querySelector('[role=status]').textContent,/Ctrl\+C/);
+});
+
+test('旧任务明确区分任务记录和当前单据，单据缺失时不虚构历史输入',t=>{
+ const old={...run,title:'原始标题',note:'原始要求'};
+ const current={title:'更新标题',note:'更新要求',detail:'最新描述',images:{status:'识别失败 1 张',notes:[]}};
+ const {doc}=render(t,diagnostics.run(run)+diagnostics.inputs(old,current,true)+diagnostics.inputs(old,null,true));
+ const [latest,missing]=[...doc.querySelectorAll('.issue-inputs textarea')].map(el=>el.value);
+ for(const text of [latest,missing]){
+  assert.match(text,/旧任务未保存完整输入/);
+  assert.match(text,/原始标题/);
+  assert.match(text,/原始要求/);
+  assert.doesNotMatch(text,/本次分析输入|更新标题|更新要求/);
+ }
+ assert.match(latest,/描述和截图摘要来自当前单据/);
+ assert.match(latest,/最新描述/);
+ assert.match(latest,/识别失败 1 张/);
+ assert.match(missing,/当前单据不可用/);
+ assert.doesNotMatch(missing,/最新描述|识别失败 1 张/);
+});
+
+test('等待剪贴板授权期间修改了文字时，提醒重新复制修改稿',async t=>{
+ const {doc}=render(t,diagnostics.run(run)+diagnostics.inputs(run,{title:'原始标题',detail:'原始描述'}));
+ const box=doc.querySelector('.issue-inputs'),field=box.querySelector('textarea');
+ let finish;
+ doc.defaultView.navigator.clipboard={writeText:()=>new Promise(resolve=>{finish=resolve})};
+ const pending=diagnostics.copyReport(box.querySelector('[data-issue-report-copy]'));
+ field.value='脱敏内容';
+ diagnostics.editReport(field);
+ finish();
+ await pending;
+ assert.match(box.querySelector('[role=status]').textContent,/请重新复制/);
+});
+
+test('多仓定位失败保留分析范围，不把首个候选当作目标仓库',t=>{
+ const task={...context,state:'失败',step:1,review:true,branch:'master',repo:'',
+  repositories:['ProbeWebsite','IncidentRCA','invalid?token=secret'],diagnostic:{code:'ANALYSIS_FAILED',stage:'只读分析'}};
+ const {doc}=render(t,diagnostics.run(task)+diagnostics.inputs(task,{title:'标题'}));
+ const report=doc.querySelector('.issue-inputs textarea').value;
+ assert.match(report,/分析范围　ProbeWebsite、IncidentRCA、（仓库名已隐藏）/);
+ assert.doesNotMatch(report,/仓库　ProbeWebsite|secret/);
+});

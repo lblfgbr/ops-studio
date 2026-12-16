@@ -32,3 +32,29 @@
  .ix .issue-copy-row{gap:6px 10px}
  .ix .issue-copy-row [role=status]{flex-basis:130px}
 }
+
+/* The editable report stays separate from the brief, shareable diagnosis. */
+.ix .it-view [data-fix-input]{margin:20px 28px 0;border-bottom:1px solid var(--it-line);padding-bottom:18px;overflow-wrap:anywhere}
+.ix .issue-input-head,.ix .issue-input-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ix .issue-input-head{justify-content:space-between}
+.ix .issue-input-actions{justify-content:flex-end}
+.ix .issue-input-head h3{margin:0;display:flex;align-items:center;gap:8px;font-size:16px}
+.ix .issue-input-head .kc-icon{color:var(--kc-green)}
+.ix .issue-inputs .kc-btn{font-size:13px;min-height:34px;padding:6px 11px;gap:6px}
+.ix .issue-inputs dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:9px 17px;font-size:13px;line-height:1.65;margin:11px 0 0}
+.ix .issue-inputs dt{color:var(--it-muted)}
+.ix .issue-inputs dd{margin:0;white-space:pre-wrap}
+.ix .issue-inputs dd small{margin:0;color:var(--kc-green)}
+.ix #ixdialog .issue-inputs .issue-input-source{background:#f2f8f5;color:#39745d;font-size:13px;padding:10px 12px;border-radius:7px;margin:10px 0}
+.ix #ixdialog .issue-inputs .issue-privacy,.ix .issue-inputs [role=status]{font-size:12px;line-height:1.65;margin:5px 0 0}
+.ix .issue-inputs [role=status]{color:var(--kc-green)}
+.ix .issue-inputs [role=status]:empty,.ix .issue-inputs details[open]+dl{display:none}
+.ix .issue-inputs details{margin-top:8px}
+.ix #ixdialog .issue-inputs summary{color:var(--kc-green);font-size:12px;line-height:1.7;width:fit-content;margin:0}
+.ix .issue-inputs label{display:block;margin-top:9px;font-size:13px}
+.ix .issue-inputs textarea{display:block;box-sizing:border-box;width:100%;line-height:1.65;min-height:160px;max-height:46dvh;margin:6px 0;resize:vertical}
+@media(max-width:700px){
+ .ix .it-view [data-fix-input]{margin:16px 16px 0}
+ .ix .issue-inputs dl{gap:8px 12px}
+ .ix .issue-inputs .kc-btn{padding:6px 9px}
+}

@@ -50,8 +50,13 @@ const pending=(r:Run)=>r.state==='待确认'||r.state==='已暂缓';
 const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对';
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
-const domain='issue-fix',draftDomain='issue-fix-draft';
-export type FixInput={title:string;context:string;dependencies?:Dependency[]};
+const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-input';
+// Keep only the four review fields, separately from the polled run list and the full Pi context.
+const analysisInput=z.object({
+ title:z.string(),detail:z.string().default(''),note,
+ images:z.object({status:z.string(),notes:z.array(z.string())}).optional()
+});
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;dependencies?:Dependency[]};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
 function bind(r:Run,sources:Source[],info:FixInput,bases:Baseline[]){
@@ -64,6 +69,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
+ const saveInput=(r:Run,info:FixInput)=>store.putRecord(inputDomain,r.seq,analysisInput.parse({...info,note:r.note}),r.created);
  const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all())if(active(r)){
@@ -78,6 +84,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const repositories=store.records<{url:string}>('auto-ut-repository').map(t=>t.url.split('/').pop()?.replace(/\.git$/,''));
   const username=configuredUser();
   return {runs:all(),username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
+ });
+ app.get(base+'/:seq/input',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const params=z.object({seq:runId}).safeParse(req.params);
+  if(!params.success)return reply.code(400).send({message:'请核对任务编号'});
+  const {seq}=params.data;
+  if(!store.getRecord<Run>(domain,seq))return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+  return {input:store.getRecord<z.infer<typeof analysisInput>>(inputDomain,seq)??null};
  });
  function workspace(){
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
@@ -122,7 +136,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
     save(previous);
     store.deleteRecord(draftDomain,previous.seq);
    }
-   for(const {r} of jobs)save(r);
+   for(const {r,info} of jobs){save(r);saveInput(r,info);}
    store.db.exec('COMMIT');
   }
   catch(error){store.db.exec('ROLLBACK');throw error;}
@@ -194,7 +208,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
     if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
     if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
    }
-   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);}
+   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);}
    // Removing a newer attempt must not make a previous UT failure retryable again.
    for(const r of all()){
     if(r.state==='UT 失败'&&!r.superseded&&r.created<=(latest.get(r.id)??''))save({...r,superseded:true});
@@ -283,7 +297,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
       throw new FixError('方案、单据、仓库或基线已变化，请重新发起分析');
     }
     if(action.type!=='approve'){
-     if(action.type==='revise')r.note=action.note;
+     if(action.type==='revise'){r.note=action.note;saveInput(r,info);}
      const analysis=sources.length>1?await reviewRepositories(parent,run,context(),sources.map(s=>s.name)):
       {...await reviewCode(r.dir,run,context()),repo:r.repo};
      const after=await inspectSources(parent,sources,r.branch,run,false);

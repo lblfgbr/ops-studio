@@ -322,7 +322,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const dependencies=findCard(ctx.kb,view.module.name)?.dependencies??[];
   // Keep the single-repo context stable for plans awaiting review before this upgrade.
   const {repositories:_,...module}=view.module;
-  return {title:t.title,dependencies,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
+  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module,
    ai:view.ai,knowledge:ctx.kb?.fullText})};
  },undefined,logs,id=>{
