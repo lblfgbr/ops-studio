@@ -228,6 +228,68 @@ test('all invalid assignees stop rather than clear the role or change protection
  assert.equal(writes,1);assert.deepEqual(f.task.mr!.config.roles.assignees,['x00660165']);
 });
 
+for(const [role,flag,field] of [
+ ['reviewers','--approval-reviewers','approval_merge_request_reviewers'],
+ ['approvers','--approval-approvers','approval_merge_request_approvers'],
+ ['assignees','--assignees','merge_request_assignee_list']
+] as const)test('问题单 MR '+role+' 更新后连续两次缺人时仅排除该角色缺少的账号，保留手工成员',async()=>{
+ const f=fixture(),mr=f.task.mr!,run=f.hooks.run;
+ const missing='x00660165',added='l00831259',manual=f.view[field][0]!.username;
+ mr.phase='SETUP';mr.config.roles[role]=[missing,added];
+ const original=structuredClone(mr.config.roles),updates:string[][]=[],excluded:[string,number,number][]=[];
+ let reads=0;
+ f.hooks.optionalPeople={onExclude(name,count,remaining){
+  assert.equal(reads,2);
+  excluded.push([name,count,remaining]);
+ }};
+ f.hooks.run=async(t,args,label,required)=>{
+  if(args[2]==='view'&&updates.length)reads++;
+  if(args[2]!=='update')return run(t,args,label,required);
+  assert.ok(args.includes(flag));
+  const users=args[args.indexOf(flag)+1]!.split(',');
+  updates.push(users);
+  f.view[field]=users.filter(user=>user!==missing).map(username=>({username,approved:false}));
+  return {exitCode:0,output:'{}'};
+ };
+ await new MrWorkflow(f.hooks,async()=>{}).setup(f.task);
+ assert.deepEqual(updates.map(users=>users.sort()),[[manual,missing,added].sort()]);
+ assert.deepEqual(f.view[field].map(user=>user.username).sort(),[manual,added].sort());
+ assert.deepEqual(excluded,[[role,1,1]]);
+ assert.deepEqual(mr.rejectedRoles,{[role]:[missing]});
+ assert.deepEqual(mr.config.roles,original);
+ assert.equal(mr.setup[role],true);assert.equal(mr.writePending,undefined);assert.equal(mr.phase,'PIPELINE');
+});
+
+test('问题单 MR 不写空名单，审核人全部被拒绝后继续为同一账号设置合并人',async()=>{
+ const f=fixture(),mr=f.task.mr!,run=f.hooks.run,account='x00660165';
+ mr.phase='SETUP';mr.config.roles={reviewers:[],approvers:[account],assignees:[account]};
+ f.view.approval_merge_request_approvers=[];f.view.merge_request_assignee_list=[];
+ const writes:string[][]=[],excluded:[string,number,number][]=[];
+ f.hooks.optionalPeople={onExclude(role,count,remaining){excluded.push([role,count,remaining]);}};
+ f.hooks.run=async(t,args,label,required)=>{
+  if(args[2]!=='update')return run(t,args,label,required);
+  writes.push(args.slice(4,6));
+  if(args.includes('--approval-approvers'))throw Error('HTTP 400: The approval approvers must be in the authorized user list. Please check the following users: x00660165 (CH.00201400)');
+  assert.ok(args.includes('--assignees'));
+  f.view.merge_request_assignee_list=[{username:account,approved:false}];
+  return {exitCode:0,output:'{}'};
+ };
+ await new MrWorkflow(f.hooks,async()=>{}).setup(f.task);
+ assert.deepEqual(writes,[['--approval-approvers',account],['--assignees',account]]);
+ assert.deepEqual(excluded,[['approvers',1,0]]);
+ assert.deepEqual(mr.rejectedRoles,{approvers:[account]});
+ assert.equal(mr.setup.approvers,true);assert.equal(mr.setup.assignees,true);
+ assert.equal(mr.writePending,undefined);assert.equal(mr.phase,'PIPELINE');
+});
+
+test('UT 治理未启用可选人员时仍保留未确认的更新，不排除回读缺失的成员',async()=>{
+ const f=fixture(),mr=f.task.mr!;
+ mr.phase='SETUP';f.view.merge_request_assignee_list=[];
+ await assert.rejects(f.workflow.setup(f.task),/尚未确认生效/);
+ assert.equal(mr.rejectedRoles,undefined);assert.equal(mr.writePending,'assignees');
+ assert.equal(f.calls.filter(args=>args[2]==='update').length,1);
+});
+
 test('owner role notifications use MCP while others and a separate contact use CLI',async()=>{
  const f=fixture();f.view.approval_merge_request_reviewers=[{username:'owner1',approved:false},{username:'r123',approved:false}];
  await f.workflow.tick(f.task,now);

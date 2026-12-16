@@ -73,6 +73,9 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
   save(r);
  }
  const workflow=new MrWorkflow({
+  optionalPeople:{onExclude(role,excludedCount,remainingCount,reason){
+   log('mr_people_excluded',{role,excludedCount,remainingCount,reason});
+  }},
   run:async(_,args,label)=>{
    const output=await run(args,label);
    if(args[2]==='view')checkView(r,output,action.type!=='upload');
@@ -94,7 +97,12 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
  await workflow.setup(task);
  if(mr.phase!=='PIPELINE')throw new FixError('MR 已关闭或合入，请核对远端状态');
  delete r.mrRetry;
- r.state='已创建 MR';r.step=5;r.message='已关联 DTS，等待评审';
+ const names={reviewers:'检视人',approvers:'审核人',assignees:'合并人'};
+ const skipped=(['reviewers','approvers','assignees'] as const).flatMap(role=>{
+  const count=mr.rejectedRoles?.[role]?.length;
+  return count?[names[role]+' '+count+' 人']:[];
+ });
+ r.state='已创建 MR';r.step=5;r.message='已关联 DTS，等待评审'+(skipped.length?' · 已跳过未能标记的'+skipped.join('、'):'');
  save(r);
  store.deleteRecord(mrDomain,r.seq);
 }

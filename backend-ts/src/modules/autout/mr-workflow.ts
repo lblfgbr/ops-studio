@@ -4,6 +4,7 @@ import type {AutoUtTask} from './autout.js';
 import {type MrSettings} from './mr-settings.js';
 import {gateSchema,issueTitle,jsonValues,listObjects,mrIid,mrSchema,parseMr,parseObject,pendingMembers,pipelineSchema,roleMembers,safeMrUrl,type MrView} from './mr-codehub.js';
 type MrRole='reviewers'|'approvers'|'assignees';
+type ExclusionReason='CodeHub 拒绝人员配置'|'回读确认未标记';
 export type MrPhase='SETUP'|'PIPELINE'|'REVIEW'|'APPROVE'|'MERGE';
 export interface MrTracking {
  config:MrSettings;iid:string;sha:string;phase:MrPhase;nextAt:number;paused:boolean;error:string;
@@ -15,6 +16,8 @@ export interface MrTracking {
  queryFailures:number;pipelineId?:string;generation:number;
 }
 export interface MrHooks {
+ // Issue fixes can continue without a role. UT governance requires at least one configured member.
+ optionalPeople?:{onExclude(role:MrRole,excludedCount:number,remainingCount:number,reason:ExclusionReason):void};
  loginWelink(task:AutoUtTask):Promise<boolean>;
  notifySelf(task:AutoUtTask,message:string):Promise<void>;
  run(task:AutoUtTask,args:string[],label:string,required?:boolean):Promise<{exitCode:number;output:string}>;
@@ -58,28 +61,51 @@ export class MrWorkflow {
  private people(task:AutoUtTask,role:MrRole){
   const m=task.mr!,excluded=m.rejectedRoles?.[role]??[];
   const people=m.config.roles[role].filter(p=>!excluded.includes(p));
-  if(m.config.roles[role].length&&!people.length)throw Error('MR '+role+' 配置人员均不在授权名单，请配置有效人员后应用最新人员配置。');
+  if(!this.hooks.optionalPeople&&m.config.roles[role].length&&!people.length)throw Error('MR '+role+' 配置人员均不在授权名单，请配置有效人员后应用最新人员配置。');
   return people;
+ }
+ private exclude(task:AutoUtTask,role:MrRole,rejected:string[],reason:ExclusionReason){
+  const m=task.mr!;
+  m.rejectedRoles??={};m.rejectedRoles[role]=[...new Set([...(m.rejectedRoles[role]??[]),...rejected])];
+  this.done(task);
+  if(this.hooks.optionalPeople)this.hooks.optionalPeople.onExclude(role,rejected.length,this.people(task,role).length,reason);
+  else this.hooks.event(task,'CodeHub 明确拒绝 '+role+' 人员 '+rejected.join(',')+'，已从当前任务该角色中剔除。');
  }
  private async configurePeople(task:AutoUtTask,role:MrRole){
   const m=task.mr!,flag=role==='reviewers'?'--approval-reviewers':role==='approvers'?'--approval-approvers':'--assignees';
+  const optional=this.hooks.optionalPeople;
   for(;;){
    const people=this.people(task,role);
-   // Read again before submitting a corrected personnel list.
+   // Every retry drops at least one candidate and starts from a fresh MR view.
    const current=await this.view(task);
    if(people.every(p=>roleMembers(current,role).some(v=>v.username?.toLowerCase()===p.toLowerCase())))return current;
+   // mr update replaces the entire role. Keep everyone already on the MR.
+   const existing=optional?memberNames(current,role):new Map<string,string>();
+   const requested=new Map(existing);
+   for(const name of people)if(!requested.has(name.toLowerCase()))requested.set(name.toLowerCase(),name);
    this.pending(task,role);
-   try{await this.command(task,['mr','update',m.iid,flag,people.join(',')],'配置MR'+role);}
+   try{await this.command(task,['mr','update',m.iid,flag,optional?[...requested.values()].join(','):people.join(',')],'配置MR'+role);}
    catch(error){
     const message=error instanceof Error?error.message:'';
-    const rejected=rejectedAuthorizedPeople(message,role,people);
-    if(!rejected.length)throw error;
-    m.rejectedRoles??={};m.rejectedRoles[role]=[...new Set([...(m.rejectedRoles[role]??[]),...rejected])];
-    this.done(task);
-    this.hooks.event(task,'CodeHub 明确拒绝 '+role+' 人员 '+rejected.join(',')+'，已从当前任务该角色中剔除。');
+    let rejected=rejectedAuthorizedPeople(message,role,people);
+    if(optional&&!rejected.length)rejected=missingAccount(message,people);
+    if(!rejected.length||rejected.some(name=>existing.has(name.toLowerCase())))throw error;
+    this.exclude(task,role,rejected,'CodeHub 拒绝人员配置');
     continue;
    }
-   return this.view(task);
+   let after=await this.view(task);
+   if(!optional)return after;
+   const first=memberNames(after,role);
+   if([...requested.keys()].every(key=>first.has(key)))return after;
+   // Allow propagation. Only a successful update followed by two complete reads can establish an omission.
+   await this.wait(1000);
+   after=await this.view(task);
+   const second=memberNames(after,role);
+   if([...existing.keys()].some(key=>!second.has(key)))throw Error('MR 原有成员尚未确认生效');
+   const missing=people.filter(name=>!second.has(name.toLowerCase()));
+   if(missing.some(name=>first.has(name.toLowerCase())))throw Error('MR 人员变更尚未确认生效');
+   if(missing.length)this.exclude(task,role,missing,'回读确认未标记');
+   return after;
   }
  }
  async setup(task:AutoUtTask){
@@ -273,6 +299,26 @@ export class MrWorkflow {
    try{await this.send(task,contact,`UT 治理需要介入。\n仓库：${task.repository}\nMR：${task.pullRequestUrl}\n原因：${reason.slice(0,600)}`,key,now);}catch(error){this.hooks.event(task,error instanceof Error?error.message:'联系人通知未确认');}
   }
  }
+}
+
+// A missing field is not an empty role. Never use an incomplete list for a replacement write.
+function memberNames(view:MrView,role:MrRole){
+ const members=role==='reviewers'?view.approval_merge_request_reviewers:role==='approvers'?view.approval_merge_request_approvers:view.merge_request_assignee_list;
+ if(!members)throw Error('MR 人员名单不完整');
+ const names=new Map<string,string>();
+ for(const {username} of members){
+  if(!username||!/^[a-z0-9][a-z0-9._-]*$/i.test(username))throw Error('MR 人员名单不完整');
+  names.set(username.toLowerCase(),username);
+ }
+ return names;
+}
+
+// An explicit missing account on a personnel update is distinct from a missing MR or a generic 404.
+function missingAccount(message:string,people:string[]){
+ const text=message.trim().replace(/^(?:error:\s*)?HTTP (?:400|404|422):\s*/i,'').replace(/\s*\(CH\.\d+\)$/i,'');
+ const name=text.match(/^(?:user(?:name)?\s+|用户\s*)["']?([a-z][\w.-]*)["']?\s*(?:not found|does not exist|不存在)[.。]?$/i)?.[1]??
+  text.match(/^(?:user(?:name)? (?:not found|does not exist)|用户不存在)[:：]\s*["']?([a-z][\w.-]*)["']?$/i)?.[1];
+ return name?people.filter(p=>p.toLowerCase()===name.toLowerCase()):[];
 }
 
 export function rejectedAuthorizedPeople(message:string,role:MrRole,people:string[]):string[]{

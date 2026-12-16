@@ -4,7 +4,7 @@ import {redactDiagnostic} from '../autout/diagnostics.js';
 
 type LogRun={id:string;iid?:string;seq:string;step:number;state:string;attempt:number};
 const stages=['拉取代码','修改代码','变更验证','提交代码','推送并创建 MR','已完成'];
-type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'finished'|'interrupted';
+type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'mr_people_excluded'|'finished'|'interrupted';
 export type TestReport={label:string;tests:number;passed:number;failures:number;errors:number;skipped:number;missing:number};
 export type CommandFailure={tool:string;operation:string;exitCode?:number;timedOut?:boolean;hint?:string};
 const setupLabels=new Map([
@@ -54,6 +54,7 @@ export function failureReason(error:unknown,aborted=false){
    const role=error.message.match(/^MR (reviewers|approvers|assignees) /)?.[1];
    return (mrSetupLabel('配置MR'+role)??'MR 人员配置')+'未通过授权校验，请配置有效人员后应用最新人员配置';
   }
+  if(error.message==='MR 人员名单不完整')return 'CodeHub 未返回完整的 MR 人员名单，已停止配置';
   if(error.message.includes('尚未确认生效'))return 'MR 更新未确认生效，请核对权限或配置';
   if(error instanceof SyntaxError||error.name==='ZodError')return '返回数据格式异常';
  }

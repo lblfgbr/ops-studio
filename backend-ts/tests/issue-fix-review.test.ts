@@ -15,6 +15,10 @@ const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
 const source='main_w00000001_DTS10001';
 const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
 const original='class Demo {int a=1;}';
+type MrPeople={
+ existing?:string[];
+ readback?:(attempt:number)=>{username?:string}[]|undefined;
+};
 type Run={
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
  branch:string;attempt:number;superseded?:boolean;iid:string;sha:string;mrRetry?:boolean;
@@ -29,7 +33,7 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext,customPlan?:object){
+async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -46,7 +50,7 @@ async function fixture(t:TestContext,customPlan?:object){
  const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
   emptyEdits:false,images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
- const mr={error:'',members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
+ const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  fixRoutes(app,store,()=>({title,detail:state.context,images:state.images,
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input)=>{
@@ -91,18 +95,21 @@ async function fixture(t:TestContext,customPlan?:object){
   }
   assert.equal(args[1],'mr');
   if(args[2]==='upload'){
-   state.uploads++;mr.sha=await git(cwd,'rev-parse','HEAD');mr.members.clear();
+   state.uploads++;mr.sha=await git(cwd,'rev-parse','HEAD');mr.members=new Set(people.existing);
   }
   const iid=8+state.uploads;
   if(args[2]==='update'){
    assert.deepEqual(args.slice(3,5),[String(iid),'--assignees']);
    const value=args[5]!;mr.updates.push(value);
-   if(mr.error&&value.includes('x00000123'))return {exitCode:1,output:mr.error};
+   const failure=mr.errors.shift();
+   if(failure)return {exitCode:1,output:failure};
    mr.members=new Set(value.split(','));
   }
+  const view=args[2]==='view'&&mr.updates.length&&people.readback?people.readback(++mr.reads):
+   [...mr.members].map(username=>({username}));
   return ok({iid,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+iid,state:'opened',
    source_branch:source,target_branch:'main',sha:mr.sha,title,e2e_issues:[{id:item.id,title}],
-   merge_request_assignee_list:[...mr.members].map(username=>({username})),...mr.override});
+   merge_request_assignee_list:view,...mr.override});
  },{task:(_category,_id,event)=>mr.events.push(event)},id=>({suggestion:'main',save:targetBranch=>store.putRecord('issue-data',id,{id,targetBranch})}));
  const post=(suffix:string,payload:object)=>app.inject({method:'POST',url:base+suffix,payload});
  async function wait(seq:string){
@@ -135,12 +142,12 @@ async function fixture(t:TestContext,customPlan?:object){
 
 const assignees=['x00000123','y00000456'];
 const denied='HTTP 400: The assignee user must be Committer or higher-level or setting in protected branches, or set the disable merge by self. Please check the following noAuthUsers: x00000123 (CH.00201400)';
-async function mrFixture(t:TestContext,error:string,people=assignees){
- const {begin,post,wait,mr,state,store}=await fixture(t);
+async function mrFixture(t:TestContext,error:string|string[],people=assignees,options:MrPeople={}){
+ const {begin,post,wait,mr,state,store}=await fixture(t,undefined,options);
  const settings=new MrConfiguration(store);
  const configure=(people:string[])=>settings.save({...settings.get(),roles:{reviewers:[],approvers:[],assignees:[]},
   repositories:[{repository:item.repo,roles:{assignees:people}}]});
- configure(people);mr.error=error;
+ configure(people);mr.errors=typeof error==='string'?[error]:[...error];
  async function publish(){
   const {seq}=await begin();
   assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
@@ -186,7 +193,7 @@ test('已创建 MR 的人员配置失败保留地址，手动重试并发互斥�
 test('重试沿用原任务人员，应用新配置时读取该仓库最新设置，普通错误不剔除人员',async t=>{
  const {mr,resume,configure,state}=await mrFixture(t,denied.replace('CH.00201400','CH.UNKNOWN'));
  configure(['z00000789']);
- mr.error=denied.replace('HTTP 400','HTTP 403');
+ mr.errors.push(denied.replace('HTTP 400','HTTP 403'));
  assert.equal((await resume()).state,'失败');
  assert.deepEqual(mr.updates,[assignees.join(','),assignees.join(',')]);
  assert.equal((await resume('apply-settings')).state,'已创建 MR');
@@ -214,27 +221,78 @@ test('仅按 CodeHub 明确的拒绝名单缩减本次 MR 的合并人，不污�
  assert.deepEqual(mr.updates,[assignees.join(','),'y00000456']);
  assert.doesNotMatch(JSON.stringify([run,mr.events]),/noAuthUsers|x00000123|y00000456/);
  assert.deepEqual(settings.snapshot(item.repo).roles.assignees,assignees);
- mr.error='';
  const second=await publish();
  assert.notEqual(second.seq,run.seq);assert.equal(second.state,'已创建 MR',second.message);
  assert.deepEqual(mr.updates,[assignees.join(','),'y00000456',assignees.join(',')]);
 });
 
-test('合并人全被拒绝时不清空角色，重试保留排除名单，应用最新人员配置后恢复',async t=>{
- const {run,mr,configure,resume,state}=await mrFixture(t,denied,['x00000123']);
- assert.equal(run.state,'失败');assert.equal(run.diagnostic?.code,'MR_SETUP_FAILED');
- assert.match(run.message,/授权/);
- mr.error='';configure(['y00000456']);
- assert.equal((await resume()).state,'失败');
- assert.deepEqual(mr.updates,['x00000123']);
- assert.equal((await resume('apply-settings')).state,'已创建 MR');
- assert.deepEqual(mr.updates,['x00000123','y00000456']);
+test('合并人连续两次被拒绝，每次只剔除指定人员，保留剩余一人',async t=>{
+ const team=[...assignees,'z00000789'];
+ const {run,mr,settings,state}=await mrFixture(t,[denied,denied.replace('x00000123','y00000456')],team);
+ assert.equal(run.state,'已创建 MR',run.message);
+ assert.match(run.message,/已跳过/);
+ assert.deepEqual(mr.updates,[team.join(','),'y00000456,z00000789','z00000789']);
+ assert.deepEqual(settings.snapshot(item.repo).roles.assignees,team);
  assert.equal(state.uploads,1);
+});
+
+test('只排除明确不存在的候选账号，普通 404 不推断缺人',async t=>{
+ const {run,mr,state}=await mrFixture(t,['error: HTTP 400: User X00000123 does not exist','HTTP 404: Merge request not found']);
+ assert.equal(run.state,'失败');
+ assert.deepEqual(mr.updates,[assignees.join(','),'y00000456']);
+ assert.equal(state.uploads,1);
+ assert.doesNotMatch(JSON.stringify([run,mr.events]),/x00000123|y00000456/i);
+});
+
+test('合并人全被拒绝时问题单任务跳过该角色，不提交空名单或修改公共配置',async t=>{
+ const {run,mr,settings,state}=await mrFixture(t,denied,['x00000123']);
+ assert.equal(run.state,'已创建 MR',run.message);assert.match(run.message,/已跳过/);
+ assert.deepEqual(mr.updates,['x00000123']);
+ assert.deepEqual(settings.snapshot(item.repo).roles.assignees,['x00000123']);
+ assert.equal(state.uploads,1);
+});
+
+test('部分剔除后普通 CLI 错误不再删人，重试当前步骤保留原任务的排除名单',async t=>{
+ const {run,mr,configure,resume,state}=await mrFixture(t,[denied,'private-output: y00000456 unavailable']);
+ assert.equal(run.state,'失败');assert.equal(run.diagnostic?.code,'MR_SETUP_FAILED');
+ assert.deepEqual(mr.updates,[assignees.join(','),'y00000456']);
+ configure(['z00000789']);
+ const done=await resume();
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual(mr.updates,[assignees.join(','),'y00000456','y00000456']);
+ assert.equal(state.uploads,1);
+});
+
+test('更新成功后多次回读仅排除稳定缺席的成员，不再写入已有成员',async t=>{
+ const team=[...assignees,'z00000789'];
+ const {run,mr,settings}=await mrFixture(t,[],team,{readback:()=>assignees.map(username=>({username}))});
+ assert.equal(run.state,'已创建 MR',run.message);assert.match(run.message,/已跳过/);
+ assert.ok(mr.reads>=2);assert.deepEqual(mr.updates,[team.join(',')]);
+ assert.deepEqual(settings.snapshot(item.repo).roles.assignees,team);
+ const events=mr.events.filter(e=>typeof e==='object'&&e&&'event' in e&&e.event==='mr_people_excluded');
+ assert.equal(events.length,1);
+ assert.partialDeepStrictEqual(events[0],{role:'assignees',excludedCount:1,remainingCount:2});
+ assert.doesNotMatch(JSON.stringify([run,mr.events]),/x00000123|y00000456|z00000789/);
+});
+
+test('人员回读延迟后恢复不误排人员，更新保留手动添加的成员',async t=>{
+ const {run,mr}=await mrFixture(t,[],assignees,{existing:['other'],readback:n=>
+  (n===1?['other','x00000123']:['other',...assignees]).map(username=>({username}))});
+ assert.equal(run.state,'已创建 MR',run.message);assert.doesNotMatch(run.message,/已跳过/);
+ assert.ok(mr.reads>=2);assert.equal(mr.updates.length,1);
+ assert.deepEqual(mr.updates[0]!.split(',').sort(),['other',...assignees].sort());
+ assert.doesNotMatch(JSON.stringify(mr.events),/mr_people_excluded/);
+});
+
+for(const missing of [true,false])test('回读缺少'+(missing?'人员字段':'人员账号')+'时停止核对，不能推断人员不合格',async t=>{
+ const {run,mr}=await mrFixture(t,[],assignees,{readback:()=>missing?undefined:[{username:'x00000123'},{}]});
+ assert.equal(run.state,'失败');assert.equal(run.diagnostic?.code,'MR_SETUP_FAILED');
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+ assert.doesNotMatch(JSON.stringify(mr.events),/mr_people_excluded/);
 });
 
 test('修复分支、提交、仓库或 MR 标识发生变化时手动恢复不写入远端',async t=>{
  const {mr,run,resume,state}=await mrFixture(t,'private-output');
- mr.error='';
  for(const override of [{iid:8},{web_url:run.url.replace('/o/','/other/')},{mr_url:run.url.replace('/o/','/other/')},{state:'closed'},
   {source_branch:'other'},{target_branch:'release'},{sha:undefined},{sha:'a'.repeat(40)},{diff_refs:{head_sha:'b'.repeat(40)}}]){
   mr.override=override;
