@@ -3,7 +3,7 @@ import type {ProcessResult} from '../../infrastructure/process.js';
 import {redactDiagnostic} from '../autout/diagnostics.js';
 
 type LogRun={id:string;seq:string;step:number;state:string;attempt:number};
-const stages=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR','已完成'];
+const stages=['拉取代码','修改代码','变更验证','提交代码','推送并创建 MR','已完成'];
 type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'finished'|'interrupted';
 export type TestReport={label:string;tests:number;passed:number;failures:number;errors:number;skipped:number;missing:number};
 export type CommandFailure={tool:string;operation:string;exitCode?:number;timedOut?:boolean;hint?:string};
@@ -14,18 +14,22 @@ const localHints:Record<string,string>={
 };
 
 // The caller supplies a controlled failure reason and command metadata, never stdout, argv or paths.
-export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:CommandFailure,reports:TestReport[]=[]){
+export type CandidateFile={repository:string;path:string;line?:number};
+export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:CommandFailure,reports:TestReport[]=[],candidates?:CandidateFile[]){
  const caseFailed=reports.some(r=>r.errors||r.failures)||command?.hint==='测试用例失败';
  const code=run.state==='待核对'?'MR_RESULT_UNKNOWN':run.state==='已中断'?'TASK_INTERRUPTED':
   run.step===0?'CHECKOUT_FAILED':run.step===1?(analyzing?'ANALYSIS_FAILED':'REPAIR_FAILED'):
   run.step===2?(caseFailed?'UT_CASE_FAILED':'UT_CHECK_FAILED'):'COMMIT_FAILED';
  const stage=run.step===1&&analyzing?'只读分析':stages[run.step]??'任务处理';
  const hint=command?.hint??localHints[reason];
- return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{})};
+ return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{}),...(candidates?.length?{candidates}:{})};
 }
 
 // Only messages constructed by this workflow may be recorded verbatim.
 export class FixError extends Error {}
+export class AnalysisError extends FixError {
+ constructor(message:string,readonly candidates:CandidateFile[]){super(message);}
+}
 
 export function failureReason(error:unknown,aborted=false){
  if(aborted)return '任务已中断';
@@ -68,7 +72,7 @@ export function fixLogger(logs:LogSink,r:LogRun){
   try{
    logs.task('issues','solutions',{
     time:new Date().toISOString(),id:r.id,seq:r.seq,attempt:r.attempt,event,state:r.state,
-    stage:event==='queued'?'排队':stages[r.step],...fields
+    stage:event==='queued'?'排队':r.state==='分析中'&&r.step===1?'只读分析':stages[r.step],...fields
    });
   }catch{
    // A broken diagnostic sink must never turn an upload into a retry.

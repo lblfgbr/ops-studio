@@ -1,6 +1,6 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {link,mkdtemp,mkdir,readFile,symlink,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -17,7 +17,7 @@ const original='class Demo {int a=1;}';
 type Run={
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
  branch:string;attempt:number;superseded?:boolean;
- diagnostic?:{code:string;stage:string;reason:string};
+ diagnostic?:{code:string;stage:string;reason:string;candidates?:unknown[]};
  previousPlan?:{version:number;solution:string};
  plan?:{version:number;cause:string;solution:string;files:string[];evidence:string[];risks:string;validation:string;baseSha:string};
 };
@@ -28,7 +28,7 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,customPlan?:object){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -37,7 +37,8 @@ async function fixture(t:TestContext){
  await mkdir(join(origin,'src/main/java'),{recursive:true});
  await writeFile(join(origin,src),original);
  await git(origin,'init','-b','main');
- await git(origin,'add','src');
+ await writeFile(join(origin,'pom.xml'),'<project/>');
+ await git(origin,'add','src','pom.xml');
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
@@ -70,6 +71,7 @@ async function fixture(t:TestContext){
   if(args[0]==='pi'){
    assert.ok(args.includes('read,grep,find,ls'));
    state.analyses++;
+   if(customPlan)return ok(customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
    return ok({cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'新增默认值测试',edits:[
@@ -144,15 +146,15 @@ test('空 edits 失败后按任务读取当时的四项分析输入，重新分�
 
 test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{
  const {state,post,wait,store}=await fixture(t);
- state.testPath='private-name/pom.xml';
+ state.testPath='private-name/.git/config';
  const response=await post('',{items:[item],review:true});
  assert.equal(response.statusCode,200);
  const run=await wait(response.json().ids[0]);
  assert.equal(run.state,'失败');
  assert.equal(run.diagnostic?.code,'ANALYSIS_FAILED');
  assert.equal(run.diagnostic.stage,'只读分析');
- assert.match(run.diagnostic.reason,/修改超出源码或测试范围，方案第 2 项涉及构建或测试配置，请移除该项/);
- assert.doesNotMatch(JSON.stringify(run),/private-name|pom\.xml/);
+ assert.match(run.diagnostic.reason,/修改超出工作区范围，方案第 2 项包含不安全的路径段/);
+ assert.doesNotMatch(JSON.stringify(run),/private-name|\.git\/config/);
  assert.equal(run.plan,undefined);
  assert.equal(store.getRecord('issue-fix-draft',run.seq),undefined);
  assert.equal(await git(run.dir,'branch','--show-current'),'main');
@@ -175,11 +177,10 @@ test('只读与应用共用规范化路径，拒绝越界路径且不改写原�
  }),'');
  for(const [path,reason] of [
   ['/'+ut,/相对路径/],['C:\\'+ut,/相对路径/],['\\\\host\\'+ut,/相对路径/],
-  ['service/../'+ut,/不安全/],['service\\..\\'+ut,/不安全/],['.hidden/'+ut,/不安全/],
-  ['service/target/'+ut,/生成目录/],['website\\dist\\demo.js',/生成目录/],
-  ['website/jest.config.js',/配置/],['demo/src/test/DemoTest.java',/标准 Java 目录/],
-  ['frontend/demo.test.js',/前端目录/],['src/main/resources/log.xml',/文件类型/],
-  [ut+':7',/路径字符/]
+  ['service/../'+ut,/不安全/],['service\\..\\'+ut,/不安全/],
+  ['.GiT/config',/不安全/],['service/.git/HEAD',/不安全/],
+  ['CON',/不安全/],['service/nul.txt',/不安全/],['COM1.log',/不安全/],['LPT9',/不安全/],
+  [ut+':7',/路径字符|不安全/]
  ] as const){
   await assert.rejects(plan(path),reason);
  }
@@ -191,6 +192,66 @@ test('只读与应用共用规范化路径，拒绝越界路径且不改写原�
  assert.deepEqual(result.paths,summary.files);
  assert.equal(await readFile(join(root,main),'utf8'),'class Demo {int a=2;}');
  assert.match(await readFile(join(root,testPath),'utf8'),/assertEquals/);
+});
+
+test('同一方案允许跨语言、配置、隐藏目录和带空格的中文路径，确认后才删除匹配片段并写入新文件',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-text-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const readme='使用 说明.md',before='\uFEFF标题\r\n过期内容\r\n保留\r\n';
+ await writeFile(join(root,readme),before);
+ const edits=[
+  {path:readme,before:'过期内容\n',after:''},
+  {path:'.config/构建 参数.yaml',before:'',after:'enabled: true\n'},
+  {path:'.editorconfig',before:'',after:'root = true\n'},
+  {path:'pom.xml',before:'',after:'<project/>'},
+  {path:src,before:'',after:original},
+  {path:'website/src/demo.ts',before:'',after:'export const enabled = true;'},
+  {path:'tools/demo.py',before:'',after:'enabled = True\n'},
+  {path:'Dockerfile',before:'',after:'FROM scratch\n'}
+ ];
+ const {draft,summary}=await reviewCode(root,async()=>JSON.stringify({cause:'配置不一致',solution:'同步配置与说明',edits}),'');
+ assert.deepEqual(summary.files,edits.map(edit=>edit.path));
+ assert.equal(await readFile(join(root,readme),'utf8'),before);
+ await assert.rejects(readFile(join(root,'pom.xml')),{code:'ENOENT'});
+ const result=await applyReview(root,draft);
+ assert.deepEqual(result.paths,summary.files);
+ assert.equal(await readFile(join(root,readme),'utf8'),'\uFEFF标题\r\n保留\r\n');
+ for(const {path,after} of edits.slice(1))assert.equal(await readFile(join(root,path),'utf8'),after);
+});
+
+test('拒绝含空字节或非法 UTF-8 的已有文件，保留原始字节',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-bytes-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const path='settings.txt',target=join(root,path);
+ const plan=()=>reviewCode(root,async()=>JSON.stringify({
+  cause:'内容错误',solution:'替换内容',edits:[{path,before:'old',after:'new'}]
+ }),'');
+ for(const invalid of [0,0xff]){
+  const bytes=Buffer.concat([Buffer.from('old'),Buffer.from([invalid])]);
+  await writeFile(target,bytes);
+  await assert.rejects(plan(),/二进制|UTF-8|编码|文本/);
+  assert.deepEqual(await readFile(target),bytes);
+ }
+});
+
+test('审阅时拒绝目录软链接和硬链接，确认时重新检查文件的链接数',async t=>{
+ const parent=await mkdtemp(join(tmpdir(),'issue-links-'));
+ t.after(()=>rm(parent,{recursive:true,force:true}));
+ const root=join(parent,'repo'),outside=join(parent,'outside');
+ await mkdir(root);await mkdir(outside);
+ const file='settings.txt',target=join(root,file),external=join(outside,file);
+ await writeFile(target,'old');await writeFile(external,'old');
+ await symlink(outside,join(root,'linked'),'junction');
+ const plan=(path:string)=>reviewCode(root,async()=>JSON.stringify({
+  cause:'内容错误',solution:'替换内容',edits:[{path,before:'old',after:'new'}]
+ }),'');
+ await assert.rejects(plan('linked/'+file),/链接/);
+ const {draft}=await plan(file);
+ await link(target,join(outside,'alias.txt'));
+ await assert.rejects(plan(file),/链接/);
+ await assert.rejects(applyReview(root,draft),/链接/);
+ assert.equal(await readFile(target,'utf8'),'old');
+ assert.equal(await readFile(external,'utf8'),'old');
 });
 
 test('换分支需当前任务及方案版本，原子失效旧方案并在独立目录重新只读分析',async t=>{
@@ -391,5 +452,56 @@ test('方案确认后 UT 失败不会上传，手动重试进入新的只读审�
  assert.notEqual(retry.dir,first.dir);
  assert.equal(state.analyses,2);
  assert.equal(state.tests,1);
+ assert.equal(state.uploads,0);
+});
+
+test('空修改时传递可核对的候选文件和原因，忽略任意输出和不存在或超出范围的文件',async t=>{
+ const {wait,post,state}=await fixture(t,{reason:'ambiguous_match',edits:[],cause:'private-output',candidates:[
+  {path:src,line:1,detail:'private-output'},{path:'does-not-exist'},{path:'../secret'},{path:src,repository:'Other'},{path:'.git/config'}
+ ]});
+ const run=await wait((await post('',{items:[item],review:true})).json().ids[0]);
+ assert.equal(run.state,'失败');
+ assert.equal(run.diagnostic?.code,'ANALYSIS_FAILED');
+ assert.match(run.diagnostic.reason,/多个可能/);
+ assert.deepEqual(run.diagnostic.candidates,[{repository:item.repo,path:src,line:1}]);
+ assert.doesNotMatch(JSON.stringify(run),/private-output|secret|does-not-exist/);
+ assert.equal(state.analyses,1);
+ assert.equal(state.branchChecks+state.uploads,0);
+});
+
+test('旧接口扩大修改范围后也需先审阅，批准后精确暂存中文空格与方括号文件名',async t=>{
+ const path='.config/配置 [abc].yaml';
+ const {wait,post,state}=await fixture(t,{cause:'配置错误',solution:'补齐配置',edits:[{path,before:'',after:'enabled: true\n'}]});
+ const run=await wait((await post('',{items:[item]})).json().ids[0]);
+ assert.equal(run.state,'待确认',run.message);
+ assert.equal(run.review,true);
+ assert.equal(state.branchChecks+state.uploads,0);
+ assert.equal(await git(run.dir,'status','--porcelain'),'');
+ assert.equal((await post('/'+run.seq+'/approve',{version:1})).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(await git(run.dir,'show','HEAD:'+path),'enabled: true');
+ assert.equal(state.tests,0);
+ assert.equal(state.analyses,1);
+ assert.equal(state.uploads,1);
+});
+
+test('文件差异未通过检查时禁止提交和上传',async t=>{
+ const {begin,post,state,wait}=await fixture(t,{cause:'说明过时',solution:'更新说明',edits:[{path:'README.md',before:'',after:'text   \n'}]});
+ const run=await begin();
+ assert.equal((await post('/'+run.seq+'/approve',{version:1})).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.diagnostic?.stage,'变更验证');
+ assert.equal(state.tests+state.uploads,0);
+ assert.equal(await git(run.dir,'rev-parse','HEAD'),run.plan?.baseSha);
+});
+
+test('包含源码删除片段及新 UT 的扩大范围方案必须先审阅',async t=>{
+ const {post,wait,state}=await fixture(t,{cause:'废弃字段',solution:'删除字段',edits:[
+  {path:src,before:'int a=1;',after:''},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertNotNull(new Demo());} }'}
+ ]});
+ const run=await wait((await post('',{items:[item]})).json().ids[0]);
+ assert.equal(run.state,'待确认',run.message);
+ assert.equal(await readFile(join(run.dir,src),'utf8'),original);
  assert.equal(state.uploads,0);
 });

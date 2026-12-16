@@ -115,7 +115,8 @@ function visible(){
  });
 }
 let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
-const fixSteps=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR'];
+const fixSteps=['拉取代码','应用修改','变更验证','提交代码','推送并创建 MR'];
+const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验。';
 
 const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'));
 function blocked(t){
@@ -172,7 +173,7 @@ function fixConfig(targets,previous){
   </section>`;
  }).join('')}
  <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
- <p>Pi 按目标分支只读分析范围内的所有仓库。每单确认方案后，只修改方案指定的一个仓库。验证通过后自动提交、推送并创建 MR。</p>
+ <p>Pi 按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后自动提交、推送并创建 MR。</p>
  <div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
@@ -180,7 +181,7 @@ function fixConfig(targets,previous){
  d.scrollTop=0;
 }
 function fixStatus(r){
- return r.state==='执行中'?fixSteps[r.step]:r.state;
+ return r.state==='执行中'?fixSteps[r.step]:r.state==='UT 失败'?'验证失败':r.state;
 }
 const fixPicked=new Set();
 const removable=r=>awaitingPlan(r)||['已创建 MR','UT 失败','失败','已中断'].includes(r.state);
@@ -272,7 +273,7 @@ function fixRows(){
   <div><button data-fx="detail" data-seq="${seq}">${esc(r.title||r.id)}</button>
   <small><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(r.id)}">${esc(r.id)}</a></small></div></div></td>
   <td title="${esc(r.repositories?.join('、')||r.repo)}">${esc(runRepo(r))}<small>${esc(r.branch)}</small></td>
-  <td>#${seq}<small>${r.plan?'方案 V'+esc(r.plan.version)+' · ':''}${r.step>2?'UT 通过':r.state==='UT 失败'?'UT 失败':esc(r.step)+' / 5 步完成'}</small></td>
+  <td>#${seq}<small>${r.plan?'方案 V'+esc(r.plan.version)+' · ':''}${r.step>2?'验证通过':r.state==='UT 失败'?'验证未通过':esc(r.step)+' / 5 步完成'}</small></td>
   <td><span class="${runGroup(r)==='todo'?'pending':'ok'}">${esc(label)}</span></td>
   <td class="ixops">${url?`<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)}</a>`:''}
   ${awaitingPlan(r)?`<button data-fx="plan" data-seq="${seq}">${r.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`:''}
@@ -376,7 +377,7 @@ function reviewMarkup(){
  <div class="ip-line ip-controls"><button class="kc-btn quiet" data-fx="leave-plan">← ${location.hash==='#/runs'?'解决任务':'问题单列表'}</button><span>任务 #${esc(r.seq)}</span>${editing?'':runNav(r)}</div>
  <div class="kc-heading"><div><h1 id="ixhead" tabindex="-1" autofocus>${esc(r.title)}</h1><p>${esc(context.join('　·　'))}</p><div class="ir-target">目标分支　${runTarget(r)}</div></div></div>
  <div class="ip-flow"><div aria-current="step"><span>1</span>审阅方案</div><div><span>2</span>自动修复与验证</div><div><span>3</span>创建 MR</div></div>
- <p class="ip-note" role="status">先核对证据和方案，再决定是否让 AI 改代码。当前未修改任何文件。</p>
+ <p class="ip-note" role="status">先核对证据和方案，再决定是否让 AI 修改文件。当前未修改任何文件。</p>
  <div class="ip-pair">
  <section class="kc-panel ip-panel">
  <div class="ip-line"><h2>AI 分析</h2><span class="ok">只读分析</span></div>
@@ -398,7 +399,7 @@ function reviewMarkup(){
  ${editing?`<div class="ip-adjust"><label for="ip-note"><b>调整方案</b></label><p>补充约束或修改要求，重新分析后再确认。</p>
  <textarea maxlength="4000" id="ip-note" rows="4" placeholder="例如，保持接口兼容，增加边界场景测试">${esc(r.note)}</textarea>
  <div class="ip-buttons"><button class="kc-btn" data-fx="cancel-adjust">取消</button><button class="kc-btn primary" data-fx="revise">更新方案</button></div></div>`:
- `<div class="ip-decision"><p>确认后自动修复并运行定向和全量 UT。通过后自动提交、推送并创建 MR，等待人工评审。</p>
+ `<div class="ip-decision"><p>确认后按改动执行校验。${checkPolicy}验证通过后自动提交、推送并创建 MR，等待人工评审。</p>
  <div class="ip-buttons">${paused?'':'<button class="kc-btn" data-fx="hold">暂不修复</button>'}
  <button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>
  <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled':''}>确认方案并启动</button></div></div>`}
@@ -479,19 +480,19 @@ function fixDetail(r){
  const failed=['失败','已中断','UT 失败'].includes(r.state);
  const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
- const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','单元测试','提交代码','推送与创建 MR'];
+ const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码','推送与创建 MR'];
  const summary=replaced?'旧方案已失效':{
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
   '待核对':'MR 状态待核对','排队中':'任务已排队','UT 失败':'验证未通过，已停止提交',
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
  }[r.state]||'正在'+steps[r.step];
- const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认方案后才会修改代码。验证通过后自动提交、推送并创建 MR。':
+ const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
-  analyzing?'只读检查目标分支并生成方案。确认前不会修改业务代码。':
+  analyzing?'只读检查目标分支并生成方案。确认前不会修改文件。':
   failed?'请查看下方诊断信息。':r.message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
- const reports=['已检出 '+r.branch+'。',r.summary,'定向与全量测试通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
- const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改业务代码和回归测试。','先执行定向测试，通过后再跑全量回归。','核对工作区与验证快照。','正在向 CodeHub 提交合并请求。'];
+ const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
+ const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。','正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
@@ -512,7 +513,7 @@ function fixDetail(r){
   <div class="it-info"><h3>任务信息</h3>
    <dl>${r.repositories?.length?'<dt>分析范围</dt><dd>'+esc(r.repositories.join('、'))+'</dd>':''}
     <dt>${r.repositories?.length?'目标仓库':'代码仓'}</dt><dd>${esc(r.repo||'尚未定位')}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
-   <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}<p>定向测试检查本次修复涉及的用例，全量回归检查整个项目的测试用例。</p></section>
+   <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}${!r.tests&&r.step<3?'<p>'+checkPolicy+'</p>':''}</section>
    <details><summary>执行信息</summary><dl>
     <dt>修复分支</dt><dd><code>${esc(r.source||'—')}</code></dd>
     <dt>工作目录</dt><dd>${esc(r.dir||'—')}</dd>
@@ -735,7 +736,7 @@ function capture(d,targets){
 function issueProblem(t){
  const run=latestFor(t);
  if(!run)return '';
- const label=run.state==='待核对'?'远端状态待核对':run.state==='UT 失败'?'单元测试失败':['失败','已中断'].includes(run.state)?run.state:'';
+ const label=run.state==='待核对'?'远端状态待核对':run.state==='UT 失败'?'验证失败':['失败','已中断'].includes(run.state)?run.state:'';
  return label?`<button class="iv-problem" data-fx="detail" data-seq="${esc(run.seq)}">${label} · 查看原因</button>`:'';
 }
 function list(){return visible().map(t=>{
@@ -843,7 +844,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.260 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.261 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
