@@ -27,7 +27,8 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
  try{
   await mkdir(join(root,'src/main/java'),{recursive:true});
   await writeFile(join(root,src),'class Demo {int a=1;}');
-  await git(root,'init','-b','main');await git(root,'add','src');
+  await writeFile(join(root,'pom.xml'),'<project/>');
+  await git(root,'init','-b','main');await git(root,'add','src','pom.xml');
   await git(root,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
   fixRoutes(app,store,()=>({title:'修复错误',context:'private-ticket-context'}),async(args,cwd,timeout)=>{
    const ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
@@ -190,6 +191,7 @@ test('Jest 定向和全量均需包含新增用例，越界编辑拒绝落盘',a
  const root=await mkdtemp(join(tmpdir(),'fix-js-')),dir=join(root,'repo');
  try{
   await mkdir(join(dir,'website'),{recursive:true});
+  await writeFile(join(dir,'website/package.json'),'{"scripts":{"test":"jest"}}');
   const edits=[{path:'website/feature.js',before:'',after:'export const feature=1;'},{path:'website/feature.test.js',before:'',after:'test("feature",()=>expect(feature).toBe(1))'}];
   const plan=()=>JSON.stringify({cause:'根因',solution:'修复',edits});
   const changes=await editCode(dir,async()=>plan(),'test');
@@ -215,7 +217,7 @@ test('全量回归不能复用定向 UT 的旧报告',async()=>{
   await assert.rejects(verify(root,async(_,label)=>{
    if(label==='定向 UT')await writeFile(join(dir,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test"/></testsuite>');
    return '';
-  },{paths:[],tests:['src/test/java/DemoTest.java'],js:false,cause:'',solution:''}),/全量回归/);
+  },{suites:[{tests:['src/test/java/DemoTest.java'],js:false}],resources:0}),/全量回归/);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 
@@ -282,4 +284,46 @@ test('并行解决任务的失败日志按单号和任务编号区分，仅提�
   assert.ok(events.some(e=>e.id===items[0]!.id&&e.hint==='认证失败或权限不足'));
   assert.ok(events.some(e=>e.id===items[1]!.id&&e.event==='command_error'&&e.reason==='ENOENT'));
  }finally{await app.close();store.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('同仓混合修改没有新增测试时，按项目分别核验 Maven 和 Jest 全量报告，不构造空定向参数',async t=>{
+ const {editCode,verify}=await import('../src/modules/issues/fix-code.js');
+ const root=await mkdtemp(join(tmpdir(),'mixed-')),dir=join(root,'repo');
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(join(dir,'website'),{recursive:true});
+ await writeFile(join(dir,'pom.xml'),'<project/>');
+ await writeFile(join(dir,'website/package.json'),'{"scripts":{"test":"jest"}}');
+ const edits=[{path:'website/src/page.ts',before:'',after:'export const page=2;'},
+  {path:'module/src/main/java/Count.java',before:'',after:'class Count {int n=1;}'},
+  {path:'module/src/test/resources/example.txt',before:'',after:'1'}];
+ const changes=await editCode(dir,async()=>JSON.stringify({cause:'计数有误',solution:'同步计数',edits}),'');
+ const labels:string[]=[];
+ const result=await verify(dir,async(args,label)=>{
+  labels.push(label);
+  assert.ok(!args.some(a=>a.startsWith('-Dtest=')||a==='--runTestsByPath'));
+  if(args[0]==='mvn'){
+   const report=join(dir,'target/surefire-reports');
+   await mkdir(report,{recursive:true});
+   await writeFile(join(report,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test"/></testsuite>');
+  }
+  const output=args.find(a=>a.startsWith('--outputFile='));
+  if(output)await writeFile(output.slice(13),JSON.stringify({numTotalTests:1,testResults:[{name:'demo.test.js',status:'passed',assertionResults:[{title:'demo',status:'passed'}]}]}));
+  return '';
+ },changes);
+ assert.deepEqual(labels,['全量回归','安装 website 依赖','全量回归']);
+ assert.match(result,/Java 全量通过 1 条，Jest 全量通过 1 条/);
+});
+
+test('仅改已有测试时，Gradle 和 Vitest 项目不误执行 Maven 或 Jest',async t=>{
+ const {editCode,verify}=await import('../src/modules/issues/fix-code.js');
+ const root=await mkdtemp(join(tmpdir(),'other-runners-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(join(root,'src/test/java'),{recursive:true});
+ await mkdir(join(root,'website'));
+ await writeFile(join(root,'build.gradle'),'plugins {}');
+ await writeFile(join(root,'website/package.json'),'{"scripts":{"test":"vitest"}}');
+ const edits=['src/test/java/DemoTest.java','website/demo.test.ts'].map(path=>({path,before:'old',after:'new'}));
+ for(const {path} of edits)await writeFile(join(root,path),'// old');
+ const changes=await editCode(root,async()=>JSON.stringify({cause:'说明错误',solution:'修正注释',edits}),'');
+ assert.match(await verify(root,async()=>assert.fail('不应运行外部测试工具'),changes),/未运行 UT/);
 });

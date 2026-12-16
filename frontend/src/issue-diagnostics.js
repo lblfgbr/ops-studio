@@ -7,7 +7,7 @@ const copyIcon='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stro
 const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const codes=['UT_CASE_FAILED','UT_CHECK_FAILED','TASK_INTERRUPTED','MR_RESULT_UNKNOWN','CHECKOUT_FAILED','ANALYSIS_FAILED','REPAIR_FAILED','COMMIT_FAILED'];
-const steps=['拉取代码','修复代码','单元测试','提交代码','推送并创建 MR'];
+const steps=['拉取代码','修复代码','变更验证','提交代码','推送并创建 MR'];
 const timeFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'});
 function timestamp(value){
  const ms=typeof value==='string'?Date.parse(value):NaN;
@@ -16,9 +16,24 @@ function timestamp(value){
 function references({id,seq}){
  return [/^DTS\d{5,24}$/.test(id)?String(id):'',/^[a-f0-9]{12}$/.test(seq)?'任务 #'+seq:''].filter(Boolean).join('　');
 }
+const sensitiveName=/(?:auth|bearer|cookie|credential|password|passwd|token|secret|private|api[-_]?key|(?:^|[/_.-])(?:sk|sdk|gh[porsu])[-_]|[a-z]\d{4,}|(?:^|[/_.-])[a-z]+\d+(?:$|[/_.-])|[a-z0-9]{30,})/i;
 function safeName(value){
- if(typeof value!=='string'||!/^[a-z0-9][\w./-]{0,199}$/i.test(value)||/(?:auth|bearer|cookie|credential|password|passwd|token|secret|private|api[-_]?key|(?:^|[/_.-])(?:sk|sdk|gh[porsu])[-_]|[a-z]\d{4,}|(?:^|[/_.-])[a-z]+\d+(?:$|[/_.-])|[a-z0-9]{30,})/i.test(value))return '';
+ if(typeof value!=='string'||!/^[a-z0-9][\w./-]{0,199}$/i.test(value)||sensitiveName.test(value))return '';
  return value;
+}
+// Paths appear only in the editable report. Never include free-form tool output.
+function candidateFiles(r){
+ const files=r.diagnostic?.candidates;
+ if(r.diagnostic?.code!=='ANALYSIS_FAILED'||!Array.isArray(files))return [];
+ const scope=Array.isArray(r.repositories)&&r.repositories.length?r.repositories:[r.repo];
+ return files.slice(0,5).flatMap(file=>{
+  const repo=safeName(file?.repository),path=file?.path,line=file?.line;
+  if(!repo||!scope.includes(repo)||repo.includes('/')||repo.includes('..')||repo.endsWith('.'))return [];
+  if(typeof path!=='string'||path.length>260||sensitiveName.test(path)||!/^[\p{L}\p{M}\p{N}_./ -]+$/u.test(path))return [];
+  if(path.split('/').some(part=>!part||/^[. ]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))return [];
+  const suffix=count(line)&&line>0&&line<=10000000?':'+line:'';
+  return [repo+'/'+path+suffix];
+ });
 }
 // Accept only short, single-line product messages. Tool output, addresses, account
 // identifiers and arbitrary English text are never diagnostic categories.
@@ -26,7 +41,7 @@ function productMessage(text){
  if(typeof text!=='string'||text.length>220||!text)return '';
  const normalized=text.replace(/DTS\d{5,24}|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
   .replace(/字段 (?:edits|evidence|validation|risks|solution|cause)(?:\.\d+)?(?:\.(?:before|after|path))? /g,'')
-  .replace(/\b(?:DTS|Token|CodeHub|Pi|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
+  .replace(/\b(?:DTS|Token|CodeHub|Pi|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|Unicode|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
  if(/密码|密钥|原文|原始日志|补充要求|凭据[为是]|账号[为是]|工号[为是]|[^\u3400-\u9fff 0-9，。、“”《》·（）！\-]/.test(normalized)||/\d{5}/.test(normalized))return '';
  return text;
 }
@@ -42,7 +57,7 @@ function runContext(r){
 }
 function testReports(reports){
  if(!Array.isArray(reports))return [];
- return reports.slice(0,2).flatMap(report=>{
+ return reports.slice(0,4).flatMap(report=>{
   if(!['定向 UT','全量回归'].includes(report?.label)||![report.tests,report.passed,report.failures,report.errors,report.skipped,report.missing].every(count))return [];
   const {label,tests,passed,failures,errors,skipped,missing}=report;
   return [label+'　通过 '+passed+'/'+tests+'，失败 '+failures+'，错误 '+errors+'，跳过 '+skipped+(missing?'，缺少 '+missing+' 个测试文件的通过记录':'')];
@@ -58,7 +73,7 @@ function taskAdvice(step,hint){
  if(['连接超时','连接被拒绝','域名解析失败','证书校验失败'].includes(hint))return '请检查服务地址、访问网络和证书配置。';
  if(hint==='编译失败'||hint==='依赖解析失败')return '先检查构建依赖和编译结果，再重新分析。';
  return ['检查仓库地址、目标分支和访问权限。','核对仓库、分支与工作区，补充复现步骤后重新分析。',
-  '核对测试报告和未通过的用例，再补充要求并重新分析。','先核对本地提交和工作区与验证快照是否一致。'][step]||'请按任务编号核对后端记录。';
+  '核对文件校验结果或测试报告，补充修复要求后重新分析。','先核对本地提交和工作区与验证快照是否一致。'][step]||'请按任务编号核对后端记录。';
 }
 function runDiagnostic(r){
  if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
@@ -70,7 +85,8 @@ function runDiagnostic(r){
  const title=uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
  const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
  const hint=productMessage(d.hint),reason=productMessage(d.reason)||productMessage(r.message);
- const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&reason.startsWith('修改超出源码或测试范围');
+ const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&/^修改超出(?:工作区范围|源码或测试范围)/.test(reason);
+ const candidates=step===1?candidateFiles(r):[];
  const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
   (uncertain?'尚未确认远端操作的最终结果。':'任务未完成，请按任务编号核对后端执行记录。');
  const tool=['git','mvn','npm','pi','codehub-cli'].includes(d.tool)?d.tool:'';
@@ -79,11 +95,12 @@ function runDiagnostic(r){
   outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
- const next=outOfScope?'请在补充要求中限定仓库相对路径，仅修改 Java 源码并新增独立测试，或仅修改 website 下的 JS、TS 源码并新增 Jest 测试。':taskAdvice(step,hint);
+ const next=outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
+  candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
  return {title,stage,code,cause,impact,next,uncertain,evidence,context:r,
   time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',
-  reports:testReports(d.reports),extra:runContext(r)};
+  reports:testReports(d.reports),extra:runContext(r),candidates};
 }
 function run(r){
  const diagnostic=runDiagnostic(r);
@@ -158,6 +175,7 @@ function inputs(r,input,legacy=false){
  const diagnostic=runDiagnostic(r);
  const ref=diagnostic?diagnosticText(diagnostic):[appTitle,references(r),...runContext(r)].filter(Boolean).join('\n');
  const scope=Array.isArray(r.repositories)?r.repositories.map(name=>safeName(name)||'（仓库名已隐藏）'):[];
+ const candidates=diagnostic?.candidates||[];
  const heading=legacy?'问题单信息':'本次分析输入';
  const source=legacy?'旧任务未保存完整输入。标题和补充要求来自任务记录。'+
   (input?'描述和截图摘要来自当前单据，可能与分析时不同。':'当前单据不可用，无法读取描述和截图摘要。'):'';
@@ -167,13 +185,14 @@ function inputs(r,input,legacy=false){
  const imageStatus=images?.status||(notes?'':input?'未提供截图摘要':'当前单据不可用');
  const fields=[['问题标题',title||'未记录'],['问题描述',input?input.detail||'未填写':'当前单据不可用'],
   ['截图摘要',notes,imageStatus],['补充要求',note||'未填写']];
- const text=[ref,scope.length?'分析范围　'+scope.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
+ const text=[ref,scope.length?'分析范围　'+scope.join('、'):'',candidates.length?'候选文件　'+candidates.join('、'):'',
+  '【'+heading+'】',source,...fields.map(([key,value,status])=>
   [key+(status?' · '+status:''),value].filter(Boolean).join('\n'))].filter(Boolean).join('\n\n');
  return `<section class="issue-inputs" aria-label="${heading}">
   <div class="issue-input-head"><h3><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h6"/></svg></span>${heading}</h3>
    <button type="button" data-issue-report-copy class="kc-btn primary">${copyIcon}<span>复制排查信息</span></button></div>
   ${source?'<p class="issue-input-source">'+source+'</p>':''}
-  <p class="issue-privacy">含下方四项和${diagnostic?'失败诊断':'任务信息'}。分享前请检查敏感内容。</p>
+  <p class="issue-privacy">含下方四项和${diagnostic?'失败诊断':'任务信息'}${candidates.length?'，包括候选文件路径':''}。分享前请检查敏感内容。</p>
   <div role="status" aria-live="polite"></div>
   <details><summary>预览并编辑复制内容</summary>
    <label>可删除敏感内容，修改仅用于本次复制。<textarea spellcheck="false" rows="12">${escapeText(text)}</textarea></label>

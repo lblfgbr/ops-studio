@@ -16,7 +16,11 @@ const dependencies=repositories.map(name=>({name,role:'',shared:name==='First',
  url:'ssh://git@demo.codehub.huawei.com:2222/example/feature/'+name+'.git'}));
 const info={title:'默认值错误',context:'private-context',dependencies};
 const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java',original='class Demo {int a=1;}';
-type Run={seq:string;state:string;message:string;repo:string;repositories:string[];dir:string;plan?:{version:number;files:string[];baseSha:string}};
+const english='service/src/main/resources/i18n/helpResource_en_US.properties',chinese=english.replace('en_US','zh_CN');
+const before='help.guide.text=Start the diagnosis in the next order';
+const after='help.guide.text=Follow these steps to check the connection:';
+const enText='help.title=Help\n'+before+'\n',zhText='help.guide.text=\\u68C0\\u67E5\\u8FDE\\u63A5\n';
+type Run={seq:string;state:string;message:string;repo:string;repositories:string[];dir:string;tests:string;url:string;plan?:{version:number;files:string[];baseSha:string}};
 
 test('自动选仓要求审阅和完整的模块仓库集合，拒绝缺失、重复和额外仓库',async t=>{
  const root=await mkdtemp(join(tmpdir(),'issue-rejected-')),app=Fastify(),store=new TaskStore(':memory:');
@@ -40,21 +44,29 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,scenario:'java'|'translation'='java'){
  const root=await mkdtemp(join(tmpdir(),'issue-multi-')),app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
  store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
- const heads=new Map<string,string>(),clones:string[]=[],analyses:string[]=[],checks:string[]=[];
+ const heads=new Map<string,string>(),clones:string[]=[],analyses:string[]=[],checks:string[]=[],actions:string[]=[];
+ const ticket=scenario==='translation'?{...info,title:'英文引导语翻译错误',context:'根据中文“检查连接”修正英文为 '+after.split('=')[1]}:info;
  for(const name of repositories){
   const origin=join(root,name);
   await mkdir(dirname(join(origin,src)),{recursive:true});
   await writeFile(join(origin,src),original);
+  await writeFile(join(origin,'pom.xml'),'<project/>');
+  if(scenario==='translation'&&name==='Second'){
+   await mkdir(dirname(join(origin,english)),{recursive:true});
+   await writeFile(join(origin,'.gitattributes'),'*.properties text eol=lf\n');
+   await writeFile(join(origin,english),enText);
+   await writeFile(join(origin,chinese),zhText);
+  }
   await git(origin,'init','-b','main');
-  await git(origin,'add','src');
+  await git(origin,'add','.');
   await git(origin,'-c','user.email=test@example.org','-c','user.name=test','commit','-m',name);
   heads.set(name,await git(origin,'rev-parse','HEAD'));
  }
- fixRoutes(app,store,()=>info,async(args,cwd,timeout,_file,_line,input)=>{
+ fixRoutes(app,store,()=>ticket,async(args,cwd,timeout,_file,_line,input)=>{
   if(args[0]==='pi'){
    analyses.push(cwd);
    assert.ok(args.includes('read,grep,find,ls'));
@@ -63,12 +75,23 @@ async function fixture(t:TestContext){
     assert.equal(await readFile(join(cwd,name,src),'utf8'),original);
    }
    const repository=analyses.length===1?'Second':'First';
+   if(scenario==='translation'){
+    assert.ok(input?.includes(after.split('=')[1]!)&&input.includes('properties')&&input.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
+    assert.equal(await readFile(join(cwd,repository,english),'utf8'),enText);
+    return {exitCode:0,output:JSON.stringify({repository,cause:'英文引导语误译',solution:'修正英文引导语',
+     edits:[{path:english,before,after}]})};
+   }
    return {exitCode:0,output:JSON.stringify({repository,cause:'默认值错误',solution:'改为 2',edits:[
     {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
    ]})};
   }
-  // Stop at the first verification command so no upload or remote write is possible.
-  if(args[0]==='mvn'){checks.push(cwd);return {exitCode:1,output:'private-output'};}
+  if(args[0]==='mvn'||args[0]==='npm'){checks.push(cwd);return {exitCode:1,output:'private-output'};}
+  if(scenario==='translation'&&args[1]==='mr'){
+   assert.equal(basename(cwd),'Second');
+   if(args[2]==='upload')actions.push('upload');
+   return {exitCode:0,output:JSON.stringify({iid:9,web_url:'https://szv.codehub.huawei.com/o/Second/merge_requests/9',state:'opened',
+    source_branch:await git(cwd,'branch','--show-current'),target_branch:'main',title:ticket.title,e2e_issues:[{id:item.id,title:ticket.title}]})};
+  }
   assert.equal(args[0],'git');
   if(args[1]==='clone'){
    const name=args.at(-1)!,url=args.at(-2)!;
@@ -76,10 +99,19 @@ async function fixture(t:TestContext){
    clones.push(url);
    await git(cwd,...args.slice(1,-2),join(root,name),name);
    await git(join(cwd,name),'remote','set-url','origin',url);
+   if(scenario==='translation'&&name==='Second'){
+    await git(join(cwd,name),'config','user.email','test@example.org');
+    await git(join(cwd,name),'config','user.name','test');
+   }
    return {exitCode:0,output:''};
   }
   if(args[1]==='ls-remote')return {exitCode:0,output:args.includes('--heads')?'':heads.get(basename(cwd))+'\trefs/heads/main\n'};
-  assert.ok(['branch','rev-parse','status','remote','switch','add','diff','write-tree'].includes(args[1]!));
+  if(scenario==='translation'&&args[1]==='diff'&&args.includes('--cached')&&args.includes('--check')){
+   assert.equal(await git(cwd,'diff','--cached','--name-only'),english);
+   actions.push('check');
+  }
+  if(args[1]==='commit')actions.push('commit');
+  assert.ok(['branch','rev-parse','status','remote','switch','add','diff','write-tree','commit','show'].includes(args[1]!));
   return runProcess(args,cwd,timeout);
  });
  async function wait(){
@@ -102,7 +134,7 @@ async function fixture(t:TestContext){
  assert.deepEqual(analyses,[parent]);
  assert.equal(run.repo,'Second');
  assert.equal(basename(run.dir),'Second');
- assert.deepEqual(run.plan?.files,[src,ut]);
+ assert.deepEqual(run.plan?.files,scenario==='translation'?[english]:[src,ut]);
  assert.equal(run.plan?.baseSha,heads.get('Second'));
  for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
  const request=(action:string,version:number)=>app.inject({method:'POST',url:base+'/'+run.seq+'/'+action,
@@ -113,7 +145,7 @@ async function fixture(t:TestContext){
   return wait();
  };
  const input=async()=>(await app.inject(base+'/'+run.seq+'/input')).json();
- return {parent,heads,checks,approve,request,wait,analyses,input};
+ return {parent,heads,checks,approve,request,wait,analyses,input,actions};
 }
 
 test('所有关联仓只读分析生成一个方案，确认后仅写入并验证定位的仓库',async t=>{
@@ -125,6 +157,28 @@ test('所有关联仓只读分析生成一个方案，确认后仅写入并验�
  assert.match(await readFile(join(parent,'Second',ut),'utf8'),/assertEquals/);
  assert.equal(await git(join(parent,'First'),'branch','--show-current'),'main');
  assert.equal(await git(join(parent,'First'),'status','--porcelain'),'');
+});
+
+test('跨仓定位英文资源，确认后仅校验和提交一行翻译，不运行构建或新增 UT，只上传一次 MR',async t=>{
+ const {parent,heads,checks,approve,analyses,actions}=await fixture(t,'translation');
+ const dir=join(parent,'Second'),other=join(parent,'First');
+ assert.deepEqual(actions,[]);
+ assert.equal(await readFile(join(dir,english),'utf8'),enText);
+ const done=await approve();
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.match(done.tests,/资源|文案|翻译|静态/);
+ assert.match(done.url,/merge_requests\/9$/);
+ assert.deepEqual(analyses,[parent]);
+ assert.deepEqual(checks,[]);
+ assert.deepEqual(actions,['check','commit','upload']);
+ assert.equal(await git(dir,'rev-parse','HEAD^'),heads.get('Second'));
+ assert.equal(await git(dir,'diff','--numstat','HEAD^','HEAD'),'1\t1\t'+english);
+ assert.equal(await readFile(join(dir,english),'utf8'),enText.replace(before,after));
+ assert.equal(await readFile(join(dir,chinese),'utf8'),zhText);
+ assert.equal(await git(dir,'status','--porcelain'),'');
+ assert.equal(await git(other,'rev-parse','HEAD'),heads.get('First'));
+ assert.equal(await git(other,'branch','--show-current'),'main');
+ assert.equal(await git(other,'status','--porcelain'),'');
 });
 
 test('辅助仓远端基线改变时拒绝执行，不切换分支或写入任何仓库',async t=>{

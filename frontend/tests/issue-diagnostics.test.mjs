@@ -38,12 +38,13 @@ test('诊断卡使用真实测试统计、阶段、时间和应用版本，预�
 
 test('只读分析的范围错误按实际原因给出建议，复制时不为旧任务补造修改项',async t=>{
  const task={...context,state:'失败',step:1,review:true};
- const reason='修改超出源码或测试范围',diagnostic={code:'ANALYSIS_FAILED',stage:'只读分析',reason};
+ const reason='修改超出工作区范围',diagnostic={code:'ANALYSIS_FAILED',stage:'只读分析',reason};
  const impact='方案未写入工作区。本次未提交、未推送、未创建 MR。';
- const next='请在补充要求中限定仓库相对路径，仅修改 Java 源码并新增独立测试，或仅修改 website 下的 JS、TS 源码并新增 Jest 测试。';
- for(const detail of [reason,reason+'，方案第 2 项涉及构建或测试配置，请移除该项后重新分析']){
+ const next='请核对目标仓库，使用仓库内的相对路径后重新分析。';
+ for(const detail of ['修改超出源码或测试范围',reason,reason+'，方案第 2 项包含不安全的路径段，请核对仓库相对路径']){
   const {doc,text,button}=render(t,diagnostics.run({...task,diagnostic:{...diagnostic,reason:detail}}));
   assert.deepEqual([...doc.querySelectorAll('dd')].map(el=>el.textContent),[impact,next]);
+  assert.doesNotMatch(text,/仅修改 Java|website|新增独立测试/);
   assert.ok(text.includes('原因　'+detail+'\n操作结果　'+impact+'\n建议　'+next));
   if(detail===reason)assert.doesNotMatch(text,/方案第|配置|异常时间|退出码/);
   let sent;
@@ -53,7 +54,7 @@ test('只读分析的范围错误按实际原因给出建议，复制时不为�
  }
  for(const other of [{code:'REPAIR_FAILED'},{reason:'Pi 未输出修复方案'},{reason:reason+'，private/path'}]){
   const html=diagnostics.run({...task,diagnostic:{...diagnostic,...other}});
-  assert.doesNotMatch(html,/未写入工作区|限定仓库相对路径|private/);
+  assert.doesNotMatch(html,/未写入工作区|使用仓库内的相对路径|private/);
  }
 });
 
@@ -232,4 +233,54 @@ test('多仓定位失败保留分析范围，不把首个候选当作目标仓�
  const report=doc.querySelector('.issue-inputs textarea').value;
  assert.match(report,/分析范围　ProbeWebsite、IncidentRCA、（仓库名已隐藏）/);
  assert.doesNotMatch(report,/仓库　ProbeWebsite|secret/);
+});
+
+test('未生成修改时显示 Pi 的受控原因，只有排查信息包含分析范围内的候选相对路径与行号',async t=>{
+ const repository='ExampleService',path='service/src/main/resources/i18n/helpResource_en_US.properties';
+ const reason='Pi 找到多个可能的修改位置，请指定文件或翻译键';
+ const task={...context,state:'失败',step:1,review:true,repo:'',repositories:[repository,'SharedUI'],
+  diagnostic:{stage:'只读分析',code:'ANALYSIS_FAILED',reason,candidates:[
+   {repository,path,line:1152},{repository:'SharedUI',path:'语言包/中文提示.json'},
+   {repository:'Other',path:'other.txt'},{repository,path:'../wrong'},{repository,path:'hidden/token.properties'}
+  ]}};
+ const {doc,text,button}=render(t,diagnostics.run(task)+diagnostics.inputs(task,{title:'英文界面提示错误'}));
+ assert.ok(text.includes(reason));
+ assert.doesNotMatch(text,/properties|语言包|1152/);
+ const box=doc.querySelector('.issue-inputs');
+ assert.match(box.querySelector('.issue-privacy').textContent,/候选文件路径/);
+ const report=box.querySelector('textarea').value;
+ assert.ok(report.includes('候选文件　'+repository+'/'+path+':1152、SharedUI/语言包/中文提示.json'));
+ assert.doesNotMatch(report,/other.txt|wrong|hidden/);
+ const sent=[];
+ doc.defaultView.navigator.clipboard={writeText:value=>sent.push(value)};
+ await diagnostics.copyReport(box.querySelector('[data-issue-report-copy]'));
+ await diagnostics.copy(button);
+ assert.deepEqual(sent,[report,text]);
+});
+
+test('候选文件不接受绝对路径、凭据、越界路径、空路径段、未关联仓库或不可信行号',t=>{
+ const repo='Demo',task={...context,repo,state:'失败',step:1};
+ const input={title:'输入'};
+ const diagnostic={stage:'只读分析',code:'ANALYSIS_FAILED',reason:'分析证据不足，请补充定位依据'};
+ for(const path of ['/tmp/demo.txt','C:/demo.txt','a/../demo.txt','a/./demo.txt','a//demo.txt','C:\\demo.txt','src/.env','unsafe</textarea>','users/w1234567/report.txt']){
+  const failed={...task,diagnostic:{...diagnostic,candidates:[{repository:repo,path}]}};
+  assert.doesNotMatch(diagnostics.inputs(failed,input),/候选文件/);
+ }
+ const failed={...task,diagnostic:{...diagnostic,candidates:[{repository:repo,path:'demo.txt',line:'unsafe'},{repository:'../../other',path:'a.txt'}]}};
+ const {doc}=render(t,diagnostics.run(failed)+diagnostics.inputs(failed,input));
+ const report=doc.querySelector('.issue-inputs textarea').value;
+ assert.match(report,/候选文件　Demo\/demo.txt/);
+ assert.doesNotMatch(report,/unsafe|other/);
+});
+
+test('混合修复保留第二套测试的失败统计，文件校验错误不冒充测试失败',t=>{
+ const counts={...run.diagnostic.reports[0],tests:2,passed:2,failures:0};
+ const reports=[counts,{...counts,label:'全量回归'},counts,{...counts,label:'全量回归',tests:9,passed:8,failures:1}];
+ const failed=render(t,diagnostics.run({...run,diagnostic:{...run.diagnostic,stage:'变更验证',reports}}));
+ assert.match(failed.text,/全量回归　通过 8\/9，失败 1/);
+ const reason='请保留国际化资源原有的 Unicode 转义编码';
+ const file=render(t,diagnostics.run({...run,diagnostic:{code:'UT_CHECK_FAILED',reason}}));
+ assert.match(file.text,/变更验证/);
+ assert.ok(file.text.includes(reason));
+ assert.doesNotMatch(file.text,/单元测试|测试用例失败|定向 UT|全量回归/);
 });

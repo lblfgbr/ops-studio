@@ -57,7 +57,7 @@ test('多仓分析遇到无效仓、跨仓需求、证据不足或带仓名前�
   [{...plan,edits:[{...plan.edits[0],repository:'ExampleClient'},plan.edits[1]]},/不能单独指定仓库/],
   [{edits:[],reason:'multiple_repositories'},/多个仓库/],
   [{edits:[],reason:'insufficient_evidence'},/证据不足/],
-  [{edits:[],cause:'private-reason'},/证据不足/],
+  [{edits:[],cause:'private-reason'},/未提供具体原因/],
   [prefix('./ExampleClient/'),/仓库名前缀/],
   [prefix('ExampleService\\'),/仓库名前缀/],
   [prefix('../ExampleClient/'),/不安全/]

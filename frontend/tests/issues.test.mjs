@@ -262,6 +262,7 @@ test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据
  assert.equal(d.querySelector('#fxrows img'),null);
  d.querySelector('[data-fx=detail]').click();
  assert.match(d.querySelector('dialog').textContent,/全量通过 8 条/);
+ assert.doesNotMatch(d.querySelector('dialog').textContent,/定向与全量测试通过|定向 UT/);
 });
 
 test('缺少类型、识别中或待复核不可单独启动，混选整批禁用',async t=>{
@@ -414,6 +415,7 @@ test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打�
  assert.equal(requests.length,1);
  assert.equal(requests[0][1].review,true);
  assert.match(d.querySelector('.ip-review').textContent,/第 7 行/);
+ assert.match(d.querySelector('.ip-decision').textContent,/业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验/);
  assert.equal(d.querySelector('.ip-review img'),null);
  action('adjust');d.querySelector('#ip-note').value='保留空记录';action('revise');await pause();
  assert.deepEqual(requests.at(-1),['/api/issues/runs/'+seq+'/revise',{version:1,note:'保留空记录'}]);
@@ -431,6 +433,19 @@ test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打�
  click('close');click('back');await pause();
  assert.equal(d.querySelector('#ixrows .ixops a').textContent,'查看 MR');
  assert.equal(d.querySelector('#ixrows .ixops [data-fx=start]'),null);
+});
+
+test('仅文案修复按实际文件校验结果显示进度和证据，不把跳过测试显示为 UT 通过',async t=>{
+ const {d,data,action,poll}=await runList(t,['执行中']);
+ action('detail');
+ assert.match(d.querySelector('.it-track').textContent,/变更验证/);
+ assert.doesNotMatch(d.querySelector('.it-track').textContent,/先执行定向测试/);
+ const tests='已通过文件校验（含 1 个国际化资源），未运行 UT';
+ Object.assign(data.runs[0],{state:'已创建 MR',step:5,files:['i18n/messages.properties'],tests});
+ await poll();
+ for(const section of ['.it-track','.it-info'])assert.ok(d.querySelector(section).textContent.includes(tests));
+ assert.match(d.querySelector('#fxrows').textContent,/验证通过/);
+ assert.doesNotMatch(d.querySelector('#fxrows').textContent+d.querySelector('.it-view').textContent,/UT 通过|定向|全量|单元测试/);
 });
 
 test('任务明细保留展开的执行信息，未知 MR 状态仅提示核对且过滤危险链接',async t=>{
