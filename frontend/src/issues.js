@@ -32,7 +32,10 @@ let refreshing=false,refreshFeedback='';
 const latestFor=t=>fixRuns.find(r=>r.id===t.id&&!r.superseded);
 const targetFor=t=>issueTarget.current(t,latestFor(t));
 const targetButton=t=>issueTarget.button(targetFor(t),syncing||working(t));
-const repoFor=t=>latestFor(t)?.repo||fixCards.find(c=>c.name===t.module.name)?.repos?.[0]||t.projects?.[0]||'';
+const moduleRepos=t=>t?.module?.repositories??(fixCards.find(c=>c.name===t?.module?.name)?.repos||[]).map(name=>({name}));
+const repoCount=list=>list?.length?list.length+' 个关联仓':'待选仓库';
+const runRepo=r=>r.repo||repoCount(r.repositories);
+const repoFor=(t,run)=>run?runRepo(run):repoCount(moduleRepos(t));
 const errorHtml=(err,action,extra={})=>issueDiagnostics.error(err,{action,...extra});
 function clearFilters(){query=filter=state='';}
 function switchScope(next){
@@ -100,7 +103,8 @@ function visible(){
   const {v,m,title}=result(t),run=latestFor(t);
   if(filter&&filter!==v.code)return false;
   if(state&&!issueStateMatches(t,run,state,blocked(t)))return false;
-  return !text||[title,t.id,v.raw,v.code,m.name,t.ai?.category?.result?.分类,targetFor(t).branch,repoFor(t)].join(' ').toLowerCase().includes(text);
+  return !text||[title,t.id,v.raw,v.code,m.name,t.ai?.category?.result?.分类,targetFor(t).branch,run?.repo,
+   ...(run?.repositories||[]),...moduleRepos(t).map(r=>r.name)].join(' ').toLowerCase().includes(text);
  });
 }
 let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
@@ -114,6 +118,32 @@ function blocked(t){
  if(t.review)return '请先复核识别结果';
  return '';
 }
+function repoList(t,list,edit=false){
+ if(!list.length)return '';
+ return `<div class="fxrepos"><div class="ixline"><strong>${esc(t?.module?.name||'分析范围')} · ${repoCount(list)}</strong>
+  ${edit?'<button type="button" class="kc-btn quiet" data-fx="single-repo">手动指定单仓</button>':''}</div>
+  <ul>${list.map(({name,role,shared})=>{
+   const label=[role,shared?'共享':''].filter(Boolean).join(' · ');
+   return `<li data-repository="${esc(name)}">${esc(name)}${label?'<small>'+esc(label)+'</small>':''}</li>`;
+  }).join('')}</ul></div>`;
+}
+function repoField(id,value){
+ return `<label>代码仓<input required name="repo" list="repos-${esc(id)}" placeholder="选择或输入代码仓名" value="${esc(value)}"></label>`;
+}
+function toggleRepo(button){
+ const section=button.closest('.fxitem'),fields=section.querySelector('.fxfields');
+ const input=fields.querySelector('[name=repo]');
+ if(input){
+  section.dataset.single=input.value;
+  input.closest('label').remove();
+ }else{
+  fields.insertAdjacentHTML('afterbegin',repoField(section.dataset.id,section.dataset.single));
+  fields.querySelector('[name=repo]').focus();
+ }
+ section.querySelector('.fxrepos ul').hidden=!input;
+ button.textContent=input?'手动指定单仓':'恢复按模块分析';
+ root.querySelector('#fxerr').replaceChildren();
+}
 function fixConfig(targets,previous){
  const notice=root.querySelector('#ixdialog[open] #fxerr,.ixfoot');
  if(targets.some(blocked))return notice.textContent='请先完成业务模块和问题单类型识别并复核';
@@ -121,21 +151,21 @@ function fixConfig(targets,previous){
  if(!available.length)return notice.textContent='所选单据已有任务，请先查看进度或审阅原方案';
  const d=document.querySelector('#ixdialog');
  d.innerHTML=`<form id="fixForm" novalidate><h2 id="ixhead">开始分析 · ${available.length} 单</h2>
- <p>每单使用独立目录，最多并行分析 2 单。请逐单核对仓库与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
+ <p>每单使用独立目录，最多并行分析 2 单。请逐单核对分析范围与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
  ${available.map(t=>{
-  const v=t.version,card=fixCards.find(c=>c.name===t.module.name);
-  const candidates=[...new Set([...(card?.repos||[]),...(cfg.mrs?t.projects:[])])];
-  const repos=[...new Set([...candidates,...fixRepos])];
-  const repo=previous?.repo||(candidates.length===1?candidates[0]:'');
-  return `<section class="fxitem" data-id="${esc(t.id)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
+  const v=t.version,list=moduleRepos(t);
+  const choices=[...new Set([...list.map(r=>r.name),...(cfg.mrs?t.projects||[]:[]),...fixRepos])];
+  return `<section class="fxitem" data-id="${esc(t.id)}" data-single="${esc(previous?.repo)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
   <p>${esc(t.ai?.category?.result?.理由||t.module.reason)} ${esc(t.ai?.category?.result?.方案)}</p>
-  <div class="fxfields"><label>代码仓<input required name="repo" list="repos-${esc(t.id)}" placeholder="选择或输入代码仓名" value="${esc(repo)}"><datalist id="repos-${esc(t.id)}">${repos.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label>
+  ${repoList(t,list,true)||'<p>当前模块未关联代码仓，请手动指定。</p>'}
+  <datalist id="repos-${esc(t.id)}">${choices.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>
+  <div class="fxfields">${list.length?'':repoField(t.id,previous?.repo)}
   <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(previous?.branch||t.targetBranch||v.branch)}" placeholder="请填写目标分支"></label></div>
   <small>工作目录　issues/${t.id}/run-〈任务号〉/</small>
   </section>`;
  }).join('')}
  <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
- <p>先拉取指定分支，由 Pi 只读分析并生成修复方案。每单确认方案后才会修改代码，验证通过后自动提交、推送并创建 MR。</p>
+ <p>Pi 按目标分支只读分析范围内的所有仓库。每单确认方案后，只修改方案指定的一个仓库。验证通过后自动提交、推送并创建 MR。</p>
  <div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
@@ -176,7 +206,7 @@ root.addEventListener('change',e=>{
 function confirmFixRemoval(d,targets){
  if(!targets.length||!targets.every(removable))return;
  d.innerHTML=`<h2 id="ixhead">删除 ${targets.length} 条解决任务记录？</h2>
- <ul class="ixchosen">${targets.map(r=>`<li><b>${esc(r.id)}</b>任务 #${r.seq} · ${esc(r.state)}<br>${esc(r.repo)} · ${esc(r.branch)} · ${esc(r.title)}</li>`).join('')}</ul>
+ <ul class="ixchosen">${targets.map(r=>`<li><b>${esc(r.id)}</b>任务 #${r.seq} · ${esc(r.state)}<br>${esc(runRepo(r))} · ${esc(r.branch)} · ${esc(r.title)}</li>`).join('')}</ul>
  <p>仅删除本地任务记录，删除后无法恢复。问题单、工作目录、代码分支和远端 MR 均保留。</p>
  <p role="alert" id="fxerr"></p>
  <div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn" data-fx="confirmRemove">确认删除</button></div>`;
@@ -220,7 +250,7 @@ function runGroup(run){
 }
 function matchingRuns(){
  const q=runQuery.trim().toLowerCase();
- return fixRuns.filter(r=>(!runMine||todoIds.has(r.id))&&(!q||[r.id,r.title,r.seq,r.repo,r.branch].some(v=>v?.toLowerCase().includes(q))));
+ return fixRuns.filter(r=>(!runMine||todoIds.has(r.id))&&(!q||[r.id,r.title,r.seq,r.repo,r.branch,...(r.repositories||[])].some(v=>v?.toLowerCase().includes(q))));
 }
 const visibleRuns=()=>matchingRuns().filter(r=>runFilter==='all'||runGroup(r)===runFilter);
 function groupButtons(){
@@ -234,7 +264,7 @@ function fixRows(){
   return `<tr><td><div class="ir-ticket"><input type="checkbox" class="ixpick" data-fxpick="${seq}" aria-label="选择任务 #${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>
   <div><button data-fx="detail" data-seq="${seq}">${esc(r.title||r.id)}</button>
   <small><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(r.id)}">${esc(r.id)}</a></small></div></div></td>
-  <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
+  <td title="${esc(r.repositories?.join('、')||r.repo)}">${esc(runRepo(r))}<small>${esc(r.branch)}</small></td>
   <td>#${seq}<small>${r.plan?'方案 V'+esc(r.plan.version)+' · ':''}${r.step>2?'UT 通过':r.state==='UT 失败'?'UT 失败':esc(r.step)+' / 5 步完成'}</small></td>
   <td><span class="${runGroup(r)==='todo'?'pending':'ok'}">${esc(label)}</span></td>
   <td class="ixops">${url?`<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)}</a>`:''}
@@ -330,7 +360,10 @@ function reviewMarkup(){
  const facts=t?.ai?.category?.result;
  const source=[t?.detail,t?.ai?.images?.notes,facts?.分析依据||facts?.理由].flat().filter(Boolean).join('\n');
  const context=[r.id,t?.module?.name,facts?.分类,r.repo+' @ '+plan.baseSha.slice(0,9)].filter(Boolean);
- const blockedReason=blocked(t);
+ const list=moduleRepos(t);
+ const reviewed=(r.repositories||[]).map(name=>list.find(item=>item.name===name)||{name});
+ const invalidTarget=!r.repo||reviewed.length&&!r.repositories.includes(r.repo);
+ const blockedReason=blocked(t)||(invalidTarget?'请先确认拟修改仓库在分析范围内':'');
  const paused=r.state==='已暂缓';
  return `<div class="ip-review">
  <div class="ip-line ip-controls"><button class="kc-btn quiet" data-fx="leave-plan">← ${location.hash==='#/runs'?'解决任务':'问题单列表'}</button><span>任务 #${esc(r.seq)}</span>${editing?'':runNav(r)}</div>
@@ -340,6 +373,8 @@ function reviewMarkup(){
  <div class="ip-pair">
  <section class="kc-panel ip-panel">
  <div class="ip-line"><h2>AI 分析</h2><span class="ok">只读分析</span></div>
+ ${repoList(t,reviewed)}
+ <p>拟修改仓库　<b>${esc(r.repo||'待定位')}</b></p>
  <h3>原因判断</h3><p>${esc(plan.cause)}</p>
  ${source?`<details class="ip-evidence"><summary>问题单与识别依据</summary><p>${esc(source)}</p></details>`:''}
  <details class="ip-evidence" open><summary>代码定位</summary>
@@ -467,7 +502,8 @@ function fixDetail(r){
  <div class="it-body">
   <section class="it-track"><div class="it-flex"><h3>执行流程</h3><span>${esc(r.step)} / ${steps.length} 步完成</span></div>${timeline}</section>
   <div class="it-info"><h3>任务信息</h3>
-   <dl><dt>代码仓</dt><dd>${esc(r.repo)}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
+   <dl>${r.repositories?.length?'<dt>分析范围</dt><dd>'+esc(r.repositories.join('、'))+'</dd>':''}
+    <dt>${r.repositories?.length?'目标仓库':'代码仓'}</dt><dd>${esc(r.repo||'尚未定位')}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
    ${r.note?'<section class="it-group"><h3>修复要求</h3><p>'+esc(r.note)+'</p></section>':''}
    <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}<p>定向测试检查本次修复涉及的用例，全量回归检查整个项目的测试用例。</p></section>
    <details><summary>执行信息</summary><dl>
@@ -563,9 +599,15 @@ async function goToFixes(seq){
 }
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
- const items=form?[...form.querySelectorAll('.fxitem')].map(el=>({id:el.dataset.id,repo:el.querySelector('[name=repo]').value.trim(),branch:el.querySelector('[name=branch]').value.trim()})):[];
+ const items=form?[...form.querySelectorAll('.fxitem')].map(el=>{
+  const item={id:el.dataset.id,branch:el.querySelector('[name=branch]').value.trim()};
+  const single=el.querySelector('[name=repo]');
+  return single?{...item,repo:single.value.trim()}:{...item,repositories:[...el.querySelectorAll('[data-repository]')].map(li=>li.dataset.repository)};
+ }):[];
  for(const item of items){
-  const reason=!item.repo?'请选择或填写代码仓。':issueTarget.error(item.branch,username,item.id);
+  const reason=!item.repo&&!item.repositories?.length?'请选择或填写代码仓。':
+   item.repo&&(!/^[A-Za-z0-9][\w.-]{0,119}$/.test(item.repo)||item.repo.includes('..')||item.repo.endsWith('.'))?'请输入有效的代码仓名称，不要填写 Git 地址。':
+   issueTarget.error(item.branch,username,item.id);
   if(reason){
    d.querySelector('#fxerr').innerHTML=issueDiagnostics.validation(reason,{id:item.id,action:'发起修复分析'});
    return;
@@ -586,6 +628,7 @@ async function launchFix(form,retry){
 root.addEventListener('click',async e=>{
  const btn=e.target.closest('[data-fx]');if(!btn||busy)return;
  const action=btn.dataset.fx;
+ if(action==='single-repo')return toggleRepo(btn);
  if(action==='runs'){location.hash='#/runs';return;}
  if(action==='leave-plan'){planReview=null;root.querySelector('#ixdialog').close();void loadFixes();return;}
  if(action==='adjust'||action==='cancel-adjust'){
@@ -696,9 +739,10 @@ function openTarget(ticket){
  const target=targetFor(ticket);
  if(target.locked||working(ticket))return;
  const dialog=root.querySelector('#iv-target-dialog');
- const candidates=fixRuns.filter(r=>target.run&&r.repo===target.run.repo).map(r=>r.branch);
+ const candidates=fixRuns.filter(r=>target.run?.repo&&r.repo===target.run.repo).map(r=>r.branch);
  targetEdit=target;
  dialog.innerHTML=issueTarget.editor(target,candidates);
+ if(!target.run?.repo)dialog.querySelector('.iv-context').textContent=repoFor(ticket,target.run)+'　·　'+ticket.id;
  dialog.oncancel=e=>{if(busy)e.preventDefault();};
  dialog.showModal();
  const form=dialog.querySelector('form');
@@ -758,7 +802,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.258 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.259 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -983,7 +1027,7 @@ function analysisPanel(t){
  ${c?`<hr><h3>问题单类型 · ${esc(c.分类)} · ${esc(c.置信度)}置信度</h3>${line('理由',c.理由)}${line('分析依据',c.分析依据)}${line('建议方案',c.方案)}`:''}`;
 }
 function details(t){
- const v=t.version,m=t.module,reason=blocked(t);
+ const v=t.version,m=t.module,reason=blocked(t),run=latestFor(t);
  return `<div class="ixline" data-ticket-view><h2 id="ixhead">${esc(t.title||t.id)}</h2>${drawerNav(t.id,false)}</div><p>${esc([t.id,t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
  ${t.manual?.raw||t.manual?.module?`<p>已手动修正 · 原始推断为 ${esc(t.automatic.version.raw||'未知版本')} / ${esc(t.automatic.module.name||'待复核')}</p>`:''}
  ${reason&&!working(t)?'<p class="ixask">'+esc(reason)+'</p>':''}
@@ -991,11 +1035,13 @@ function details(t){
  <hr><h3>问题版本 · ${esc(v.code||'待确认')}</h3><p>${esc(v.raw||'无版本字段')}　${esc(v.source)}</p>
  <p>${esc([v.stage,v.basis].filter(Boolean).join(' · '))}</p><p>建议分支　<b>${esc(v.branch||'待确认')}</b></p><div class="ir-target">目标分支　${targetButton(t)}</div>
  <hr><h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||m.reason)}</h3>
+ ${repoList(t,moduleRepos(t))}
+ ${run?.repo?'<p>任务目标仓库　<b>'+esc(run.repo)+'</b></p>':''}
  <p>${working(t)?'':esc(m.reason)+' · '}以下为规则预扫描结果</p>
  ${(m.candidates||[]).map(c=>'<p>'+esc([c.name,c.group,c.owner,...c.evidence].filter(Boolean).join('　'))+'</p>').join('')}
  ${m.hints?.length?'<p>辅助线索　'+esc(m.hints.join('、'))+'</p>':''}
  <p>${esc(t.warnings.join('、'))}</p><details><summary>单据详情与抓取记录</summary>
- ${[['特性',t.feature],['详细描述',t.detail],['方案设计',t.solution],['评论',t.comments],['关联仓库',t.projects.join('、')],['抓取时间',t.updated&&new Date(t.updated).toLocaleString()]].filter(([,value])=>value).map(([label,value])=>'<strong>'+label+'</strong><p>'+esc(value)+'</p>').join('')}</details>
+ ${[['特性',t.feature],['详细描述',t.detail],['方案设计',t.solution],['评论',t.comments],['MR 关联仓库',t.projects.join('、')],['抓取时间',t.updated&&new Date(t.updated).toLocaleString()]].filter(([,value])=>value).map(([label,value])=>'<strong>'+label+'</strong><p>'+esc(value)+'</p>').join('')}</details>
  <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button><button class="kc-btn" data-ix="edit" data-id="${esc(t.id)}" ${syncing||fixBusy(t.id)?'disabled':''}>手动修正</button><button class="kc-btn primary" data-ix="again" data-id="${esc(t.id)}" ${syncing||working(t)||fixBusy(t.id)?'disabled':''}>重新推断</button></div>`;
 }
 function fetchDialog(){

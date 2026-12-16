@@ -476,6 +476,109 @@ function input(w,el,value){
  el.dispatchEvent(new w.Event('input',{bubbles:true}));
 }
 
+async function moduleTickets(t){
+ const ctx=await readyTicket(t);
+ const {ticket,w,d,click}=ctx,original=w.fetch;
+ ticket.projects=['MrOnly'];
+ ticket.module.repositories=[{name:'ProbeWebsite',role:'前端'},{name:'IncidentRCA',role:'后端'},{name:'QueryCommon',shared:true}];
+ const submitted=[],runs=[],items=[ticket];
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues')return {ok:true,json:async()=>structuredClone({items,modules:1,repositories:[{name:'探测',repos:['OldRepo']}]})};
+  if(url!=='/api/issues/runs')return original(url,options);
+  if(options.method==='POST'){
+   submitted.push(JSON.parse(options.body));
+   return {ok:true,json:async()=>({ids:['abcdef123456']})};
+  }
+  return {ok:true,json:async()=>structuredClone({runs,repositories:['GlobalOnly']})};
+ };
+ click('local');
+ const refresh=async()=>{click('refresh');await pause();};
+ const submit=async()=>{d.querySelector('#fixForm .primary').click();await pause();};
+ return {...ctx,items,runs,submitted,refresh,submit};
+}
+
+test('按模块带出全部仓库，搜索和看板使用关联仓，提交不混入 MR、全局或旧配置',async t=>{
+ const {w,d,click,ticket,refresh,submit,submitted}=await moduleTickets(t);
+ await refresh();
+ input(w,d.querySelector('#ixquery'),'querycommon');
+ d.querySelector('[data-mode=board]').click();
+ assert.equal(d.querySelector('.iv-card-foot span').textContent,'3 个关联仓');
+ click('target');
+ assert.match(d.querySelector('#iv-target-dialog .iv-context').textContent,/3 个关联仓/);
+ d.querySelector('#iv-target-dialog [data-ix=close]').click();
+ click('view');
+ assert.equal(d.querySelectorAll('#ixdialog .fxrepos li').length,3);
+ click('close');
+ d.querySelector('#ixrows [data-fx=start]').click();await pause();
+ const form=d.querySelector('#fixForm');
+ assert.match(form.textContent,/探测 · 3 个关联仓/);
+ assert.equal(form.querySelector('[name=repo]'),null);
+ assert.deepEqual([...form.querySelectorAll('.fxrepos li')].map(li=>li.textContent),['ProbeWebsite前端','IncidentRCA后端','QueryCommon共享']);
+ form.elements.branch.value='release/27A';form.elements.note.value='只修复空结果';
+ const toggle=form.querySelector('[data-fx=single-repo]');
+ toggle.click();form.elements.repo.value='Other';toggle.click();
+ assert.equal(form.querySelector('[name=repo]'),null);
+ await submit();
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,branch:'release/27A',repositories:['ProbeWebsite','IncidentRCA','QueryCommon']}],note:'只修复空结果',review:true}]);
+});
+
+test('批量分析逐单切换手动单仓，有映射的单仓仍按模块提交，无映射时须指定',async t=>{
+ const {d,ticket,items,submitted,refresh,submit}=await moduleTickets(t);
+ items.push({...ticket,id:'DTS12345',module:{name:'另一业务',repositories:[{name:'OnlyRepo',role:'<img src=x>'}]}},
+  {...ticket,id:'DTS12346',module:{name:'探测',repositories:[]}});
+ await refresh();
+ d.querySelector('#ixcheckall').click();
+ d.querySelector('#ixbatch [data-fx=start]').click();await pause();
+ const [first,second,third]=d.querySelectorAll('.fxitem');
+ assert.equal(second.querySelector('img,[name=repo]'),null);
+ assert.match(third.textContent,/未关联代码仓/);
+ assert.equal(third.querySelector('[name=repo]').value,'');
+ first.querySelector('[data-fx=single-repo]').click();
+ const repo=first.querySelector('[name=repo]');
+ repo.value='https://example.com/example.git';await submit();
+ assert.match(d.querySelector('#fxerr').textContent,/代码仓名称/);
+ repo.value='Manual';await submit();
+ assert.match(d.querySelector('#fxerr').textContent,/请选择或填写代码仓/);
+ third.querySelector('[name=repo]').value='Picked';await submit();
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'Manual',branch:'master'},
+  {id:'DTS12345',repositories:['OnlyRepo'],branch:'master'},{id:'DTS12346',repo:'Picked',branch:'master'}],note:'',review:true}]);
+});
+
+test('任务显示实际分析范围，定位前不猜目标仓，审阅时明确唯一拟修改仓',async t=>{
+ const {w,d,ticket,runs,refresh,click}=await moduleTickets(t);
+ const run={id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'',branch:'main',repositories:['ProbeWebsite','IncidentRCA'],
+  state:'分析中',step:1,review:true};
+ runs.push(run);await refresh();
+ d.querySelector('[data-mode=board]').click();
+ assert.equal(d.querySelector('.iv-card-foot span').textContent,'2 个关联仓');
+ d.querySelector('[data-fx=runs]').click();await pause();
+ input(w,d.querySelector('#ir-query'),'probewebsite');
+ assert.match(d.querySelector('#fxrows').textContent,/2 个关联仓/);
+ d.querySelector('#fxrows [data-fx=detail]').click();
+ assert.match(d.querySelector('.it-info').textContent,/ProbeWebsite、IncidentRCA/);
+ assert.match(d.querySelector('.it-info').textContent,/尚未定位/);
+ click('close');
+ Object.assign(run,{state:'待确认',repo:'IncidentRCA',plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['Demo.java'],evidence:[]}});
+ click('back');await pause();
+ assert.equal(d.querySelector('.iv-card-foot span').textContent,'IncidentRCA');
+ d.querySelector('[data-fx=plan]').click();
+ assert.equal(d.querySelectorAll('.ip-review .fxrepos li').length,2);
+ assert.doesNotMatch(d.querySelector('.ip-review').textContent,/QueryCommon/);
+ assert.match(d.querySelector('.ip-review').textContent,/拟修改仓库\s+IncidentRCA/);
+ assert.equal(d.querySelector('[data-fx=approve]').disabled,false);
+});
+
+test('失败后重新分析默认使用当前模块关联仓，沿用原分支和补充要求',async t=>{
+ const {d,ticket,runs,refresh,submit,submitted}=await moduleTickets(t);
+ runs.push({id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'OldRepo',branch:'main',note:'保持兼容',state:'失败',step:1,review:true});
+ await refresh();
+ d.querySelector('#ixrows [data-fx=detail]').click();
+ d.querySelector('[data-fx=reanalyze]').click();
+ assert.equal(d.querySelector('#fixForm [name=repo]'),null);
+ await submit();
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,branch:'main',repositories:['ProbeWebsite','IncidentRCA','QueryCommon']}],note:'保持兼容',review:true}]);
+});
+
 test('默认使用原始列表，切换看板保留筛选、选中项和问题版本',async t=>{
  const {w,d,click,syncs}=await readyTicket(t);
  assert.equal(d.querySelector('[data-mode=list]').getAttribute('aria-pressed'),'true');

@@ -1,0 +1,194 @@
+import test,{type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {basename,dirname,join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import Fastify from 'fastify';
+import {ZodError} from 'zod';
+import {TaskStore} from '../src/platform/store.js';
+import {runProcess} from '../src/infrastructure/process.js';
+import {fixRoutes} from '../src/modules/issues/fixes.js';
+
+const base='/api/issues/runs',repositories=['First','Second'];
+const item={id:'DTS12345',branch:'main',repositories};
+const dependencies=repositories.map(name=>({name,role:'',shared:name==='First',
+ url:'ssh://git@demo.codehub.huawei.com:2222/example/feature/'+name+'.git'}));
+const info={title:'默认值错误',context:'private-context',dependencies};
+const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java',original='class Demo {int a=1;}';
+type Run={seq:string;state:string;message:string;repo:string;repositories:string[];dir:string;plan?:{version:number;files:string[];baseSha:string}};
+
+test('自动选仓要求审阅和完整的模块仓库集合，拒绝缺失、重复和额外仓库',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-rejected-')),app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ app.setErrorHandler((err,_,reply)=>{if(err instanceof ZodError)return reply.code(400).send({});throw err;});
+ store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
+ let calls=0;
+ fixRoutes(app,store,()=>info,async()=>{calls++;throw Error();});
+ for(const payload of [{items:[item]},{items:[item],review:false},
+  ...[['First'],['First','First'],['First','Other'],[...repositories,'Other']].map(repositories=>({items:[{...item,repositories}],review:true}))]){
+  const res=await app.inject({method:'POST',url:base,payload});
+  assert.ok([400,409].includes(res.statusCode),res.body);
+ }
+ assert.equal(store.records('issue-fix').length,0);
+ assert.equal(calls,0);
+});
+
+async function git(cwd:string,...args:string[]){
+ const result=await runProcess(['git',...args],cwd,10000);
+ assert.equal(result.exitCode,0,result.output);
+ return result.output.trim();
+}
+
+async function fixture(t:TestContext){
+ const root=await mkdtemp(join(tmpdir(),'issue-multi-')),app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
+ const heads=new Map<string,string>(),clones:string[]=[],analyses:string[]=[],checks:string[]=[];
+ for(const name of repositories){
+  const origin=join(root,name);
+  await mkdir(dirname(join(origin,src)),{recursive:true});
+  await writeFile(join(origin,src),original);
+  await git(origin,'init','-b','main');
+  await git(origin,'add','src');
+  await git(origin,'-c','user.email=test@example.org','-c','user.name=test','commit','-m',name);
+  heads.set(name,await git(origin,'rev-parse','HEAD'));
+ }
+ fixRoutes(app,store,()=>info,async(args,cwd,timeout,_file,_line,input)=>{
+  if(args[0]==='pi'){
+   analyses.push(cwd);
+   assert.ok(args.includes('read,grep,find,ls'));
+   for(const name of repositories){
+    assert.ok(input?.includes(name));
+    assert.equal(await readFile(join(cwd,name,src),'utf8'),original);
+   }
+   const repository=analyses.length===1?'Second':'First';
+   return {exitCode:0,output:JSON.stringify({repository,cause:'默认值错误',solution:'改为 2',edits:[
+    {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
+   ]})};
+  }
+  // Stop at the first verification command so no upload or remote write is possible.
+  if(args[0]==='mvn'){checks.push(cwd);return {exitCode:1,output:'private-output'};}
+  assert.equal(args[0],'git');
+  if(args[1]==='clone'){
+   const name=args.at(-1)!,url=args.at(-2)!;
+   assert.ok(repositories.includes(name));
+   clones.push(url);
+   await git(cwd,...args.slice(1,-2),join(root,name),name);
+   await git(join(cwd,name),'remote','set-url','origin',url);
+   return {exitCode:0,output:''};
+  }
+  if(args[1]==='ls-remote')return {exitCode:0,output:args.includes('--heads')?'':heads.get(basename(cwd))+'\trefs/heads/main\n'};
+  assert.ok(['branch','rev-parse','status','remote','switch','add','diff','write-tree'].includes(args[1]!));
+  return runProcess(args,cwd,timeout);
+ });
+ async function wait(){
+  for(let i=0;i<1000;i++){
+   const reply=await app.inject(base);
+   assert.doesNotMatch(reply.body,/ssh:\/\/|private-context|private-output|assertEquals/);
+   const {runs}=reply.json<{runs:Run[]}>();
+   assert.equal(runs.length,1);
+   if(!['排队中','分析中','执行中'].includes(runs[0]!.state))return runs[0]!;
+   await delay(20);
+  }
+  throw Error('等待跨仓分析超时');
+ }
+ const started=await app.inject({method:'POST',url:base,payload:{items:[item],review:true}});
+ assert.equal(started.statusCode,200,started.body);
+ const run=await wait(),parent=dirname(run.dir);
+ assert.equal(run.state,'待确认',run.message);
+ assert.deepEqual(run.repositories,repositories);
+ assert.deepEqual(clones.sort(),dependencies.map(d=>d.url).sort());
+ assert.deepEqual(analyses,[parent]);
+ assert.equal(run.repo,'Second');
+ assert.equal(basename(run.dir),'Second');
+ assert.deepEqual(run.plan?.files,[src,ut]);
+ assert.equal(run.plan?.baseSha,heads.get('Second'));
+ for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+ const request=(action:string,version:number)=>app.inject({method:'POST',url:base+'/'+run.seq+'/'+action,
+  payload:action==='revise'?{version,note:'补充边界条件，请重新核对调用方'}:{version}});
+ const approve=async(version=1)=>{
+  const response=await request('approve',version);
+  assert.equal(response.statusCode,200,response.body);
+  return wait();
+ };
+ return {parent,heads,checks,approve,request,wait,analyses};
+}
+
+test('所有关联仓只读分析生成一个方案，确认后仅写入并验证定位的仓库',async t=>{
+ const {parent,checks,approve}=await fixture(t);
+ const run=await approve();
+ assert.equal(run.state,'UT 失败',run.message);
+ assert.deepEqual(checks,[join(parent,'Second')]);
+ assert.equal(await readFile(join(parent,'Second',src),'utf8'),'class Demo {int a=2;}');
+ assert.match(await readFile(join(parent,'Second',ut),'utf8'),/assertEquals/);
+ assert.equal(await git(join(parent,'First'),'branch','--show-current'),'main');
+ assert.equal(await git(join(parent,'First'),'status','--porcelain'),'');
+});
+
+test('辅助仓远端基线改变时拒绝执行，不切换分支或写入任何仓库',async t=>{
+ const {parent,heads,checks,approve}=await fixture(t);
+ heads.set('First','f'.repeat(40));
+ const run=await approve();
+ assert.equal(run.state,'失败',run.message);
+ assert.match(run.message,/远端|基线/);
+ assert.deepEqual(checks,[]);
+ for(const name of repositories){
+  assert.equal(await git(join(parent,name),'branch','--show-current'),'main');
+  assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+ }
+});
+
+test('调整方案重新核对全部仓库，定位变化后旧版本不能批准',async t=>{
+ const {parent,heads,checks,request,wait,approve,analyses}=await fixture(t);
+ assert.equal((await request('revise',1)).statusCode,200);
+ const next=await wait();
+ assert.equal(next.state,'待确认',next.message);
+ assert.deepEqual(analyses,[parent,parent]);
+ assert.equal(next.repo,'First');
+ assert.equal(next.plan?.version,2);
+ assert.equal(next.plan?.baseSha,heads.get('First'));
+ assert.equal((await request('approve',1)).statusCode,409);
+ for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+ const run=await approve(2);
+ assert.equal(run.state,'UT 失败',run.message);
+ assert.deepEqual(checks,[join(parent,'First')]);
+ assert.equal(await git(join(parent,'Second'),'status','--porcelain'),'');
+});
+
+test('任一关联仓拉取失败时标明仓名，不用不完整的代码生成方案',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-checkout-')),app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
+ const commands:string[][]=[];
+ fixRoutes(app,store,()=>info,async args=>{
+  commands.push([...args]);
+  return {exitCode:args.at(-1)==='First'?0:128,output:'private-output'};
+ });
+ const started=await app.inject({method:'POST',url:base,payload:{items:[item],review:true}});
+ assert.equal(started.statusCode,200,started.body);
+ for(let i=0;i<250;i++){
+  const response=await app.inject(base);
+  assert.doesNotMatch(response.body,/private-output|ssh:\/\//);
+  const run=response.json<{runs:(Run&{diagnostic?:{code:string}})[]}>().runs[0]!;
+  if(run.state==='失败'){
+   assert.equal(run.diagnostic?.code,'CHECKOUT_FAILED');
+   assert.match(run.message,/Second/);
+   assert.equal(run.plan,undefined);
+   assert.deepEqual(commands.map(args=>[args[0],args[1],args.at(-1)]),repositories.map(name=>['git','clone',name]));
+   return;
+  }
+  await delay(20);
+ }
+ assert.fail('等待拉取失败超时');
+});
+
+test('跨仓方案确认时检测到额外目录，停止执行',async t=>{
+ const {parent,checks,approve}=await fixture(t);
+ await mkdir(join(parent,'Extra'));
+ const run=await approve();
+ assert.equal(run.state,'失败');
+ assert.match(run.message,/仓库范围已变化/);
+ assert.deepEqual(checks,[]);
+ for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+});

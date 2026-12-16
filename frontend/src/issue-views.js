@@ -112,7 +112,8 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
   const run=latest(t),stage=issueStage(t,run,blocked(t));
   const [lane,label,tone]=stageInfo[stage];
   const failedAnalysis=stage==='failed'&&(run.diagnostic?.code==='ANALYSIS_FAILED'||run.review&&!run.plan&&run.step<2);
-  const repository=run?.repo||repo?.(t)||(t.projects?.length===1?t.projects[0]:'')||'待选仓库';
+  const repository=run?.repo||repo?.(t,run)||'待选仓库';
+  const names=run?.repositories||(!run&&t.module?.repositories?.map(item=>item.name));
   const selected=picked.has(t.id);
   columns[failedAnalysis?0:lane].push(`<article class="iv-card${selected?' ixselected':''}" data-row="${esc(t.id)}">
    <div class="iv-card-body">
@@ -124,7 +125,7 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
     </button>
    </div>
    <div class="iv-card-branch">${target(t)}</div>
-   <div class="iv-card-foot"><span title="${esc(repository)}">${esc(repository)}</span>${action(t)}</div>
+   <div class="iv-card-foot"><span title="${esc(names?.length?names.join('、'):repository)}">${esc(repository)}</span>${action(t)}</div>
   </article>`);
  }
  return columns.map((cards,i)=>`<section>

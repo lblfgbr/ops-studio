@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {runProcess} from '../../infrastructure/process.js';
 import {complete,Models} from '../models/models.js';
 import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
-import {identify,version,type compile} from './rules.js';
+import {findCard,identify,version,type compile} from './rules.js';
 
 type Providers=ReturnType<Models['current']>;
 type Knowledge=ReturnType<typeof compile>;
@@ -42,7 +42,7 @@ function evidenceProblem(lines:string[],hasImages:boolean,reason=''){
 }
 function normalize(result:Business,kb:Knowledge,matched:boolean){
  const raw=result.业务;
- const card=kb.cards.find(c=>c.name===raw)||kb.cards.find(c=>c.name.split(/[（(]/)[0]===raw);
+ const card=findCard(kb,raw);
  if(card){
   result.业务=card.name;
   result.分组=card.group||result.分组;

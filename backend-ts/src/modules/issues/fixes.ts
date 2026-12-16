@@ -7,12 +7,14 @@ import type {TaskStore} from '../../platform/store.js';
 import {noFileLogs,type LogSink} from '../../infrastructure/file-logs.js';
 import {commandResult,diagnosis,failureReason,FixError,fixLogger,type CommandFailure,type TestReport} from './fix-log.js';
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
-import {type AutoUtTask,mrUploadCommand,repositoryUrl} from '../autout/autout.js';
+import {type AutoUtTask,mrUploadCommand} from '../autout/autout.js';
 import {utRepairBranch} from '../autout/languages.js';
 import {MrConfiguration} from '../autout/mr-settings.js';
 import {MrWorkflow,newTracking} from '../autout/mr-workflow.js';
 import {RepairQueue} from '../autout/repair-queue.js';
-import {applyReview,editCode,reviewCode,verify,type Execute} from './fix-code.js';
+import type {Dependency} from './rules.js';
+import {inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
+import {applyReview,editCode,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 
 const repo=z.string().trim().regex(/^[A-Za-z0-9][\w.-]{0,119}$/).refine(v=>!v.includes('..')&&!v.endsWith('.'));
 const branchName=z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/)
@@ -22,7 +24,9 @@ const target=z.object({
 }).strict();
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
-const start=z.object({items:z.array(target).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
+const moduleTarget=target.omit({repo:true}).extend({repositories:z.array(repo).min(1)});
+const selection=z.union([target,moduleTarget]);
+const start=z.object({items:z.array(selection).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const decision=z.object({version:z.number().int().positive()}).strict();
 const branchChoice=z.object({branch:branchName.nullable()}).strict();
@@ -36,6 +40,7 @@ type Draft=Analysis['draft']&{binding:string};
 type Plan=Analysis['summary']&{version:number;baseSha:string};
 type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string}|{type:'approve'};
 type Run=z.infer<typeof target>&{
+ repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
  files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;superseded?:boolean;
  review?:boolean;plan?:Plan;previousPlan?:Plan;diagnostic?:ReturnType<typeof diagnosis>;
@@ -46,10 +51,12 @@ const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对';
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
 const domain='issue-fix',draftDomain='issue-fix-draft';
-export type FixInput={title:string;context:string};
+export type FixInput={title:string;context:string;dependencies?:Dependency[]};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
-function bind(r:Run,url:string,info:FixInput){
+function bind(r:Run,sources:Source[],info:FixInput,bases:Baseline[]){
+ // Preserve the signature format of existing single-repository plans.
+ const url=r.repositories?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.context])).digest('hex');
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings){
@@ -84,26 +91,23 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
  function checkSource(r:Run){
   if(r.source!==repairBranch(r))throw fail('工号或修复分支规则已变化，请删除旧方案后重新分析');
  }
- function repository(name:string){
-  const url=repositoryUrl(store,name),remote=new URL(url);
-  if(!['ssh:','https:','http:'].includes(remote.protocol)||!remote.hostname.endsWith('.codehub.huawei.com')||remote.password||remote.search||remote.hash||(remote.protocol!=='ssh:'&&remote.username))throw fail('请检查 CodeHub 仓库地址，禁止内嵌凭据');
-  return url;
- }
- function enqueue(r:Run,url:string,info:FixInput,action:Action){
-  const promise=work(r,url,info,action).finally(()=>running.delete(promise));
+ function enqueue(r:Run,sources:Source[],info:FixInput,action:Action){
+  const promise=work(r,sources,info,action).finally(()=>running.delete(promise));
   running.add(promise);
  }
- function launch(items:z.infer<typeof target>[],note:string,review=false,previous?:Run,replaceTarget?:()=>void){
+ function launch(items:z.infer<typeof selection>[],note:string,review=false,previous?:Run,replaceTarget?:()=>void){
   const busy=new Set(all().filter(r=>locked(r)&&!(replaceTarget&&r.seq===previous?.seq)).map(r=>r.id));
   const root=workspace();
   const jobs=items.map(item=>{
    if(busy.has(item.id))throw fail(item.id+' 已有任务在处理或等待核对');
    busy.add(item.id);
    const info=read(item.id),seq=randomUUID().replaceAll('-','').slice(0,12);
-   const url=repository(item.repo);
-   const r:Run={...item,...(review?{review:true}:{}),title:info.title,seq,state:'排队中',step:0,note,source:repairBranch(item),
-    dir:resolve(root,item.id,'run-'+seq,item.repo),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
-   return {r,url,info};
+   if('repositories' in item&&!review)throw fail('按模块分析必须先审阅方案');
+   const sources=resolveSources(store,review?info.dependencies:undefined,item);
+   const selected=sources.length===1?sources[0]!.name:'';
+   const r:Run={...item,repo:selected,...('repositories' in item?{repositories:sources.map(s=>s.name)}:{}),...(review?{review:true}:{}),title:info.title,seq,state:'排队中',step:0,note,source:repairBranch(item),
+    dir:resolve(root,item.id,'run-'+seq,selected),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
+   return {r,sources,info};
   });
   store.db.exec('BEGIN IMMEDIATE');
   try{
@@ -122,7 +126,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    store.db.exec('COMMIT');
   }
   catch(error){store.db.exec('ROLLBACK');throw error;}
-  for(const {r,url,info} of jobs)enqueue(r,url,info,{type:'start',previous});
+  for(const {r,sources,info} of jobs)enqueue(r,sources,info,{type:'start',previous});
   return {ids:jobs.map(j=>j.r.seq)};
  }
  app.post(base,async req=>{
@@ -150,7 +154,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
       (pending(r)&&(!r.review||!r.plan||body.data.version!==r.plan.version))||
       (body.data.version!==undefined&&body.data.version!==r.plan?.version))throw fail('任务状态或方案版本已改变，请刷新后重试');
    const settings=targets(r.id);
-   const next=target.safeParse({id:r.id,repo:r.repo,branch:body.data.branch??settings.suggestion});
+   const next=selection.safeParse({id:r.id,...(r.repositories?{repositories:r.repositories}:{repo:r.repo}),branch:body.data.branch??settings.suggestion});
    if(!next.success)throw fail('无法推断有效的目标分支，请手动填写');
    if(next.data.branch===r.branch)throw fail('目标分支未变化，无需重新分析');
    return launch([next.data],r.note,true,r,()=>settings.save(body.data.branch));
@@ -169,10 +173,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
     r.state='已暂缓';r.message='已保留只读方案，未执行修复';save(r);
    }else{
     checkSource(r);
-    const info=read(r.id),url=repository(r.repo);
+    const info=read(r.id),sources=resolveSources(store,info.dependencies,r);
     // Claim this version synchronously before waiting for a worker.
     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
-    enqueue(r,url,info,body.data.type==='revise'?body.data:{type:'approve'});
+    enqueue(r,sources,info,body.data.type==='revise'?body.data:{type:'approve'});
    }
    return {ids:[seq]};
   });
@@ -204,9 +208,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const r=store.getRecord<Run>(domain,seq);
   if(!r||r.superseded||r.state!=='UT 失败'||all().some(t=>t.id===r.id&&t.created>r.created))throw fail('只能重新修复最近一次 UT 失败任务');
   const input=retry.parse(req.body??{});
-  return launch([{id:r.id,repo:r.repo,branch:r.branch}],r.note,r.review||input.review,r);
+  return launch([{id:r.id,...(r.repositories?{repositories:r.repositories}:{repo:r.repo}),branch:r.branch}],r.note,r.review||input.review,r);
  });
- async function work(r:Run,url:string,info:FixInput,action:Action){
+ async function work(r:Run,sources:Source[],info:FixInput,action:Action){
   const previous=action.type==='start'?action.previous:undefined;
   const signal=controller.signal;
   const log=fixLogger(logs,r),queued=Date.now();
@@ -254,43 +258,53 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
     checkSource(r);
     if(await git('ls-remote','--heads','origin','refs/heads/'+r.source))throw new FixError('远端已存在同名修复分支，请核对已有分支和 MR，不会覆盖或重复上传');
    };
-   const parent=dirname(r.dir);
+   const root=workspace(),parent=resolve(root,r.id,'run-'+r.seq);
+   if(r.dir!==resolve(parent,r.repo))throw new FixError('工作目录已变化，请重新发起分析');
    if(action.type==='start'){
     await mkdir(dirname(parent),{recursive:true});
-    if(await realpath(dirname(parent))!==resolve(await realpath(dirname(dirname(parent))),r.id))throw new FixError('问题单目录不可为链接');
+    if(await realpath(dirname(parent))!==resolve(await realpath(root),r.id))throw new FixError('问题单目录不可为链接');
     await mkdir(parent);
-    await run(['git','clone','--single-branch','--branch',r.branch,'--',url,r.repo],'拉取分支',parent);
-   }else{
-    const root=workspace();
-    if(r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))throw new FixError('工作目录已变化，请重新发起分析');
+    for(const {name,url} of sources){
+     await run(['git','clone','--single-branch','--branch',r.branch,'--',url,name],'拉取分支 · '+name,parent);
+    }
    }
-   if(await git('branch','--show-current')!==r.branch)throw new FixError('未检出目标分支');
-   const head=await git('rev-parse','HEAD');
-   if(action.type==='start'){
-    r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
-   }
+   if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
    const context=()=>JSON.stringify({单据:info.context,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
    let draft:Draft|undefined;
+   let head:string;
    if(r.review){
-    if(!checkedSha(head)||await git('remote','get-url','--all','origin')!==url||await git('remote','get-url','--push','--all','origin')!==url)throw new FixError('仓库地址或提交无效，请重新发起分析');
-    if(action.type!=='start'){
+    const bases=await inspectSources(parent,sources,r.branch,run,action.type!=='start');
+    head=bases.find(base=>base.name===r.repo)?.sha??'';
+    if(action.type==='start'){
+     r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
+    }else{
      draft=store.getRecord<Draft>(draftDomain,r.seq);
-     if(!draft||draft.binding!==bind(r,url,info)||r.plan?.baseSha!==head)throw new FixError('方案、单据、仓库或基线已变化，请重新发起分析');
-     const remoteHead=await git('ls-remote','--exit-code','--refs','origin','refs/heads/'+r.branch);
-     if(!remoteHead.split(/\r?\n/).includes(head+'\trefs/heads/'+r.branch))throw new FixError('远端目标分支已变化，请重新发起分析');
+     if(!draft||draft.binding!==bind(r,sources,info,bases)||!head||r.plan?.baseSha!==head)
+      throw new FixError('方案、单据、仓库或基线已变化，请重新发起分析');
     }
-    if(await git('status','--porcelain','--untracked-files=all','--ignored'))throw new FixError('工作区有其他改动，请重新发起分析');
     if(action.type!=='approve'){
      if(action.type==='revise')r.note=action.note;
-     const analysis=await reviewCode(r.dir,run,context());
-     if(await git('rev-parse','HEAD')!==head||await git('status','--porcelain','--untracked-files=all','--ignored'))throw new FixError('分析期间工作区已变化，请重新发起分析');
+     const analysis=sources.length>1?await reviewRepositories(parent,run,context(),sources.map(s=>s.name)):
+      {...await reviewCode(r.dir,run,context()),repo:r.repo};
+     const after=await inspectSources(parent,sources,r.branch,run,false);
+     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
+     const selected=bases.find(base=>base.name===analysis.repo);
+     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
+     r.repo=selected.name;r.dir=resolve(parent,r.repo);
      if(r.plan)r.previousPlan=r.plan;
-     r.plan={...analysis.summary,baseSha:head,version:(r.plan?.version??0)+1};
-     store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(r,url,info)});
+     r.plan={...analysis.summary,baseSha:selected.sha,version:(r.plan?.version??0)+1};
+     store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(r,sources,info,bases)});
      r.state='待确认';r.message='只读分析完成，等待确认方案';return;
     }
-    if(!draft||draft.binding!==bind(r,repository(r.repo),read(r.id)))throw new FixError('单据或仓库已变化，请重新发起分析');
+    const current=read(r.id);
+    if(!draft||draft.binding!==bind(r,resolveSources(store,current.dependencies,r),current,bases))
+     throw new FixError('单据或仓库已变化，请重新发起分析');
+   }else{
+    if(await git('branch','--show-current')!==r.branch)throw new FixError('未检出目标分支');
+    head=await git('rev-parse','HEAD');
+    r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
    }
+   const url=sources.find(s=>s.name===r.repo)!.url;
    await checkRemoteBranch();
    await git('switch','-c',r.source);
    const changes=draft?await applyReview(r.dir,draft):await editCode(r.dir,run,context());

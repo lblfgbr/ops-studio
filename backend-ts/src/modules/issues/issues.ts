@@ -8,7 +8,7 @@ import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import {client} from '../autout/dts.js';
 import {DtsSettings} from '../autout/dts-settings.js';
-import {compile,identify,version} from './rules.js';
+import {compile,findCard,identify,version} from './rules.js';
 
 import {Models} from '../models/models.js';
 import {predict,signature,type Prediction} from './ai.js';
@@ -298,13 +298,14 @@ function analyze(t:Ticket,{cfg,kb,stamp}:Context){
  const review=!pending&&(t.job?.stage==='interrupted'||t.job?.stage==='failed'||(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
   (cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低')));
  const name=manual.module||automatic.module.name;
+ const repositories=findCard(kb,name)?.dependencies.map(({name,role,shared})=>({name,role,shared}))??[];
  const fixBlocked=pending?'请等待业务模块和问题单类型识别完成':
   !name||name==='无法确定'||(!manual.module&&business?.review)?'请先识别或手动确认业务模块':
   !category?.result?'请启用文本模型和问题单类型分类并重新推断':
   review?'识别结果待复核，请重新推断或修正业务模块':'';
  return {...t,ai:{business,category,images},review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
-  module:manual.module?{...automatic.module,name:manual.module,reason:'手动修正'}:automatic.module};
+  module:{...automatic.module,...(manual.module?{name:manual.module,reason:'手动修正'}:{}),repositories}};
 
 }
 
@@ -318,8 +319,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  fixRoutes(app,store,id=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
   if(view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
-  return {title:t.title,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
-   comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module:view.module,
+  const dependencies=findCard(ctx.kb,view.module.name)?.dependencies??[];
+  // Keep the single-repo context stable for plans awaiting review before this upgrade.
+  const {repositories:_,...module}=view.module;
+  return {title:t.title,dependencies,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
+   comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module,
    ai:view.ai,knowledge:ctx.kb?.fullText})};
  },undefined,logs,id=>{
   const ticket=existing(id);
@@ -353,7 +357,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx;
-  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,repos})=>({name,repos}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
