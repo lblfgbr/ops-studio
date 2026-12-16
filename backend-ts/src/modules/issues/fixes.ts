@@ -76,7 +76,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
  }
  function repairBranch(item:Pick<z.infer<typeof target>,'id'|'branch'>,username=configuredUser()){
-  if(!username)throw fail('请在自动化设置的默认执行参数中填写完整工号（字母前缀和数字）');
+  if(!username)throw fail('请在配置中心的公共参数中填写完整工号（字母前缀和数字）');
   const source=utRepairBranch(item.branch,username,item.id);
   if(source.split('/').some(part=>part.length>255))throw fail('修复分支名称过长，请核对目标分支与工号');
   return source;

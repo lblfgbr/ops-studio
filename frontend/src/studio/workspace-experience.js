@@ -24,7 +24,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['automation/knowledge','服务知识','自动化','检视经验与知识维护'],
     ['automation/settings','自动化设置','自动化','执行配置、MR 与通知'],
     ['home/models','模型配置','配置中心','文本模型和视觉模型'],
-    ['home/settings','通用配置','配置中心','CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
+    ['home/settings','通用配置','配置中心','工号、工作目录、MR 默认规则、CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
     ['issues/list','问题单列表','问题单自动化','抓取 DTS、版本和业务模块识别'],
     ['issues/settings','识别配置','问题单自动化','知识中心注入和在研版本'],
     ['applications','应用中心','应用','应用入口、收藏与管理'],
