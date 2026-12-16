@@ -1,0 +1,108 @@
+import {realpath} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import type {TaskStore} from '../../platform/store.js';
+import {type AutoUtTask,mrUploadCommand} from '../autout/autout.js';
+import {mrIid,parseMr} from '../autout/mr-codehub.js';
+import {type MrConfiguration,type MrRoles} from '../autout/mr-settings.js';
+import {MrWorkflow,newTracking,type MrTracking} from '../autout/mr-workflow.js';
+import {checkedUrl} from './fix-repositories.js';
+import type {Execute} from './fix-code.js';
+import {failureReason,FixError,type fixLogger} from './fix-log.js';
+import type {Run} from './fixes.js';
+
+export const mrDomain='issue-fix-mr';
+// Keep role names and per-MR exclusions out of the public run list and logs.
+export type MrSnapshot=Pick<MrTracking,'setup'|'rejectedRoles'>&{roles:MrRoles;origin:string;iid:string;url:string;sha:string};
+export type Resume={type:'retry';snapshot:MrSnapshot}|{type:'apply-settings'};
+type Publish={type:'upload';title:string}|Resume;
+
+export function attached(r:Run){
+ const url=URL.parse(r.url);
+ return r.step===4&&/^\d{1,12}$/.test(r.iid)&&!!url&&['https:','http:'].includes(url.protocol)&&
+  !url.username&&!url.password&&url.pathname.replace(/\/$/,'').endsWith('/merge_requests/'+r.iid);
+}
+
+export async function checkWorkspace(root:string,r:Run,expected:string|undefined,run:Execute){
+ if(!attached(r)||!/^DTS\d{5,24}$/.test(r.id)||!/^[a-z0-9][\w.-]{0,119}$/i.test(r.repo)||
+    r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||
+    await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))
+  throw new FixError('原 MR 工作目录已变化，请核对仓库');
+ const git=(...args:string[])=>run(['git',...args],'Git '+args[0]);
+ const origin=await git('remote','get-url','--all','origin');
+ // A pre-upgrade task has no snapshot. Check the existing checkout without requiring fresh ticket analysis.
+ if(expected===undefined)checkedUrl(r.repo,origin,'mapping');
+ if(expected!==undefined&&origin!==expected||await git('remote','get-url','--push','--all','origin')!==origin||
+    await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==r.sha)
+  throw new FixError('原 MR 工作区、分支或提交已变化，已停止配置');
+ return origin;
+}
+function checkView(r:Run,output:string,resuming:boolean){
+ const view=parseMr(output);
+ const urls=[view.web_url,view.mr_url].filter(url=>url!==undefined);
+ const shas=[view.sha,view.diff_refs?.head_sha].filter(sha=>sha!==undefined);
+ if(resuming&&(!urls.length||!shas.length||!view.source_branch||!view.target_branch))
+  throw new FixError('远端未返回可核对的 MR 地址、分支或提交，已停止配置');
+ if(!attached(r)||mrIid(view)!==r.iid||urls.some(url=>url.replace(/\/$/,'')!==r.url.replace(/\/$/,''))||
+    view.source_branch!==undefined&&view.source_branch!==r.source||view.target_branch!==undefined&&view.target_branch!==r.branch||
+    shas.some(sha=>sha!==r.sha))
+  throw new FixError('远端 MR 与任务记录不一致，已停止配置');
+ if(view.state!=='opened')throw new FixError('远端 MR 未处于打开状态，已停止配置');
+}
+
+export async function publish(r:Run,run:Execute,origin:string,action:Publish,config:MrConfiguration,
+ store:TaskStore,save:(r:Run)=>void,log:ReturnType<typeof fixLogger>){
+ const mr=newTracking(config.snapshot(r.repo));mr.sha=r.sha;
+ if(action.type==='retry'){
+  mr.config.roles=action.snapshot.roles;
+  mr.setup=action.snapshot.setup;
+  if(action.snapshot.rejectedRoles)mr.rejectedRoles=action.snapshot.rejectedRoles;
+ }
+ if(action.type!=='upload')mr.iid=r.iid;
+ const task:AutoUtTask={id:r.seq,repository:r.repo,username:'',ticket:r.id,baseBranch:r.branch,repairBranch:r.source,
+  reportedFailedTests:0,lineGoal:0,branchGoal:0,workspaceRoot:r.dir,executionMode:'AUTOMATIC',status:'PR_CREATING',
+  nextStage:'PUBLISH',progress:80,attempts:1,message:'',pullRequestUrl:r.url,createdAt:r.created,updatedAt:r.created,
+  history:[],liveEvents:[],liveSequence:0,governance:{mode:'NONE',coverageLow:false,maxClasses:0},mr};
+ function remember(){
+  r.url=task.pullRequestUrl;r.iid=mr.iid;
+  if(attached(r)){
+   const snapshot:MrSnapshot={origin,iid:r.iid,url:r.url,sha:r.sha,roles:mr.config.roles,setup:mr.setup,
+    ...(mr.rejectedRoles?{rejectedRoles:mr.rejectedRoles}:{})};
+   store.putRecord(mrDomain,r.seq,snapshot,r.created);
+   r.mrRetry=true;
+  }
+  save(r);
+ }
+ const workflow=new MrWorkflow({
+  optionalPeople:{onExclude(role,excludedCount,remainingCount,reason){
+   log('mr_people_excluded',{role,excludedCount,remainingCount,reason});
+  }},
+  run:async(_,args,label)=>{
+   const output=await run(args,label);
+   if(args[2]==='view')checkView(r,output,action.type!=='upload');
+   return {exitCode:0,output};
+  },
+  save:remember,
+  event:(_,message)=>{if(message.startsWith('MR 上传已返回成功'))log('upload_recovery',{reason:'上传响应缺少可确认的 MR 信息，查询远端'});},
+  state:()=>{},loginWelink:async()=>false,notifySelf:async()=>{},repair:async()=>{throw new FixError('仅创建 MR');}
+ });
+ if(action.type==='upload'){
+  try{
+   const output=await run(mrUploadCommand(task,action.title,r.summary+'。'+r.tests),'上传 CodeHub MR');
+   await workflow.confirmUpload(task,output);
+  }catch(error){
+   log('upload_recovery',{reason:failureReason(error)});
+   if(!await workflow.recoverUpload(task))throw new FixError('上传结果未确认，请核对远端，不会重复上传');
+  }
+ }else remember();
+ await workflow.setup(task);
+ if(mr.phase!=='PIPELINE')throw new FixError('MR 已关闭或合入，请核对远端状态');
+ delete r.mrRetry;
+ const names={reviewers:'检视人',approvers:'审核人',assignees:'合并人'};
+ const skipped=(['reviewers','approvers','assignees'] as const).flatMap(role=>{
+  const count=mr.rejectedRoles?.[role]?.length;
+  return count?[names[role]+' '+count+' 人']:[];
+ });
+ r.state='已创建 MR';r.step=5;r.message='已关联 DTS，等待评审'+(skipped.length?' · 已跳过未能标记的'+skipped.join('、'):'');
+ save(r);
+ store.deleteRecord(mrDomain,r.seq);
+}

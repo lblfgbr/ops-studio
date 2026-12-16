@@ -298,4 +298,8 @@
  .ix #fxsummary button{padding:7px}
 }
 
-.ix .ir-followup{display:flex;justify-content:flex-end;margin:12px 28px 0}
+.ix .ir-followup{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin:12px 28px 0}
+.ix .ir-followup a{text-decoration:none}
+@media(max-width:680px){
+ .ix .ir-followup{margin-inline:16px}
+}

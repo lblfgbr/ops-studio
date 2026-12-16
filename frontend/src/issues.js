@@ -118,7 +118,8 @@ let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
 const fixSteps=['拉取代码','应用修改','变更验证','提交代码','推送并创建 MR'];
 const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验。';
 
-const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'));
+const {mrSetupFailed}=issueDiagnostics;
+const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'||mrSetupFailed(r)&&!r.superseded));
 function blocked(t){
  if(!t)return '问题单不存在';
  if(t.fixBlocked)return t.fixBlocked;
@@ -181,6 +182,7 @@ function fixConfig(targets,previous){
  d.scrollTop=0;
 }
 function fixStatus(r){
+ if(r.state==='执行中'&&r.step===4&&r.iid)return '配置 MR';
  return r.state==='执行中'?fixSteps[r.step]:r.state==='UT 失败'?'验证失败':r.state;
 }
 const fixPicked=new Set();
@@ -448,12 +450,24 @@ function safeMrUrl(r){
   return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
  }catch{return '';}
 }
+function canResumeMr(r){
+ if(!mrSetupFailed(r)||r.superseded||latestFor(r)?.seq!==r.seq||!/^\d{1,12}$/.test(r.iid))return false;
+ const url=safeMrUrl(r);
+ return !!url&&new URL(url).pathname.replace(/\/$/,'').endsWith('/merge_requests/'+r.iid);
+}
+const configuringMr=r=>mrSetupFailed(r)||r.step===4&&r.iid&&fixing(r);
 function fixDetailAction(r){
  const url=safeMrUrl(r);
- if(url&&['已创建 MR','待核对'].includes(r.state)){
-  return `<a class="kc-btn primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR ${kcIcon('link')}</a>`;
+ if(configuringMr(r)){
+  const link=url?`<a class="kc-btn quiet" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR !${esc(r.iid)} ${kcIcon('link')}</a>`:'';
+  if(!canResumeMr(r))return link;
+  const control=(key,label,primary)=>`<button class="kc-btn${primary?' primary':''}" data-fx="mr-control" data-action="${key}" data-seq="${esc(r.seq)}">${label}</button>`;
+  return link+control('apply-settings','应用最新人员配置',r.mrRetry!==true)+(r.mrRetry===true?control('retry','重试当前步骤',true):'');
  }
- if(r.state==='待核对')return '<button class="kc-btn" data-fix-locate>查看分支</button>';
+ if(url&&['已创建 MR','待核对'].includes(r.state)){
+  return `<a class="kc-btn primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR${r.iid?' !'+esc(r.iid):''} ${kcIcon('link')}</a>`;
+ }
+ if(r.state==='待核对'||r.step===4&&!fixing(r))return '<button class="kc-btn" data-fix-locate>查看分支</button>';
  if(['待确认','已暂缓'].includes(r.state)&&r.plan){
   return `<button class="kc-btn primary" data-fx="plan" data-seq="${esc(r.seq)}">审阅方案</button>`;
  }
@@ -475,31 +489,33 @@ function fixTestResults(r){
 }
 function fixDetail(r){
  const ready=r.state==='已创建 MR',check=r.state==='待核对',queued=r.state==='排队中';
+ const setup=configuringMr(r);
  const diagnostic=issueDiagnostics.run(r),action=fixDetailAction(r);
  const replaced=r.superseded&&r.state==='已中断'&&!diagnostic;
  const failed=['失败','已中断','UT 失败'].includes(r.state);
  const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
- const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码','推送与创建 MR'];
+ const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码',setup?issueDiagnostics.mrOperation(r)||'完善 MR 信息':'推送与创建 MR'];
  const summary=replaced?'旧方案已失效':{
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
-  '待核对':'MR 状态待核对','排队中':'任务已排队','UT 失败':'验证未通过，已停止提交',
+  '待核对':'MR 状态待核对','排队中':setup?'MR 配置已排队':'任务已排队','UT 失败':'验证未通过，已停止提交',
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
  }[r.state]||'正在'+steps[r.step];
  const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
+  setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Pi、不重复上传。':
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
   analyzing?'只读检查目标分支并生成方案。确认前不会修改文件。':
   failed?'请查看下方诊断信息。':r.message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
  const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
- const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。','正在向 CodeHub 提交合并请求。'];
+ const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。',setup?'正在核对并补齐原 MR 配置。':'正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
   const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing?r.message:failed||check?'':running[i];
   const mark=state==='done'?kcIcon('check'):state==='failed'?kcIcon('close'):state==='uncertain'?'!':i+1;
   return `<div class="it-step ${state}"><span class="it-dot" aria-label="${esc(label)}">${mark}</span>
-   <div><div class="it-stage">${name}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
+   <div><div class="it-stage">${esc(name)}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
  }).join('');
  return `<div class="it-view">
  <div class="it-head"><div><div class="it-kicker it-flex">${kcIcon('layers')}<b>解决任务 #${esc(r.seq)}</b><i></i>${esc(r.id)}${r.attempt>1?' · 第 '+esc(r.attempt)+' 次尝试':''}</div>
@@ -507,6 +523,7 @@ function fixDetail(r){
   ${runNav(r)}<button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
  ${diagnostic?diagnostic+(action?'<div class="ir-followup">'+action+'</div>':''):`<div class="it-callout ${tone}" role="status"><div class="it-badge">${kcIcon(ready?'check':failed||check?'alert':'clock')}</div>
   <div><strong>${esc(summary)}</strong><p>${esc(next)}</p></div>${action}</div>`}
+ <div id="fxerr" role="alert"></div>
  <div data-fix-input></div>
  <div class="it-body">
   <section class="it-track"><div class="it-flex"><h3>执行流程</h3><span>${esc(r.step)} / ${steps.length} 步完成</span></div>${timeline}</section>
@@ -520,7 +537,6 @@ function fixDetail(r){
     ${r.files?.length?'<dt>修改文件</dt><dd>'+r.files.map(esc).join('<br>')+'</dd>':''}
     ${r.sha?'<dt>提交号</dt><dd><code>'+esc(r.sha)+'</code></dd>':''}
    </dl></details>
-   <div id="fxerr" role="alert"></div>
   </div>
  </div></div>`;
 }
@@ -561,7 +577,7 @@ function updateFixDetail(r,previous){
  const focused=input.contains(document.activeElement)?document.activeElement:null;
  const editor=input.querySelector('textarea');
  const edited=editor&&editor.value!==editor.defaultValue;
- const changed=previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||
+ const changed=previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
   previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic);
  panel.innerHTML=fixDetail(r);
  const slot=panel.querySelector('[data-fix-input]');
@@ -576,7 +592,7 @@ function updateFixDetail(r,previous){
  }
  panel.querySelector('.it-info > details').open=expanded;
  if(showing&&panel.querySelector('.issue-diagnostic details'))panel.querySelector('.issue-diagnostic details').open=true;
- panel.querySelector('#fxerr').replaceWith(message);
+ if(previous?.state===r.state)panel.querySelector('#fxerr').replaceWith(message);
  if(selector)(panel.querySelector(selector)||panel.querySelector('#ixhead')).focus({preventScroll:true});
  d.scrollTop=top;
 }
@@ -639,6 +655,30 @@ async function goToFixes(seq){
  const run=fixRuns.find(r=>r.seq===seq);
  if(run)awaitingPlan(run)?openPlan(run):showFixDetail(run);
 }
+async function controlMr(button,r){
+ const {action}=button.dataset;
+ if(!canResumeMr(r)||!(action==='apply-settings'||action==='retry'&&r.mrRetry===true))return;
+ const bar=button.closest('.ir-followup'),alert=bar.closest('[data-fix-detail]').querySelector('#fxerr');
+ const path=base+'/runs/'+encodeURIComponent(r.seq)+'/mr-control';
+ // Ignore any pre-click poll and keep this drawer and its edited report on the same run.
+ fixGeneration++;clearTimeout(fixTimer);
+ alert.replaceChildren();lock(bar,true);
+ try{
+  const {ids}=await request(path,'POST',{action});
+  if(!Array.isArray(ids)||ids.length!==1||ids[0]!==r.seq)throw issueDiagnostics.http('未确认任务编号','POST',path,200);
+  const queued={...r,state:'排队中',diagnostic:undefined,message:'等待完善 MR 信息'};
+  fixRuns=fixRuns.map(run=>run.seq===r.seq?queued:run);
+  busy=false;
+  if(location.hash==='#/runs')refreshRuns();else repaint();
+  updateFixDetail(queued,r);
+ }catch(e){
+  alert.innerHTML=errorHtml(e,action==='retry'?'重试当前步骤':'应用最新人员配置',{seq:r.seq,id:r.id});
+  alert.scrollIntoView?.({block:'nearest'});
+ }finally{
+  lock(bar,false);
+  await loadFixes();
+ }
+}
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
  const items=form?[...form.querySelectorAll('.fxitem')].map(el=>{
@@ -696,6 +736,7 @@ root.addEventListener('click',async e=>{
  const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
  if(!r)return;
  const d=root.querySelector('#ixdialog');
+ if(action==='mr-control')return controlMr(btn,r);
  if(action==='remove')return confirmFixRemoval(d,[r]);
  if(action==='plan')return openPlan(r);
  if(action==='reanalyze')return fixConfig([rows.find(t=>t.id===r.id)],r);
@@ -736,7 +777,7 @@ function capture(d,targets){
 function issueProblem(t){
  const run=latestFor(t);
  if(!run)return '';
- const label=run.state==='待核对'?'远端状态待核对':run.state==='UT 失败'?'验证失败':['失败','已中断'].includes(run.state)?run.state:'';
+ const label=mrSetupFailed(run)?'MR 配置失败':run.state==='待核对'?'远端状态待核对':run.state==='UT 失败'?'验证失败':['失败','已中断'].includes(run.state)?run.state:'';
  return label?`<button class="iv-problem" data-fx="detail" data-seq="${esc(run.seq)}">${label} · 查看原因</button>`:'';
 }
 function list(){return visible().map(t=>{
@@ -844,7 +885,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.261 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.263 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>

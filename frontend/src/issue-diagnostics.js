@@ -75,14 +75,21 @@ function taskAdvice(step,hint){
  return ['检查仓库地址、目标分支和访问权限。','核对仓库、分支与工作区，补充复现步骤后重新分析。',
   '核对文件校验结果或测试报告，补充修复要求后重新分析。','先核对本地提交和工作区与验证快照是否一致。'][step]||'请按任务编号核对后端记录。';
 }
+const mrSetupFailed=r=>r?.state==='失败'&&r.step===4&&r.diagnostic?.code==='MR_SETUP_FAILED';
+const mrRoles=new Map([['配置 MR 合并人','assignees'],['配置 MR 审核人','approvers'],['配置 MR 检视人','reviewers']]);
+function mrOperation(r){
+ if(!mrSetupFailed(r))return '';
+ const label=productMessage(r.diagnostic.operation),role=mrRoles.get(label);
+ return role?label+'（'+role+'）':label;
+}
 function runDiagnostic(r){
  if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
  if(r.superseded&&r.state==='已中断'&&!r.diagnostic&&r.message==='目标分支已更换，旧方案已失效，未执行修复')return '';
- const d=r.diagnostic||{},uncertain=r.state==='待核对'||r.step===4;
- const step=uncertain?4:count(r.step)&&r.step<4?r.step:null;
- const code=codes.includes(d.code)?d.code:uncertain?'MR_RESULT_UNKNOWN':r.state==='已中断'?'TASK_INTERRUPTED':r.state==='UT 失败'?'UT_CHECK_FAILED':'TASK_FAILED';
- const phase=productMessage(d.stage)||(step===1&&r.review&&!r.plan?'只读分析与方案':steps[step])||'任务处理';
- const title=uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
+ const d=r.diagnostic||{},setup=mrSetupFailed(r),uncertain=r.state==='待核对'||r.step===4&&!setup;
+ const step=uncertain||setup?4:count(r.step)&&r.step<4?r.step:null;
+ const code=setup?d.code:codes.includes(d.code)?d.code:uncertain?'MR_RESULT_UNKNOWN':r.state==='已中断'?'TASK_INTERRUPTED':r.state==='UT 失败'?'UT_CHECK_FAILED':'TASK_FAILED';
+ const phase=setup?mrOperation(r)||'完善 MR 信息':productMessage(d.stage)||(step===1&&r.review&&!r.plan?'只读分析与方案':steps[step])||'任务处理';
+ const title=setup?'MR 配置失败':uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
  const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
  const hint=productMessage(d.hint),reason=productMessage(d.reason)||productMessage(r.message);
  const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&/^修改超出(?:工作区范围|源码或测试范围)/.test(reason);
@@ -90,12 +97,17 @@ function runDiagnostic(r){
  const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
   (uncertain?'尚未确认远端操作的最终结果。':'任务未完成，请按任务编号核对后端执行记录。');
  const tool=['git','mvn','npm','pi','codehub-cli'].includes(d.tool)?d.tool:'';
- const evidence=[tool,productMessage(d.operation),Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
- const impact=uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
+ const operation=setup?mrOperation(r):productMessage(d.operation);
+ const evidence=[tool,operation,Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
+ const mr=/^\d{1,12}$/.test(r.iid)?'MR !'+r.iid:'MR';
+ const impact=setup?'代码已推送，'+mr+' 已创建。不会自动重试、重复上传或创建新 MR。':
+  uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
   outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
- const next=outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
+ const next=setup?(r.mrRetry===true?'「重试当前步骤」沿用原人员配置。如已调整人员，选「应用最新人员配置」。':'旧任务未保存人员配置，请应用最新人员配置。')+
+  '先核对远端，仅补齐原 MR 缺少的配置，跳过已完成项，不重跑 Pi。':
+  outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
   candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
  return {title,stage,code,cause,impact,next,uncertain,evidence,context:r,
@@ -111,7 +123,7 @@ function run(r){
 // Only copy known local routes. Drop query strings and never include request bodies.
 function requestPath(path){
  const route=typeof path==='string'?path.split(/[?#]/,1)[0]:'';
- return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
+ return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input|mr-control)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
 }
 const statusCauses={
  400:'请求参数未通过校验。',401:'当前身份认证失败。',403:'当前账号无权执行此操作。',
@@ -231,4 +243,4 @@ async function copyText(box){
 
 const copy=button=>copyText(button.closest('.issue-copy'));
 const copyReport=button=>copyText(button.closest('.issue-inputs'));
-export const issueDiagnostics={run,http,error,validation,copy,inputs,copyReport,resetReport,editReport};
+export const issueDiagnostics={run,http,error,validation,copy,inputs,copyReport,resetReport,editReport,mrSetupFailed,mrOperation};

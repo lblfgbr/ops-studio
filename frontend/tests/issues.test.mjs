@@ -461,6 +461,78 @@ test('任务明细保留展开的执行信息，未知 MR 状态仅提示核对�
  assert.match(d.querySelector('.it-info').textContent,/feature\/branch/);
 });
 
+const failedMr={state:'失败',step:4,iid:'821',url:'https://example.com/group/demo/merge_requests/821',
+ diagnostic:{code:'MR_SETUP_FAILED',stage:'完善 MR 信息',operation:'配置 MR 合并人',reason:'配置 MR 合并人失败，退出码 1',exitCode:1}};
+
+test('原 MR 配置失败可删除或手动重试，重复点击只提交一次并原地轮询同一任务',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['失败']);
+ const run=Object.assign(data.runs[0],failedMr,{mrRetry:true});
+ const original=w.fetch,writes=[];
+ let release;
+ w.fetch=async(url,options)=>{
+  if(url.endsWith('/input'))return {ok:true,json:async()=>({input:{title:'原始标题'}})};
+  if(options.method==='GET')return original(url,options);
+  writes.push([url,options.method,JSON.parse(options.body)]);
+  return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({ids:[run.seq]})})});
+ };
+ await poll();action('detail');await pause();
+ assert.equal(d.querySelector('#fxrows [data-fx=remove]').disabled,false);
+ assert.equal(d.querySelector('#fxrows .ixticket[href*="merge_requests"]').href,run.url);
+ assert.match(d.querySelector('.it-step.failed').textContent,/配置 MR 合并人（assignees）/);
+ assert.equal(d.querySelector('.ir-followup a').href,run.url);
+ assert.equal(d.querySelector('[data-fx=reanalyze],[data-fx=retry],[data-fix-locate]'),null);
+ const field=d.querySelector('.issue-inputs textarea');
+ assert.match(field.value,/MR_SETUP_FAILED/);
+ input(w,field,'脱敏草稿');
+ assert.equal(writes.length,0);
+ const retry=d.querySelector('[data-action=retry]'),apply=d.querySelector('[data-action=apply-settings]');
+ assert.equal(retry.textContent,'重试当前步骤');
+ assert.equal(apply.textContent,'应用最新人员配置');
+ retry.click();retry.click();apply.click();
+ assert.ok(retry.disabled&&apply.disabled);
+ assert.deepEqual(writes,[['/api/issues/runs/'+run.seq+'/mr-control','POST',{action:'retry'}]]);
+ run.state='排队中';delete run.diagnostic;
+ release();await pause();
+ assert.match(d.querySelector('.it-callout').textContent,/MR 配置已排队/);
+ assert.equal(d.querySelector('[data-fx=mr-control]'),null);
+ assert.equal(d.querySelector('#fxrows [data-fx=remove]').disabled,true);
+ run.state='执行中';await poll();
+ assert.match(d.querySelector('.it-step.active').textContent,/完善 MR 信息/);
+ assert.doesNotMatch(d.querySelector('.it-view').textContent,/正在向 CodeHub 提交/);
+ assert.equal(d.querySelector('.it-callout a').href,run.url);
+ run.state='已创建 MR';run.step=5;delete run.mrRetry;await poll();
+ assert.equal(d.querySelector('[data-fix-detail]').dataset.fixDetail,run.seq);
+ assert.match(d.querySelector('.it-callout').textContent,/MR !821 已创建/);
+ assert.equal(d.querySelector('.it-callout a').href,run.url);
+ assert.equal(d.querySelector('.issue-inputs textarea').value,'脱敏草稿');
+ assert.equal(writes.length,1);
+});
+
+test('旧任务只应用最新人员配置，写请求中断不重放，过期或不可信 MR 禁止恢复',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['失败']);
+ const run=Object.assign(data.runs[0],failedMr),original=w.fetch,writes=[];
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  writes.push([url,options.method,JSON.parse(options.body)]);
+  throw Error('响应中断');
+ };
+ await poll();action('detail');
+ assert.equal(d.querySelector('[data-action=retry]'),null);
+ assert.equal(d.querySelector('.ir-followup a').href,run.url);
+ d.querySelector('[data-action=apply-settings]').click();await pause();
+ assert.match(d.querySelector('#fxerr').textContent,/mr-control/);
+ await poll();
+ assert.deepEqual(writes,[['/api/issues/runs/'+run.seq+'/mr-control','POST',{action:'apply-settings'}]]);
+ run.superseded=true;await poll();
+ assert.equal(d.querySelector('[data-fx=mr-control]'),null);
+ run.superseded=false;run.url='javascript:alert(1)';await poll();
+ assert.equal(d.querySelector('.ir-followup a,[data-fx=mr-control],[data-fx=reanalyze]'),null);
+ run.url=failedMr.url;run.state='待核对';run.diagnostic={code:'MR_RESULT_UNKNOWN'};await poll();
+ assert.ok(d.querySelector('.issue-diagnostic.is-uncertain'));
+ assert.equal(d.querySelector('[data-fx=mr-control]'),null);
+ assert.equal(d.querySelector('#fxrows [data-fx=remove]').disabled,true);
+});
+
 test('仅在当前任务结束只读分析时自动打开方案，其他任务刷新不打断详情',async t=>{
  const {d,data,action,poll,click}=await runList(t,['分析中','执行中']);
  action('detail');
@@ -592,6 +664,18 @@ test('失败后重新分析默认使用当前模块关联仓，沿用原分支�
  assert.equal(d.querySelector('#fixForm [name=repo]'),null);
  await submit();
  assert.deepEqual(submitted,[{items:[{id:ticket.id,branch:'main',repositories:['ProbeWebsite','IncidentRCA','QueryCommon']}],note:'保持兼容',review:true}]);
+});
+
+test('MR 配置失败时问题单与任务详情均锁定目标分支，不提供重新分析',async t=>{
+ const {d,ticket,runs,refresh}=await moduleTickets(t);
+ runs.push({...failedMr,id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'Demo',branch:'main'});
+ await refresh();
+ assert.match(d.querySelector('#ixrows .iv-problem').textContent,/MR 配置失败/);
+ d.querySelector('#ixrows [data-fx=detail]').click();
+ assert.ok(d.querySelector('#ixrows .iv-locked'));
+ assert.ok(d.querySelector('.it-info .iv-locked'));
+ assert.equal(d.querySelector('[data-ix=target],[data-fx=reanalyze]'),null);
+ assert.ok(d.querySelector('[data-action=apply-settings]'));
 });
 
 test('默认使用原始列表，切换看板保留筛选、选中项和问题版本',async t=>{
