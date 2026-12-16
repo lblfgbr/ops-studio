@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import sanitize from 'sanitize-html';
 import {z} from 'zod';
+import {issueCategories as labels} from '../../../../shared/issue-categories.js';
 import {runProcess} from '../../infrastructure/process.js';
 import {complete,Models} from '../models/models.js';
 import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
@@ -10,7 +11,6 @@ type Providers=ReturnType<Models['current']>;
 type Knowledge=ReturnType<typeof compile>;
 type Options={text:boolean;vision:boolean;category:boolean;comments:boolean;mrs:boolean;active:string;enabled:boolean};
 type Input={id:string;title:string;status:string;severity:string;feature:string;detail:string;solution:string;comments:string;projects:string[];b:string;c:string;manual?:{raw:string}};
-const labels=['同步单','性能单','功能单','易用性','规格单','修改不明确','问题单信息不明确','其它'] as const;
 const confidence=z.enum(['高','中','低']).catch('低');
 const field=z.string().trim().max(300).catch('');
 const lines=z.union([z.string(),z.array(z.string())]).transform(v=>(typeof v==='string'?[v]:v).map(line=>line.trim()).filter(Boolean).slice(0,8).map(line=>line.slice(0,800)));
@@ -27,9 +27,10 @@ export type Prediction={
  business?:Trace&{result:Business|null;review:boolean};
  category?:Trace&{result:Category|null};
 };
-export function signature(cfg:Options,providers:Providers,kb?:Knowledge){
+export function signature(cfg:Options,providers:Providers,kb?:Knowledge,legacySignatureVersion=''){
  const {text,vision}=providers;
- return createHash('sha256').update(JSON.stringify([cfg,text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,kb?.fullText])).digest('hex');
+ // 在研版本仅影响分支建议。保留旧版哈希中的固定值，避免升级使已有识别和同步缓存失效。
+ return createHash('sha256').update(JSON.stringify([{...cfg,active:legacySignatureVersion},text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,kb?.fullText])).digest('hex');
 }
 
 function evidenceProblem(lines:string[],hasImages:boolean,reason=''){

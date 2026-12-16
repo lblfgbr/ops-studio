@@ -5,6 +5,8 @@ import {JSDOM} from 'jsdom';
 import * as issueViews from '../src/issue-views.js';
 import {issueDiagnostics} from '../src/issue-diagnostics.js';
 import {issueTarget} from '../src/issue-target.js';
+import {createRecognition} from '../src/issue-recognition.js';
+import {issueCategories} from '../../shared/issue-categories.ts';
 import {version} from '../../shared/issue-version.ts';
 
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
@@ -29,6 +31,8 @@ async function page(t,configured,job){
   const data={
    '/api/auto-ut/dts-settings':{configured},'/api/issues':{items:fetched?[ticket]:[],modules:0,todos:{ids:[],at:'2026-12-15T10:00:00Z',account:'测试账号',added:0,updated:0}},'/api/issues/infer':{items:[ticket]},
    '/api/issues/runs':{runs:[],repositories:[],username:'w12345678'},
+   '/api/issues/preview':{cards:[{name:'探测',keywords:[{word:'OTDR',level:'P1'}],repositories:[{name:'Demo'}],document:'a'}],
+    id:ticket.id,module:'探测',branch:'master',repositories:[{name:'Demo'}],candidates:[{name:'探测',evidence:['OTDR']}],hints:[],reason:'标题命中'},
    '/api/issues/settings':options.method==='PUT'?{modules:['探测'],terms:2}:cfg,
    '/api/knowledge':{folders:[],documents:[{id:'a',status:'ready',name:'业务.md'},{id:'b',status:'disabled',name:'禁用.md'}]},
    '/api/issues/DTS2026121500011':{id:ticket.id},
@@ -36,7 +40,7 @@ async function page(t,configured,job){
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
  };
- Object.assign(w,issueViews,{issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,{createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await pause();
  return {w,d,writes,ticket,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
@@ -53,15 +57,28 @@ test('未配置 Token 时指向首页配置中心，不在业务页输入凭据'
 test('选择已就绪的知识资料，保存识别规则，批量查询去重并展示部分失败',async t=>{
  const {d,w,click,writes}=await page(t,true);
  click('settings');await pause();
+ const rec=key=>d.querySelector('[data-rec='+key+']').click();
+ assert.equal(d.querySelector('[name=active]'),null);
+ assert.equal(d.querySelector('[data-rec=docs]'),null);
+ d.querySelector('[name=enabled]').click();rec('docs');
  assert.equal(d.querySelectorAll('[name=doc]').length,1);
- d.querySelector('[name=enabled]').click();d.querySelector('[name=doc]').click();
- d.querySelector('#ixconfig button').click();await pause();
- assert.deepEqual(writes[0],['/api/issues/settings',{active:'27B',enabled:true,text:false,vision:false,category:false,comments:false,mrs:true,documents:['a']}]);
+ d.querySelector('[name=doc]').click();
+ rec('compile');await pause();
+ const settings={enabled:true,text:false,vision:false,category:false,comments:false,mrs:true,documents:['a']};
+ assert.deepEqual(writes,[['/api/issues/preview',{settings}]]);
+ rec('mapping');
+ assert.match(d.querySelector('#rec-matches').textContent,/探测.*OTDR.*Demo/s);
+ rec('card');assert.match(d.querySelector('#iq-rec').textContent,/业务.md/);
+ d.querySelector('[data-config=base]').click();rec('save');await pause();
+ assert.equal(writes.length,1);
+ assert.ok(d.querySelector('[data-rec=affected]').disabled);
+ rec('commit');await pause();
+ assert.deepEqual(writes[1],['/api/issues/settings',settings]);
  assert.match(d.querySelector('#ixmsg').textContent,/编译成功/);
  click('back');await pause();click('fetch');
  d.querySelector('#ixids').value='dts2026121500011，DTS2026121500011 DTS99999';
  click('go');await pause();
- assert.deepEqual(writes[1],['/api/issues/fetch',{ids:['DTS2026121500011','DTS99999']}]);
+ assert.deepEqual(writes[2],['/api/issues/fetch',{ids:['DTS2026121500011','DTS99999']}]);
  assert.match(d.querySelector('.iv-collection').textContent,/查无此单/);
  assert.match(d.querySelector('#ixrows').textContent,/master/);
  assert.equal(d.querySelector('#ixrows img'),null);
@@ -69,14 +86,48 @@ test('选择已就绪的知识资料，保存识别规则，批量查询去重�
  assert.equal(w.location.hash,'#/list');
 });
 
-test('单号独立首列，删除需确认，重新推断保留手动修正',async t=>{
+test('侧栏一次展开一组，草稿试识别只发送预览请求，保存后可退出受影响范围',async t=>{
+ const {w,d,ticket,click,writes}=await page(t,true);
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ input(w,d.querySelector('#ixquery'),'OTDR');
+ const list=d.querySelector('[data-section=list]');
+ list.click();assert.equal(list.getAttribute('aria-expanded'),'false');
+ assert.equal(d.querySelector('#iq-links-list').hidden,true);
+ list.click();
+ click('trial');await pause();
+ assert.equal(d.querySelectorAll('[data-section][aria-expanded=true]').length,1);
+ assert.equal(d.querySelector('[data-section=settings]').getAttribute('aria-expanded'),'true');
+ assert.equal(d.querySelector('#rec-ticket').value,ticket.id);
+ d.querySelector('[data-config=base]').click();
+ assert.equal(d.querySelector('[name=category]').disabled,true);
+ d.querySelector('[name=text]').click();d.querySelector('[name=category]').click();
+ d.querySelector('[data-config=models]').click();
+ assert.equal(d.querySelectorAll('#iq-rec tbody tr').length,8);
+ d.querySelector('[data-config=test]').click();
+ d.querySelector('[data-rec=run]').click();await pause();
+ const settings={enabled:false,text:true,vision:false,category:true,comments:false,mrs:true,documents:[]};
+ assert.deepEqual(writes.slice(1),[['/api/issues/preview',{settings,id:ticket.id,runModels:true}]]);
+ assert.match(d.querySelector('#iq-rec').textContent,/按草稿试识别/);
+ d.querySelector('[data-config=base]').click();
+ d.querySelector('[data-rec=save]').click();await pause();
+ d.querySelector('[data-rec=affected]').click();await pause();await pause();
+ assert.deepEqual(writes.slice(2),[['/api/issues/settings',settings]]);
+ assert.equal(w.location.hash,'#/list');
+ assert.match(d.querySelector('.iv-affected').textContent,/1 单/);
+ assert.equal(d.querySelector('#ixquery').value,'');
+ click('unaffected');
+ assert.equal(d.querySelector('#ixquery').value,'OTDR');
+ assert.equal(d.querySelector('[data-ix=fetched]').getAttribute('aria-pressed'),'true');
+});
+
+test('单号与标题合并首列，删除需确认，重新推断保留手动修正',async t=>{
  const {d,click,writes}=await page(t,true);
  click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
- assert.equal(d.querySelector('#ixrows td').textContent,'DTS2026121500011');
+ assert.equal(d.querySelector('#ixrows td a').textContent,'DTS2026121500011');
  const link=d.querySelector('#ixrows td a');
  assert.equal(link.href,'https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/DTS2026121500011');
  assert.equal(link.target,'_blank');
- assert.equal(d.querySelector('#ixrows td:nth-child(2)').textContent,'OTDR <img src=x>');
+ assert.equal(d.querySelector('#ixrows td .iv-ticket-title').textContent,'OTDR <img src=x>');
  click('remove');click('close');assert.equal(writes.length,1);
  click('again');
  assert.equal(d.querySelector('#ixoverride').checked,false);
@@ -87,7 +138,7 @@ test('单号独立首列，删除需确认，重新推断保留手动修正',asy
  click('remove');click('delete');await pause();
  assert.equal(writes.length,3);
  assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
- assert.equal(d.querySelector('#ixrows td').colSpan,8);
+ assert.equal(d.querySelector('#ixrows td').colSpan,6);
 });
 
 test('首次打开按当前账号同步，按单号抓取只展示本次结果，切换不重复请求',async t=>{
@@ -247,8 +298,11 @@ test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据
  const fetch=w.fetch,submitted=[];
  w.fetch=async(url,options)=>{
   if(url!=='/api/issues/runs')return fetch(url,options);
-  if(options.method==='POST')submitted.push(JSON.parse(options.body));
-  const r={id:ticket.id,seq:'test',repo:'Demo',title:ticket.title,source:'fix/dts',step:5,branch:'main',state:'已创建 MR',files:['Demo.java'],iid:'7',tests:'全量通过 8 条',url:'https://example.com/merge_requests/7'};
+  if(options.method==='POST'){
+   submitted.push(JSON.parse(options.body));
+   return {ok:true,json:async()=>({ids:['123456abcdef']})};
+  }
+  const r={id:ticket.id,seq:'123456abcdef',repo:'Demo',title:ticket.title,source:'fix/dts',step:5,branch:'main',state:'已创建 MR',files:['Demo.java'],iid:'7',tests:'全量通过 8 条',url:'https://example.com/merge_requests/7'};
   return {ok:true,json:async()=>({repositories:['Demo'],runs:submitted.length?[r]:[]})};
  };
  click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
@@ -258,9 +312,9 @@ test('解决任务逐单确认仓库和分支，提交后展示 MR 与 UT 证据
  d.querySelector('[name=repo]').value='Demo';d.querySelector('[name=branch]').value='main';
  d.querySelector('#fixForm button.primary').click();await pause();await pause();
  assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'Demo',branch:'main'}],note:'',review:true}]);
- assert.equal(w.location.hash,'#/runs');
- assert.equal(d.querySelector('#fxrows img'),null);
- d.querySelector('[data-fx=detail]').click();
+ assert.equal(w.location.hash,'#/list');
+ assert.equal(d.querySelector('dialog[open] [data-fix-detail]').dataset.fixDetail,'123456abcdef');
+ assert.equal(d.querySelector('dialog img'),null);
  assert.match(d.querySelector('dialog').textContent,/全量通过 8 条/);
  assert.doesNotMatch(d.querySelector('dialog').textContent,/定向与全量测试通过|定向 UT/);
 });
@@ -277,7 +331,7 @@ test('缺少类型、识别中或待复核不可单独启动，混选整批禁�
  };
  click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
  assert.deepEqual([...d.querySelectorAll('#ixrows [data-fx=start]:enabled')].map(b=>b.dataset.id),['DTS12340']);
- const review=[...d.querySelectorAll('#ixrows .ixops [data-ix=view]')];
+ const review=[...d.querySelectorAll('#ixrows .ixops [data-ix=result]')];
  assert.deepEqual(review.map(b=>b.textContent),['复核归属','复核归属','复核归属','查看进度']);
  review[0].click();
  assert.match(d.querySelector('#ixdialog').textContent,/请先完成业务模块/);
@@ -286,8 +340,8 @@ test('缺少类型、识别中或待复核不可单独启动，混选整批禁�
  const batch=d.querySelector('#ixbatch [data-fx=start]');
  assert.equal(batch.disabled,true);
  assert.match(d.querySelector('#ixselected').textContent,/4 单识别未完成/);
- d.querySelector('#ixcheckall').click();
- d.querySelector('[data-pick=DTS12340]').click();
+ click('only-ready');
+ assert.deepEqual([...d.querySelectorAll('[data-pick]:checked')].map(el=>el.dataset.pick),['DTS12340']);
  assert.equal(batch.disabled,false);
 });
 
@@ -295,7 +349,7 @@ async function runList(t,states){
  const {d,w,ticket,click}=await page(t,false);
  const original=w.fetch,writes=[];
  const data={runs:states.map((state,i)=>({
-  id:ticket.id,seq:(i+1).toString(16).padStart(12,'0'),title:ticket.title,repo:'Demo',branch:'master',
+  id:'DTS'+(10000+i),seq:(i+1).toString(16).padStart(12,'0'),title:ticket.title,repo:'Demo',branch:'master',
   state,step:state==='已创建 MR'?5:2,files:[]
  }))};
  let poll;
@@ -323,6 +377,7 @@ test('解决任务按编号单删，取消保留选择，删除最后一条后�
  const {d,writes,data,click,action}=await runList(t,['已创建 MR','UT 失败']);
  const [newer,older]=data.runs;
  older.superseded=true;
+ d.querySelector('[data-fx=batch]').click();
  d.querySelector('#fxall').click();
  action('remove');
  assert.equal(d.querySelectorAll('dialog .ixchosen li').length,1);
@@ -349,12 +404,13 @@ test('解决任务按编号单删，取消保留选择，删除最后一条后�
 test('批删仅选可删任务，进度轮询及新增任务不改变已确认的编号',async t=>{
  const {data,d,writes,poll,action}=await runList(t,['执行中','待核对','排队中','失败','已中断']);
  assert.equal(d.querySelectorAll('[data-fx=remove]:disabled').length,3);
+ d.querySelector('[data-fx=batch]').click();
  d.querySelector('#fxall').click();
  assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,2);
  const seqs=data.runs.slice(3).map(r=>r.seq);
  action('removeMany');
  data.runs[0].state='失败';
- data.runs.unshift({...data.runs[0],seq:'aaaaaaaaaaaa'});
+ data.runs.unshift({...data.runs[0],id:'DTS99000',seq:'aaaaaaaaaaaa'});
  await poll();
  assert.equal(d.querySelectorAll('dialog .ixchosen li').length,2);
  assert.equal(d.querySelector('#fxall').indeterminate,true);
@@ -422,7 +478,7 @@ test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打�
  assert.match(d.querySelector('.ip-revised').textContent,/修正字段映射/);
  action('hold');await pause();
  assert.equal(requests.at(-1)[0],'/api/issues/runs/'+seq+'/hold');
- assert.match(d.querySelector('#fxrows').textContent,/已暂缓/);
+ assert.match(d.querySelector('#ixrows').textContent,/已暂缓/);
  action('plan');
  const approve=d.querySelector('[data-fx=approve]');approve.click();approve.click();await pause();
  assert.equal(requests.length,4);
@@ -714,7 +770,7 @@ test('MR 配置失败时问题单与任务详情均锁定目标分支，不提�
  const {d,ticket,runs,refresh}=await moduleTickets(t);
  runs.push({...failedMr,id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'Demo',branch:'main'});
  await refresh();
- assert.match(d.querySelector('#ixrows .iv-problem').textContent,/MR 配置失败/);
+ assert.match(d.querySelector('#ixrows').textContent,/MR 配置失败/);
  d.querySelector('#ixrows [data-fx=detail]').click();
  assert.ok(d.querySelector('#ixrows .iv-locked'));
  assert.ok(d.querySelector('.it-info .iv-locked'));
@@ -758,11 +814,11 @@ test('列表和看板低频读取 MR 自动核对进度，暂停后停止，旧�
 test('默认使用原始列表，切换看板保留筛选、选中项和问题版本',async t=>{
  const {w,d,click,syncs}=await readyTicket(t);
  assert.equal(d.querySelector('[data-mode=list]').getAttribute('aria-pressed'),'true');
- assert.equal(d.querySelectorAll('.iv-wide th').length,8);
- assert.equal(d.querySelector('.iv-range').open,false);
+ assert.equal(d.querySelectorAll('.iv-wide th').length,6);
+ assert.equal(d.querySelector('#iq-links-list').hidden,false);
  input(w,d.querySelector('#ixquery'),'OTDR');
  input(w,d.querySelector('#ixfilter'),'27B');
- input(w,d.querySelector('#ixstate'),'ready');
+ d.querySelector('[data-state=ready]').click();
  d.querySelector('#ixcheckall').click();
  d.querySelector('[data-mode=board]').click();
  assert.equal(d.querySelectorAll('.iv-board > section').length,4);
@@ -770,14 +826,14 @@ test('默认使用原始列表，切换看板保留筛选、选中项和问题�
  assert.equal(d.querySelector('#ixbatch [data-fx=start]').disabled,false);
  assert.equal(d.querySelector('#ixquery').value,'OTDR');
  assert.equal(d.querySelector('#ixfilter').value,'27B');
- assert.equal(d.querySelector('#ixstate').value,'ready');
+ assert.equal(d.querySelector('#ixstate [aria-pressed=true]').dataset.state,'ready');
  assert.match(d.querySelector('.iv-card').textContent,/27B/);
  d.querySelector('[data-mode=list]').click();
  assert.equal(d.querySelector('#ixcheckall').checked,true);
  click('version');
  assert.match(d.querySelector('#ixdialog').textContent,/MAE-MIE V100R027C10/);
  click('close');
- input(w,d.querySelector('#ixstate'),'mr');
+ d.querySelector('[data-state=mr]').click();
  assert.equal(d.querySelectorAll('[data-pick]').length,0);
  d.querySelector('[data-mode=board]').click();
  click('reset');assert.equal(d.querySelectorAll('.iv-card').length,1);
@@ -858,8 +914,9 @@ test('待审方案换分支时提交当前版本，只重新分析一次，正�
 
 test('解决任务按状态和仓库筛选，勾选只作用于可见项，侧栏前后切换',async t=>{
  const {d,w,data}=await runList(t,['UT 失败','执行中','已创建 MR']);
+ d.querySelector('[data-fx=batch]').click();
  d.querySelector('#fxall').click();
- d.querySelector('[data-group=todo]').click();
+ d.querySelector('[data-group=error]').click();
  assert.equal(d.querySelectorAll('#fxrows tr').length,1);
  assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,1);
  d.querySelector('[data-group=all]').click();
@@ -978,4 +1035,132 @@ test('分析中编辑复制稿时保留原稿，恢复原文会包含刚刚出�
  const current=d.querySelector('.issue-inputs textarea').value;
  assert.match(current,/ANALYSIS_FAILED/);
  assert.match(current,/原始标题/);
+});
+
+test('解决任务每单显示最新记录，异常类型、任务编号和批量删除按可见项联动',async t=>{
+ const {w,d,ticket,runs,refresh}=await moduleTickets(t);
+ const run={id:ticket.id,seq:'cd0000000002',title:ticket.title,repo:'Demo',branch:'master',state:'失败',step:1,diagnostic:{code:'ANALYSIS_FAILED'}};
+ runs.push(run,{...run,seq:'cd0000000001',superseded:true},{...run,id:'DTS20001',seq:'ef0000000001',state:'待核对',step:4});
+ await refresh();d.querySelector('[data-fx=runs]').click();await pause();
+ assert.equal(d.querySelectorAll('#fxrows tr').length,2);
+ assert.match(d.querySelector('#fxrows [data-ix=records]').textContent,/历史 1 次/);
+ d.querySelector('[data-group=error]').click();
+ const select=d.querySelector('#ir-failure');
+ assert.equal(select.hidden,false);
+ select.value='verify';select.dispatchEvent(new w.Event('change',{bubbles:true}));
+ assert.equal(d.querySelectorAll('#fxrows tr').length,1);
+ d.querySelector('[data-fx=batch]').click();
+ assert.equal(d.querySelector('#fxall').disabled,true);
+ d.querySelector('[data-group=all]').click();
+ assert.equal(select.hidden,true);assert.equal(select.value,'');
+ input(w,d.querySelector('#ir-query'),run.seq);
+ assert.equal(d.querySelectorAll('#fxrows tr').length,1);
+ d.querySelector('#fxall').click();
+ assert.equal(d.querySelector('[data-fxpick]:checked').dataset.fxpick,run.seq);
+ d.querySelector('[data-fx=batch]').click();
+ assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,0);
+});
+
+test('批量分析限定本次任务，逐单审阅仅批准当前方案，返回后保留问题单搜索条件',async t=>{
+ const {w,d,items,runs,ticket,refresh,submit}=await moduleTickets(t);
+ items.push({...ticket,id:'DTS987654',title:'OTDR 第二单'});
+ const plan={version:1,cause:'原因',solution:'修复',files:['Demo.java'],evidence:[],baseSha:'1234567890'};
+ const run={seq:'ee0000000001',repo:'ProbeWebsite',branch:'master',step:1,state:'待确认',review:true,plan};
+ runs.push({...run,id:'DTS77777',title:'历史遗留任务'});
+ const original=w.fetch,approvals=[];
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs'&&options.method==='POST'){
+   const started=JSON.parse(options.body).items.map(({id},i)=>({...run,id,title:items.find(item=>item.id===id).title,seq:'aa000000000'+i}));
+   runs.unshift(...started);
+   return {ok:true,json:async()=>({ids:started.map(r=>r.seq)})};
+  }
+  if(url.endsWith('/approve')){
+   const r=runs.find(r=>url.includes(r.seq));
+   approvals.push([r.id,JSON.parse(options.body)]);r.state='执行中';
+   return {ok:true,json:async()=>({ids:[r.seq]})};
+  }
+  return original(url,options);
+ };
+ await refresh();input(w,d.querySelector('#ixquery'),'OTDR');
+ d.querySelector('#ixcheckall').click();d.querySelector('#ixbatch [data-fx=start]').click();await pause();
+ await submit();
+ assert.equal(w.location.hash,'#/runs');
+ assert.equal(d.querySelectorAll('#fxrows tr').length,2);
+ assert.doesNotMatch(d.querySelector('#fxrows').textContent,/历史遗留任务/);
+ d.querySelector('#fxrows [data-fx=plan]').click();
+ const next=d.querySelector('[data-fx=approve-next]');next.click();next.click();await pause();
+ assert.deepEqual(approvals,[[ticket.id,{version:1}]]);
+ assert.match(d.querySelector('.ip-review #ixhead').textContent,/第二单/);
+ d.querySelector('[data-fx=leave-plan]').click();await pause();
+ d.querySelector('[data-fx=analysis]').click();
+ assert.equal(d.querySelectorAll('#fxrows tr').length,3);
+ d.querySelector('.kc-heading [data-ix=back]').click();await pause();
+ assert.equal(d.querySelector('#ixquery').value,'OTDR');
+ assert.equal(d.querySelectorAll('[data-pick]:checked').length,0);
+});
+
+test('在研版本变更导致建议分支变化时不能直接批准，先核对新分支',async t=>{
+ const {d,ticket,runs,refresh}=await moduleTickets(t);
+ runs.push({id:ticket.id,seq:'cd0000000001',title:ticket.title,repo:'ProbeWebsite',branch:'release/27B',suggestedBranch:'release/27B',state:'待确认',step:1,review:true,
+  plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'方案',files:[],evidence:[]}});
+ await refresh();d.querySelector('#ixrows [data-fx=plan]').click();
+ assert.equal(d.querySelector('[data-fx=approve]'),null);
+ assert.match(d.querySelector('#ip-alert').textContent,/在研版本.*master/);
+ d.querySelector('[data-fx=check-target]').click();
+ assert.equal(d.querySelector('#iv-target-form [name=target]').value,'master');
+ assert.equal(d.querySelector('#iv-target-form [type=submit]').disabled,false);
+});
+
+test('历史任务可以切回当前方案，展示人工修正的类型并隐藏已过期的模型依据',async t=>{
+ const {w,d,ticket,runs,refresh}=await moduleTickets(t);
+ ticket.manual={category:'性能单'};
+ ticket.ai.category.result.分析依据=['旧分类依据'];
+ const run={id:ticket.id,seq:'ab0000000002',title:ticket.title,repo:'ProbeWebsite',branch:'master',state:'待确认',step:1,review:true,
+  plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'方案',files:[],evidence:[]}};
+ runs.push(run,{...run,seq:'ab0000000001',state:'已中断',superseded:true});
+ await refresh();
+ d.querySelector('[data-fx=runs]').click();await pause();
+ input(w,d.querySelector('#ir-query'),'ProbeWebsite');
+ d.querySelector('#fxrows [data-ix=records]').click();
+ assert.equal(d.querySelectorAll('.iv-record').length,2);
+ d.querySelector('.iv-record[data-seq="ab0000000001"]').click();
+ assert.equal(d.querySelector('[data-fix-detail]').dataset.fixDetail,'ab0000000001');
+ const tab=key=>d.querySelector('.iv-tabs [data-ix='+key+']').click();
+ tab('work');
+ assert.match(d.querySelector('.ip-review').textContent,/性能单（手动修正）/);
+ assert.doesNotMatch(d.querySelector('.ip-review').textContent,/旧分类依据|功能单/);
+ tab('view');
+ assert.equal(d.querySelector('[data-ticket-view]').dataset.ticketView,'view');
+ tab('result');
+ assert.match(d.querySelector('#ixdialog').textContent,/性能单/);
+ tab('work');
+ assert.match(d.querySelector('.ip-controls').textContent,/ab0000000002/);
+ d.querySelector('[data-fx=leave-plan]').click();await pause();
+ assert.equal(d.querySelector('#ir-query').value,'ProbeWebsite');
+});
+
+test('识别配置变更后核对范围并重新分析，旧方案不能直接批准，同一分支可继续使用',async t=>{
+ const {w,d,ticket,items,runs,refresh,submit}=await moduleTickets(t);
+ const run={id:ticket.id,seq:'ac0000000001',title:ticket.title,repo:'ProbeWebsite',branch:'master',state:'待确认',step:1,review:true,
+  recognitionStamp:'before',plan:{version:2,baseSha:'1234567890',cause:'原因',solution:'方案',files:[],evidence:[]}};
+ runs.push(run);
+ const original=w.fetch,posts=[];
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues')return {ok:true,json:async()=>structuredClone({items,modules:1,recognitionStamp:'after'})};
+  if(options.method==='POST'){
+   posts.push([url,JSON.parse(options.body)]);
+   return {ok:true,json:async()=>({ids:['ab0000000002']})};
+  }
+  return original(url,options);
+ };
+ await refresh();
+ d.querySelector('#ixrows [data-fx=plan]').click();
+ assert.equal(d.querySelector('[data-fx=approve]'),null);
+ assert.match(d.querySelector('#ip-alert').textContent,/识别配置已变更/);
+ d.querySelector('[data-fx=replace-plan]').click();
+ assert.match(d.querySelector('#fixForm').textContent,/原方案 V2 将失效/);
+ assert.equal(posts.length,0);
+ await submit();
+ assert.deepEqual(posts,[['/api/issues/runs/'+run.seq+'/reanalyze',{version:2,item:{id:ticket.id,branch:'master',
+  repositories:['ProbeWebsite','IncidentRCA','QueryCommon']},note:''}]]);
 });

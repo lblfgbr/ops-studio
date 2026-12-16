@@ -13,7 +13,7 @@ test('settings groups expose one entry per configuration, isolate drawers and sa
  assert.equal(d.querySelector('[data-qw-drawer="dts"]'),null);
  d.querySelector('[data-portal-page="settings"]').click();await pause();
  assert.equal(dom.window.location.hash,'#/home/settings');
- assert.deepEqual([...d.querySelectorAll('.sc-row [data-qw-drawer]')].map(e=>e.dataset.qwDrawer),['shared-execution','mr-settings','dts','codehub','welink','connection','java-settings']);
+ assert.deepEqual([...d.querySelectorAll('.sc-row [data-qw-drawer]')].map(e=>e.dataset.qwDrawer),['shared-execution','shared-version','mr-settings','dts','codehub','welink','connection','java-settings']);
  assert.equal(d.querySelector('[data-connection-status="codehub"]').textContent,'已配置');assert.equal(d.querySelector('[data-connection-status="dts"]').textContent,'未配置');
  d.querySelector('[data-qw-drawer="dts"]').click();await pause();assert.ok(d.querySelector('#dts-token'));assert.equal(d.querySelector('#welink-token'),null);assert.equal(d.querySelector('[data-qw-save]'),null);d.querySelector('[data-qw-close]').click();
  d.querySelector('[data-qw-drawer="connection"]').click();await pause();assert.equal(d.querySelector('#codehub-token'),null);assert.equal(d.querySelector('#dts-token'),null);assert.equal(d.querySelector('[data-qw-save]').textContent,'保存 Grafana 配置');

@@ -1054,7 +1054,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.264</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.264</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.265</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.265</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -2300,6 +2300,58 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
         syncVersionTicket();render(false);
       }catch(e){showToast(e.message);}
     }
+    const developmentVersionPath='/api/automation/development-version';
+    const developmentVersionUi={state:'读取中…',request:0};
+    const versionPattern=/^(?:\d{1,3}[AB])?$/;
+    async function loadDevelopmentVersion(drawer){
+      const request=++developmentVersionUi.request;
+      try{
+        const data=await autoUtCall(developmentVersionPath);
+        if(request!==developmentVersionUi.request)return;
+        if(typeof data?.active!=='string'||!versionPattern.test(data.active))throw Error('在研版本读取失败，请重新打开配置。');
+        developmentVersionUi.state=data.active||'自动推断';
+        if(drawer&&workspaceUi.drawer===drawer)Object.assign(drawer,{active:data.active,previous:data.active});
+      }catch(error){
+        if(request!==developmentVersionUi.request)return;
+        developmentVersionUi.state='读取失败';
+        if(drawer&&workspaceUi.drawer===drawer)workspaceUi.drawerError=error.message;
+      }
+      const status=document.getElementById('sc-version-state');
+      if(status){
+        status.textContent=developmentVersionUi.state;
+        status.toggleAttribute('data-off',developmentVersionUi.state==='读取失败');
+      }
+      if(drawer&&workspaceUi.drawer===drawer){
+        render(false);
+        document.getElementById('sc-active-version')?.focus();
+      }
+    }
+    function sharedVersionFields(d){
+      if(d.active===undefined)return workspaceUi.drawerError?'':'正在读取在研版本…';
+      return `<div class="sc-exec">
+        <label class="qw-field"><span>版本代号</span><input id="sc-active-version" maxlength="4" value="${escapeHtml(d.active)}" spellcheck="false" autocomplete="off" placeholder="例如 27B" aria-describedby="sc-version-help sc-version-error" ${workspaceUi.drawerBusy?'disabled':''}></label>
+        <p class="sc-help" id="sc-version-help">填写版本代号，留空则按日期自动推断。</p>
+        <p class="sc-change" id="sc-version-error" role="alert" hidden></p>
+        <div id="sc-version-preview" hidden><h3>建议分支预览</h3><div class="sc-example"></div></div>
+        <h3>生效范围</h3><p class="qw-muted">保存后更新问题单的分支建议，保留已有任务和手动指定的目标分支。待审或暂缓方案的建议分支有变动时，需核对后重新分析。</p>
+      </div>`;
+    }
+    function updateDevelopmentVersion(input){
+      const active=input.value.trim().toUpperCase().replace(/^0+(?=\d)/,'');
+      const error=versionPattern.test(active)?'':'请输入 1 至 3 位数字和 A 或 B，例如 27B。';
+      workspaceUi.drawer.active=active;
+      input.value=active;
+      input.setCustomValidity(error);
+      input.setAttribute('aria-invalid',String(!!error));
+      const warning=document.getElementById('sc-version-error');
+      warning.textContent=error;warning.hidden=!error;
+    }
+    async function saveDevelopmentVersion({active,previous}){
+      if(typeof previous!=='string'||typeof active!=='string'||!versionPattern.test(active))throw Error('请检查在研版本。');
+      const saved=await autoUtCall(developmentVersionPath,jsonOptions('PUT',{active,previous}));
+      if(saved?.active!==active)throw Error('在研版本保存结果异常，请重新打开配置核对。');
+      developmentVersionUi.state=active||'自动推断';
+    }
     function sharedExecutionFields(d){
       const saved=sharedExecution();
       return `<div class="sc-exec">
@@ -2341,6 +2393,9 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       <div class="sc-row"><span class="sc-icon">${navIcon('resources')}</span><div><h3>使用者与工作目录</h3><p class="sc-identity">${escapeHtml(shared.username||'未填写工号')}　·　${escapeHtml(shared.workspaceRoot||'系统默认目录')}</p></div>
       <span class="sc-state" ${shared.username&&shared.workspaceRoot?'':'data-off'}>${!shared.username?'待填工号':!shared.workspaceRoot?'待选目录':'已配置'}</span>
       <button class="button" data-qw-drawer="shared-execution" aria-label="配置使用者与工作目录">配置</button></div>
+      <div class="sc-row"><span class="sc-icon">${navIcon('schedules')}</span><div><h3>在研版本</h3><p>在研版本默认使用 master，维护版本使用对应的 release 分支。</p></div>
+      <span class="sc-state" id="sc-version-state" ${developmentVersionUi.state==='读取失败'?'data-off':''}>${escapeHtml(developmentVersionUi.state)}</span>
+      <button class="button" data-qw-drawer="shared-version" aria-label="配置在研版本">配置</button></div>
       <div class="sc-row"><span class="sc-icon">${navIcon('build')}</span><div><h3>MR 默认规则</h3><p>问题单与 UT 治理共用检视人、审核人和合并人。可按仓库单独指定。</p></div>
       <span class="sc-state">按仓库生效</span><button class="button" data-qw-drawer="mr-settings" aria-label="配置 MR 默认规则">配置</button></div></section>
       <section><h2>连接与认证</h2>
@@ -2378,6 +2433,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     function qwPlanTable(){const all=qwPlanEntries(),foot=qwPagination('plan',all.length),items=all.slice((workspaceUi.planPage-1)*20,workspaceUi.planPage*20),selected=items.filter(qwSelectable),allSelected=selected.length&&selected.every(p=>reportUi.selected.has(qwPlanKey(p)));return `<div class="qw-table-wrap">${items.length?`<table class="qw-table"><thead><tr><th><input type="checkbox" data-qw-select-all aria-label="全选本页可执行仓库" ${allSelected?'checked':''}></th><th>代码仓</th><th>版本 / 基础分支</th><th>失败用例</th><th>行覆盖率 / 目标</th><th>分支覆盖率 / 目标</th><th>仓库配置</th><th>治理进度</th><th>操作</th></tr></thead><tbody>${items.map(p=>`<tr class="${qwPlanTask(p)?'ut-task-locked':''}"><td><input type="checkbox" aria-label="选择 ${escapeHtml(p.version+' '+p.repository)}" data-report-select="${escapeHtml(qwPlanKey(p))}" ${p.repairSupported!==false&&reportUi.selected.has(qwPlanKey(p))?'checked':''} ${qwSelectable(p)?'':'disabled'}></td><td class="qw-repo">${escapeHtml(p.repository)}<span class="qw-sub">${escapeHtml((p.language||'Java')+' · '+(p.team||'Access_智能驾舱组'))}</span><span class="qw-sub">${p.repairSupported===false?'当前语言暂不支持自动修复':utVersionRun(p.version)?.claimed.includes(qwPlanKey(p))?'已提交治理，请查看进度':!p.configured?'需配置分支并重新获取':''}</span></td><td><span class="badge">${escapeHtml(p.version)}</span><span class="qw-sub">${escapeHtml(p.baseBranch||'未配置分支')}</span></td><td class="${p.failedTests>0?'qw-cell-bad':''}">${p.failedTests}</td><td>${qwMetric(p.lineCoverage,p.lineGoal)}</td><td>${p.language==='Cpp'?'不适用':qwMetric(p.branchCoverage,p.branchGoal)}</td><td><button class="qw-link" data-qw-repository="${escapeHtml(p.repository)}">${p.repositoryCustomized?'已保存 · 修改':'默认仓库 · 修改'}</button></td>${qwPlanProgress(p)}</tr>`).join('')}</tbody></table>`:qwEmpty(state.autoUtPlan.length?'没有匹配的仓库':'等待获取 UT 报告',state.autoUtPlan.length?'调整版本筛选或搜索条件。':'先获取报告，再选择需要修复的仓库与版本。')}</div>${foot}`;}
     function qualityConnectionPanel(){const c=qualityUi.connection;return `<div class="qw-tip">质量检查与 UT 治理 共用此连接配置。</div><label class="qw-field"><span>Grafana 查询接口</span><input data-q-connection="url" value="${escapeHtml(c.url)}" required type="url"></label><div class="qw-two">${[['datasourceId','数据源 ID',1,999999],['timeoutSeconds','单次查询超时（秒，最多重试 3 次）',5,30],['parallel','并发查询数',1,4]].map(([k,n,min,max])=>`<label class="qw-field"><span>${n}</span><input type="number" min="${min}" max="${max}" required data-q-connection="${k}" value="${c[k]}"></label>`).join('')}<label class="qw-field"><span>认证方式</span><select data-q-connection="auth"><option value="none" ${c.auth==='none'?'selected':''}>无认证</option><option value="token" ${c.auth==='token'?'selected':''}>后端 Token</option></select></label></div><p class="qw-muted">使用 Token 时，在后端配置 QUALITY_GRAFANA_TOKEN；页面不保存或回显凭据。</p>`;}
     function qwDrawer(){const d=workspaceUi.drawer;if(!d)return '';let title='',sub='',body='',save=false;
+      if(d.type==='shared-version'){title='在研版本';sub='公共参数';body=sharedVersionFields(d);save=d.active!==undefined;}
       if(d.type==='shared-execution'){title='使用者与工作目录';sub='问题单修复、UT 治理与新建定时计划';body=sharedExecutionFields(d);save=true;}
       if(d.type==='mr-settings'){title=d.tracking?'UT 跟踪与通知':'MR 默认规则';sub=d.tracking?'仅用于 UT 治理任务':'问题单修复与 UT 治理共用';body=mrSettingsForm(d.tracking);save=!!mrUi.draft;}
       if(d.type==='connection'){title='Grafana';sub='质量检查与 UT 治理共用';body=workspaceUi.connectionLoading?'正在读取 Grafana 配置…':workspaceUi.connectionLoaded?qualityConnectionPanel():'';save=!!workspaceUi.connectionLoaded&&!workspaceUi.connectionLoading;}
@@ -2397,7 +2453,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       if(d.type==='export'){title='导出报告';sub='每个版本与检查类型分别导出 CSV';body=(qualityUi.job?.parts||[]).filter(p=>['SUCCEEDED','EMPTY'].includes(p.status)).map(p=>`<div class="qw-detail-row"><div><b>${p.version} · ${qwNames[p.kind]}</b><span class="qw-sub">${p.rows.length} 条异常</span></div><a class="button small" href="/api/quality/jobs/${qualityUi.job.id}/csv?version=${p.version}&kind=${p.kind}">下载 CSV</a></div>`).join('')||qwEmpty('暂无可导出的报告','请等待查询完成。');}
       if(d.type==='detail'){const p=qualityUi.job?.parts[d.pi],r=p?.rows[d.ri];title=String(r?.['代码仓']||r?.['组名']||'报告详情');sub=p?`${p.version} · ${qwNames[p.kind]}`:'';body=r?`<div class="qw-tip">${p.kind==='static'?'当前静态检查快照':qualityUi.job.input.latest?'该版本最新报告':`报告日期：${escapeHtml(qualityUi.job.input.date)}`}</div>${Object.entries(r).map(([k,v])=>`<div class="qw-detail-row"><span>${escapeHtml(k)}</span><b>${escapeHtml(v??'—')}</b></div>`).join('')}`:'记录已失效，请重新选择。';}
       if(d.type==='repository'){const p=state.autoUtPlan.find(p=>p.repository===d.repository)||state.autoUtTasks.find(t=>t.repository===d.repository);title='仓库地址';sub=d.repository;body=p?`<div class="qw-tip">同一仓库的各版本、各语言共用地址映射，修改后会持久保存。克隆失败时，保存后返回任务点击“重试当前步骤”。</div><div><span class="badge ${p.repositoryCustomized?'green':'brand'}">${p.repositoryCustomized?'已保存':'默认仓库'}</span><div class="auto-ut-repository-editor" style="margin-top:16px"><input data-auto-ut-repository-url="${escapeHtml(p.repository)}" value="${escapeHtml(d.value??p.repositoryUrl)}" aria-label="CodeHub 仓库地址"><button type="button" class="button" data-auto-ut-repository-save="${escapeHtml(p.repository)}" ${workspaceUi.drawerBusy?'disabled':''}>保存</button>${d.taskId?`<button type="button" class="button primary" data-auto-ut-repository-save="${escapeHtml(p.repository)}" data-repository-retry-id="${escapeHtml(d.taskId)}" ${workspaceUi.drawerBusy?'disabled':''}>保存并重试</button>`:''}</div></div>`:'仓库不存在';}
-      return `<div class="qw-backdrop" data-qw-backdrop><section class="qw-drawer ${d.type==='history'?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="qw-drawer-title"><header class="qw-drawer-head"><div><h2 id="qw-drawer-title">${escapeHtml(title)}</h2><p>${escapeHtml(sub)}</p></div><button class="button ghost" data-qw-close aria-label="关闭" ${workspaceUi.drawerBusy?'disabled':''}>✕</button></header><form id="qw-drawer-form" class="qw-drawer-body" onsubmit="return false">${workspaceUi.drawerError?`<div class="qw-notice" role="alert">${escapeHtml(workspaceUi.drawerError)}</div>`:''}${body}</form><footer class="qw-drawer-foot"><button class="button" data-qw-close ${workspaceUi.drawerBusy?'disabled':''}>${save?'取消':'关闭'}</button>${save?`<button class="button primary" data-qw-save ${workspaceUi.drawerBusy?'disabled':''}>${workspaceUi.drawerBusy?'提交中…':d.type==='compile-command'?'保存并重试':d.type==='connection'?'保存 Grafana 配置':d.type==='mr-settings'?(d.tracking?'保存跟踪与通知':'保存 MR 规则'):d.type==='java-settings'?'保存 Java 配置':d.type==='shared-execution'?'保存公共参数':d.type==='execution'?'保存治理参数':d.type==='versions'?'保存版本映射':'保存设置'}</button>`:''}</footer></section></div>`;
+      return `<div class="qw-backdrop" data-qw-backdrop><section class="qw-drawer ${d.type==='history'?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="qw-drawer-title"><header class="qw-drawer-head"><div><h2 id="qw-drawer-title">${escapeHtml(title)}</h2><p>${escapeHtml(sub)}</p></div><button class="button ghost" data-qw-close aria-label="关闭" ${workspaceUi.drawerBusy?'disabled':''}>✕</button></header><form id="qw-drawer-form" class="qw-drawer-body" onsubmit="return false">${workspaceUi.drawerError?`<div class="qw-notice" role="alert">${escapeHtml(workspaceUi.drawerError)}</div>`:''}${body}</form><footer class="qw-drawer-foot"><button class="button" data-qw-close ${workspaceUi.drawerBusy?'disabled':''}>${save?'取消':'关闭'}</button>${save?`<button class="button primary" data-qw-save ${workspaceUi.drawerBusy?'disabled':''}>${workspaceUi.drawerBusy?'提交中…':d.type==='compile-command'?'保存并重试':d.type==='connection'?'保存 Grafana 配置':d.type==='mr-settings'?(d.tracking?'保存跟踪与通知':'保存 MR 规则'):d.type==='java-settings'?'保存 Java 配置':d.type==='shared-version'?'保存在研版本':d.type==='shared-execution'?'保存公共参数':d.type==='execution'?'保存治理参数':d.type==='versions'?'保存版本映射':'保存设置'}</button>`:''}</footer></section></div>`;
     }
     function qwOpen(drawer){
       if(drawer.type==='ut-tracking'){drawer.type='mr-settings';drawer.tracking=true;}
@@ -2405,7 +2461,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
         const current=sharedExecution();
         Object.assign(drawer,current,{originalUsername:current.username,originalWorkspace:current.workspaceRoot});
       }
-      if(drawer.type==='connection'){workspaceUi.connectionLoading=true;workspaceUi.connectionLoaded=false;}if(drawer.type==='java-settings'){javaSettingsUi.draft=null;}if(drawer.type==='mr-settings'){mrUi.draft=null;void loadMrSettings();}captureAutoUtInputs();workspaceUi.snapshot={config:JSON.parse(JSON.stringify(reportUi.config)),connection:JSON.parse(JSON.stringify(qualityUi.connection)),username:state.autoUtUsername,ticket:state.autoUtTicket,workspace:state.autoUtWorkspace,reportDirty:workspaceUi.reportDirty,connectionDirty:workspaceUi.connectionDirty};if(drawer.type==='ut-errors'&&workspaceUi.drawerError)utError(workspaceUi.drawerError);workspaceUi.drawer=drawer;workspaceUi.drawerError='';render(false);if(drawer.type==='connection')void loadGrafanaConnection(drawer);if(drawer.type==='dts'){void loadDtsSettings();void readDtsRefresh();}if(drawer.type==='codehub')void loadCodehubSettings();if(drawer.type==='welink')void loadWelinkSettings();if(drawer.type==='java-settings')void loadJavaSettings();(document.querySelector('.qw-drawer-body input,.qw-drawer-body select,.qw-drawer-body textarea')||document.querySelector('[data-qw-close]'))?.focus();}
+      if(drawer.type==='connection'){workspaceUi.connectionLoading=true;workspaceUi.connectionLoaded=false;}if(drawer.type==='java-settings'){javaSettingsUi.draft=null;}if(drawer.type==='mr-settings'){mrUi.draft=null;void loadMrSettings();}captureAutoUtInputs();workspaceUi.snapshot={config:JSON.parse(JSON.stringify(reportUi.config)),connection:JSON.parse(JSON.stringify(qualityUi.connection)),username:state.autoUtUsername,ticket:state.autoUtTicket,workspace:state.autoUtWorkspace,reportDirty:workspaceUi.reportDirty,connectionDirty:workspaceUi.connectionDirty};if(drawer.type==='ut-errors'&&workspaceUi.drawerError)utError(workspaceUi.drawerError);workspaceUi.drawer=drawer;workspaceUi.drawerError='';render(false);if(drawer.type==='connection')void loadGrafanaConnection(drawer);if(drawer.type==='dts'){void loadDtsSettings();void readDtsRefresh();}if(drawer.type==='codehub')void loadCodehubSettings();if(drawer.type==='welink')void loadWelinkSettings();if(drawer.type==='shared-version')void loadDevelopmentVersion(drawer);if(drawer.type==='java-settings')void loadJavaSettings();(document.querySelector('.qw-drawer-body input,.qw-drawer-body select,.qw-drawer-body textarea')||document.querySelector('[data-qw-close]'))?.focus();}
     function qwClose(saved=false){if(workspaceUi.drawerBusy)return;connectionOverview.loaded=false;if(!saved&&workspaceUi.snapshot){const s=workspaceUi.snapshot;reportUi.config=s.config;qualityUi.connection=s.connection;state.autoUtUsername=s.username;state.autoUtTicket=s.ticket;state.autoUtWorkspace=s.workspace;workspaceUi.reportDirty=s.reportDirty;workspaceUi.connectionDirty=s.connectionDirty;}workspaceUi.drawer=null;workspaceUi.snapshot=null;syncVersionTicket();render(false);document.querySelector('[data-qw-drawer]')?.focus();}
     async function loadGrafanaConnection(drawer){
       try{const value=await autoUtCall('/api/quality/settings');if(workspaceUi.drawer!==drawer)return;if(typeof value?.url!=='string'||!value.url)throw Error('Grafana 配置读取失败，请重新打开');qualityUi.connection=value;workspaceUi.snapshot.connection=JSON.parse(JSON.stringify(value));workspaceUi.connectionDirty=false;workspaceUi.snapshot.connectionDirty=false;workspaceUi.connectionLoaded=true;}
@@ -2575,7 +2631,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       try{await autoUtCall('/api/auto-ut/tasks/'+encodeURIComponent(drawer.taskId)+'/compile-retry',jsonOptions('POST',{command:drawer.command,saveForService:drawer.saveForService}));workspaceUi.drawerBusy=false;qwClose(true);showToast(drawer.saveForService?'已保存该服务默认编译命令，任务已进入重试队列':'本次编译命令已更新，任务已进入重试队列');await loadAutoUtTasks();}
       catch(e){workspaceUi.drawerBusy=false;workspaceUi.drawerError=e.message;render(false);}
     }
-    async function qwSave(){if(workspaceUi.drawerBusy)return;if(workspaceUi.drawer?.type==='compile-command'){await saveCompileCommand();return;}const form=document.getElementById('qw-drawer-form');if(form&&!form.reportValidity())return;captureAutoUtInputs();const type=workspaceUi.drawer?.type;if(type==='versions'&&new Set(reportUi.config.versions.map(v=>v.version)).size!==reportUi.config.versions.length){workspaceUi.drawerError='版本不能重复，请检查版本列表。';render(false);return;}workspaceUi.drawerError='';workspaceUi.drawerBusy=true;render(false);try{if(type==='shared-execution'){await saveSharedExecution(workspaceUi.drawer);}else if(type==='java-settings'){javaSettingsUi.draft=await autoUtCall('/api/automation/language-settings',jsonOptions('PUT',javaSettingsUi.draft));}else if(type==='mr-settings'){
+    async function qwSave(){if(workspaceUi.drawerBusy)return;if(workspaceUi.drawer?.type==='compile-command'){await saveCompileCommand();return;}const form=document.getElementById('qw-drawer-form');if(form&&!form.reportValidity())return;captureAutoUtInputs();const type=workspaceUi.drawer?.type;if(type==='versions'&&new Set(reportUi.config.versions.map(v=>v.version)).size!==reportUi.config.versions.length){workspaceUi.drawerError='版本不能重复，请检查版本列表。';render(false);return;}workspaceUi.drawerError='';workspaceUi.drawerBusy=true;render(false);try{if(type==='shared-version'){await saveDevelopmentVersion(workspaceUi.drawer);}else if(type==='shared-execution'){await saveSharedExecution(workspaceUi.drawer);}else if(type==='java-settings'){javaSettingsUi.draft=await autoUtCall('/api/automation/language-settings',jsonOptions('PUT',javaSettingsUi.draft));}else if(type==='mr-settings'){
         const latest=await autoUtCall('/api/auto-ut/mr-settings');
         const fields=workspaceUi.drawer.tracking
           ?['notifications','autoRepair','contact','pipelineSeconds','reviewSeconds','maxRepairRounds','reminderMinutes','welinkAccounts']
@@ -2587,6 +2643,11 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       document.querySelectorAll('[data-open-shared]').forEach(button=>button.addEventListener('click',()=>{
         navigateApp('portal','settings');qwOpen({type:button.dataset.openShared});
       }));
+      const versionInput=document.getElementById('sc-active-version');
+      if(versionInput){
+        updateDevelopmentVersion(versionInput);
+        versionInput.addEventListener('input',()=>updateDevelopmentVersion(versionInput));
+      }
       document.querySelector('#sc-employee')?.addEventListener('input',e=>{
         const value=e.target.value.trim(),saved=sharedExecution();
         workspaceUi.drawer.username=e.target.value;
@@ -2678,7 +2739,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       void loadApplications();
       if(state.applicationId||state.platformDomain==='applications')return loadApplications();
       if(state.platformDomain==='tools')return toolUi.page==='binlog'?loadToolCommands():Promise.resolve();
-      if(state.platformDomain==='portal'&&state.portalPage==='settings')return loadSharedExecution();
+      if(state.platformDomain==='portal'&&state.portalPage==='settings')return Promise.all([loadSharedExecution(),loadDevelopmentVersion()]);
       if(state.platformDomain==='portal')return state.portalPage==='overview'?loadPlatformOverview():loadApplications();
       const key=appRoute();if(navUi.loads.has(key))return navUi.loads.get(key);if(navUi.loaded.has(key))return Promise.resolve();navUi.loaded.add(key);let work=Promise.resolve();if(state.platformDomain==='automation'){
         work=Promise.all([loadAutoUtTasks(),loadReportSettings(),loadQuality(),loadSchedules(),loadGroupMr(),loadReviewData()]);

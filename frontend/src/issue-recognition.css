@@ -1,0 +1,83 @@
+#iq-rec{margin-top:18px;font-size:13px;overflow-wrap:anywhere;--rec-pad:clamp(16px,2vw,28px)}
+#iq-rec [hidden]{display:none!important}
+#iq-rec label{margin:0}
+#iq-rec .iq-actions,#iq-rec .iq-inline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#iq-rec .iq-actions{justify-content:flex-end}
+#iq-rec .iq-tip{padding:10px 12px;background:var(--kc-pale);border-radius:8px}
+#iq-rec input[type=checkbox]{accent-color:var(--kc-green);cursor:pointer;flex:none;margin:0}
+#iq-rec summary{cursor:pointer;color:var(--kc-green)}
+#iq-rec .rec-main{padding:2px var(--rec-pad) 0}
+#iq-rec .rec-setting{display:grid;grid-template-columns:clamp(100px,11vw,152px) minmax(0,1fr) auto;gap:10px 18px;align-items:center;min-height:74px;padding:15px 0;border-bottom:1px solid var(--kc-line)}
+#iq-rec .rec-setting>strong{font-size:14px;font-weight:600}
+#iq-rec .rec-options{display:flex;align-items:center;gap:12px 26px;flex-wrap:wrap;min-width:0}
+#iq-rec .rec-options label{display:inline-flex;gap:8px;align-items:center;cursor:pointer;font-size:14px}
+#iq-rec .rec-options label:has(:disabled){color:#63786f;cursor:not-allowed}
+#iq-rec .rec-options .kc-btn{min-height:32px;padding:5px 11px;font-size:13px}
+#iq-rec .rec-link,#iq-rec #ixmsg.rec-ok{color:var(--kc-green)}
+#iq-rec .rec-link{font-size:13px;font-weight:550;padding:4px 0;min-height:24px;text-align:left}
+#iq-rec .rec-link:hover{text-decoration:underline}
+#iq-rec .rec-setting>.rec-warn{grid-column:2/-1;margin:0;font-size:13px}
+#iq-rec .rec-setting>.rec-link{justify-self:end}
+#iq-rec .rec-bar{padding:17px 0;flex-wrap:wrap;justify-content:flex-end}
+#iq-rec .rec-bar>span{margin-right:auto}
+#iq-rec .rec-bar .kc-btn{font-size:13px}
+#iq-rec .rec-trigger{display:inline-flex;align-items:center;gap:9px}
+#iq-rec .rec-trigger>span{color:#63786f}
+#iq-rec .rec-trigger .kc-btn{font-size:13px}
+#iq-rec .rec-title .kc-btn{flex:none}
+#iq-rec .rec-line,#iq-rec .rec-bar,#iq-rec .rec-pick,#iq-rec .rec-doc{display:flex;align-items:center;gap:12px}
+#iq-rec .rec-line{justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--kc-line)}
+#iq-rec .rec-line>:first-child{min-width:0}
+#iq-rec .rec-line>:last-child{flex:none}
+#iq-rec .rec-line strong{font-size:14px;font-weight:600}
+#iq-rec .rec-title{min-height:64px;padding-block:12px}
+#iq-rec h2{font-size:17px;font-weight:650;outline:none}
+#iq-rec h3{font-size:14px;margin:18px 0 8px}
+#iq-rec p{color:#5a7167;font-size:13px;margin:5px 0 0}
+#iq-rec .iq-tip{margin:13px 0 0;color:#235c49}
+#iq-rec .rec-warn{color:#915512}
+#iq-rec .iq-tip.rec-warn{background:#fff7e7}
+
+#iq-rec .rec-mapping{border:none;flex-wrap:wrap;padding-bottom:5px;color:#63786f;font-size:12px}
+#iq-rec .rec-mapping strong{color:var(--kc-text)}
+#iq-rec #rec-search{width:min(100%,340px)}
+#iq-rec .rec-table{margin:10px 0 0;overflow:auto;border:1px solid var(--kc-line);border-radius:8px}
+#iq-rec table{white-space:normal;font-size:13px;line-height:1.6}
+#iq-rec :is(th,td){padding:11px 13px;border-color:var(--kc-line);font-variant-numeric:normal;overflow-wrap:anywhere;min-width:90px;max-width:300px;text-align:left}
+#iq-rec th{font-weight:500;background:#f6f9f7;color:#63786f}
+#iq-rec td{color:var(--kc-text)}
+#iq-rec td button{min-width:0;font-weight:600;font-size:13px!important;color:var(--kc-green)}
+#iq-rec #rec-matches :is(th,td):nth-child(4){min-width:65px;text-align:center}
+#iq-rec #rec-matches :is(th,td):nth-child(5){min-width:98px}
+#iq-rec tr:last-child td{border-bottom:0}
+#iq-rec .rec-pick{margin-top:20px;flex-wrap:wrap}
+#iq-rec .rec-pick select{flex:1 1 230px;width:100%;text-overflow:ellipsis}
+
+#iq-rec dialog{color:var(--kc-text);max-height:88dvh;padding:5px 24px 22px;width:min(550px,94vw)}
+#iq-rec .rec-page{padding:0 var(--rec-pad) 24px}
+#iq-rec .rec-page .rec-title{margin-bottom:16px}
+#iq-rec .rec-page .rec-pick{margin:12px 0;max-width:800px}
+#iq-rec .rec-page .rec-more{margin-block:16px 0}
+#iq-rec dialog .rec-title{margin-bottom:10px}
+#iq-rec dialog .iq-actions,#iq-rec dialog [role=alert]:not(:empty){margin-top:19px}
+#iq-rec .rec-files{margin:17px 0;max-height:34dvh;overflow:auto}
+#iq-rec .rec-doc{padding:9px 0;cursor:pointer}
+@media(max-width:960px){
+ #iq-rec .rec-options{gap:10px 18px}
+ #iq-rec .rec-setting{grid-template-columns:94px minmax(0,1fr) auto;gap:10px}
+}
+@media(max-width:680px){
+ #iq-rec .rec-setting{grid-template-columns:1fr auto;gap:12px 6px;padding:16px 0}
+ #iq-rec .rec-setting>.rec-link{grid-area:1/2;padding:0}
+ #iq-rec .rec-options,#iq-rec .rec-setting>.rec-warn{grid-column:1/-1}
+ #iq-rec .rec-options{gap:12px 16px}
+ #iq-rec .rec-options label{font-size:13px;gap:6px}
+ #iq-rec .rec-bar{gap:8px}
+ #iq-rec .rec-bar>span:not(:empty){flex-basis:100%}
+ #iq-rec .rec-bar>span:empty{display:none}
+ #iq-rec .rec-line{flex-wrap:wrap}
+ #iq-rec .rec-title{flex-wrap:nowrap}
+ #iq-rec :is(th,td){padding:8px}
+ #iq-rec dialog{padding-inline:16px}
+ #iq-rec dialog .iq-actions{flex-wrap:wrap}
+}

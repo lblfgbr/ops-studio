@@ -1,0 +1,78 @@
+/* 解决任务的状态导航、范围及可见任务。 */
+.ix #fxsummary{display:grid;gap:0;margin:0}
+.ix .ir-panel .ixbar{padding:17px 0;gap:12px}
+.ix #ir-group-name{font-size:16px;color:var(--kc-text);margin-right:auto}
+.ix #ir-group-name span{font-size:13px;color:#63786f;margin-left:6px;font-weight:500}
+.ix .ir-panel #ir-query{width:275px;min-width:0}
+.ix .ir-panel :is(input,select):not([type=checkbox]){padding:8px 10px;border-color:#d9e4de;font-size:13px;line-height:1.5;min-height:38px;color:var(--kc-text)}
+.ix .ir-panel [hidden],.ix .ir-panel:not(.ir-picking) :is(.ir-selection,.ixpick,[data-fx=remove]),.ix .ir-analysis:empty{display:none}
+.ix .ir-selection,.ix .ir-analysis{font-size:13px;gap:12px}
+.ix .ir-analysis:not(:empty){margin-top:14px;justify-content:flex-end}
+.ix .ir-analysis.active,.ix .ir-selection{background:var(--kc-pale);border-radius:8px;padding:8px 16px;color:var(--kc-text)}
+.ix .ir-analysis.active{justify-content:flex-start}
+.ix .ir-analysis.active .kc-btn,.ix .ir-selection .kc-btn{margin-left:auto}
+.ix .ir-selection{margin-bottom:12px;min-height:54px}
+.ix .ir-selection label{display:flex;align-items:center;gap:8px;cursor:pointer}
+.ix .ir-panel .ixpick{margin:0;accent-color:var(--kc-green);cursor:pointer}
+.ix .ir-panel .ir-table{overflow:auto}
+.ix .ir-table :is(th,td){padding:16px 13px;white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:var(--kc-text);border-color:var(--kc-line)}
+.ix .ir-table th{background:#f6f9f7;color:#5b7267;white-space:nowrap;font-weight:600;padding-block:12px}
+.ix .ir-table :is(th,td):first-child{padding-left:20px}
+.ix .ir-table :is(th,td):last-child{padding-right:20px;white-space:nowrap}
+.ix .ir-table td:first-child{width:37%}
+.ix .ir-panel .ir-table td:nth-child(2){width:23%;max-width:none}
+.ix .ir-table td:nth-child(3){width:20%}
+.ix .ir-table td:nth-child(4){width:12%}
+.ix .ir-table tr:last-child td{border-bottom:0}
+.ix .ir-table tr:hover td{background:#f7faf8}
+.ix .ir-table tr.ixselected td{background:#eef8f4}
+.ix .ir-table .ir-ticket button{white-space:normal;text-align:left;overflow-wrap:anywhere;line-height:1.55;font-size:14px}
+.ix .ir-table small{color:#62776e;margin-top:6px}
+.ix .ir-table small :is(button,a){font-size:12px;color:var(--kc-green);font-weight:500}
+.ix .ir-table .ixops a{margin-right:0;color:var(--kc-green)}
+.ix .ir-table .ixops :is(a,button){font-weight:550}
+.ix .ir-table .ixops [data-fx=plan]{background:var(--kc-pale);padding:7px 11px;border-radius:7px;border:1px solid #dbeadf}
+.ix .ir-table :is(button:not(:disabled),a):hover{text-decoration:underline}
+.ix #ixdialog .ip-review .ip-decision{margin-top:18px}
+.ix #ixdialog .ip-review .ip-buttons{flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.ix #ixdialog .ip-buttons .kc-btn{padding:7px 11px;min-height:37px}
+@media(max-width:1180px){
+ .ix .ir-table :is(th,td){padding-inline:9px}
+ .ix .ir-panel .ir-table td:first-child{width:32%}
+ .ix .ir-table td:nth-child(3){min-width:128px}
+}
+@media(max-width:945px){
+ .ix .ir-panel #ir-query{flex:1 1 200px;width:auto}
+ .ix .ir-panel .ixbar{gap:9px}
+}
+@media(max-width:760px){
+ .ix .ir-panel #ir-group-name{flex:1 1 100%}
+ .ix .ir-panel .ir-table table,.ix .ir-panel .ir-table tbody{display:block}
+ .ix .ir-panel .ir-table thead{display:none}
+ .ix .ir-panel .ir-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:14px;align-items:center;border-bottom:1px solid var(--kc-line)}
+ .ix .ir-panel .ir-table tr:last-child{border-bottom:0}
+ .ix .ir-panel .ir-table tr:hover{background:#f7faf8}
+ .ix .ir-panel .ir-table tr.ixselected{background:#eef8f4}
+ .ix .ir-panel .ir-table tr td{background:transparent}
+ .ix .ir-ticket>div{min-width:0}
+ .ix .ir-panel .ir-table tr td:nth-child(n){width:auto;min-width:0;padding:0;border:0}
+ .ix .ir-panel .ir-table td:first-child{grid-column:1;grid-row:1}
+ .ix .ir-panel .ir-table td:nth-child(2){grid-column:1;grid-row:2;font-size:12px}
+ .ix .ir-panel .ir-table td:nth-child(3){grid-column:1/-1;grid-row:3;font-size:12px;color:#63786f}
+ .ix .ir-panel .ir-table td:nth-child(4){grid-column:2;grid-row:1;justify-self:end}
+ .ix .ir-panel .ir-table td.ixops{grid-column:2;grid-row:2;justify-self:end;flex-direction:column;align-items:flex-end;gap:8px;margin:0}
+ .ix .ir-panel .ir-table td.ixops button{margin:0}
+ .ix .ir-panel .ir-table td:nth-child(3) small{display:inline;margin-left:8px}
+ .ix .ir-panel .ir-table td.ir-empty{grid-column:1/-1;padding:24px 0}
+ .ix .ir-panel .ir-table .ir-ticket button{min-width:0}
+ .ix .ir-panel .ir-table .ir-ticket small button{font-size:12px}
+}
+@media(max-width:560px){
+ .ix .ir-panel #ir-query{flex-basis:100%;max-width:100%}
+ .ix .ir-panel #ir-failure{order:1;flex:1 1 80px;min-width:0;padding-inline:5px}
+ .ix .ir-panel #ir-range{flex:1 1 85px;min-width:0;padding-inline:5px}
+ .ix .ir-panel .ixbar .kc-btn{order:2;margin-left:auto;padding-inline:9px}
+ .ix .ir-panel .ir-selection{padding:9px 10px;gap:6px}
+ .ix .ir-panel .ir-selection .kc-btn{padding-inline:9px}
+ .ix #ixdialog .ip-buttons .kc-btn{font-size:12px;padding-inline:8px}
+}

@@ -1,7 +1,7 @@
 export {version} from '../../../../shared/issue-version.js';
 
 export type Dependency={name:string;url:string;role:string;shared:boolean};
-type Card={name:string;aliases:string[];group:string;owner:string;repos:string[];dependencies:Dependency[];words:string[]};
+type Card={name:string;source:number;aliases:string[];group:string;owner:string;repos:string[];dependencies:Dependency[];words:string[]};
 const words=(s:string)=>s.split(/[、；;,，/]/).map(w=>w.replace(/（[^）]*）/g,'').trim()).filter(Boolean);
 const registered=/[（(]Excel\s*登记名[：:]([^）)]+)[）)]/i;
 function addAliases(card:Card,label:string){
@@ -88,7 +88,7 @@ function repositoryIndex(){
 export function compile(sources:string[]){
  const cards:Card[]=[],levels=new Map<string,string>();
  const repositories=repositoryIndex();
- for(const raw of sources){
+ for(const [source,raw] of sources.entries()){
   const index=new Map<string,Card>();
   let card:Card|undefined,section='',contrast=false,shared=false;
   for(const row of raw.split(/\r?\n/)){
@@ -97,7 +97,7 @@ export function compile(sources:string[]){
    if(head){
     const name=head[2]!.replace(registered,'').trim();
     if(!name||index.has(head[1]!)||cards.some(c=>c.name===name))throw Error('模块名称或文档内编号重复，请检查业务卡片');
-    card={name,aliases:[],group:'',owner:'',repos:[],dependencies:[],words:[]};cards.push(card);index.set(head[1]!,card);
+    card={name,source,aliases:[],group:'',owner:'',repos:[],dependencies:[],words:[]};cards.push(card);index.set(head[1]!,card);
     addAliases(card,head[2]!);
     contrast=false;shared=false;
    }

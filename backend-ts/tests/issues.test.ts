@@ -333,7 +333,7 @@ test('抓取立即返回，最多两单并行，分步保存，删除与人工�
  globalThis.fetch=async(_,options)=>{
   const body=String(options?.body),business=body.includes('<knowledge>');
   if(business){started++;await modules.promise;}else await categories.promise;
-  if(body.includes(ids[3]!))throw Error('forced failure');
+  if(body.includes(ids[3]!)||!business&&body.includes(ids[2]!))throw Error('forced failure');
   return Response.json({choices:[{message:{content:JSON.stringify(business?
    {业务:'故障助手',置信度:'高',判断依据:['FM']}:{分类:'功能单',置信度:'高',理由:'异常',分析依据:['异常'],方案:'定位'})}}]});
  };
@@ -362,6 +362,12 @@ test('抓取立即返回，最多两单并行，分步保存，删除与人工�
   assert.equal(store.getRecord('issue-data',ids[1]!),undefined);
   assert.equal(items.find((t:{id:string})=>t.id===ids[0]).module.name,'手动');
   assert.equal(items.find((t:{id:string})=>t.id===ids[3]).job.stage,'failed');
+  const partial=items.find((t:{id:string})=>t.id===ids[2]);
+  assert.equal(partial.job.stage,'failed');
+  assert.equal(partial.module.name,'故障助手');
+  assert.ok(partial.fixBlocked);
+  await app.inject({method:'PUT',url:'/api/issues/'+ids[2]+'/correction',payload:{raw:'',module:'',category:'功能单'}});
+  assert.equal((await list()).find((t:{id:string})=>t.id===ids[2]).fixBlocked,'');
   const retry=gate();
   const success=globalThis.fetch;
   globalThis.fetch=async(...args)=>{await retry.promise;return success(...args);};
@@ -410,4 +416,24 @@ test('批量删除仅作用于已确认的本地单号，缺失时整批保留�
   assert.deepEqual(store.records<{id:string}>('issue-data').map(t=>t.id),ids.slice(2));
   assert.equal((await post('fetch',ids.slice(2))).statusCode,200);
  }finally{await app.close();store.close();}
+});
+
+test('手动确认问题类型独立于模型结果，兼容只提交模块和版本的旧客户端',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS76543';
+ issueRoutes(app,store);
+ store.putRecord('issue-data',id,{id,b:'MAE-MIE V100R027C10B041',c:'',title:'探测',feature:'',detail:'',solution:'',comments:'',projects:[],warnings:[]});
+ const correct=(category?:string)=>app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module:'光路检测',category}});
+ const read=async()=>(await app.inject('/api/issues')).json().items[0];
+ try{
+  assert.equal((await correct('功能单')).statusCode,200);
+  assert.equal((await read()).manual.category,'功能单');
+  assert.equal((await read()).ai.category,undefined);
+  assert.equal((await read()).fixBlocked,'');
+  await correct();
+  assert.equal((await read()).manual.category,'功能单');
+  await correct('未知类别');
+  assert.equal((await read()).manual.category,'功能单');
+  await correct('');
+  assert.ok((await read()).fixBlocked);
+ }finally{await app.close();store.close()}
 });

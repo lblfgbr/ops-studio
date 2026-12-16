@@ -1,23 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {issueHead,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
+import {issueHead,issueScopes,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
 
 const fragment=html=>JSDOM.fragment(html);
 
 test('默认展示我的待处理与列表，抓取后可切换三种范围和进度看板',()=>{
- const initial=fragment(issueHead({mine:2,total:7,sync:'DTS <img src=x>'}));
- assert.equal(initial.querySelector('summary').textContent,'我的待处理');
- assert.equal(initial.querySelector('.iv-range [aria-pressed=true]').dataset.ix,'mine');
+ const initial=fragment(issueHead({sync:'DTS <img src=x>'})+issueScopes({scope:'mine',mine:2,total:7}));
+ assert.equal(initial.querySelector('.iv-scope-title').textContent,'我的待处理');
+ assert.equal(initial.querySelector('[data-ix]:not([data-mode])[aria-pressed=true]').dataset.ix,'mine');
  assert.equal(initial.querySelector('.iv-views [aria-pressed=true]').dataset.mode,'list');
  assert.equal(initial.querySelector('[data-ix=fetched],.iv-back,img'),null);
  assert.equal(initial.querySelector('[role=status]').textContent,'DTS <img src=x>');
- const fetched=fragment(issueHead({scope:'fetched',mode:'board',mine:2,total:7,fetched:3}));
- assert.equal(fetched.querySelector('summary').textContent,'本次抓取');
- assert.equal(fetched.querySelector('.iv-range [aria-pressed=true]').dataset.ix,'fetched');
+ const fetched=fragment(issueHead({scope:'fetched',mode:'board'})+issueScopes({scope:'fetched',mine:2,total:7,fetched:3}));
+ assert.equal(fetched.querySelector('.iv-scope-title').textContent,'本次抓取');
+ assert.equal(fetched.querySelector('[data-ix]:not([data-mode])[aria-pressed=true]').dataset.ix,'fetched');
  assert.equal(fetched.querySelector('.iv-views [aria-pressed=true]').dataset.mode,'board');
  assert.equal(fetched.querySelector('.iv-back').dataset.ix,'mine');
- assert.deepEqual([...fetched.querySelectorAll('.iv-range button')].map(b=>[b.dataset.ix,b.querySelector('span').textContent]),
+ assert.deepEqual([...fetched.querySelectorAll('button:has(span):not([data-mode])')].map(b=>[b.dataset.ix,b.querySelector('span').textContent]),
   [['mine','2'],['fetched','3'],['local','7']]);
 });
 
@@ -29,7 +29,12 @@ test('问题版本按范围去重排序，切换视图后搜索和两种筛选�
  assert.equal(fields.querySelector('#ixquery').value,query);
  assert.deepEqual([...fields.querySelectorAll('#ixfilter option')].map(o=>o.value),['','27B','27A','26A','9A']);
  assert.equal(fields.querySelector('#ixfilter').value,'26A');
- assert.equal(fields.querySelector('#ixstate').value,'plan');
+ const tickets=['待确认','失败','待核对','执行中','分析中'].map(state=>({run:{state}}));
+ const states=fragment(issueStates(tickets,'plan',t=>t.run,()=>''));
+ assert.equal(states.querySelector('[aria-pressed=true]').dataset.state,'plan');
+ assert.equal(states.querySelector('[data-state=error] b').textContent,'2');
+ assert.equal(states.querySelector('[data-state=auto] b').textContent,'2');
+ assert.equal(states.querySelector('[data-state=""] b').textContent,'5');
 });
 
 test('筛选状态按真实任务区分识别、分析、确认、执行、失败、待核对与已提 MR',()=>{

@@ -168,6 +168,14 @@ if(p==='/api/platform/overview'){
   return ok({updatedAt:now(),running,attention:todos.length,todos,environments:{total:environments.length,reachable:environments.filter(environment=>environment.connectionStatus==='REACHABLE').length},applications:applications.length});
 }
 if(p==='/api/auto-ut/report-settings')return ok({config:Object.assign(reportConfig,method==='PUT'?body:{}),nextRunAt:null});
+if(p==='/api/automation/development-version'){
+ const current=settings[p]??{active:'27B'};
+ if(method==='PUT'){
+  if(body.previous!==undefined&&body.previous!==current.active)return fail('在研版本已更新，请重新打开配置。');
+  settings[p]={active:body.active};
+ }
+ return ok(settings[p]??current);
+}
 if(p==='/api/quality/settings')return ok(settings[p]||{url:'https://example.test/api/query',datasourceId:4,timeoutSeconds:60,parallel:2,auth:'none'});
 if(p.includes('settings')){if(method==='DELETE'){settings[p]={configured:false};return ok(settings[p])}if(method!=='GET')settings[p]={...settings[p],...body};return ok(settings[p]||{configured:true,enabled:false,config:{enabled:false,versions:[],languages:[],command:'mock-only',args:[]}})}
 if(p==='/api/connection-tests/preview'||p.endsWith('/test-connection'))return ok({status:'REACHABLE',connectionStatus:'REACHABLE',architecture:'x86_64',latencyMs:32,message:'模拟连接成功'});

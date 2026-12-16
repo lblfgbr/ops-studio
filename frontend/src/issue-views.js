@@ -10,16 +10,16 @@ const icons={
 };
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
-export function issueHead({scope='mine',mode='list',mine,total,fetched=0,sync}){
- const options=[['mine','我的待处理',mine],['all','全部记录',total]];
- if(fetched||scope==='fetched')options.splice(1,0,['fetched','本次抓取',fetched]);
- const [,current]=options.find(([key])=>key===scope)??options[0];
+const scopes={mine:'我的待处理',fetched:'本次抓取',all:'全部问题单'};
+export function issueScopes({scope,mine,total,fetched}){
+ const counts={mine,fetched,all:total};
+ return Object.entries(scopes).filter(([key])=>key!=='fetched'||fetched).map(([key,label])=>
+  `<button type="button" data-ix="${key==='all'?'local':key}" aria-pressed="${scope===key}">${label}<span>${counts[key]}</span></button>`).join('');
+}
+
+export function issueHead({scope='mine',mode='list',sync}){
  return `<div class="ixline todo-head">
-  <details class="iv-range">
-   <summary title="切换问题单范围" aria-label="切换问题单范围，当前${current}">${current}${icon('chevron')}</summary>
-   <div role="group" aria-label="问题单范围">${options.map(([key,title,count])=>
-    `<button type="button" data-ix="${key==='all'?'local':key}" aria-pressed="${scope===key}">${icon('check')}${title}<span>${esc(count)}</span></button>`).join('')}</div>
-  </details>
+  <strong class="iv-scope-title">${scopes[scope]}</strong>
   <span role="status" class="iv-synced">${esc(sync)}</span>
   ${scope==='mine'?'':'<button type="button" class="kc-btn quiet iv-back" data-ix="mine">返回我的待处理</button>'}
   <div class="iv-views" role="group" aria-label="问题单视图">${[['list','列表'],['board','进度看板']].map(([key,title])=>
@@ -28,15 +28,23 @@ export function issueHead({scope='mine',mode='list',mine,total,fetched=0,sync}){
 }
 
 const states=[
- ['','处理状态'],['check','待复核'],['ready','可分析'],['plan','待审方案'],['auto','处理中'],
- ['hold','已暂缓'],['failed','失败或中断'],['verify','MR 待核对'],['mr','已提 MR']
+ ['','全部'],['check','待复核'],['ready','可分析'],['plan','待审方案'],['auto','处理中'],
+ ['error','异常'],['hold','已暂缓'],['mr','已提 MR']
 ];
 const option=(value,text,selected)=>`<option value="${esc(value)}"${value===selected?' selected':''}>${esc(text)}</option>`;
-export function issueFilters({rows,query='',filter='',state=''}){
+export function issueFilters({rows,query='',filter=''}){
  const versions=[...new Set(rows.map(t=>t.version?.code).filter(Boolean))].sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
  return `<input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、分支或模块" value="${esc(query)}">
-  <select id="ixfilter" aria-label="按问题版本筛选"><option value="">问题版本</option>${versions.map(v=>option(v,v,filter)).join('')}</select>
-  <select id="ixstate" aria-label="按处理状态筛选">${states.map(([v,n])=>option(v,n,state)).join('')}</select>`;
+  <select id="ixfilter" aria-label="按问题版本筛选"><option value="">问题版本</option>${versions.map(v=>option(v,v,filter)).join('')}</select>`;
+}
+export function issueStates(items,state,latest,blocked){
+ const counts=new Map([['',items.length]]);
+ for(const item of items){
+  const stage=issueStage(item,latest(item),blocked(item));
+  const key=['identifying','analysis','running'].includes(stage)?'auto':['failed','verify'].includes(stage)?'error':stage;
+  counts.set(key,(counts.get(key)||0)+1);
+ }
+ return states.map(([key,title])=>`<button type="button" data-state="${key}" aria-pressed="${key===state}">${title} <b>${counts.get(key)||0}</b></button>`).join('');
 }
 
 const activeJobs=['queued','enriching','module','category'];
@@ -61,6 +69,7 @@ export function issueStage(t,latest,blocked){
 export function issueStateMatches(t,latest,state,blocked){
  if(!state)return true;
  const stage=issueStage(t,latest,blocked);
+ if(state==='error')return stage==='failed'||stage==='verify';
  return state==='auto'?['identifying','analysis','running'].includes(stage):stage===state;
 }
 
@@ -109,12 +118,17 @@ function stageLabel(stage,run,fallback){
  return fallback;
 }
 
+export function issueBadge(stage,run){
+ const [,label,tone]=stageInfo[stage];
+ return `<span class="iv-tag iv-${tone}">${esc(stageLabel(stage,run,label))}</span>`;
+}
+
 export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}){
  if(!rows.length)return '<div class="iv-empty"><b>没有符合条件的问题单</b><button type="button" class="kc-btn quiet" data-ix="reset">清除筛选</button></div>';
  const columns=lanes.map(()=>[]);
  for(const t of rows){
   const run=latest(t),stage=issueStage(t,run,blocked(t));
-  const [lane,label,tone]=stageInfo[stage];
+  const [lane]=stageInfo[stage];
   const failedAnalysis=stage==='failed'&&(run.diagnostic?.code==='ANALYSIS_FAILED'||run.review&&!run.plan&&run.step<2);
   const repository=run?.repo||repo?.(t,run)||'待选仓库';
   const names=run?.repositories||(!run&&t.module?.repositories?.map(item=>item.name));
@@ -123,7 +137,7 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
    <div class="iv-card-body">
     ${batch||picked.size?`<input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}"${selected?' checked':''}>`:''}
     <button type="button" data-ix="view" data-id="${esc(t.id)}">
-     <span class="iv-card-top"><span>${esc(t.id)}</span><span class="iv-tag iv-${tone}">${esc(stageLabel(stage,run,label))}</span></span>
+     <span class="iv-card-top"><span>${esc(t.id)}</span>${issueBadge(stage,run)}</span>
      <strong>${esc(t.title||'无标题')}</strong>
      <span class="iv-meta">${esc(t.module?.name||'归属不明')}<i></i>${esc(shortVersion(t.version))}</span>
     </button>

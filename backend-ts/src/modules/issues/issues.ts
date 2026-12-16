@@ -5,16 +5,18 @@ import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
 import sanitize from 'sanitize-html';
 import {z} from 'zod';
+import {issueCategories} from '../../../../shared/issue-categories.js';
 import type {TaskStore} from '../../platform/store.js';
 import {client} from '../autout/dts.js';
 import {DtsSettings} from '../autout/dts-settings.js';
+import {developmentVersion,developmentVersionCode,saveDevelopmentVersion} from '../automation/development-version.js';
 import {compile,findCard,identify,version} from './rules.js';
 
 import {Models} from '../models/models.js';
 import {predict,signature,type Prediction} from './ai.js';
 
 const settings=z.object({
- active:z.string().trim().toUpperCase().regex(/^(?:\d{1,3}[AB])?$/).default(''),
+ active:developmentVersionCode.default(''),
  enabled:z.boolean().default(false),documents:z.array(z.uuid()).max(8).default([]),
  text:z.boolean().default(false),vision:z.boolean().default(false),category:z.boolean().default(true),
  comments:z.boolean().default(false),mrs:z.boolean().default(true)
@@ -23,7 +25,8 @@ type Settings=z.infer<typeof settings>;
 const ticketId=z.string().trim().toUpperCase().regex(/^DTS\d{5,24}$/);
 const correction=z.object({
  raw:z.string().trim().max(160).refine(raw=>!raw||!!version(raw,'').code),
- module:z.string().trim().max(80)
+ module:z.string().trim().max(80),
+ category:z.union([z.enum(issueCategories),z.literal('')]).optional()
 }).strict();
 const rerun=z.object({
  ids:z.array(ticketId).min(1),version:z.boolean(),module:z.boolean(),category:z.boolean().default(false),overwrite:z.boolean().default(false)
@@ -119,7 +122,7 @@ function context(store:TaskStore,cfg:Settings){
  const providers=new Models(store).current();
  let kb:ReturnType<typeof knowledge>,warning='';
  try{kb=knowledge(store,cfg);}catch{warning='知识文档不可用，请重新编译';}
- const stamp=signature(cfg,providers,kb);
+ const stamp=signature(cfg,providers,kb,developmentVersion(store).legacySignatureVersion);
  return {cfg,providers,kb,warning,stamp};
 }
 type Context=ReturnType<typeof context>;
@@ -211,7 +214,10 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
       if(!t)return;
       const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,job.module?undefined:html);
       failed||=!!ai.category?.error;
-      patch('category',(row,j)=>{row.ai=ai;j.category=false;});
+      patch('category',(row,j)=>{
+       row.ai=ai;j.category=false;
+       if(selection.overwrite&&row.manual&&row.revision===revision&&ai.category?.result)delete row.manual.category;
+      });
      }
      patch(failed?'failed':'done');
     }catch{patch('failed');}
@@ -283,25 +289,31 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
  return snapshot;
 }
 
+function ruleScan(t:Ticket,cfg:Settings,kb:Context['kb']){
+ const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
+ return identify(kb,fields,cfg.mrs?t.projects:[]);
+}
+
 function analyze(t:Ticket,{cfg,kb,stamp}:Context){
  const business=cfg.text&&cfg.enabled&&t.ai?.business?.signature===stamp?t.ai.business:undefined;
  const category=cfg.text&&cfg.category&&t.ai?.category?.signature===stamp?t.ai.category:undefined;
  const images=cfg.text&&cfg.vision?t.ai?.images:undefined;
- const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
  const manual=t.manual??{raw:'',module:''};
- const automatic={version:version(t.b,t.c,cfg.active),module:identify(kb,fields,cfg.mrs?t.projects:[])};
+ const automatic={version:version(t.b,t.c,cfg.active),module:ruleScan(t,cfg,kb)};
  if(cfg.enabled&&cfg.text){
   automatic.module.name=business?.result?.业务||'';
   automatic.module.reason=business?.error||(!business?'待重新推断':business.review?'待复核':'模型识别');
  }
  const pending=active(t.job);
- const review=!pending&&(t.job?.stage==='interrupted'||t.job?.stage==='failed'||(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
-  (cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低')));
+ const unresolved=t.job?.stage==='interrupted'||t.job?.stage==='failed'&&
+  (t.job.module&&!manual.module||t.job.category&&!manual.category);
+ const review=!pending&&((unresolved&&!(manual.module&&manual.category))||(!manual.module&&cfg.enabled&&(business?.review??!automatic.module.name))||
+  (!manual.category&&cfg.text&&cfg.category&&(!category?.result||category.result.置信度==='低')));
  const name=manual.module||automatic.module.name;
  const repositories=findCard(kb,name)?.dependencies.map(({name,role,shared})=>({name,role,shared}))??[];
  const fixBlocked=pending?'请等待业务模块和问题单类型识别完成':
   !name||name==='无法确定'||(!manual.module&&business?.review)?'请先识别或手动确认业务模块':
-  !category?.result?'请启用文本模型和问题单类型分类并重新推断':
+  !manual.category&&!category?.result?'请先手动确认问题单类型或重新分类':
   review?'识别结果待复核，请重新推断或修正业务模块':'';
  return {...t,ai:{business,category,images},review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
@@ -314,17 +326,26 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
-  return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main')});
+  return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main'),active:developmentVersion(store).active});
  };
- fixRoutes(app,store,id=>{
+ fixRoutes(app,store,(id,prior)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
   if(view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
   const dependencies=findCard(ctx.kb,view.module.name)?.dependencies??[];
-  // Keep the single-repo context stable for plans awaiting review before this upgrade.
+  // Reconstruct only the version policy used at analysis time. Current issue data
+  // and model results must still match the signed plan before execution.
+  let analyzed=view.version;
+  if(prior){
+   const active=prior.activeVersion??developmentVersion(store).legacySignatureVersion;
+   const created=new Date(prior.created);
+   analyzed=t.manual?.raw?{...version(t.manual.raw,'',active,created),source:'手动修正'}:version(t.b,t.c,active,created);
+   if(!t.targetBranch&&prior.branch===analyzed.branch&&view.version.branch!==analyzed.branch)
+    throw fail('在研版本已变更，请核对目标分支并重新分析',409);
+  }
   const {repositories:_,...module}=view.module;
-  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
-   comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module,
-   ai:view.ai,knowledge:ctx.kb?.fullText})};
+  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,recognitionStamp:ctx.stamp,activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
+   comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
+   manualCategory:view.manual.category||undefined,ai:view.ai,knowledge:ctx.kb?.fullText})};
  },undefined,logs,id=>{
   const ticket=existing(id);
   if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改目标分支',409);
@@ -340,24 +361,74 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  });
  const base='/api/issues';
  let busy=false;
+ const versionPath='/api/automation/development-version';
+ app.get(versionPath,async()=>({active:developmentVersion(store).active}));
+ app.put(versionPath,async req=>{
+  if(busy)throw fail('正在抓取，请稍后保存',409);
+  const {active,previous}=z.object({active:developmentVersionCode,previous:developmentVersionCode.optional()}).strict().parse(req.body);
+  const current=developmentVersion(store).active;
+  if(previous!==undefined&&previous!==current)throw fail('在研版本已更新，请重新打开配置。',409);
+  if(current!==active){
+   saveDevelopmentVersion(store,active);
+   queue.changed();
+  }
+  return {active};
+ });
  app.get(base+'/settings',async()=>{
   const {text,vision}=models.current();
   return {...config(),modelNames:{text:text.active?text.model:'Pi CLI',vision:vision.active&&vision.images?vision.model:'未启用图片识别'}};
  });
  app.put(base+'/settings',async req=>{
   if(busy)throw fail('正在抓取，请稍后保存',409);
-  const cfg=settings.parse(req.body),kb=knowledge(store,cfg);
+  const previous=config();
+  const cfg=settings.parse({active:previous.active,...obj.parse(req.body)}),kb=knowledge(store,cfg);
   if(new Set(cfg.documents).size!==cfg.documents.length)throw fail('请勿重复选择资料');
-  if(JSON.stringify(cfg)!==JSON.stringify(config()))queue.interrupt();
-  store.putRecord('issue-settings','main',cfg);
+  const {active,...recognition}=cfg;
+  if(JSON.stringify(cfg)!==JSON.stringify({...previous,active}))queue.interrupt();
+  saveDevelopmentVersion(store,active,recognition);
   queue.changed();
   return {...cfg,modules:kb?.cards.map(c=>c.name)??[],terms:kb?.count??0};
+ });
+ const preview=z.object({settings:settings.omit({active:true}),id:ticketId.optional(),runModels:z.boolean().default(false)}).strict();
+ const trials=new Set<string>();
+ app.post(base+'/preview',async req=>{
+  const {settings:draft,id,runModels}=preview.parse(req.body);
+  if(new Set(draft.documents).size!==draft.documents.length)throw fail('请勿重复选择资料');
+  const cfg={...draft,active:config().active},kb=knowledge(store,cfg);
+  if(!id){
+   if(runModels)throw fail('请选择试识别问题单');
+   // Never expose document contents, clone URLs or owner details in the mapping.
+   return {terms:kb?.count??0,cards:kb?.cards.map(c=>({
+    name:c.name,document:cfg.documents[c.source],
+    repositories:c.dependencies.map(({name,role,shared})=>({name,role,shared})),
+    keywords:c.words.map(word=>({word,level:kb.levels.get(word.toLowerCase())||''}))
+   }))??[]};
+  }
+  const t=existing(id),scan=ruleScan(t,cfg,kb);
+  const useModel=runModels&&cfg.text&&(cfg.enabled||cfg.category);
+  let ai:Prediction={};
+  if(useModel){
+   if(trials.has(id)||trials.size>=2)throw fail('试识别正在进行，请稍后再试',409);
+   trials.add(id);
+   try{
+    // An explicit trial can reuse cached image notes. Never fetch DTS, enqueue or mutate a ticket.
+    const providers=models.current();
+    ai=await predict(t,cfg,kb,providers,signature(cfg,providers,kb),AbortSignal.timeout(240000),
+     {module:true,category:true},t.ai?.images?{images:t.ai.images}:{});
+   }finally{trials.delete(id);}
+  }
+  const name=useModel?ai.business?.result?.业务||'':scan.name;
+  return {id,module:name,branch:version(t.manual?.raw||t.b,t.c,cfg.active).branch,
+   repositories:findCard(kb,name)?.dependencies.map(({name,role,shared})=>({name,role,shared}))??[],
+   candidates:scan.candidates.map(({name,evidence})=>({name,evidence})),hints:scan.hints,reason:scan.reason,
+   business:ai.business&&{result:ai.business.result,error:ai.business.error,review:ai.business.review},
+   category:ai.category&&{result:ai.category.result,error:ai.category.error}};
  });
  app.get(base,async req=>{
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx;
-  return {revision:queue.revision,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {revision:queue.revision,recognitionStamp:ctx.stamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -388,7 +459,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.put(base+'/:id/correction',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   const ticket=existing(id);
-  ticket.manual=correction.parse(req.body);
+  const input=correction.parse(req.body);
+  if(input.category===undefined&&ticket.manual?.category)input.category=ticket.manual.category;
+  if(!input.category)delete input.category;
+  ticket.manual=input;
   ticket.revision=(ticket.revision??0)+1;
   store.putRecord('issue-data',id,ticket);
   queue.changed();

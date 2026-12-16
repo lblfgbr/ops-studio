@@ -1,4 +1,5 @@
 /* Accepted Studio presentation. Reparent existing controls so business listeners and API contracts stay intact. */
+import { version } from '../../../shared/issue-version.ts';
 import { enhanceDeveloperTools } from './developer-tools.js';
 import { enhanceWorkspaceControls } from './workspace-controls.js';
 import { enhanceContainerWorkspace } from './container-experience.js';
@@ -24,9 +25,10 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['automation/knowledge','服务知识','自动化','检视经验与知识维护'],
     ['automation/settings','自动化设置','自动化','执行配置、MR 与通知'],
     ['home/models','模型配置','配置中心','文本模型和视觉模型'],
-    ['home/settings','通用配置','配置中心','工号、工作目录、MR 默认规则、CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
+    ['home/settings','通用配置','配置中心','工号、工作目录、在研版本、MR 默认规则、CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
     ['issues/list','问题单列表','问题单自动化','抓取 DTS、版本和业务模块识别'],
-    ['issues/settings','识别配置','问题单自动化','知识中心注入和在研版本'],
+    ['issues/runs','解决任务','问题单自动化','审阅方案、执行进度和异常处理'],
+    ['issues/settings','识别配置','问题单自动化','业务知识、模型与分类、模块映射和试识别'],
     ['applications','应用中心','应用','应用入口、收藏与管理'],
     ['tools/json','JSON 解析','常用工具','格式化、校验、搜索与导出'],
     ['tools/binlog','Binlog 解析','常用工具','命令、报文、解析与 Excel'],
@@ -224,6 +226,25 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     }
     composeAutomation(main,key);composeTools(main,key);composeContainer(main,key);enhanceContainerWorkspace(main,key);if(key==='applications')composeApplications(main);enhanceAutomationRefinements(main,key);
   }
+  function enhanceVersionPreview(){
+    const input=document.getElementById('sc-active-version'),preview=document.getElementById('sc-version-preview');
+    if(!input||!preview||preview.dataset.bound)return;
+    preview.dataset.bound='true';
+    function update(){
+      preview.hidden=!input.validity.valid;
+      if(preview.hidden)return;
+      const codes=[...new Set([input.value,'27B','27A','26B'].filter(Boolean))].slice(0,3);
+      const examples=preview.querySelector('.sc-example');
+      examples.replaceChildren();
+      for(const code of codes){
+        const raw='MAE-MIE V100R'+code.slice(0,-1).padStart(3,'0')+(code.endsWith('B')?'C10':'C00');
+        const v=version(raw,'',input.value);
+        examples.append(make('div','',v.code+'　·　'+(v.inDev?'在研':'维护')),make('code','',v.branch));
+      }
+    }
+    input.addEventListener('input',update);
+    update();
+  }
   function enhance(){
     observer?.disconnect();
     if(typeof document==='undefined'||!document.body)return;
@@ -233,6 +254,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
       const exit=document.querySelector('.ux-focus-exit');if(focusMode&&!exit){const button=make('button','ux-focus-exit','退出专注');button.type='button';button.dataset.uxFocus='';button.insertAdjacentHTML('afterbegin',icon('focus'));document.body.append(button)}else if(!focusMode)exit?.remove();
     }else {document.querySelector('.ux-focus-exit')?.remove();if(shell){composeHome(shell,key);enhanceContainerWorkspace(main,key)}}
     if(shell)enhancePortalRefinements(shell,key);
+    if(key==='home/settings')enhanceVersionPreview();
     syncNavigation(internal?shell:null);enhanceWorkspaceControls();
     observer?.observe(document.body,{childList:true,subtree:true});
   }

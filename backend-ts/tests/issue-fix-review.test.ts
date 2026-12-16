@@ -20,6 +20,7 @@ type MrPeople={
  readback?:(attempt:number)=>{username?:string}[]|undefined;
 };
 type Run={
+ recognitionStamp?:string;repositories?:string[];
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
  branch:string;attempt:number;superseded?:boolean;iid:string;sha:string;mrRetry?:boolean;
  diagnostic?:{code:string;stage:string;reason:string;candidates?:unknown[];operation?:string};
@@ -47,18 +48,20 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
- const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
+ const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',recognitionStamp:'stamp-1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
   emptyEdits:false,images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  fixRoutes(app,store,()=>({title,detail:state.context,images:state.images,
+  recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input)=>{
   mr.calls.push(args.slice(0,args[0]==='codehub-cli'?3:2).join(' '));
   if(args[0]==='git'){
    if(args[1]==='clone'){
-    await git(cwd,...args.slice(1,-2),origin,'Demo');
-    const dir=join(cwd,'Demo');
+    const target=args.at(-1)!;
+    await git(cwd,...args.slice(1,-2),origin,target);
+    const dir=join(cwd,target);
     await git(dir,'remote','set-url','origin',args.at(-2)!);
     await git(dir,'config','user.email','test@example.com');
     await git(dir,'config','user.name','test');
@@ -508,6 +511,70 @@ test('审阅时拒绝目录软链接和硬链接，确认时重新检查文件�
  await assert.rejects(applyReview(root,draft),/链接/);
  assert.equal(await readFile(target,'utf8'),'old');
  assert.equal(await readFile(external,'utf8'),'old');
+});
+
+test('识别结果变化后同分支重新分析，新上下文仅生成待审方案且并发提交仅受理一次',async t=>{
+ const {app,state,begin,wait,post,store}=await fixture(t);
+ const first=await begin(),path='/'+first.seq;
+ assert.equal(first.recognitionStamp,'stamp-1');
+ state.context='ticket-v2';state.recognitionStamp='stamp-2';
+ const payload={item,version:1,note:'改为 3'};
+ const reanalyze=(body:object=payload)=>post(path+'/reanalyze',body);
+ for(const action of ['approve','revise']){
+  const rejected=await post(path+'/'+action,action==='approve'?{version:1}:{version:1,note:'改为 3'});
+  assert.equal(rejected.statusCode,409);assert.match(rejected.body,/识别配置已变更/);
+ }
+ assert.equal((await wait(first.seq)).state,'待确认');
+ assert.ok(store.getRecord('issue-fix-draft',first.seq));
+ for(const invalid of [{item,version:1},{...payload,review:false},{...payload,item:{...item,repositories:['Other']}}]){
+  assert.equal((await reanalyze(invalid)).statusCode,400);
+ }
+ assert.equal((await reanalyze({...payload,version:2})).statusCode,409);
+ assert.equal((await reanalyze({...payload,item:{...item,id:'DTS10002'}})).statusCode,409);
+ const responses=await Promise.all([reanalyze(),reanalyze()]);
+ assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,409]);
+ const next=await wait(responses.find(r=>r.statusCode===200)!.json().ids[0]);
+ assert.equal(next.state,'待确认',next.message);
+ assert.equal(next.review,true);assert.equal(next.attempt,2);
+ assert.equal(next.plan?.solution,'使用 3');
+ assert.equal(next.recognitionStamp,'stamp-2');
+ assert.equal(next.branch,first.branch);assert.notEqual(next.dir,first.dir);
+ assert.equal(store.getRecord('issue-data',item.id),undefined);
+ assert.equal((await app.inject(base+'/'+next.seq+'/input')).json().input.detail,'ticket-v2');
+ const old=await wait(first.seq);
+ assert.equal(old.state,'已中断');assert.equal(old.superseded,true);
+ assert.deepEqual(old.plan,first.plan);
+ assert.equal(store.getRecord('issue-fix-draft',first.seq),undefined);
+ assert.equal((await post(path+'/approve',{version:1})).statusCode,409);
+ assert.equal(await git(next.dir,'status','--porcelain'),'');
+ assert.equal(state.analyses,2);assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('暂缓方案重新分析校验最新任务和模块范围，换分支与替换方案在同一事务中保存',async t=>{
+ const {state,begin,wait,post,store}=await fixture(t);
+ const first=await begin(),path='/'+first.seq,branch='release/27A';
+ await post(path+'/hold',{version:1});
+ const change=(repositories=['Other'])=>post(path+'/reanalyze',{version:1,item:{id:item.id,branch,repositories},note:''});
+ const saved=()=>store.getRecord<{targetBranch:string}>('issue-data',item.id)?.targetBranch;
+ const newer='000001234567';
+ store.putRecord('issue-fix',newer,{seq:newer,id:item.id,state:'失败'},'2100-01-01');
+ assert.equal((await change()).statusCode,409);
+ store.deleteRecord('issue-fix',newer);
+ assert.equal((await change(['Demo'])).statusCode,409);
+ store.db.exec("CREATE TRIGGER block_input BEFORE INSERT ON domain_records WHEN NEW.domain='issue-fix-input' BEGIN SELECT RAISE(ABORT,'test'); END");
+ assert.equal((await change()).statusCode,500);
+ store.db.exec('DROP TRIGGER block_input');
+ assert.equal(saved(),undefined);
+ assert.equal((await wait(first.seq)).state,'已暂缓');
+ assert.ok(store.getRecord('issue-fix-draft',first.seq));
+ assert.equal(store.records('issue-fix').length,1);
+ const result=await change();
+ assert.equal(result.statusCode,200,result.body);
+ const next=await wait(result.json().ids[0]);
+ assert.equal(next.state,'待确认',next.message);assert.equal(next.review,true);
+ assert.deepEqual(next.repositories,['Other']);assert.equal(next.branch,branch);
+ assert.equal(saved(),branch);assert.equal((await wait(first.seq)).superseded,true);
+ assert.equal(state.analyses,2);assert.equal(state.tests,0);assert.equal(state.uploads,0);
 });
 
 test('换分支需当前任务及方案版本，原子失效旧方案并在独立目录重新只读分析',async t=>{
