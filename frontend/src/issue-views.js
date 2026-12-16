@@ -100,6 +100,7 @@ const stageInfo={
 };
 function stageLabel(stage,run,fallback){
  if(run?.state==='排队中')return '排队中';
+ if(stage==='running'&&run.step===4&&run.iid)return '配置 MR';
  if(stage==='running')return ['拉取中','修复中','验证中','提交中','创建 MR'][run.step]||fallback;
  if(stage==='failed')return run.state==='UT 失败'?'验证失败':run.state;
  return fallback;

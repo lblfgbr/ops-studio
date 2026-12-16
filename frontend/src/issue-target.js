@@ -16,7 +16,7 @@ function current(ticket,run){
  const suggested=ticket.version.branch||'';
  const active=run&&!run.superseded?run:null;
  const branch=active?.branch||ticket.targetBranch||suggested;
- const locked=!!active&&!editable.has(active.state);
+ const locked=!!active&&(!editable.has(active.state)||active.step===4);
  return {id:ticket.id,title:ticket.title,branch,suggested,run:active,manual:!!ticket.targetBranch,locked};
 }
 function button(target,disabled=false){

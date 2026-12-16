@@ -139,6 +139,8 @@ test('重启记录解决任务中断，日志写入异常不影响恢复状态�
   for(const [seq,step] of [['aaaaaaaaaaaa',1],['bbbbbbbbbbbb',4]] as const){
    store.putRecord('issue-fix',seq,{seq,id:'DTS12345',repo:'Demo',branch:'main',state:'执行中',step,attempt:1,created:new Date().toISOString()});
   }
+  store.putRecord('issue-fix','cccccccccccc',{seq:'cccccccccccc',id:'DTS12346',repo:'Demo',branch:'main',state:'执行中',
+   step:4,attempt:1,created:new Date().toISOString(),iid:'8',url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/8'});
   fixRoutes(app,store,()=>{throw Error('不应读取单据');},async()=>{calls++;return {exitCode:0,output:''};},{
    task(_category,_id,event){events.push(event);if(events.length===1)throw Error('模拟磁盘已满');}
   });
@@ -146,10 +148,51 @@ test('重启记录解决任务中断，日志写入异常不影响恢复状态�
   assert.equal(store.getRecord<{state:string}>('issue-fix','bbbbbbbbbbbb')?.state,'待核对');
   const runs=(await app.inject('/api/issues/runs')).json<{runs:{diagnostic:{code:string}}[]}>().runs;
   assert.deepEqual((await app.inject('/api/issues/runs/aaaaaaaaaaaa/input')).json(),{input:null});
-  assert.deepEqual(runs.map(r=>r.diagnostic.code).sort(),['MR_RESULT_UNKNOWN','TASK_INTERRUPTED']);
-  assert.equal(events.length,2);assert.equal(calls,0);
+  assert.equal(store.getRecord<{state:string}>('issue-fix','cccccccccccc')?.state,'失败');
+  assert.deepEqual(runs.map(r=>r.diagnostic.code).sort(),['MR_RESULT_UNKNOWN','MR_SETUP_FAILED','TASK_INTERRUPTED']);
+  assert.equal(events.length,3);assert.equal(calls,0);
   for(const event of events)assert.equal(z.object({event:z.string()}).parse(event).event,'interrupted');
  }finally{await app.close();store.close();}
+});
+
+test('启动仅纠正已确认 MR 的旧合并人配置失败，无跟踪快照时拒绝重试且不访问远端',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),base='/api/issues/runs',events:unknown[]=[];
+ t.after(async()=>{await app.close();store.close();});
+ const seq='aaaaaaaaaaaa',iid='87',url='https://szv.codehub.huawei.com/o/Demo/merge_requests/'+iid;
+ const at='2026-12-16T03:07:07.173Z',operation='配置MRassignees';
+ const diagnostic={at,stage:'推送并创建 MR',code:'MR_RESULT_UNKNOWN',tool:'codehub-cli',exitCode:1,timedOut:false};
+ const legacy={repo:'Demo',branch:'main',state:'待核对',step:4,attempt:1,created:at};
+ const samples=[
+  [seq,iid,url,operation],['bbbbbbbbbbbb','','','上传 CodeHub MR'],
+  ['cccccccccccc','88',url,operation],['dddddddddddd',iid,url,undefined]
+ ] as const;
+ for(const [index,[key,number,link,action]] of samples.entries()){
+  const reason=key===seq?'配置MRassignees 失败，退出码 1 · private-output':'操作失败';
+  store.putRecord('issue-fix',key,{...legacy,seq:key,id:'DTS1234'+index,iid:number,url:link,
+   message:reason,diagnostic:{...diagnostic,operation:action,reason}});
+ }
+ const pending='eeeeeeeeeeee',reason='MR 更新未确认生效，请核对权限或配置';
+ store.putRecord('issue-fix',pending,{...legacy,seq:pending,id:'DTS12345',iid,url,message:reason,
+  diagnostic:{at,code:'MR_RESULT_UNKNOWN',reason}});
+ let calls=0;
+ fixRoutes(app,store,()=>{calls++;throw Error('不应读取单据');},async()=>{calls++;throw Error('不应执行外部命令');},
+  {task(_category,_id,event){events.push(event);}});
+ assert.equal(store.getRecord<{state:string}>('issue-fix',pending)?.state,'失败');
+ const failed=store.getRecord<{state:string;iid:string;url:string;diagnostic:typeof diagnostic&{operation:string}}>('issue-fix',seq);
+ assert.equal(failed?.state,'失败');
+ assert.equal(failed.iid,iid);assert.equal(failed.url,url);
+ assert.equal(failed.diagnostic.code,'MR_SETUP_FAILED');
+ assert.equal(failed.diagnostic.operation,'配置 MR 合并人');
+ assert.equal(failed.diagnostic.at,at);assert.equal(failed.diagnostic.exitCode,1);
+ for(const [key] of samples.slice(1)){
+  const unchanged=store.getRecord<{state:string;diagnostic:{code:string}}>('issue-fix',key);
+  assert.equal(unchanged?.state,'待核对');assert.equal(unchanged.diagnostic.code,'MR_RESULT_UNKNOWN');
+ }
+ assert.equal(store.getRecord('issue-fix-mr',seq),undefined);
+ const retry=await app.inject({method:'POST',url:base+'/'+seq+'/mr-control',payload:{action:'retry'}});
+ assert.equal(retry.statusCode,409,retry.body);
+ assert.doesNotMatch((await app.inject(base)).body+retry.body+JSON.stringify(events),/private-output/);
+ assert.equal(calls,0);
 });
 
 test('解决任务仅删除勾选的本地记录，缺失、无效或受保护的任务使整批保留',async()=>{

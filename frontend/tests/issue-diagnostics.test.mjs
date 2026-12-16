@@ -82,6 +82,29 @@ test('区分服务中断、本地提交结果未明及远端结果待核对，�
  assert.match(diagnostics.run({...context,state:'已中断',step:1}),/TASK_INTERRUPTED/);
 });
 
+test('MR 配置失败的简版和排查信息都标明原 MR 与失败步骤，仅允许已知人员角色',t=>{
+ const setup={...context,step:4,state:'失败',mrRetry:true,iid:'821',url:'https://private.example/merge_requests/821',
+  diagnostic:{stage:'完善 MR 信息',code:'MR_SETUP_FAILED',tool:'codehub-cli',exitCode:1}};
+ for(const [role,key] of [['合并人','assignees'],['审核人','approvers'],['检视人','reviewers']]){
+  const label='配置 MR '+role;
+  setup.diagnostic.operation=label;
+  setup.diagnostic.reason=label+'失败，退出码 1';
+  const {doc,text}=render(t,diagnostics.run(setup)+diagnostics.inputs(setup,{title:'原始标题'}));
+  assert.equal(doc.querySelector('.is-uncertain'),null);
+  assert.ok(doc.querySelector('.issue-inputs textarea').value.startsWith(text));
+  for(const part of ['MR_SETUP_FAILED','第 5 / 5 步',label+'（'+key+'）','退出码 1','已推送','MR !821 已创建','重试当前步骤','应用最新人员配置','不重跑 Pi'])assert.ok(text.includes(part),part);
+  assert.doesNotMatch(text,/结果待核对|未提交|未推送|未创建|private|原始标题/);
+ }
+ setup.mrRetry=false;
+ setup.diagnostic.operation='配置 MR 合并人（user@private.example）';
+ const legacy=render(t,diagnostics.run(setup)).text;
+ assert.match(legacy,/旧任务未保存人员配置，请应用最新人员配置/);
+ assert.doesNotMatch(legacy,/重试当前步骤|private/);
+ const unknown=render(t,diagnostics.run({...setup,state:'待核对',diagnostic:{code:'MR_RESULT_UNKNOWN'}})).text;
+ assert.match(unknown,/远端结果待核对/);
+ assert.doesNotMatch(unknown,/已推送|应用最新人员配置|重试当前步骤/);
+});
+
 test('复制内容排除请求参数、命令输出、原始单据、附加要求、工号及不可信字段',t=>{
  const secret='w00789509',payload='</textarea><img src=x onerror=alert(1)>';
  const html=diagnostics.run({...run,source:'master_'+secret+'_'+run.id,dir:'/Users/'+secret,repo:'sdk-123',

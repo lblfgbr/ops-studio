@@ -12,7 +12,7 @@ const conflict=(message:string)=>Object.assign(new FixError(message),{statusCode
 
 // The browser sends names only. A document may point at another CodeHub project,
 // but cannot supply credentials, arbitrary network endpoints or Git options.
-function checkedUrl(name:string,url:string,source:'card'|'mapping'|'manual'){
+export function checkedUrl(name:string,url:string,source:'card'|'mapping'|'manual'){
  const remote=URL.parse(url);
  if(!remote||remote.password||remote.search||remote.hash||/[\s\\]/.test(url))
   throw conflict(name+' 的 CodeHub 仓库地址无效，请检查仓库配置');
