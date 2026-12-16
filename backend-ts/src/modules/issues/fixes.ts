@@ -9,7 +9,7 @@ import {AnalysisError,commandResult,diagnosis,failureReason,FixError,fixLogger,M
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
 import {utRepairBranch} from '../autout/languages.js';
 import {MrConfiguration} from '../autout/mr-settings.js';
-import {attached,checkWorkspace,publish,mrDomain,type MrSnapshot,type Resume} from './fix-mr.js';
+import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type MrRecovery,type MrSnapshot,type Resume} from './fix-mr.js';
 import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
 import {inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
@@ -34,7 +34,7 @@ const retarget=branchChoice.extend({version:decision.shape.version.optional()});
 const revision=decision.extend({note:note.min(1)}).transform(data=>({...data,type:'revise' as const}));
 const runId=z.string().regex(/^[a-f0-9]{12}$/);
 const removal=z.object({seqs:z.array(runId).min(1)}).strict();
-const removable=new Set(['已创建 MR','失败','UT 失败','已中断','待确认','已暂缓']);
+const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓']);
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
 type Draft=Analysis['draft']&{binding:string};
 type Plan=Analysis['summary']&{version:number;baseSha:string};
@@ -44,12 +44,19 @@ export type Run=z.infer<typeof target>&{
  repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
  files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;superseded?:boolean;
- mrRetry?:true;review?:boolean;plan?:Plan;previousPlan?:Plan;diagnostic?:ReturnType<typeof diagnosis>;
+ mrRetry?:true;mrRecovery?:MrRecovery;review?:boolean;plan?:Plan;previousPlan?:Plan;diagnostic?:ReturnType<typeof diagnosis>;
 };
 const active=(r:Run)=>r.state==='执行中'||r.state==='排队中'||r.state==='分析中';
 const pending=(r:Run)=>r.state==='待确认'||r.state==='已暂缓';
 const setupFailed=(r:Run)=>r.state==='失败'&&r.diagnostic?.code==='MR_SETUP_FAILED'&&attached(r);
-const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对'||setupFailed(r);
+const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对'||!r.superseded&&setupFailed(r);
+function scheduleRecovery(r:Run,readOnly=false){
+ if(!setupFailed(r)||r.superseded)return;
+ const recovery:MrRecovery=r.mrRecovery??{attempts:0,paused:false};
+ if(readOnly||r.diagnostic?.timedOut||r.diagnostic?.hint==='认证失败或权限不足')recovery.readOnly=true;
+ if(recovery.attempts>=maxChecks)recovery.paused=true;
+ r.mrRecovery=recovery;
+}
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
 const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-input';
@@ -74,25 +81,47 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
  const saveInput=(r:Run,info:FixInput)=>store.putRecord(inputDomain,r.seq,analysisInput.parse({...info,note:r.note}),r.created);
  const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
- for(const r of all())if(active(r)){
-  const analyzing=r.state==='分析中';
-  r.state=attached(r)?'失败':r.step>=4?'待核对':'已中断';
-  r.message=attached(r)?'服务重启，MR 配置中断，请手动核对并恢复':'服务重启，任务未自动重放，请核对工作区及远端。';
-  r.diagnostic=diagnosis(r,r.message,analyzing);save(r);
-  if(r.review)store.deleteRecord(draftDomain,r.seq);
-  fixLogger(logs,r)('interrupted',{reason:r.message});
- }else if(r.state==='待核对'&&attached(r)&&r.diagnostic?.code==='MR_RESULT_UNKNOWN'){
-  // Older versions classified every publish-stage error as an unknown upload.
-  const diagnostic=r.diagnostic,operation=mrSetupLabel(diagnostic.operation??'');
-  const reason=operation&&diagnostic.tool==='codehub-cli'?
-   operation+'失败'+(typeof diagnostic.exitCode==='number'?'，退出码 '+diagnostic.exitCode:''):
-   diagnostic.reason==='MR 更新未确认生效，请核对权限或配置'?diagnostic.reason:'';
-  if(!reason)continue;
-  r.state='失败';r.message=reason;
-  r.diagnostic={...diagnostic,code:'MR_SETUP_FAILED',stage:'完善 MR 信息',operation:operation??'核对 MR 配置',reason};
-  save(r);
+ for(const r of all()){
+  if(active(r)){
+   const analyzing=r.state==='分析中';
+   r.state=attached(r)?'失败':r.step>=4?'待核对':'已中断';
+   r.message=attached(r)?'服务重启，MR 配置中断，仅核对远端状态':'服务重启，任务未自动重放，请核对工作区及远端。';
+   if(!r.mrRecovery||!r.diagnostic)r.diagnostic=diagnosis(r,r.message,analyzing);
+   scheduleRecovery(r,true);save(r);
+   if(r.review)store.deleteRecord(draftDomain,r.seq);
+   fixLogger(logs,r)('interrupted',{reason:r.message});
+  }else{
+   if(r.state==='待核对'&&attached(r)&&r.diagnostic?.code==='MR_RESULT_UNKNOWN'){
+    // Older versions classified every publish-stage error as an unknown upload.
+    const diagnostic=r.diagnostic,operation=mrSetupLabel(diagnostic.operation??'');
+    const reason=operation&&diagnostic.tool==='codehub-cli'?
+     operation+'失败'+(typeof diagnostic.exitCode==='number'?'，退出码 '+diagnostic.exitCode:''):
+     diagnostic.reason==='MR 更新未确认生效，请核对权限或配置'?diagnostic.reason:'';
+    if(!reason)continue;
+    r.state='失败';r.message=reason;
+    r.diagnostic={...diagnostic,code:'MR_SETUP_FAILED',stage:'完善 MR 信息',operation:operation??'核对 MR 配置',reason};
+   }
+   if(setupFailed(r)&&!r.superseded&&!r.mrRecovery){
+    scheduleRecovery(r,/重启|中断|未确认生效/.test(r.diagnostic?.reason??''));save(r);
+   }
+  }
  }
- app.addHook('onClose',async()=>{controller.abort();await Promise.allSettled(running);});
+ const heartbeat=setInterval(()=>{
+  if(controller.signal.aborted)return;
+  try{
+   // records() is newest first. Claim synchronously, just like a manual retry.
+   const seen=new Set<string>();
+   for(const r of all()){
+    if(r.superseded||seen.has(r.id))continue;
+    seen.add(r.id);
+    const recovery=r.mrRecovery;
+    if(!setupFailed(r)||!recovery||recovery.paused||recovery.attempts>=maxChecks)continue;
+    startMr(r,'heartbeat');
+   }
+  }catch{app.log.error('问题单 MR 自动核对调度失败');}
+ },60_000);
+ heartbeat.unref();
+ app.addHook('onClose',async()=>{clearInterval(heartbeat);controller.abort();await Promise.allSettled(running);});
  app.get(base,async()=>{
   const repositories=store.records<{url:string}>('auto-ut-repository').map(t=>t.url.split('/').pop()?.replace(/\.git$/,''));
   const username=configuredUser();
@@ -215,15 +244,29 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   if(!r)return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
   if(!setupFailed(r)||r.superseded||controller.signal.aborted||all().find(t=>t.id===r.id&&!t.superseded)?.seq!==seq)
    throw fail('仅可恢复最近一次已创建 MR 的配置失败任务');
-  const snapshot=store.getRecord<MrSnapshot>(mrDomain,seq);
-  if(body.data.action==='retry'&&!snapshot)throw fail('缺少原人员配置，请应用最新人员配置');
-  if(!checkedSha(r.sha)||!r.source||snapshot&&(snapshot.iid!==r.iid||snapshot.url!==r.url||snapshot.sha!==r.sha))
-   throw fail('原 MR 信息已变化，请核对任务记录');
-  r.state='排队中';r.message='等待完善 MR 信息';delete r.diagnostic;save(r);
-  enqueue(r,[],undefined,{type:'mr',origin:snapshot?.origin,operation:
-   body.data.action==='retry'&&snapshot?{type:'retry',snapshot}:{type:'apply-settings'}});
+  startMr(r,body.data.action);
   return {ids:[seq]};
  });
+ function startMr(r:Run,action:Resume['type']){
+  const snapshot=store.getRecord<MrSnapshot>(mrDomain,r.seq);
+  if(action==='retry'&&!snapshot)throw fail('缺少原人员配置，请应用最新人员配置');
+  if(!runId.safeParse(r.seq).success||!checkedSha(r.sha)||!r.source||action==='heartbeat'&&r.mrRetry&&!snapshot||
+     snapshot&&(snapshot.iid!==r.iid||snapshot.url!==r.url||snapshot.sha!==r.sha)){
+   if(action!=='heartbeat'||!r.mrRecovery)throw fail('原 MR 信息已变化，请核对任务记录');
+   r.mrRecovery.paused=true;r.mrRecovery.lastError='原 MR 信息已变化，请核对任务记录';save(r);return;
+  }
+  let operation:Resume;
+  if(action==='heartbeat'){
+   if(!r.mrRecovery)return;
+   r.mrRecovery.attempts++;
+   operation={type:'heartbeat',snapshot};
+  }else{
+   delete r.diagnostic;delete r.mrRecovery;
+   operation=action==='retry'&&snapshot?{type:'retry',snapshot}:{type:'apply-settings'};
+  }
+  r.state='排队中';r.message=action==='heartbeat'?'等待自动核对原 MR':'等待完善 MR 信息';save(r);
+  enqueue(r,[],undefined,{type:'mr',origin:snapshot?.origin,operation});
+ }
  app.post(base+'/remove',async(req,reply)=>{
   const input=removal.safeParse(req.body);
   if(!input.success)return reply.code(400).send({message:'请选择有效的解决任务记录'});
@@ -238,9 +281,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
     if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
    }
    for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);store.deleteRecord(mrDomain,seq);}
-   // Removing a newer attempt must not make a previous UT failure retryable again.
+   // Removing a newer attempt must not reactivate an older failure.
    for(const r of all()){
-    if(r.state==='UT 失败'&&!r.superseded&&r.created<=(latest.get(r.id)??''))save({...r,superseded:true});
+    if((r.state==='UT 失败'||setupFailed(r))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
+     delete r.mrRecovery;save({...r,superseded:true});
+    }
    }
    store.db.exec('COMMIT');
   }catch(error){store.db.exec('ROLLBACK');throw error;}
@@ -255,10 +300,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
  });
  async function work(r:Run,sources:Source[],info:FixInput|undefined,action:Action){
   const previous=action.type==='start'?action.previous:undefined;
+  const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=controller.signal;
   const log=fixLogger(logs,r),queued=Date.now();
   const reports:TestReport[]=[];
   let failedCommand:CommandFailure|undefined;
+  if(automatic)log('mr_heartbeat',{round:r.mrRecovery?.attempts,readOnly:!!r.mrRecovery?.readOnly});
   log('queued',{repo:r.repo,branch:r.branch,previousSeq:previous?.seq});
   let release:(()=>void)|undefined,reason:string|undefined;
   try{
@@ -274,7 +321,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
      observed=true;
      if(!stderr&&stdout.length<600000)stdout+=line+'\n';
     };
-    const started=Date.now(),timeoutMs=args[0]==='git'?600000:1800000;
+    const started=Date.now(),timeoutMs=automatic?30_000:args[0]==='git'?600000:1800000;
     const tool=['git','mvn','npm','pi'].includes(args[0]!)?args[0]!:'codehub-cli';
     const operation=normalized.split(' · ')[0]!;
     log('command_start',{tool,label,timeoutMs});
@@ -385,8 +432,17 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    reason=failureReason(error,signal.aborted);
    const analyzing=r.state==='分析中';
    r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2?'UT 失败':'失败';
-   r.diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined);
-   r.message=r.diagnostic.hint?reason+' · '+r.diagnostic.hint:reason;
+   const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined);
+   r.message=diagnostic.hint?reason+' · '+diagnostic.hint:reason;
+   if(automatic&&r.mrRecovery){
+    // Keep the original failure and a separate safe explanation of the last check.
+    r.mrRecovery.lastError=r.message;
+    r.mrRecovery.paused=error instanceof PauseRecovery||r.mrRecovery.attempts>=maxChecks;
+    if(signal.aborted||diagnostic.hint==='认证失败或权限不足')r.mrRecovery.readOnly=true;
+   }else{
+    r.diagnostic=diagnostic;
+    scheduleRecovery(r,signal.aborted||error instanceof PauseRecovery||reason.includes('未确认生效'));
+   }
   }finally{
    log('finished',{durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{

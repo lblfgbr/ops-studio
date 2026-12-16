@@ -42,7 +42,7 @@ export function issueFilters({rows,query='',filter='',state=''}){
 const activeJobs=['queued','enriching','module','category'];
 export function issueStage(t,latest,blocked){
  switch(latest?.state){
-  case '排队中':return latest.review&&(!latest.plan||latest.message==='等待重新分析')?'analysis':'running';
+  case '排队中':return latest.step!==4&&latest.review&&(!latest.plan||latest.message==='等待重新分析')?'analysis':'running';
   case '分析中':return 'analysis';
   case '待确认':return 'plan';
   case '已暂缓':return 'hold';
@@ -51,6 +51,7 @@ export function issueStage(t,latest,blocked){
   case '失败':
   case '已中断':return 'failed';
   case '待核对':return 'verify';
+  case '已合入':
   case '已创建 MR':return 'mr';
  }
  if(activeJobs.includes(t.job?.stage))return 'identifying';
@@ -99,6 +100,8 @@ const stageInfo={
  failed:[2,'失败','error'],verify:[2,'MR 待核对','warm'],mr:[3,'已提 MR','good']
 };
 function stageLabel(stage,run,fallback){
+ if(run?.state==='已合入')return '已合入';
+ if(stage==='running'&&run.step===4&&run.iid&&run.mrRecovery?.attempts>0)return '自动核对';
  if(run?.state==='排队中')return '排队中';
  if(stage==='running'&&run.step===4&&run.iid)return '配置 MR';
  if(stage==='running')return ['拉取中','修复中','验证中','提交中','创建 MR'][run.step]||fallback;

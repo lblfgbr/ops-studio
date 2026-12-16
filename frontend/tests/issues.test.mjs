@@ -533,6 +533,50 @@ test('旧任务只应用最新人员配置，写请求中断不重放，过期�
  assert.equal(d.querySelector('#fxrows [data-fx=remove]').disabled,true);
 });
 
+test('自动核对沿用原任务，刷新进度不丢脱敏稿，已合入后可查看和删除原 MR 记录',async t=>{
+ const {w,d,data,action,poll,click}=await runList(t,['失败']);
+ const run=Object.assign(data.runs[0],failedMr,{mrRetry:true,mrRecovery:{attempts:0,paused:false}});
+ const original=w.fetch,methods=[];
+ w.fetch=async(url,options)=>{
+  methods.push(options.method);
+  if(url.endsWith('/input'))return {ok:true,json:async()=>({input:{title:'原始单据'}})};
+  return original(url,options);
+ };
+ await poll();action('detail');await pause();
+ assert.equal(d.querySelectorAll('[data-fx=mr-control]').length,2);
+ assert.match(d.querySelector('.issue-inputs textarea').value,/0 \/ 3 次/);
+ run.mrRecovery={attempts:1,paused:false,lastError:'连接超时'};
+ await poll();await pause();
+ const field=d.querySelector('.issue-inputs textarea');
+ assert.match(field.value,/1 \/ 3 次.*连接超时/);
+ input(w,field,'脱敏稿');field.focus();
+ run.mrRecovery={attempts:2,paused:false,readOnly:true,lastError:'权限不足'};
+ await poll();
+ assert.match(d.querySelector('.issue-diagnostic dl').textContent,/2 \/ 3 次.*权限不足/);
+ assert.equal(d.activeElement,field);
+ assert.equal(field.value,'脱敏稿');
+ run.state='排队中';run.mrRecovery.attempts=3;
+ await poll();
+ assert.match(d.querySelector('.it-callout').textContent,/第 3 \/ 3 次自动核对已排队/);
+ assert.equal(d.querySelector('[data-fx=mr-control]'),null);
+ run.state='执行中';await poll();
+ assert.match(d.querySelector('.it-callout').textContent,/仅核对远端状态/);
+ assert.doesNotMatch(d.querySelector('.it-track').textContent,/补齐|正在向 CodeHub 提交/);
+ run.state='已合入';run.step=5;run.message='自动核对确认原 MR 已合入，未修改远端配置。';
+ delete run.diagnostic;delete run.mrRecovery;delete run.mrRetry;
+ await poll();
+ assert.match(d.querySelector('.it-callout').textContent,/MR !821 已合入/);
+ assert.doesNotMatch(d.querySelector('.it-view').textContent,/等待评审|已关联/);
+ assert.equal(d.querySelector('.it-callout a').href,run.url);
+ assert.equal(d.querySelector('.issue-inputs textarea').value,'脱敏稿');
+ assert.equal(d.querySelector('.issue-diagnostic'),null);
+ assert.equal(d.querySelector('[data-fx=remove]').disabled,false);
+ click('close');
+ d.querySelector('[data-group=mr]').click();
+ assert.match(d.querySelector('#fxrows').textContent,/已合入/);
+ assert.ok(methods.every(method=>method==='GET'));
+});
+
 test('仅在当前任务结束只读分析时自动打开方案，其他任务刷新不打断详情',async t=>{
  const {d,data,action,poll,click}=await runList(t,['分析中','执行中']);
  action('detail');
@@ -676,6 +720,39 @@ test('MR 配置失败时问题单与任务详情均锁定目标分支，不提�
  assert.ok(d.querySelector('.it-info .iv-locked'));
  assert.equal(d.querySelector('[data-ix=target],[data-fx=reanalyze]'),null);
  assert.ok(d.querySelector('[data-action=apply-settings]'));
+});
+
+test('列表和看板低频读取 MR 自动核对进度，暂停后停止，旧任务仍可手动应用最新配置',async t=>{
+ const {d,w,ticket,runs,refresh,click}=await moduleTickets(t);
+ const run={...failedMr,id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'Demo',branch:'main',mrRecovery:{attempts:0,paused:false}};
+ runs.push(run);
+ const timers=[],timeout=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>{
+  if(ms===15000){timers.push(fn);return 0;}
+  return timeout(fn,ms,...args);
+ };
+ await refresh();
+ assert.equal(timers.length,1);
+ d.querySelector('[data-mode=board]').click();
+ d.querySelector('.iv-card [data-fx=detail]').click();
+ assert.equal(d.querySelector('[data-action=retry]'),null);
+ assert.match(d.querySelector('.issue-diagnostic dl').textContent,/使用当前仓库的人员配置/);
+ run.mrRecovery={attempts:1,paused:false,lastError:'连接超时'};
+ await timers.shift()();
+ assert.equal(timers.length,1);
+ assert.match(d.querySelector('.issue-diagnostic dl').textContent,/连接超时/);
+ run.mrRecovery={attempts:3,paused:true,lastError:'权限不足'};
+ await timers.shift()();
+ assert.equal(timers.length,0);
+ assert.match(d.querySelector('.issue-diagnostic dl').textContent,/已暂停.*3 \/ 3 次.*权限不足/);
+ assert.ok(d.querySelector('[data-action=apply-settings]'));
+ assert.equal(d.querySelector('[data-action=retry]'),null);
+ click('close');
+ run.state='已合入';run.step=5;delete run.mrRecovery;delete run.diagnostic;
+ await refresh();
+ assert.equal(d.querySelector('.iv-card .iv-tag').textContent,'已合入');
+ assert.ok(d.querySelector('.iv-card .iv-locked'));
+ assert.equal(d.querySelector('.iv-card-foot a').href,run.url);
 });
 
 test('默认使用原始列表，切换看板保留筛选、选中项和问题版本',async t=>{

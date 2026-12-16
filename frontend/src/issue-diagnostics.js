@@ -82,6 +82,22 @@ function mrOperation(r){
  const label=productMessage(r.diagnostic.operation),role=mrRoles.get(label);
  return role?label+'（'+role+'）':label;
 }
+function recoveryStatus(r){
+ const recovery=r.mrRecovery;
+ if(!mrSetupFailed(r)||r.superseded||!count(recovery?.attempts)||recovery.attempts>3||typeof recovery.paused!=='boolean')return '';
+ const last=productMessage(recovery.lastError);
+ const status=recovery.paused?'已暂停 · ':'后台每 60 秒核对一次，最多 3 次。';
+ return status+'已核对 '+recovery.attempts+' / 3 次。'+
+  (last?'最近失败原因　'+last:'')+
+  (recovery.readOnly&&!recovery.paused?' 后续仅核对远端状态，不修改原 MR。':'');
+}
+function setupAdvice(r,progress){
+ const manual=r.mrRetry===true?'可手动重试当前步骤，或应用最新人员配置。':'旧任务未保存人员配置，请应用最新人员配置。';
+ if(progress&&r.mrRecovery.paused)return '请核对最近的失败原因和 CodeHub 权限。'+manual;
+ if(progress&&r.mrRecovery.readOnly)return manual;
+ if(progress&&r.mrRetry!==true)return '旧任务未保存原人员配置，自动核对会使用当前仓库的人员配置，也可手动应用最新人员配置。';
+ return '先核对远端，仅补齐原 MR 缺少的配置，跳过已完成项。'+manual;
+}
 function runDiagnostic(r){
  if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
  if(r.superseded&&r.state==='已中断'&&!r.diagnostic&&r.message==='目标分支已更换，旧方案已失效，未执行修复')return '';
@@ -100,17 +116,17 @@ function runDiagnostic(r){
  const operation=setup?mrOperation(r):productMessage(d.operation);
  const evidence=[tool,operation,Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
  const mr=/^\d{1,12}$/.test(r.iid)?'MR !'+r.iid:'MR';
- const impact=setup?'代码已推送，'+mr+' 已创建。不会自动重试、重复上传或创建新 MR。':
+ const progress=recoveryStatus(r);
+ const impact=setup?'代码已推送，'+mr+' 已创建。不重跑 Pi、不重复上传或创建新 MR。':
   uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
   outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
- const next=setup?(r.mrRetry===true?'「重试当前步骤」沿用原人员配置。如已调整人员，选「应用最新人员配置」。':'旧任务未保存人员配置，请应用最新人员配置。')+
-  '先核对远端，仅补齐原 MR 缺少的配置，跳过已完成项，不重跑 Pi。':
+ const next=setup?setupAdvice(r,progress):
   outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
   candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
- return {title,stage,code,cause,impact,next,uncertain,evidence,context:r,
+ return {title,stage,code,cause,impact,progress,next,uncertain,evidence,context:r,
   time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',
   reports:testReports(d.reports),extra:runContext(r),candidates};
 }
@@ -160,19 +176,21 @@ function validation(message,context={}){
   impact:'本次操作未提交。',next:'请修改后再提交。',context,time:'校验时间　'+timestamp(new Date().toISOString()),compact:true,validation:true});
 }
 
-function diagnosticText({title,stage,code,cause,impact,evidence,context,time,next,reports=[],extra=[]}){
+function diagnosticText({title,stage,code,cause,impact,progress,evidence,context,time,next,reports=[],extra=[]}){
  return [appTitle,title,time,references(context),...extra,'阶段　'+stage,'错误标识　'+code,
-  '原因　'+cause,evidence,...reports,'操作结果　'+impact,'建议　'+next].filter(Boolean).join('\n');
+  '原因　'+cause,evidence,...reports,'操作结果　'+impact,progress&&'自动核对　'+progress,'建议　'+next].filter(Boolean).join('\n');
 }
 function card(diagnostic){
- const {title,code,cause,impact,uncertain,evidence,context,time,next,reports=[],compact,validation}=diagnostic;
+ const {title,code,cause,impact,progress,uncertain,evidence,context,time,next,reports=[],compact,validation}=diagnostic;
  const text=diagnosticText(diagnostic);
  const reference=[references(context),time,code].filter(Boolean).join('　·　');
  return `<section class="issue-diagnostic${uncertain?' is-uncertain':''}${compact?' is-compact':''}" aria-label="问题诊断">
   <h3><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>${escapeText(validation?cause:title)}</h3>
   ${validation?'':`<p>${escapeText(cause)}</p>
    ${[evidence,...reports].filter(Boolean).map(item=>'<code>'+escapeText(item)+'</code>').join('')}
-   <dl><dt>影响</dt><dd>${escapeText(impact)}</dd><dt>下一步</dt><dd>${escapeText(next)}</dd></dl>
+   <dl><dt>影响</dt><dd>${escapeText(impact)}</dd>
+    ${progress?'<dt>自动核对</dt><dd role="status">'+escapeText(progress)+'</dd>':''}
+    <dt>下一步</dt><dd>${escapeText(next)}</dd></dl>
    <div class="issue-reference">${escapeText(reference)}</div>`}
   <div class="issue-copy">
    <div class="issue-copy-row">

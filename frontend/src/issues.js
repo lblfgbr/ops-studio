@@ -119,6 +119,8 @@ const fixSteps=['拉取代码','应用修改','变更验证','提交代码','推
 const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验。';
 
 const {mrSetupFailed}=issueDiagnostics;
+const published=r=>r.state==='已创建 MR'||r.state==='已合入';
+const checkingMr=r=>fixing(r)&&r.step===4&&r.iid&&r.mrRecovery?.attempts>0;
 const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'||mrSetupFailed(r)&&!r.superseded));
 function blocked(t){
  if(!t)return '问题单不存在';
@@ -182,11 +184,12 @@ function fixConfig(targets,previous){
  d.scrollTop=0;
 }
 function fixStatus(r){
+ if(checkingMr(r))return r.state==='排队中'?'自动核对已排队':'自动核对中';
  if(r.state==='执行中'&&r.step===4&&r.iid)return '配置 MR';
  return r.state==='执行中'?fixSteps[r.step]:r.state==='UT 失败'?'验证失败':r.state;
 }
 const fixPicked=new Set();
-const removable=r=>awaitingPlan(r)||['已创建 MR','UT 失败','失败','已中断'].includes(r.state);
+const removable=r=>awaitingPlan(r)||published(r)||['UT 失败','失败','已中断'].includes(r.state);
 const protect=r=>removable(r)?'':r.state==='待核对'?'请先核对远端 MR 状态，保留记录以防重复上传':'任务尚未结束，暂不可删除';
 function fixSelection(){
  const all=root.querySelector('#fxall');
@@ -256,7 +259,7 @@ const runGroups={all:'全部',todo:'待我处理',auto:'处理中',mr:'已提 MR
 function runGroup(run){
  if(run.superseded)return '';
  if(fixing(run))return 'auto';
- return run.state==='已创建 MR'?'mr':'todo';
+ return published(run)?'mr':'todo';
 }
 function matchingRuns(){
  const q=runQuery.trim().toLowerCase();
@@ -322,9 +325,9 @@ function issueAction(t){
   return `<button data-fx="start" data-id="${esc(t.id)}" ${syncing?'disabled':''}>开始分析</button>`;
  }
  const url=safeMrUrl(latest);
- if(latest.state==='已创建 MR'&&url)return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR</a>`;
+ if(published(latest)&&url)return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${latest.state==='已合入'?'已合入 · ':''}查看 MR</a>`;
  if(awaitingPlan(latest))return `<button data-fx="plan" data-seq="${esc(latest.seq)}">${latest.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
- const label=fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':latest.state==='已创建 MR'?'查看详情':'查看原因';
+ const label=fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':published(latest)?'查看详情':'查看原因';
  return `<button data-fx="detail" data-seq="${esc(latest.seq)}">${label}</button>`;
 }
 
@@ -464,7 +467,7 @@ function fixDetailAction(r){
   const control=(key,label,primary)=>`<button class="kc-btn${primary?' primary':''}" data-fx="mr-control" data-action="${key}" data-seq="${esc(r.seq)}">${label}</button>`;
   return link+control('apply-settings','应用最新人员配置',r.mrRetry!==true)+(r.mrRetry===true?control('retry','重试当前步骤',true):'');
  }
- if(url&&['已创建 MR','待核对'].includes(r.state)){
+ if(url&&(published(r)||r.state==='待核对')){
   return `<a class="kc-btn primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR${r.iid?' !'+esc(r.iid):''} ${kcIcon('link')}</a>`;
  }
  if(r.state==='待核对'||r.step===4&&!fixing(r))return '<button class="kc-btn" data-fix-locate>查看分支</button>';
@@ -488,27 +491,31 @@ function fixTestResults(r){
  return '<p>'+status+'</p>';
 }
 function fixDetail(r){
- const ready=r.state==='已创建 MR',check=r.state==='待核对',queued=r.state==='排队中';
- const setup=configuringMr(r);
+ const ready=published(r),merged=r.state==='已合入',check=r.state==='待核对',queued=r.state==='排队中';
+ const setup=configuringMr(r),automatic=checkingMr(r),readOnly=automatic&&r.mrRecovery.readOnly;
  const diagnostic=issueDiagnostics.run(r),action=fixDetailAction(r);
  const replaced=r.superseded&&r.state==='已中断'&&!diagnostic;
  const failed=['失败','已中断','UT 失败'].includes(r.state);
  const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
- const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码',setup?issueDiagnostics.mrOperation(r)||'完善 MR 信息':'推送与创建 MR'];
- const summary=replaced?'旧方案已失效':{
+ const publishStep=merged||automatic?'核对原 MR':setup?issueDiagnostics.mrOperation(r)||'完善 MR 信息':'推送与创建 MR';
+ const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码',publishStep];
+ const summary=replaced?'旧方案已失效':automatic?'第 '+r.mrRecovery.attempts+' / 3 次自动核对'+(queued?'已排队':'中'):{
+  '已合入':'MR'+(r.iid?' !'+r.iid:'')+' 已合入',
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
   '待核对':'MR 状态待核对','排队中':setup?'MR 配置已排队':'任务已排队','UT 失败':'验证未通过，已停止提交',
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
  }[r.state]||'正在'+steps[r.step];
  const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
+  merged?r.message||'原 MR 已合入，已停止自动核对。':
+  readOnly?'仅核对远端状态，不修改原 MR。':
   setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Pi、不重复上传。':
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
   analyzing?'只读检查目标分支并生成方案。确认前不会修改文件。':
   failed?'请查看下方诊断信息。':r.message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
- const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
- const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。',setup?'正在核对并补齐原 MR 配置。':'正在向 CodeHub 提交合并请求。'];
+ const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。',merged?'原 MR 已合入。':'已推送分支并关联 '+r.id+'。'];
+ const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。',readOnly?'正在核对原 MR 状态。':setup?'正在核对并补齐原 MR 配置。':'正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
@@ -578,7 +585,8 @@ function updateFixDetail(r,previous){
  const editor=input.querySelector('textarea');
  const edited=editor&&editor.value!==editor.defaultValue;
  const changed=previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
-  previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic);
+  previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic)||
+  JSON.stringify(previous?.mrRecovery)!==JSON.stringify(r.mrRecovery);
  panel.innerHTML=fixDetail(r);
  const slot=panel.querySelector('[data-fix-input]');
  if(changed&&!edited)void loadFixInput(slot,r);
@@ -643,7 +651,12 @@ async function loadFixes(){
   const status=root.querySelector('#ix-fix-error');
   if(status)status.innerHTML=fixError;
  }finally{
-  if(generation===fixGeneration&&!planReview&&(location.hash==='#/runs'||(root.querySelector('#ixrows')&&fixRuns.some(fixing))))fixTimer=setTimeout(loadFixes,fixError?5000:2000);
+  if(generation===fixGeneration&&!planReview){
+   const list=root.querySelector('#ixrows');
+   if(location.hash==='#/runs'||list&&fixRuns.some(fixing))fixTimer=setTimeout(loadFixes,fixError?5000:2000);
+   // The backend owns the 60-second recovery cycle. This page only reads its progress.
+   else if(list&&fixRuns.some(r=>mrSetupFailed(r)&&!r.superseded&&r.mrRecovery?.paused===false))fixTimer=setTimeout(loadFixes,15000);
+  }
  }
 }
 async function goToFixes(seq){
@@ -666,7 +679,7 @@ async function controlMr(button,r){
  try{
   const {ids}=await request(path,'POST',{action});
   if(!Array.isArray(ids)||ids.length!==1||ids[0]!==r.seq)throw issueDiagnostics.http('未确认任务编号','POST',path,200);
-  const queued={...r,state:'排队中',diagnostic:undefined,message:'等待完善 MR 信息'};
+  const queued={...r,state:'排队中',diagnostic:undefined,mrRecovery:undefined,message:'等待完善 MR 信息'};
   fixRuns=fixRuns.map(run=>run.seq===r.seq?queued:run);
   busy=false;
   if(location.hash==='#/runs')refreshRuns();else repaint();
@@ -885,7 +898,7 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.263 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.264 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>

@@ -105,6 +105,34 @@ test('MR 配置失败的简版和排查信息都标明原 MR 与失败步骤，�
  assert.doesNotMatch(unknown,/已推送|应用最新人员配置|重试当前步骤/);
 });
 
+test('自动核对进度与原诊断同时保留，暂停和只读状态按记录展示，过滤最近错误中的敏感内容',t=>{
+ const setup={...context,state:'失败',step:4,iid:'821',
+  diagnostic:{code:'MR_SETUP_FAILED',operation:'配置 MR 合并人',reason:'配置 MR 合并人失败，退出码 1'}};
+ const status=mrRecovery=>{
+  const r={...setup,mrRecovery};
+  const {doc,text}=render(t,diagnostics.run(r)+diagnostics.inputs(r,{title:'单据标题'}));
+  assert.ok(doc.querySelector('.issue-inputs textarea').value.startsWith(text));
+  assert.match(text,/配置 MR 合并人失败，退出码 1/);
+  return text;
+ };
+ assert.doesNotMatch(status(undefined),/自动核对|60 秒/);
+ assert.doesNotMatch(status({attempts:'1',paused:false}),/自动核对|60 秒/);
+ const waiting=status({attempts:0,paused:false});
+ assert.match(waiting,/每 60 秒核对一次，最多 3 次。已核对 0 \/ 3 次/);
+ assert.match(waiting,/使用当前仓库的人员配置/);
+ assert.doesNotMatch(waiting,/重试当前步骤|不会自动重试/);
+ const read=status({attempts:1,paused:false,readOnly:true,lastError:'连接超时'});
+ assert.match(read,/已核对 1 \/ 3 次.*连接超时.*仅核对远端状态/);
+ assert.doesNotMatch(read,/补齐|使用当前仓库/);
+ const paused=status({attempts:3,paused:true,lastError:'认证失败或权限不足'});
+ assert.match(paused,/已暂停.*3 \/ 3 次.*权限不足/);
+ assert.doesNotMatch(paused,/每 60 秒/);
+ assert.doesNotMatch(status({attempts:1,paused:true,lastError:'user x0000012 token=SECRET'}),/SECRET|x0000012/);
+ for(const r of [{...setup,state:'待核对'},{...setup,state:'失败',step:1},{...setup,superseded:true}]){
+  assert.doesNotMatch(diagnostics.run({...r,mrRecovery:{attempts:1,paused:false}}),/每 60 秒/);
+ }
+});
+
 test('复制内容排除请求参数、命令输出、原始单据、附加要求、工号及不可信字段',t=>{
  const secret='w00789509',payload='</textarea><img src=x onerror=alert(1)>';
  const html=diagnostics.run({...run,source:'master_'+secret+'_'+run.id,dir:'/Users/'+secret,repo:'sdk-123',

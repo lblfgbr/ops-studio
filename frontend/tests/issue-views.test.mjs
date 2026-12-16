@@ -42,12 +42,12 @@ test('筛选状态按真实任务区分识别、分析、确认、执行、失�
   assert.equal(issueStateMatches({job:{stage}},undefined,'auto'),true);
  }
  for(const [run,expected] of [
-  [{state:'排队中',review:true},'analysis'],
+  [{state:'排队中',review:true},'analysis'],[{state:'排队中',review:true,step:4,iid:'821'},'running'],
   [{state:'排队中',review:true,plan:{version:1},message:'等待重新分析'},'analysis'],
   [{state:'排队中',review:true,plan:{version:1},message:'已确认，等待执行'},'running'],
   [{state:'排队中'},'running'],[{state:'分析中'},'analysis'],[{state:'待确认'},'plan'],
   [{state:'已暂缓'},'hold'],[{state:'执行中'},'running'],[{state:'UT 失败'},'failed'],
-  [{state:'失败'},'failed'],[{state:'已中断'},'failed'],[{state:'待核对'},'verify'],[{state:'已创建 MR'},'mr']
+  [{state:'失败'},'failed'],[{state:'已中断'},'failed'],[{state:'待核对'},'verify'],[{state:'已创建 MR'},'mr'],[{state:'已合入'},'mr']
  ]){
   assert.equal(issueStage({},run,'待复核'),expected,run.state);
   assert.equal(issueStateMatches({},run,''),true);
