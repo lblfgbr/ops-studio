@@ -28,6 +28,7 @@ let modelNames={};
 let scope='mine',mode='list',state='',batch=false,scrollLeft=0,previousFilters=null;
 let syncing=false,attempted=false,syncError='',snapshot=null,todoIds=new Set(),fetched=new Set();
 let username='',targetEdit=null,fetchProblems='';
+let refreshing=false,refreshFeedback='';
 const latestFor=t=>fixRuns.find(r=>r.id===t.id&&!r.superseded);
 const targetFor=t=>issueTarget.current(t,latestFor(t));
 const targetButton=t=>issueTarget.button(targetFor(t),syncing||working(t));
@@ -43,7 +44,7 @@ function switchScope(next){
   }
   scope=next;
  }
- msg='';fetchProblems='';
+ msg='';fetchProblems='';refreshFeedback='';
 }
 function closeRange(event){
  const menu=root.querySelector('.iv-range[open]');
@@ -537,10 +538,11 @@ async function loadFixes(){
   if(panel&&!busy&&changed){
    const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
    if(!run)panel.closest('dialog').close();
-   else if(JSON.stringify(previous.find(t=>t.seq===run.seq))===JSON.stringify(run))return;
+   else if(JSON.stringify(previous.find(t=>t.seq===run.seq))===JSON.stringify(run))return changed;
    else if(awaitingPlan(run)&&previous.some(t=>t.seq===run.seq&&fixing(t)))openPlan(run);
    else updateFixDetail(run);
   }
+  return changed;
  }catch(e){
   if(generation!==fixGeneration)return;
   fixError=errorHtml(e,'更新解决任务');
@@ -684,6 +686,7 @@ function collection(){
   <button data-ix="clear">取消选择</button>
  </div></div>
  <div id="ixprogress" role="status">${progress()}</div>
+ <div id="ix-refresh-status" role="status"></div>
  ${fetchProblems}
  ${board?'':`<div class="iv-wide"><table aria-label="问题单列表"><thead><tr><th>${all}单号</th>${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
  <div class="ixfoot" role="status">${esc(summary())}</div></section>
@@ -755,10 +758,10 @@ function page(){
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.257 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.258 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
-${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
+${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
 <nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings||runs?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${inScope().length}</span></button><button data-fx="runs" class="${runs?'active':''}">${kcIcon('layers')}解决任务<span class="kc-count">${fixRuns.length}</span></button><button data-ix="settings"  class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
  ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
  ${!settings?`<div id="ix-sync-error">${syncError}</div><div id="ix-fix-error">${fixError}</div>`:''}
@@ -811,12 +814,12 @@ function render(){
  if(wide)scrollLeft=wide.scrollLeft;
  if(scope==='fetched'&&!inScope().length)switchScope('mine');
  if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
- trimSelection();root.innerHTML=page();checkState();fixSelection();schedule();
+ trimSelection();root.innerHTML=page();checkState();fixSelection();showRefreshState();schedule();
  const table=root.querySelector('.iv-wide');if(table)table.scrollLeft=scrollLeft;
 }
 function schedule(ms=1200){
  clearTimeout(timer);
- if(rows.some(working)&&root.querySelector('#ixrows')&&!document.hidden)timer=setTimeout(poll,ms);
+ if(!refreshing&&rows.some(working)&&root.querySelector('#ixrows')&&!document.hidden)timer=setTimeout(poll,ms);
 }
 function repaint(){
  const table=root.querySelector('#ixrows');
@@ -858,7 +861,7 @@ function accept(data){
  track();schedule();
 }
 async function poll(){
- if(syncing||busy)return schedule();
+ if(refreshing||syncing||busy)return schedule();
  const generation=epoch;
  try{
   const data=await request(base+(revision?'?since='+encodeURIComponent(revision):''));
@@ -867,6 +870,7 @@ async function poll(){
   if(!data.unchanged){accept(data);repaint();}
   else schedule();
  }catch(e){
+  if(generation!==epoch||busy||syncing||!root.querySelector('#ixrows'))return;
   const error=root.querySelector('#ix-sync-error');
   if(error&&!syncError)error.innerHTML=errorHtml(e,'更新识别进度');
   schedule(4000);
@@ -910,7 +914,7 @@ function showPage(){
  if(location.hash!=='#/settings')void loadFixes();
 }
 function lock(form,value){
- if(value)epoch++;
+ if(value){epoch++;refreshFeedback='';showRefreshState();}
  busy=value;
  form.querySelectorAll('button,input,textarea').forEach(el=>el.disabled=value);
  if(!value&&form.id==='ixconfig')for(const key of ['vision','category'])form.elements[key].disabled=!form.elements.text.checked;
@@ -1020,28 +1024,46 @@ async function runFetch(dialog){
  }catch(error){note.innerHTML=errorHtml(error,'按单号抓取');}
  finally{lock(dialog,false);}
 }
-async function refreshList(button){
- button.disabled=true;button.setAttribute('aria-busy','true');
+function showRefreshState(){
+ const button=root.querySelector('[data-ix=refresh]');
+ if(!button)return;
+ button.disabled=syncing||refreshing;
+ if(refreshing)button.setAttribute('aria-busy','true');
+ else button.removeAttribute('aria-busy');
+ button.querySelector('[data-refresh-label]').textContent=refreshing?'刷新中…':'刷新列表';
+ root.querySelector('#ix-refresh-status').innerHTML=refreshFeedback;
+}
+async function refreshList(){
+ if(refreshing)return;
  const generation=++epoch;
+ // Switching scope or view replaces the button but does not invalidate this read.
+ const current=()=>generation===epoch&&!busy&&!syncing&&root.querySelector('#ixrows');
+ refreshing=true;refreshFeedback='';showRefreshState();
  clearTimeout(timer);
  try{
   const data=await request(base);
-  if(generation!==epoch||!button.isConnected)return;
+  if(!current())return;
+  const changed=JSON.stringify(data.todos?.ids)!==JSON.stringify(snapshot?.ids)||
+   data.items.length!==rows.length||data.items.some((t,i)=>JSON.stringify(t)!==JSON.stringify(rows[i]));
   accept(data);
-  syncError='';fetchProblems='';msg='列表已刷新 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  const input=root.querySelector('#ixquery'),caret=document.activeElement===input?input.selectionStart:null;
-  const scroll=root.querySelector('#ixrows').closest('div').scrollLeft;
-  void loadFixes();
+  const tasksChanged=await loadFixes();
+  if(!current())return;
+  if(tasksChanged!==undefined){
+   const time=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+   const result=changed||tasksChanged?'记录或任务有更新':'记录和任务暂无变化';
+   refreshFeedback=`<div class="ix-refreshed">${kcIcon('check')}<span>本地列表已刷新 · ${esc(time)} · ${result}。未请求 DTS。</span>
+    <button type="button" class="kc-btn quiet icon" data-ix="dismiss-refresh" aria-label="关闭刷新提示">${kcIcon('close')}</button></div>`;
+  }
   if(root.querySelector('dialog[open]'))return repaint();
+  const input=root.querySelector('#ixquery'),caret=document.activeElement===input?input.selectionStart:null;
   render();
-  root.querySelector('#ixrows').closest('div').scrollLeft=scroll;
   if(document.activeElement===document.body&&caret!==null&&query){
    const next=root.querySelector('#ixquery');
    next.focus({preventScroll:true});next.setSelectionRange(caret,caret);
   }
  }catch(e){
-  if(button.isConnected)root.querySelector('#ix-sync-error').innerHTML=errorHtml(e,'刷新问题单列表');
- }finally{button.disabled=false;button.removeAttribute('aria-busy');schedule();}
+  if(current())refreshFeedback=errorHtml(e,'刷新问题单列表');
+ }finally{refreshing=false;showRefreshState();schedule();}
 }
 async function refetch(d){
  const ids=d.dataset.targets.split(','),note=d.querySelector('#ixerr');
@@ -1129,7 +1151,8 @@ root.addEventListener('click',e=>{
  }
  if(key==='close'){d.close();if(!syncing)render();return;}
  if(syncing&&!['view','version'].includes(key))return;
- if(key==='refresh')return void refreshList(button);
+ if(key==='refresh')return void refreshList();
+ if(key==='dismiss-refresh'){refreshFeedback='';showRefreshState();return;}
  if(key==='clear'){picked.clear();batch=false;repaint();return;}
  if(key==='pull')return void refetch(d);
  if(key==='go')return void runFetch(d);

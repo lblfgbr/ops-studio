@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
+import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
 
 const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
 const source='main_w00000001_DTS10001';
@@ -16,6 +17,7 @@ const original='class Demo {int a=1;}';
 type Run={
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
  branch:string;attempt:number;superseded?:boolean;
+ diagnostic?:{code:string;stage:string;reason:string};
  previousPlan?:{version:number;solution:string};
  plan?:{version:number;cause:string;solution:string;files:string[];evidence:string[];risks:string;validation:string;baseSha:string};
 };
@@ -39,7 +41,7 @@ async function fixture(t:TestContext){
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
- const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0};
+ const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  fixRoutes(app,store,()=>({title,context:state.context}),async(args,cwd,timeout,_file,_line,input)=>{
   if(args[0]==='git'){
@@ -67,7 +69,7 @@ async function fixture(t:TestContext){
    state.analyses++;
    const value=input?.includes('改为 3')?3:2;
    return ok({cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'新增默认值测试',edits:[
-    {path:src,before:'a=1',after:'a='+value},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
+    {path:src,before:'a=1',after:'a='+value},{path:state.testPath,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
    ]});
   }
   if(args[0]==='mvn'){
@@ -111,6 +113,57 @@ async function fixture(t:TestContext){
  }
  return {app,state,begin,wait,post,store,configure};
 }
+
+test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{
+ const {state,post,wait,store}=await fixture(t);
+ state.testPath='private-name/pom.xml';
+ const response=await post('',{items:[item],review:true});
+ assert.equal(response.statusCode,200);
+ const run=await wait(response.json().ids[0]);
+ assert.equal(run.state,'失败');
+ assert.equal(run.diagnostic?.code,'ANALYSIS_FAILED');
+ assert.equal(run.diagnostic.stage,'只读分析');
+ assert.match(run.diagnostic.reason,/修改超出源码或测试范围，方案第 2 项涉及构建或测试配置，请移除该项/);
+ assert.doesNotMatch(JSON.stringify(run),/private-name|pom\.xml/);
+ assert.equal(run.plan,undefined);
+ assert.equal(store.getRecord('issue-fix-draft',run.seq),undefined);
+ assert.equal(await git(run.dir,'branch','--show-current'),'main');
+ assert.equal(await git(run.dir,'status','--porcelain'),'');
+ assert.equal(state.analyses,1);
+ assert.equal(state.tests+state.uploads+state.branchChecks,0);
+});
+
+test('只读与应用共用规范化路径，拒绝越界路径且不改写原文件',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-paths-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const main='service/'+src,testPath='service/'+ut;
+ await mkdir(join(root,'service/src/main/java'),{recursive:true});
+ await writeFile(join(root,main),original);
+ const plan=(path:string)=>reviewCode(root,async()=>JSON.stringify({
+  cause:'默认值错误',solution:'修正默认值',edits:[
+   {path:'./'+main,before:'a=1',after:'a=2'},
+   {path,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
+  ]
+ }),'');
+ for(const [path,reason] of [
+  ['/'+ut,/相对路径/],['C:\\'+ut,/相对路径/],['\\\\host\\'+ut,/相对路径/],
+  ['service/../'+ut,/不安全/],['service\\..\\'+ut,/不安全/],['.hidden/'+ut,/不安全/],
+  ['service/target/'+ut,/生成目录/],['website\\dist\\demo.js',/生成目录/],
+  ['website/jest.config.js',/配置/],['demo/src/test/DemoTest.java',/标准 Java 目录/],
+  ['frontend/demo.test.js',/前端目录/],['src/main/resources/log.xml',/文件类型/],
+  [ut+':7',/路径字符/]
+ ] as const){
+  await assert.rejects(plan(path),reason);
+ }
+ const {draft,summary}=await plan('.\\'+testPath.replaceAll('/','\\'));
+ assert.deepEqual(summary.files,[main,testPath]);
+ assert.equal(await readFile(join(root,main),'utf8'),original);
+ await assert.rejects(readFile(join(root,testPath)),{code:'ENOENT'});
+ const result=await applyReview(root,draft);
+ assert.deepEqual(result.paths,summary.files);
+ assert.equal(await readFile(join(root,main),'utf8'),'class Demo {int a=2;}');
+ assert.match(await readFile(join(root,testPath),'utf8'),/assertEquals/);
+});
 
 test('换分支需当前任务及方案版本，原子失效旧方案并在独立目录重新只读分析',async t=>{
  const {app,state,begin,wait,post,store,configure}=await fixture(t);

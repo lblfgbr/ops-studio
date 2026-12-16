@@ -125,6 +125,74 @@ test('后台任务刷新单元格和进度，保留搜索条件和编辑弹窗�
  assert.equal(d.querySelector('#ixdialog').open,true);
 });
 
+test('手动刷新跨列表和看板切换仍应用结果，等待解决任务后再提示，不重复同步',async t=>{
+ const {d,w,click,ticket,syncs}=await page(t,true);
+ const original=w.fetch;
+ let listReply,taskReply;
+ w.fetch=(url,opts)=>{
+  if(url==='/api/issues')return new Promise(resolve=>{listReply=()=>resolve({ok:true,json:async()=>({items:[{...ticket,title:'新的记录'}],modules:0})});});
+  if(url==='/api/issues/runs')return new Promise(resolve=>{taskReply=()=>resolve({ok:true,json:async()=>({runs:[]})});});
+  return original(url,opts);
+ };
+ click('refresh');click('local');
+ d.querySelector('[data-mode=board]').click();
+ assert.equal(d.querySelector('[data-ix=refresh]').disabled,true);
+ listReply();await pause();
+ assert.ok(taskReply);
+ assert.equal(d.querySelector('[data-ix=refresh]').getAttribute('aria-busy'),'true');
+ taskReply();await pause();
+ assert.match(d.querySelector('.iv-board').textContent,/新的记录/);
+ assert.equal(d.querySelector('[data-ix=refresh]').disabled,false);
+ assert.match(d.querySelector('#ix-refresh-status').textContent,/本地列表已刷新.+未请求 DTS/);
+ assert.equal(syncs(),1);
+});
+
+test('刷新期间回到前台不发起并发轮询，旧轮询失败不覆盖新结果',async t=>{
+ const {d,w,click,ticket}=await page(t,true,{stage:'queued',batch:'sample',module:true,category:true});
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ let index=0,rejectPoll,release;
+ const original=w.fetch;
+ w.fetch=(url,opts)=>{
+  if(url!=='/api/issues')return original(url,opts);
+  index++;
+  if(index===1)return new Promise((_,reject)=>{rejectPoll=reject;});
+  return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({items:[{...ticket,job:{stage:'done'},title:'推断已完成'}],modules:0})});});
+ };
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ click('refresh');
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.equal(index,2);
+ release();await pause();
+ rejectPoll(Error('过期的进度请求失败'));await pause();
+ assert.match(d.querySelector('#ixrows').textContent,/推断已完成/);
+ assert.equal(d.querySelector('#ix-sync-error').textContent,'');
+ assert.match(d.querySelector('.iv-collection').textContent,/查无此单/);
+});
+
+test('本地刷新保留 DTS 错误，记录与任务均无变更时明确提示，失败时不报成功',async t=>{
+ const {d,w,click}=await page(t,true);
+ const original=w.fetch;
+ let fail='';
+ w.fetch=async(url,opts)=>{
+  if(url==='/api/issues/sync'||url===fail)return {ok:false,status:503,json:async()=>({message:'服务暂不可用'})};
+  return original(url,opts);
+ };
+ click('sync');await pause();
+ const failure=d.querySelector('#ix-sync-error').textContent;
+ assert.ok(failure);
+ click('refresh');await pause();
+ assert.equal(d.querySelector('#ix-sync-error').textContent,failure);
+ assert.match(d.querySelector('#ix-refresh-status').textContent,/记录和任务暂无变化/);
+ click('dismiss-refresh');
+ assert.equal(d.querySelector('#ix-refresh-status').textContent,'');
+ for(const url of ['/api/issues/runs','/api/issues']){
+  fail=url;click('refresh');await pause();
+  assert.doesNotMatch(d.querySelector('#ix-refresh-status').textContent,/本地列表已刷新/);
+  assert.ok(d.querySelector(url.endsWith('runs')?'#ix-fix-error':'#ix-refresh-status').querySelector('.issue-diagnostic'));
+  assert.equal(d.querySelector('[data-ix=refresh]').disabled,false);
+ }
+});
+
 test('刷新保留勾选和筛选，批量删除须确认且只处理可见项',async t=>{
  const {d,w,click,ticket,writes,syncs}=await page(t,true);
  const other={...ticket,id:'DTS88888',title:'另一张单'};

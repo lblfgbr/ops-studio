@@ -36,6 +36,27 @@ test('诊断卡使用真实测试统计、阶段、时间和应用版本，预�
  assert.equal(doc.querySelector('details').open,false);
 });
 
+test('只读分析的范围错误按实际原因给出建议，复制时不为旧任务补造修改项',async t=>{
+ const task={...context,state:'失败',step:1,review:true};
+ const reason='修改超出源码或测试范围',diagnostic={code:'ANALYSIS_FAILED',stage:'只读分析',reason};
+ const impact='方案未写入工作区。本次未提交、未推送、未创建 MR。';
+ const next='请在补充要求中限定仓库相对路径，仅修改 Java 源码并新增独立测试，或仅修改 website 下的 JS、TS 源码并新增 Jest 测试。';
+ for(const detail of [reason,reason+'，方案第 2 项涉及构建或测试配置，请移除该项后重新分析']){
+  const {doc,text,button}=render(t,diagnostics.run({...task,diagnostic:{...diagnostic,reason:detail}}));
+  assert.deepEqual([...doc.querySelectorAll('dd')].map(el=>el.textContent),[impact,next]);
+  assert.ok(text.includes('原因　'+detail+'\n操作结果　'+impact+'\n建议　'+next));
+  if(detail===reason)assert.doesNotMatch(text,/方案第|配置|异常时间|退出码/);
+  let sent;
+  doc.defaultView.navigator.clipboard={writeText:value=>{sent=value;}};
+  await diagnostics.copy(button);
+  assert.equal(sent,text);
+ }
+ for(const other of [{code:'REPAIR_FAILED'},{reason:'Pi 未输出修复方案'},{reason:reason+'，private/path'}]){
+  const html=diagnostics.run({...task,diagnostic:{...diagnostic,...other}});
+  assert.doesNotMatch(html,/未写入工作区|限定仓库相对路径|private/);
+ }
+});
+
 test('旧任务不补造失败时间、工具信息或测试统计，未失败的任务无卡片',t=>{
  for(const state of ['已创建 MR','待确认','已暂缓','排队中','执行中','分析中'])assert.equal(diagnostics.run({...run,state}),'');
  assert.equal(diagnostics.run({state:'已中断',superseded:true,message:'目标分支已更换，旧方案已失效，未执行修复'}),'');

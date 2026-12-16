@@ -251,6 +251,9 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.equal(requests.length,4);
   assert.match(requests[2]!,/知识末尾/);
   assert.match(requests[2]!,/唯一强匹配/);
+  assert.match(requests[2]!,/截图信息/);
+  assert.ok(ready.ai.business.sources.includes('截图摘要'));
+  assert.ok(ready.ai.category.sources.includes('截图摘要'));
   assert.match(requests[3]!,/截图信息/);
   assert.equal((await app.inject('/api/issues')).json().items[0].ai.category.result.分类,'功能单');
   await post('infer',{ids:[id],version:true,module:false});
@@ -266,6 +269,48 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.match(run.body,/分类/);
   assert.equal(store.records('issue-fix').length,0);
   assert.equal(item.module.name,'光路检测');
+ }finally{globalThis.fetch=original;await app.close();store.close();}
+});
+
+test('截图下载失败时拦截自动解决，重新推断不重复下载，重新抓取恢复后保留人工模块',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS67890';
+ const text={active:true,url:'https://example.org/v1/chat/completions',model:'text'};
+ new Models(store).save({text,vision:{...text,model:'vision',images:true,docs:false}});
+ issueRoutes(app,store,async()=>async()=>({content:[{text:JSON.stringify({status:'success',result:{datas:[
+  {dtsBizNo:id,briefDesc:'查询耗时超标',detailDesc:'<img src="/demo.png">'}
+ ]}})}]}));
+ const original=globalThis.fetch;
+ let downloads=0;
+ globalThis.fetch=async(_,options)=>{
+  if(!options?.body)return ++downloads===1?new Response('denied',{status:403}):new Response(Buffer.from('89504e470d0a1a0a','hex'));
+  const content=String(options.body).includes('image_url')?'查询耗时 90 秒':JSON.stringify({
+   分类:'性能单',置信度:'高',理由:'查询耗时超标',分析依据:['标题中明确说明查询耗时超标'],方案:'核对各阶段耗时'
+  });
+  return Response.json({choices:[{message:{content}}]});
+ };
+ try{
+  const post=(path:string,payload:object)=>app.inject({method:'POST',url:'/api/issues/'+path,payload});
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{text:true,vision:true,mrs:false}});
+  await post('fetch',{ids:[id]});
+  const [failed]=await settled(app);
+  assert.equal(failed.ai.category.result.置信度,'低');
+  assert.equal(failed.review,true);
+  await app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module:'查询服务'}});
+  await post('infer',{ids:[id],version:false,module:false,category:true});
+  const [cached]=await settled(app);
+  assert.equal(downloads,1);
+  assert.match(cached.fixBlocked,/复核/);
+  const rejected=await post('runs',{items:[{id,repo:'Demo',branch:'main'}],review:true});
+  assert.equal(rejected.statusCode,409);
+  assert.match(rejected.body,/复核/);
+  assert.equal(store.records('issue-fix').length,0);
+  await post('fetch',{ids:[id],selectedOnly:true});
+  const [recovered]=await settled(app);
+  assert.equal(downloads,2);
+  assert.equal(recovered.module.name,'查询服务');
+  assert.ok(recovered.ai.category.sources.includes('截图摘要'));
+  assert.equal(recovered.ai.category.result.置信度,'高');
+  assert.equal(recovered.fixBlocked,'');
  }finally{globalThis.fetch=original;await app.close();store.close();}
 });
 

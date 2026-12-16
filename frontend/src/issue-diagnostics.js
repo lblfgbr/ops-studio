@@ -68,17 +68,20 @@ function run(r){
  const title=uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
  const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
  const hint=productMessage(d.hint),reason=productMessage(d.reason)||productMessage(r.message);
+ const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&reason.startsWith('修改超出源码或测试范围');
  const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
   (uncertain?'尚未确认远端操作的最终结果。':'任务未完成，请按任务编号核对后端执行记录。');
  const tool=['git','mvn','npm','pi','codehub-cli'].includes(d.tool)?d.tool:'';
  const evidence=[tool,productMessage(d.operation),Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
  const impact=uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
+  outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
+ const next=outOfScope?'请在补充要求中限定仓库相对路径，仅修改 Java 源码并新增独立测试，或仅修改 website 下的 JS、TS 源码并新增 Jest 测试。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
- return card({title,stage,code,cause,impact,uncertain,evidence,context:r,
+ return card({title,stage,code,cause,impact,next,uncertain,evidence,context:r,
   time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',
-  next:taskAdvice(step,hint),reports:testReports(d.reports),extra:runContext(r)});
+  reports:testReports(d.reports),extra:runContext(r)});
 }
 
 

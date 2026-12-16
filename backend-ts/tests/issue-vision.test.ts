@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import test,{type TestContext} from 'node:test';
+import {predict,type Prediction} from '../src/modules/issues/ai.js';
+import {compile} from '../src/modules/issues/rules.js';
+
+const text={active:true,model:'test',url:'https://text.example/v1/chat/completions'};
+const providers={text,vision:{...text,model:'vision',images:true,docs:false}};
+const cfg={text:true,vision:true,category:true,enabled:true,active:'',comments:false,mrs:false};
+const ticket={id:'DTS10001',title:'归档任务缺少阶段日志，排障时无法判断哪个环节异常，建议补充记录',
+ status:'',severity:'',feature:'',detail:'',solution:'',comments:'',projects:[],b:'',c:''};
+const kb=compile(['### 1. 归档服务\n- **典型关键词**：归档任务']);
+const business={业务:'归档服务',置信度:'中',判断依据:['标题：归档任务']};
+const kind={分类:'易用性',置信度:'高',理由:'难以排障',分析依据:['标题：缺少阶段日志'],方案:'补充记录'};
+const other={...kind,分类:'其它',理由:'初判原因'};
+const run=(html?:string,module=false,previous?:Prediction)=>predict(ticket,cfg,kb,providers,'test',
+ new AbortController().signal,{module,category:true},previous,html);
+
+function mockModels(t:TestContext,answers:unknown[]){
+ const downloads:string[]=[],requests:string[]=[],vision:string[]=[];
+ const mock:typeof fetch=async(url,options)=>{
+  if(!options?.body){
+   downloads.push(String(url));
+   assert.equal(options?.redirect,'error');
+   assert.equal(options?.headers,undefined);
+   return String(url).endsWith('/bad')?new Response(null,{status:403}):new Response(Buffer.from('89504e470d0a1a0a','hex'));
+  }
+  const body=String(options.body),image=body.includes('image_url');
+  (image?vision:requests).push(body);
+  const content=image?'阶段二处理耗时 3 秒':JSON.stringify(answers.shift());
+  return Response.json({choices:[{message:{content}}]});
+ };
+ t.mock.method(globalThis,'fetch',mock);
+ return {downloads,requests,vision};
+}
+
+test('其它仅追加一次独立复核，使用同一份原始资料，允许保留其它',async t=>{
+ const {requests}=mockModels(t,[other,kind,other,other,{...kind,分类:'功能单'}]);
+ const ai=await run();
+ assert.equal(ai.category?.result?.分类,'易用性');
+ assert.equal(requests.length,2);
+ assert.match(requests[0]!,/可诊断性.*易用性/);
+ assert.match(requests[0]!,/审计记录丢失属于功能单/);
+ assert.match(requests[1]!,/独立复核/);
+ assert.doesNotMatch(requests[1]!,/初判原因/);
+ for(const body of requests)assert.ok(body.includes(ticket.title));
+ assert.equal((await run()).category?.result?.分类,'其它');
+ assert.equal(requests.length,4);
+ assert.equal((await run()).category?.result?.分类,'功能单');
+ assert.equal(requests.length,5);
+});
+
+test('其它复核格式错误或证据无效时保留初判，以低置信度待复核',async t=>{
+ const {requests}=mockModels(t,[other,{},other,{...kind,分析依据:['截图中显示异常']}]);
+ for(let i=0;i<2;i++){
+  const ai=await run();
+  assert.deepEqual(ai.category?.result,{...other,置信度:'低'});
+  assert.equal(ai.category?.error,'');
+  assert.match(ai.category?.sources.join(' ' )||'',/复核失败/);
+ }
+ assert.equal(requests.length,4);
+});
+
+test('详情图片按 HTML 语义解析并去重，限制主机及数量，两个模型共用摘要，重跑不再下载',async t=>{
+ const {downloads,requests,vision}=mockModels(t,[business,kind,kind]);
+ const html='<IMG alt="a > b" src=/shot?a=1&amp;b=2><img src="/shot?a=1&amp;b=2#z">'+
+  '<!-- <img src="/comment"> --><img data-src="/lazy"><img src="data:image/png;base64,xxx" data-original="/real">'+
+  '<img src="https://other.example/img"><img src="http://dts-szv.clouddragon.huawei.com/unsafe">'+
+  '<img src="https://user@dts-szv.clouddragon.huawei.com/auth"><img src="/4"><img src="/5"><img src="/6">';
+ const ai=await run(html,true);
+ assert.deepEqual(downloads,['/shot?a=1&b=2','/lazy','/real','/4','/5'].map(path=>'https://dts-szv.clouddragon.huawei.com'+path));
+ assert.equal(ai.images?.failed,0);
+ assert.equal(ai.business?.review,false);
+ assert.equal(ai.category?.result?.置信度,'高');
+ assert.match(vision[0]!,/耗时及单位/);
+ assert.doesNotMatch(vision[0]!,/仅在收到非空截图分析/);
+ await run(undefined,false,ai);
+ assert.equal(vision.length,5);
+ assert.equal(downloads.length,5);
+ assert.equal(requests.length,3);
+ for(const body of requests){
+  assert.match(body,/阶段二处理耗时 3 秒/);
+  assert.doesNotMatch(body,/\/shot\?|base64/);
+ }
+});
+
+test('部分或全部识图失败进入复核，无图和无关外域不误降，旧失败记录重新推断仍需复核',async t=>{
+ const {requests}=mockModels(t,[business,kind,kind,kind,kind,kind,kind]);
+ const ai=await run('<img src=/ok><img src=/bad>',true);
+ assert.equal(ai.images?.failed,1);
+ assert.deepEqual(ai.images?.notes,['阶段二处理耗时 3 秒']);
+ assert.equal(ai.business?.review,true);
+ assert.equal(ai.category?.result?.置信度,'低');
+ assert.match(requests[1]!,/阶段二处理/);
+ assert.equal((await run(undefined,false,ai)).category?.result?.置信度,'低');
+ assert.equal((await run('<img src=/bad>')).category?.result?.置信度,'低');
+ assert.equal((await run('<img src=https://other.example/out>')).category?.result?.置信度,'高');
+ assert.equal((await run('无图')).category?.result?.置信度,'高');
+ const old={images:{model:'vision',notes:[],status:'跳过或失败 1 张'}};
+ assert.equal((await run(undefined,false,old)).category?.result?.置信度,'低');
+});
+
+test('空白依据及引用未提供的截图触发复核，描述图片显示功能不受影响',async t=>{
+ mockModels(t,[{...business,判断依据:['  ']},{...kind,分析依据:[]},
+  {...business,判断依据:['【截图分析】归档服务']},{...kind,理由:'根据截图确定'},
+  {...kind,分析依据:['标题：图片显示功能异常']}]);
+ for(let i=0;i<2;i++){
+  const ai=await run('',true);
+  assert.equal(ai.business?.review,true);
+  assert.equal(ai.category?.result?.置信度,'低');
+ }
+ assert.equal((await run('')).category?.result?.置信度,'高');
+});
