@@ -47,6 +47,27 @@ test('强词、弱词、英文边界、冲突与无效文档',()=>{
  assert.equal(identify(kb,{title:'OTDR'},['FaultService']).name,'');
  assert.throws(()=>compile(['# 空白']));
 });
+test('目标分支校验修复分支长度，禁止绕过当前任务，已失效历史不锁定问题单',async()=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS12345',seq='aaaaaaaaaaaa';
+ issueRoutes(app,store);
+ try{
+  const update=(branch:string)=>app.inject({method:'PUT',url:'/api/issues/'+id+'/target',payload:{branch}});
+  store.putRecord('issue-data',id,{id,b:'',c:''});
+  const username='w'+'1'.repeat(99);
+  store.putRecord('auto-ut-report-config','main',{config:{username}});
+  const longest='x'.repeat(255-username.length-id.length-2);
+  assert.equal((await update(longest+'x')).statusCode,409);
+  assert.equal((await update(longest)).statusCode,200);
+  assert.equal((await update('release/'+longest)).statusCode,200);
+  assert.equal((await update('b'.repeat(201))).statusCode,400);
+  for(const state of ['失败','UT 失败','已中断','已创建 MR']){
+   store.putRecord('issue-fix',seq,{seq,id,state});
+   assert.equal((await update('main')).statusCode,409);
+  }
+  store.putRecord('issue-fix',seq,{seq,id,state:'已中断',superseded:true});
+  assert.equal((await update('main')).statusCode,200);
+ }finally{await app.close();store.close();}
+});
 test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:'),id='DTS2026121500001',doc=crypto.randomUUID();
  const calls:string[]=[];
@@ -73,6 +94,11 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.equal(res.json().errors.length,1);
   assert.equal(finished.warnings.length,1);
   assert.equal(calls.filter(n=>n==='getDtsRelMrList').length,2);
+  const branch='release/27A',target=(value:string|null)=>app.inject({method:'PUT',url:'/api/issues/'+id+'/target',payload:{branch:value}});
+  for(const value of ['','--upload-pack=tool','release/../main','release/.hidden','release/a.lock','test/']){
+   assert.equal((await target(value)).statusCode,400);
+  }
+  assert.deepEqual((await target(branch)).json(),{id,targetBranch:branch});
   const edit=()=>app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'MAE-MIE V100R027C00B041',module:'手动模块'}});
   assert.equal((await edit()).statusCode,200);
   await run();
@@ -80,12 +106,16 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.equal(corrected.module.name,'手动模块');
   assert.equal(corrected.automatic.module.name,'故障助手');
   assert.equal(corrected.version.code,'27A');
+  assert.equal(corrected.targetBranch,branch);
   const before=calls.length;
   const infer=(overwrite:boolean,ids=[id])=>app.inject({url:'/api/issues/infer',method:'POST',payload:{ids,version:true,module:false,overwrite}});
   assert.equal((await infer(false)).json().items[0].version.code,'27A');
   assert.equal((await infer(true,[id,'DTS00000'])).statusCode,404);
   assert.equal((await infer(false)).json().items[0].version.code,'27A');
   assert.equal((await infer(true)).json().items[0].version.code,'27B');
+  assert.equal((await app.inject('/api/issues')).json().items[0].targetBranch,branch);
+  assert.deepEqual((await target(null)).json(),{id,targetBranch:null});
+  assert.equal((await app.inject('/api/issues')).json().items[0].targetBranch,undefined);
   assert.equal((await app.inject('/api/issues')).json().items[0].module.name,'手动模块');
   assert.equal(calls.length,before);
   assert.equal((await app.inject({url:'/api/issues/infer',method:'POST',payload:{ids:[id],version:false,module:true,overwrite:true}})).json().items[0].module.name,'故障助手');
@@ -100,6 +130,7 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   const remove=()=>app.inject({method:'DELETE',url:'/api/issues/'+id});
   assert.equal((await remove()).statusCode,200);
   assert.equal((await remove()).statusCode,404);
+  assert.equal((await target(branch)).statusCode,404);
   assert.deepEqual((await app.inject('/api/issues')).json().items,[]);
   assert.equal(calls.length,0);
   assert.equal((await run()).json().items[0].module.name,'');
@@ -168,6 +199,7 @@ test('我的待处理按 Token 分页去重，缓存未变单据，失败保持�
   assert.deepEqual(snapshot.ids,['DTS10001','DTS10002']);assert.equal(snapshot.added,2);
   assert.equal((await sync()).json().updated,0);assert.equal(details,1);
   await app.inject({url:'/api/issues/DTS10001/correction',method:'PUT',payload:{raw:'',module:'人工修正'}});
+  assert.equal((await app.inject({url:'/api/issues/DTS10001/target',method:'PUT',payload:{branch:'patch/test'}})).statusCode,200);
   const before=await list();
   mode='error';
   const failed=await sync();
@@ -180,6 +212,7 @@ test('我的待处理按 Token 分页去重，缓存未变单据，失败保持�
   assert.equal(refreshed.items.length,2);
   assert.equal(refreshed.items[0].module.name,'人工修正');
   assert.equal(refreshed.items[0].version.code,'27B');
+  assert.equal(refreshed.items[0].targetBranch,'patch/test');
   mode='empty';assert.deepEqual((await sync()).json().ids,[]);
   assert.equal((await list()).items.length,2);
  }finally{await app.close();store.close();}

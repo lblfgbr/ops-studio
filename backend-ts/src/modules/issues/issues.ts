@@ -90,7 +90,7 @@ function ticketFromRow(id:string,t:Record<string,unknown>){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;syncKey?:string};
+type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
 const todoFields=['currentHandler','creator','createAt','updateAt','closedTime','sFeatureNoName','defectowner','sSuspendReason'];
 async function listTodos(call:Call){
@@ -266,6 +266,7 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    const detail=details.get(id);
    const ticket:Ticket=ticketFromRow(id,{...row,...detail});
    if(previous?.manual)ticket.manual=previous.manual;
+   if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
    if(!detail){
     ticket.warnings.push('详情未更新');
     ticket.detail||=previous?.detail||'';
@@ -320,7 +321,19 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {title:t.title,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:view.version,module:view.module,
    ai:view.ai,knowledge:ctx.kb?.fullText})};
- },undefined,logs);
+ },undefined,logs,id=>{
+  const ticket=existing(id);
+  if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改目标分支',409);
+  return {
+   suggestion:version(ticket.manual?.raw||ticket.b,ticket.c,config().active).branch,
+   save(branch){
+    if(branch===null)delete ticket.targetBranch;
+    else ticket.targetBranch=branch;
+    store.putRecord('issue-data',id,ticket);
+    queue.changed();
+   }
+  };
+ });
  const base='/api/issues';
  let busy=false;
  app.get(base+'/settings',async()=>{
@@ -437,6 +450,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     const ticket:Ticket=ticketFromRow(id,row);
     const previous=store.getRecord<Ticket>('issue-data',id);
     if(previous?.manual)ticket.manual=previous.manual;
+    if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
     work.push({ticket,call,html:row.detailDesc??''});
    }
    queue.submit(work,ctx);

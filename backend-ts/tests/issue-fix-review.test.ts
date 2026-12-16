@@ -15,6 +15,7 @@ const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
 const original='class Demo {int a=1;}';
 type Run={
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
+ branch:string;attempt:number;superseded?:boolean;
  previousPlan?:{version:number;solution:string};
  plan?:{version:number;cause:string;solution:string;files:string[];evidence:string[];risks:string;validation:string;baseSha:string};
 };
@@ -36,13 +37,14 @@ async function fixture(t:TestContext){
  await git(origin,'init','-b','main');
  await git(origin,'add','src');
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
+ await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
  const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',remoteHead:head,branchChecks:0,occupiedAt:0};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  fixRoutes(app,store,()=>({title,context:state.context}),async(args,cwd,timeout,_file,_line,input)=>{
   if(args[0]==='git'){
    if(args[1]==='clone'){
-    await git(cwd,'clone','--single-branch','--branch','main','--',origin,'Demo');
+    await git(cwd,...args.slice(1,-2),origin,'Demo');
     const dir=join(cwd,'Demo');
     await git(dir,'remote','set-url','origin',args.at(-2)!);
     await git(dir,'config','user.email','test@example.com');
@@ -80,7 +82,7 @@ async function fixture(t:TestContext){
   if(args[2]==='upload')state.uploads++;
   return ok({iid:9,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/9',state:'opened',
    source_branch:await git(cwd,'branch','--show-current'),target_branch:'main',title,e2e_issues:[{id:item.id,title}]});
- });
+ },undefined,id=>({suggestion:'main',save:targetBranch=>store.putRecord('issue-data',id,{id,targetBranch})}));
  const post=(suffix:string,payload:object)=>app.inject({method:'POST',url:base+suffix,payload});
  async function wait(seq:string){
   for(let i=0;i<500;i++){
@@ -107,8 +109,63 @@ async function fixture(t:TestContext){
   assert.equal(await readFile(join(run.dir,src),'utf8'),original);
   return run;
  }
- return {state,begin,wait,post,store,configure};
+ return {app,state,begin,wait,post,store,configure};
 }
+
+test('换分支需当前任务及方案版本，原子失效旧方案并在独立目录重新只读分析',async t=>{
+ const {app,state,begin,wait,post,store,configure}=await fixture(t);
+ const first=await begin(),path='/'+first.seq,branch='release/27A';
+ const change=(payload:object)=>post(path+'/retarget',payload);
+ const saved=()=>store.getRecord<{targetBranch:string|null}>('issue-data',item.id)?.targetBranch;
+ assert.equal((await app.inject(base)).json().username,'w00000001');
+ assert.equal((await app.inject({method:'PUT',url:'/api/issues/'+item.id+'/target',payload:{branch}})).statusCode,409);
+ assert.equal((await change({branch:'../test',version:1})).statusCode,400);
+ for(const payload of [{branch},{branch,version:2},{branch:'main',version:1}])assert.equal((await change(payload)).statusCode,409);
+ assert.equal((await post(path+'/hold',{version:1})).statusCode,200);
+ configure('invalid/name');
+ assert.equal((await app.inject(base)).json().username,'');
+ assert.equal((await change({branch,version:1})).statusCode,409);
+ assert.equal((await wait(first.seq)).state,'已暂缓');
+ assert.ok(store.getRecord('issue-fix-draft',first.seq));
+ assert.equal(saved(),undefined);
+ configure('w00000001');
+ const responses=await Promise.all([change({branch,version:1}),change({branch,version:1})]);
+ assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,409]);
+ const second=await wait(responses.find(r=>r.statusCode===200)!.json().ids[0]);
+ assert.equal(second.attempt,2);assert.equal(second.state,'待确认',second.message);
+ assert.equal(second.review,true);assert.equal(second.branch,branch);
+ assert.equal(second.source,'release/27A_w00000001_DTS10001');assert.equal(saved(),branch);
+ assert.notEqual(second.dir,first.dir);
+ assert.equal(await git(second.dir,'branch','--show-current'),branch);
+ assert.equal(await git(second.dir,'status','--porcelain'),'');
+ assert.equal(await git(first.dir,'status','--porcelain'),'');
+ const old=await wait(first.seq);
+ assert.equal(old.state,'已中断');assert.equal(old.superseded,true);
+ assert.equal(store.getRecord('issue-fix-draft',first.seq),undefined);
+ assert.equal((await post(path+'/approve',{version:1})).statusCode,409);
+ const reset=await post('/'+second.seq+'/retarget',{branch:null,version:1});
+ assert.equal(reset.statusCode,200);
+ const third=await wait(reset.json().ids[0]);
+ assert.equal(third.state,'待确认');assert.equal(third.branch,'main');assert.equal(saved(),null);
+ assert.equal(state.analyses,3);assert.equal(state.tests,0);assert.equal(state.uploads,0);
+});
+
+test('最近一次 UT 失败可以换分支，移除新任务后旧任务仍不可重试或重新定向',async t=>{
+ const {state,begin,wait,post}=await fixture(t);
+ const first=await begin(),path='/'+first.seq;
+ state.fail=true;
+ assert.equal((await post(path+'/approve',{version:1})).statusCode,200);
+ assert.equal((await wait(first.seq)).state,'UT 失败');
+ const change=()=>post(path+'/retarget',{branch:'release/27A'});
+ const result=await change();
+ assert.equal(result.statusCode,200);
+ const second=await wait(result.json().ids[0]);
+ assert.equal(second.state,'待确认');assert.equal(second.branch,'release/27A');
+ assert.equal((await post('/remove',{seqs:[second.seq]})).statusCode,200);
+ assert.equal((await post(path+'/retry',{})).statusCode,409);
+ assert.equal((await change()).statusCode,409);
+ assert.equal(state.analyses,2);assert.equal(state.tests,1);assert.equal(state.uploads,0);
+});
 
 test('只读分析可暂缓和调整，旧版本无法确认，重复确认只应用一次已审阅的修改',async t=>{
  const {state,begin,wait,post}=await fixture(t);

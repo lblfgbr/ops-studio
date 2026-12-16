@@ -47,9 +47,11 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
     {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
    ]});
    if(args[0]==='mvn'){
-    if(fail)return {exitCode:1,output:'failed: authorization=Bearer private-maven-key'};
     const dir=join(cwd,'target/surefire-reports');
-    await mkdir(dir,{recursive:true});await writeFile(join(dir,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test"/></testsuite>');
+    await mkdir(dir,{recursive:true});
+    const failure=fail?'<failure>private-test-output</failure>':'';
+    await writeFile(join(dir,'TEST-DemoTest.xml'),'<testsuite><testcase classname="DemoTest" name="test">'+failure+'</testcase></testsuite>');
+    if(fail)return {exitCode:1,output:'failed: authorization=Bearer private-maven-key'};
     return ok({});
    }
    const mr={iid:7,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/7',state:'opened',target_branch:'main',source_branch:await git(cwd,'branch','--show-current'),title,e2e_issues:linked?[{id,title:'修复错误'}]:[]};
@@ -77,6 +79,12 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal((await post(base,{items:[item],note:'private-repair-note'})).statusCode,200);
   const first=await wait();
   assert.equal(first.state,'UT 失败',first.message);assert.equal(uploads,0);
+  assert.equal(first.diagnostic.code,'UT_CASE_FAILED');
+  assert.ok(z.string().datetime().safeParse(first.diagnostic.at).success);
+  assert.equal(first.diagnostic.tool,'mvn');assert.equal(first.diagnostic.operation,'定向 UT');
+  assert.equal(first.diagnostic.exitCode,1);assert.equal(first.diagnostic.timedOut,false);
+  assert.deepEqual(first.diagnostic.reports,[{label:'定向 UT',tests:1,passed:0,failures:1,errors:0,skipped:0,missing:1}]);
+  assert.doesNotMatch(JSON.stringify(first.diagnostic),/private-|w00000001|authorization|Bearer/);
   const path=join(directory,'solutions.jsonl'),initial=await readFile(path,'utf8');
   assert.ok(initial.includes(first.seq));
   fail=false;
@@ -134,6 +142,8 @@ test('重启记录解决任务中断，日志写入异常不影响恢复状态�
   });
   assert.equal(store.getRecord<{state:string}>('issue-fix','aaaaaaaaaaaa')?.state,'已中断');
   assert.equal(store.getRecord<{state:string}>('issue-fix','bbbbbbbbbbbb')?.state,'待核对');
+  const runs=(await app.inject('/api/issues/runs')).json<{runs:{diagnostic:{code:string}}[]}>().runs;
+  assert.deepEqual(runs.map(r=>r.diagnostic.code).sort(),['MR_RESULT_UNKNOWN','TASK_INTERRUPTED']);
   assert.equal(events.length,2);assert.equal(calls,0);
   for(const event of events)assert.equal(z.object({event:z.string()}).parse(event).event,'interrupted');
  }finally{await app.close();store.close();}
@@ -144,7 +154,8 @@ test('解决任务仅删除勾选的本地记录，缺失、无效或受保护�
  const id='DTS12345',done='aaaaaaaaaaaa',older='bbbbbbbbbbbb',blocked='cccccccccccc',missing='dddddddddddd';
  const remove=(seqs:unknown)=>app.inject({method:'POST',url:base+'/remove',payload:{seqs}});
  try{
-  fixRoutes(app,store,()=>{throw Error('不应读取问题单');},async()=>{throw Error('不应执行外部命令');});
+  fixRoutes(app,store,()=>{throw Error('不应读取问题单');},async()=>{throw Error('不应执行外部命令');},
+   undefined,()=>{throw Error('不应修改目标分支');});
   store.putRecord('issue-data',id,{id});
   store.putRecord(domain,done,{seq:done,id,state:'失败',created:'2026-12-15T01:00:00Z'});
   store.putRecord(domain,older,{seq:older,id,state:'已中断',created:'2026-12-15T00:00:00Z'});
@@ -152,10 +163,15 @@ test('解决任务仅删除勾选的本地记录，缺失、无效或受保护�
    assert.equal((await remove(seqs)).statusCode,400);
   }
   assert.equal((await remove([done,missing])).statusCode,404);
-  for(const state of ['排队中','执行中','待核对','未知']){
+  for(const state of ['排队中','执行中','分析中','待核对','未知']){
    store.putRecord(domain,blocked,{seq:blocked,id,state,created:'2026-12-15T02:00:00Z'});
    assert.equal((await remove([done,blocked])).statusCode,409);
    assert.equal(store.records(domain).length,3);
+   if(state!=='未知'){
+    const payload={branch:'release/27A'};
+    assert.equal((await app.inject({method:'PUT',url:'/api/issues/'+id+'/target',payload})).statusCode,409);
+    assert.equal((await app.inject({method:'POST',url:base+'/'+blocked+'/retarget',payload})).statusCode,409);
+   }
    if(state==='待核对'){
     const payload={items:[{id,repo:'Demo',branch:'main'}]};
     assert.equal((await app.inject({method:'POST',url:base,payload})).statusCode,409);
@@ -247,6 +263,13 @@ test('并行解决任务的失败日志按单号和任务编号区分，仅提�
   }
   const text=await readFile(join(root,'issues','solutions.jsonl'),'utf8');
   assert.doesNotMatch(text,/w00000001|private-|https:|user:/);
+  const runs=(await app.inject(base)).json<{runs:{repo:string;message:string;diagnostic:{code:string;hint?:string;reason:string}}[]}>().runs;
+  for(const {repo,message,diagnostic} of runs){
+   assert.equal(diagnostic.code,'CHECKOUT_FAILED');
+   assert.doesNotMatch(JSON.stringify({message,diagnostic}),/w00000001|private-|https:|user:/);
+   if(repo==='DemoA')assert.equal(diagnostic.hint,'认证失败或权限不足');
+   else assert.equal(diagnostic.reason,'ENOENT');
+  }
   const schema=z.object({id:z.string(),seq:z.string(),event:z.string(),hint:z.string().optional(),reason:z.string().optional()});
   const events=text.trim().split('\n').map(line=>schema.parse(JSON.parse(line)));
   for(const [i,item] of items.entries()){

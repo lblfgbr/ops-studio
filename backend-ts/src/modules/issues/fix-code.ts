@@ -1,4 +1,4 @@
-import {FixError} from './fix-log.js';
+import {FixError,type TestReport} from './fix-log.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {lstat,mkdir,readFile,readdir,realpath,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,resolve} from 'node:path';
@@ -151,7 +151,7 @@ async function reports(root:string,before:Map<string,string>){
  }
  return readUtXml(documents);
 }
-export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<typeof editCode>>,reportResult?:(fields:Record<string,number|string|boolean>)=>void){
+export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<typeof editCode>>,reportResult?:(fields:TestReport)=>void){
  const website=join(dir,'website');
  const tests=change.tests.map(p=>change.js?p.slice(8):basename(p,'.java'));
  const maven=['mvn','-B','-ntp',...await exists(join(dir,'.ci','settings.xml'))?['-s','.ci/settings.xml']:[]];
@@ -163,13 +163,24 @@ export async function verify(dir:string,run:Execute,change:Awaited<ReturnType<ty
   const label=targeted?'定向 UT':'全量回归';
   const before=change.js?new Map<string,string>():await reportFiles(dir);
   const report=join(dirname(dir),randomUUID()+'.json');
-  if(change.js)await run([...jestCommand(report),...targeted?['--runTestsByPath',...tests]:[]],label,website);
-  else await run([...maven,'clean','test','-Djacoco.skip=true',...targeted?['-Dtest='+tests.join(','),'-Dsurefire.failIfNoSpecifiedTests=false']:[]],label);
-  const result=change.js?readJestReport(await readFile(report,'utf8'),website):await reports(dir,before);
-  const missing=tests.filter(name=>!result.passedIds.some(id=>change.js?id.startsWith('jest:["'+name+'"'):id.split('::')[1]?.split('#')[0]?.split('.').pop()===name));
-  reportResult?.({label,tests:result.tests,passed:result.passedIds.length,failures:result.failures,errors:result.errors,skipped:result.skipped,missing:missing.length});
-  if(result.errors||result.failures||!result.passedIds.length||missing.length)throw new FixError(label+' 未通过或未找到新增用例的通过记录');
-  return result.passedIds.length;
+  async function readSummary(){
+   const result=change.js?readJestReport(await readFile(report,'utf8'),website):await reports(dir,before);
+   const missing=tests.filter(name=>!result.passedIds.some(id=>change.js?id.startsWith('jest:["'+name+'"'):id.split('::')[1]?.split('#')[0]?.split('.').pop()===name));
+   return {label,tests:result.tests,passed:result.passedIds.length,failures:result.failures,errors:result.errors,skipped:result.skipped,missing:missing.length};
+  }
+  try{
+   if(change.js)await run([...jestCommand(report),...targeted?['--runTestsByPath',...tests]:[]],label,website);
+   else await run([...maven,'clean','test','-Djacoco.skip=true',...targeted?['-Dtest='+tests.join(','),'-Dsurefire.failIfNoSpecifiedTests=false']:[]],label);
+  }catch(error){
+   // Both runners normally exit nonzero on failing tests. Retain fresh counts without hiding the command error.
+   const evidence=await readSummary().catch(()=>undefined);
+   if(evidence?.tests)reportResult?.(evidence);
+   throw error;
+  }
+  const result=await readSummary();
+  reportResult?.(result);
+  if(result.errors||result.failures||!result.passed||result.missing)throw new FixError(label+' 未通过或未找到新增用例的通过记录');
+  return result.passed;
  }
  const targeted=await check(true),full=await check(false);
  return '定向通过 '+targeted+' 条，全量通过 '+full+' 条';

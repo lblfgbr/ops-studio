@@ -215,3 +215,77 @@
 .ix .ixops a.ixticket+button{margin-left:14px}
 .ix .it-view a.kc-btn.primary{color:white}
 .ix .ip-review button:disabled{opacity:.55;cursor:not-allowed}
+
+/* 解决任务和问题单共用侧栏，保留底层列表的筛选、勾选与滚动位置。 */
+.ix .ir-panel .ixbar{display:flex;gap:10px}
+.ix #fxsummary,.ix .ir-nav,.ix .ir-ticket{display:flex;align-items:center}
+.ix #fxsummary{gap:3px;margin-right:auto;flex-wrap:wrap}
+.ix #fxsummary button{white-space:nowrap;border:0;background:none;font:inherit;color:#536b62;padding:9px 12px;border-radius:8px;cursor:pointer}
+.ix #fxsummary button[aria-pressed=true]{background:#e6f4ed;color:var(--kc-green);font-weight:600}
+.ix #fxsummary b{margin-inline-start:4px;font-size:12px;font-variant-numeric:tabular-nums}
+.ix #ir-query{width:230px}
+.ix .ir-table{overflow:auto}
+.ix .ir-ticket{gap:8px}
+.ix .ir-ticket .ixpick{flex:none}
+.ix .ir-panel .ir-ticket button{color:#203c31;line-height:1.55;font-weight:600}
+.ix .ir-panel td:nth-child(2){white-space:normal;min-width:130px;max-width:220px;overflow-wrap:anywhere}
+.ix .ir-panel .ixops a{margin-right:12px}
+.ix .ir-panel .ixops button{color:var(--kc-green)}
+.ix .ir-panel .ixops [data-fx=remove]{color:#b75547}
+.ix .ir-panel .ir-empty{text-align:center;padding-block:36px}
+.ix .ir-panel .ir-empty button{min-width:0;display:inline;color:var(--kc-green)}
+.ix #ixdialog:has(.ip-review,.it-view,#fixForm,[data-ticket-view],.ixedit){
+ margin:0 0 0 auto;width:min(680px,100vw);height:100dvh;max-width:100vw;max-height:100dvh;
+ border:0;border-radius:14px 0 0 14px;box-shadow:-12px 0 48px #142b2426;overscroll-behavior:contain
+}
+.ix #ixdialog:has(.ip-review){background:#f6f9f7;padding:24px}
+.ix .ir-nav{gap:7px;flex:none;margin-inline-start:auto;font-size:12px;color:#667e73;white-space:nowrap}
+.ix #ixdialog .ir-nav button{display:grid;place-items:center;padding:0;width:30px;min-height:30px;font:20px/1 system-ui;border:1px solid #dfe8e2}
+.ix .ir-target{font-size:13px;margin-block:8px;display:flex;align-items:center;gap:4px;color:#63786e}
+.ix #ixdialog .ip-pair,.ix #ixdialog .it-body{grid-template-columns:minmax(0,1fr);gap:16px}
+.ix #ixdialog .it-track{padding:0}
+.ix #ixdialog .it-info{padding:20px 0 0;border:0;border-top:1px solid var(--it-line)}
+.ix #ixdialog .it-head{flex-wrap:wrap;gap:10px}
+.ix #ixdialog .it-head>div:first-child{flex:1;min-width:min(100%,270px)}
+.ix #ixdialog .it-head>button{margin-left:auto}
+.ix #ixdialog .ip-panel{padding:18px 20px}
+.ix #ixdialog .ip-review h1{font-size:21px;line-height:1.45}
+.ix #ixdialog .ip-review .kc-heading{margin:0}
+.ix #ixdialog .ip-evidence,.ix #ixdialog .ip-panel h3{margin-top:12px}
+.ix #ixdialog .ip-evidence{padding-top:10px}
+.ix #ixdialog .ip-evidence summary{margin:2px 0}
+.ix #ixdialog .ip-panel p{line-height:1.65}
+.ix #ixdialog .ip-flow{margin-top:12px}
+.ix #ixdialog .ip-note{margin:10px 0}
+.ix #ixdialog .ip-decision p{font-size:13px}
+.ix #ixdialog .ip-buttons{position:sticky;bottom:-24px;background:#fff;padding:12px 0;z-index:1}
+@media(max-width:650px){
+ .ix #ixdialog:has(.ip-review,#fixForm,[data-ticket-view],.ixedit){padding:16px;border-radius:0}
+ .ix #ixdialog:has(.it-view){border-radius:0}
+ .ix #ixdialog .ip-buttons,.ix #ixdialog .ixactions{bottom:-16px}
+ .ix #ixdialog .ip-panel{padding:14px}
+ .ix #ixdialog .ip-flow{gap:6px}
+ .ix #ixdialog .ip-flow span{display:none}
+ .ix #ixdialog .it-head>div:first-child{min-width:145px}
+ .ix #ixdialog .it-kicker{flex-wrap:wrap}
+ .ix .kc-content:has(.ir-panel){padding:19px 13px 40px}
+ .ix .ir-panel .ixbar{padding:14px 12px}
+ .ix #fxsummary{flex:1 0 100%;gap:2px}
+ .ix .ir-panel .ir-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-bottom:1px solid #e2e9e5;padding:12px}
+ .ix .ir-panel .ir-table thead tr{background:#f6f8fb}
+ .ix .ir-panel .ir-table :is(th,td){border:0;padding:5px 0;white-space:normal}
+ .ix .ir-panel .ir-table th:not(:first-child){display:none}
+ .ix .ir-panel .ir-table :is(th,td):first-child,.ix .ir-panel .ir-table .ixops{grid-column:1/-1}
+ .ix .ir-panel .ir-table td:nth-child(2){min-width:0;max-width:none;padding-right:10px}
+ .ix .ir-panel .ir-table td:nth-child(4){grid-column:2;grid-row:2;justify-self:end}
+ .ix .ir-panel .ir-table td:nth-child(3){grid-column:1/-1;font-size:12px;color:#65786e}
+ .ix .ir-panel .ir-table td:nth-child(3) small{display:inline;margin-left:10px}
+ .ix .ir-panel .ir-table td .ir-ticket button{min-width:0}
+ .ix .ir-panel .ir-table .ixops{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
+ .ix .ir-panel .ir-table .ixops button{margin:0}
+ .ix .ir-panel .ir-table .ixops button:last-child{margin-left:auto}
+ .ix #ir-query{flex:1;min-width:154px}
+ .ix #fxsummary button{padding:7px}
+}
+
+.ix .ir-followup{display:flex;justify-content:flex-end;margin:12px 28px 0}

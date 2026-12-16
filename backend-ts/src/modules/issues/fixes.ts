@@ -5,7 +5,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import {noFileLogs,type LogSink} from '../../infrastructure/file-logs.js';
-import {commandResult,failureReason,FixError,fixLogger} from './fix-log.js';
+import {commandResult,diagnosis,failureReason,FixError,fixLogger,type CommandFailure,type TestReport} from './fix-log.js';
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
 import {type AutoUtTask,mrUploadCommand,repositoryUrl} from '../autout/autout.js';
 import {utRepairBranch} from '../autout/languages.js';
@@ -15,15 +15,18 @@ import {RepairQueue} from '../autout/repair-queue.js';
 import {applyReview,editCode,reviewCode,verify,type Execute} from './fix-code.js';
 
 const repo=z.string().trim().regex(/^[A-Za-z0-9][\w.-]{0,119}$/).refine(v=>!v.includes('..')&&!v.endsWith('.'));
+const branchName=z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/)
+ .refine(v=>!v.includes('..')&&!v.endsWith('.')&&!v.split('/').some(part=>!part||part.startsWith('.')||part.endsWith('.lock')));
 const target=z.object({
- id:z.string().regex(/^DTS\d{5,24}$/),repo,
- branch:z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/).refine(v=>!v.includes('..')&&!v.includes('//')&&!v.endsWith('/')&&!v.endsWith('.'))
+ id:z.string().regex(/^DTS\d{5,24}$/),repo,branch:branchName
 }).strict();
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
 const start=z.object({items:z.array(target).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const decision=z.object({version:z.number().int().positive()}).strict();
+const branchChoice=z.object({branch:branchName.nullable()}).strict();
+const retarget=branchChoice.extend({version:decision.shape.version.optional()});
 const revision=decision.extend({note:note.min(1)}).transform(data=>({...data,type:'revise' as const}));
 const runId=z.string().regex(/^[a-f0-9]{12}$/);
 const removal=z.object({seqs:z.array(runId).min(1)}).strict();
@@ -35,41 +38,46 @@ type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string}|{t
 type Run=z.infer<typeof target>&{
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
  files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;superseded?:boolean;
- review?:boolean;plan?:Plan;previousPlan?:Plan;
+ review?:boolean;plan?:Plan;previousPlan?:Plan;diagnostic?:ReturnType<typeof diagnosis>;
 };
 const active=(r:Run)=>r.state==='执行中'||r.state==='排队中'||r.state==='分析中';
 const pending=(r:Run)=>r.state==='待确认'||r.state==='已暂缓';
+const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对';
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
 const domain='issue-fix',draftDomain='issue-fix-draft';
 export type FixInput={title:string;context:string};
 type Runner=typeof runProcess;
+type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
 function bind(r:Run,url:string,info:FixInput){
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.context])).digest('hex');
 }
-export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs){
+export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
+ const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
+ const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all())if(active(r)){
-  r.state=r.step>=4?'待核对':'已中断';r.message='服务重启，任务未自动重放，请核对工作区及远端。';save(r);
+  const analyzing=r.state==='分析中';
+  r.state=r.step>=4?'待核对':'已中断';r.message='服务重启，任务未自动重放，请核对工作区及远端。';
+  r.diagnostic=diagnosis(r,r.message,analyzing);save(r);
   if(r.review)store.deleteRecord(draftDomain,r.seq);
   fixLogger(logs,r)('interrupted',{reason:r.message});
  }
  app.addHook('onClose',async()=>{controller.abort();await Promise.allSettled(running);});
  app.get(base,async()=>{
   const repositories=store.records<{url:string}>('auto-ut-repository').map(t=>t.url.split('/').pop()?.replace(/\.git$/,''));
-  return {runs:all(),repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
+  const username=configuredUser();
+  return {runs:all(),username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
  });
- const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  function workspace(){
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
  }
- function repairBranch(item:z.infer<typeof target>){
-  const user=employee.safeParse(execution()?.username);
-  if(!user.success)throw fail('请在自动化设置的默认执行参数中填写完整工号（字母前缀和数字）');
-  const source=utRepairBranch(item.branch,user.data,item.id);
+ function repairBranch(item:Pick<z.infer<typeof target>,'id'|'branch'>,username=configuredUser()){
+  if(!username)throw fail('请在自动化设置的默认执行参数中填写完整工号（字母前缀和数字）');
+  const source=utRepairBranch(item.branch,username,item.id);
   if(source.split('/').some(part=>part.length>255))throw fail('修复分支名称过长，请核对目标分支与工号');
   return source;
  }
@@ -85,8 +93,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const promise=work(r,url,info,action).finally(()=>running.delete(promise));
   running.add(promise);
  }
- function launch(items:z.infer<typeof target>[],note:string,review=false,previous?:Run){
-  const busy=new Set(all().filter(r=>active(r)||pending(r)||r.state==='待核对').map(r=>r.id));
+ function launch(items:z.infer<typeof target>[],note:string,review=false,previous?:Run,replaceTarget?:()=>void){
+  const busy=new Set(all().filter(r=>locked(r)&&!(replaceTarget&&r.seq===previous?.seq)).map(r=>r.id));
   const root=workspace();
   const jobs=items.map(item=>{
    if(busy.has(item.id))throw fail(item.id+' 已有任务在处理或等待核对');
@@ -98,7 +106,21 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    return {r,url,info};
   });
   store.db.exec('BEGIN IMMEDIATE');
-  try{for(const {r} of jobs)save(r);store.db.exec('COMMIT');}
+  try{
+   // Invalidate the old approval and persist the ticket override together with the fresh analysis.
+   if(previous&&replaceTarget){
+    replaceTarget();
+    previous.superseded=true;
+    if(pending(previous)){
+     previous.state='已中断';
+     previous.message='目标分支已更换，旧方案已失效，未执行修复';
+    }
+    save(previous);
+    store.deleteRecord(draftDomain,previous.seq);
+   }
+   for(const {r} of jobs)save(r);
+   store.db.exec('COMMIT');
+  }
   catch(error){store.db.exec('ROLLBACK');throw error;}
   for(const {r,url,info} of jobs)enqueue(r,url,info,{type:'start',previous});
   return {ids:jobs.map(j=>j.r.seq)};
@@ -107,6 +129,33 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const input=start.parse(req.body);
   return launch(input.items,input.note,input.review);
  });
+ if(targets){
+  app.put('/api/issues/:id/target',async(req,reply)=>{
+   const params=target.pick({id:true}).safeParse(req.params),body=branchChoice.safeParse(req.body);
+   if(!params.success||!body.success)return reply.code(400).send({message:'请核对问题单号和目标分支格式'});
+   const {id}=params.data;
+   if(all().some(r=>r.id===id&&(!r.superseded||locked(r))))throw fail('问题单有关联任务，请核对任务状态，已有方案需换分支后重新分析');
+   const username=configuredUser();
+   if(body.data.branch&&username)repairBranch({id,branch:body.data.branch},username);
+   targets(id).save(body.data.branch);
+   return {id,targetBranch:body.data.branch};
+  });
+  app.post(base+'/:seq/retarget',async(req,reply)=>{
+   const params=z.object({seq:runId}).safeParse(req.params),body=retarget.safeParse(req.body);
+   if(!params.success||!body.success)return reply.code(400).send({message:'请核对任务编号、目标分支和方案版本'});
+   const r=store.getRecord<Run>(domain,params.data.seq);
+   if(!r)return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+   if(r.superseded||all().find(t=>t.id===r.id&&!t.superseded)?.seq!==r.seq||
+      !(pending(r)||['失败','UT 失败','已中断'].includes(r.state))||
+      (pending(r)&&(!r.review||!r.plan||body.data.version!==r.plan.version))||
+      (body.data.version!==undefined&&body.data.version!==r.plan?.version))throw fail('任务状态或方案版本已改变，请刷新后重试');
+   const settings=targets(r.id);
+   const next=target.safeParse({id:r.id,repo:r.repo,branch:body.data.branch??settings.suggestion});
+   if(!next.success)throw fail('无法推断有效的目标分支，请手动填写');
+   if(next.data.branch===r.branch)throw fail('目标分支未变化，无需重新分析');
+   return launch([next.data],r.note,true,r,()=>settings.save(body.data.branch));
+  });
+ }
  for(const action of ['approve','revise','hold'] as const){
   const schema=action==='revise'?revision:decision.transform(data=>({...data,type:action}));
   app.post(base+'/:seq/'+action,async(req,reply)=>{
@@ -161,6 +210,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
   const previous=action.type==='start'?action.previous:undefined;
   const signal=controller.signal;
   const log=fixLogger(logs,r),queued=Date.now();
+  const reports:TestReport[]=[];
+  let failedCommand:CommandFailure|undefined;
   log('queued',{repo:r.repo,branch:r.branch,previousSeq:previous?.seq});
   let release:(()=>void)|undefined,reason:string|undefined;
   try{
@@ -176,17 +227,23 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
      if(!stderr&&stdout.length<600000)stdout+=line+'\n';
     };
     const started=Date.now(),timeoutMs=args[0]==='git'?600000:1800000;
-    const tool=['git','mvn','npm','pi'].includes(args[0]!)?args[0]:'codehub-cli';
+    const tool=['git','mvn','npm','pi'].includes(args[0]!)?args[0]!:'codehub-cli';
+    const operation=label.split(' · ')[0]!;
     log('command_start',{tool,label,timeoutMs});
     let result:ProcessResult;
     try{
      result=await execute(args,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true);
     }catch(error){
+     failedCommand={tool,operation};
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
      throw error;
     }
     const reply=(stdoutOnly&&observed?stdout:result.output).trim();
-    log('command_end',{tool,label,durationMs:Date.now()-started,...commandResult(result,pi&&!reply)});
+    const outcome=commandResult(result,pi&&!reply);
+    log('command_end',{tool,label,durationMs:Date.now()-started,...outcome});
+    if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||pi&&!reply){
+     failedCommand={tool,operation,exitCode:outcome.exitCode,timedOut:outcome.timedOut,...(outcome.hint?{hint:outcome.hint}:{})};
+    }else if(operation!=='核对已有MR')failedCommand=undefined;
     if(pi&&result.outputTruncated)throw new FixError('Pi 输出超过 60 万字符，请缩小修复范围');
     if(pi&&result.terminationReason==='timeout')throw new FixError('Pi 分析超过 30 分钟，请缩小修复范围');
     if(result.exitCode!==0||result.outputTruncated&&['pi','git','codehub-cli'].includes(args[0]!))throw new FixError(label+' 失败，退出码 '+result.exitCode);
@@ -243,7 +300,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    const staged=(await git('diff','--cached','--name-only','--no-renames')).split('\n');
    if(staged.length!==r.files.length||staged.some(f=>!r.files.includes(f)))throw new FixError('暂存范围不匹配');
    const tree=await git('write-tree');
-   r.tests=await verify(r.dir,run,changes,fields=>log('test_report',fields));
+   r.tests=await verify(r.dir,run,changes,fields=>{reports.push(fields);log('test_report',fields);});
    r.step=3;save(r);log('stage',{tests:r.tests});
    if(await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==head||await git('write-tree')!==tree||await git('diff','--name-only')||await git('remote','get-url','origin')!==url)throw new FixError('验证期间工作区或分支发生变化');
    const description=clean(changes.solution).slice(0,150).trim();
@@ -258,9 +315,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>
    r.state='已创建 MR';r.step=5;r.message='已关联 DTS，等待评审';
   }catch(error){
    reason=failureReason(error,signal.aborted);
+   const analyzing=r.state==='分析中';
    r.state=signal.aborted&&r.step<4?'已中断':r.step===4?'待核对':r.step===2?'UT 失败':'失败';
-   if(error instanceof Error&&!('code' in error)&&!(error instanceof SyntaxError)&&!(error instanceof z.ZodError))r.message=error.message.slice(0,250);
-   else r.message=(r.message||'工作目录准备')+' 失败，请检查本机工具、权限和磁盘';
+   r.diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports);
+   r.message=r.diagnostic.hint?reason+' · '+r.diagnostic.hint:reason;
   }finally{
    log('finished',{durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{

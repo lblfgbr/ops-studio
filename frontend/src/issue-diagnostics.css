@@ -1,0 +1,34 @@
+.ix .issue-diagnostic{
+ --tone:#a03224;--surface:#fff6f3;--rule:#f4d6cb;
+ border:1px solid var(--rule);background:var(--surface);border-radius:11px;
+ padding:16px 18px;margin:12px 0;color:#37473e;min-width:0;overflow-wrap:anywhere;white-space:normal;text-align:left
+}
+.ix .issue-diagnostic.is-uncertain{--tone:#8b530e;--surface:#fffaee;--rule:#efdcad}
+.ix .it-view>.issue-diagnostic{margin:16px 28px 0}
+.ix .issue-diagnostic h3{color:var(--tone);display:flex;align-items:center;gap:8px;font-size:17px;line-height:1.45;margin:0}
+.ix .issue-diagnostic svg{flex:none}
+.ix .issue-diagnostic p,.ix #ixdialog .it-view .issue-diagnostic p{font-size:14px;color:#3e453f;line-height:1.6;margin:8px 0}
+.ix .issue-diagnostic code{display:block;color:var(--tone);font:12px/1.6 ui-monospace,Consolas,monospace}
+.ix .issue-diagnostic dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 15px;margin:12px 0;font-size:13px;line-height:1.65}
+.ix .issue-diagnostic dt{color:var(--tone);font-weight:600}
+.ix .issue-diagnostic dd{margin:0;color:#37473e}
+.ix .issue-reference{color:#675e55;font-size:12px;line-height:1.65;font-variant-numeric:tabular-nums}
+.ix .issue-copy{border-top:1px solid var(--rule);padding-top:12px;margin-top:12px}
+.ix .issue-copy-row{display:flex;gap:9px 14px;align-items:center;flex-wrap:wrap}
+.ix .issue-copy-row .kc-btn{font-size:13px;font-weight:600;padding:7px 11px;gap:7px;background:#fff;color:var(--kc-green);border:1px solid #cadbd3}
+.ix .issue-copy-row .kc-btn:hover{background:#f4faf6}
+.ix .issue-copy-row [role=status]{font-size:12px;color:#58645f;line-height:1.6;flex:1 1 165px}
+.ix .issue-copy details{border:0;padding:0;margin:10px 0 0}
+.ix .issue-copy summary,.ix #ixdialog .issue-copy summary{cursor:pointer;font-size:12px;font-weight:500;color:#495b50;width:fit-content;margin:0}
+.ix .issue-copy textarea[readonly]{font:12px/1.75 ui-monospace,Consolas,monospace;display:block;box-sizing:border-box;width:100%;margin:8px 0 0;background:#fff;color:#31473e;border:1px solid #d6e3da;border-radius:7px;padding:10px;resize:vertical}
+.ix .issue-diagnostic.is-compact{padding:12px 14px}
+.ix .issue-diagnostic.is-compact h3{font-size:14px}
+.ix .is-compact .issue-copy{margin-top:7px;padding-top:9px}
+@media(max-width:700px){
+ .ix .it-view>.issue-diagnostic{margin:12px 16px 0}
+ .ix .issue-diagnostic{padding:13px}
+ .ix .issue-diagnostic h3{font-size:16px}
+ .ix .issue-diagnostic dl{gap:6px 10px}
+ .ix .issue-copy-row{gap:6px 10px}
+ .ix .issue-copy-row [role=status]{flex-basis:130px}
+}

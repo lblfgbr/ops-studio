@@ -1,0 +1,157 @@
+import appMetadata from '../../package.json' with {type:'json'};
+
+// Build both the preview and the clipboard payload from the same small set of facts.
+// Never serialize a run, request/response body, raw command output or user note.
+const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const count=n=>Number.isSafeInteger(n)&&n>=0;
+const codes=['UT_CASE_FAILED','UT_CHECK_FAILED','TASK_INTERRUPTED','MR_RESULT_UNKNOWN','CHECKOUT_FAILED','ANALYSIS_FAILED','REPAIR_FAILED','COMMIT_FAILED'];
+const steps=['拉取代码','修复代码','单元测试','提交代码','推送并创建 MR'];
+const timeFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'});
+function timestamp(value){
+ const ms=typeof value==='string'?Date.parse(value):NaN;
+ return Number.isFinite(ms)?timeFormat.format(ms)+' +08:00':'';
+}
+function references({id,seq}){
+ return [/^DTS\d{5,24}$/.test(id)?String(id):'',/^[a-f0-9]{12}$/.test(seq)?'任务 #'+seq:''].filter(Boolean).join('　');
+}
+function safeName(value){
+ if(typeof value!=='string'||!/^[a-z0-9][\w./-]{0,199}$/i.test(value)||/(?:auth|bearer|cookie|credential|password|passwd|token|secret|private|api[-_]?key|(?:^|[/_.-])(?:sk|sdk|gh[porsu])[-_]|[a-z]\d{4,}|(?:^|[/_.-])[a-z]+\d+(?:$|[/_.-])|[a-z0-9]{30,})/i.test(value))return '';
+ return value;
+}
+// Accept only short, single-line product messages. Tool output, addresses, account
+// identifiers and arbitrary English text are never diagnostic categories.
+function productMessage(text){
+ if(typeof text!=='string'||text.length>220||!text)return '';
+ const normalized=text.replace(/DTS\d{5,24}|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
+  .replace(/字段 (?:edits|evidence|validation|risks|solution|cause)(?:\.\d+)?(?:\.(?:before|after|path))? /g,'')
+  .replace(/\b(?:DTS|Token|CodeHub|Pi|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
+ if(/密码|密钥|原文|原始日志|补充要求|凭据[为是]|账号[为是]|工号[为是]|[^\u3400-\u9fff 0-9，。、“”《》·（）！\-]/.test(normalized)||/\d{5}/.test(normalized))return '';
+ return text;
+}
+function runContext(r){
+ const repo=safeName(r.repo),target=safeName(r.branch);
+ return [
+  count(r.attempt)&&r.attempt>0?'第 '+r.attempt+' 次尝试':'',
+  count(r.plan?.version)?'修复方案　V'+r.plan.version:'',
+  repo?'仓库　'+repo:'',target?'目标分支　'+target:'',
+  /^[\da-f]{40}(?:[\da-f]{24})?$/i.test(r.sha)?'本地提交　'+r.sha.slice(0,12):'',
+  /^\d{1,12}$/.test(r.iid)?'MR　!'+r.iid:''
+ ];
+}
+function testReports(reports){
+ if(!Array.isArray(reports))return [];
+ return reports.slice(0,2).flatMap(report=>{
+  if(!['定向 UT','全量回归'].includes(report?.label)||![report.tests,report.passed,report.failures,report.errors,report.skipped,report.missing].every(count))return [];
+  const {label,tests,passed,failures,errors,skipped,missing}=report;
+  return [label+'　通过 '+passed+'/'+tests+'，失败 '+failures+'，错误 '+errors+'，跳过 '+skipped+(missing?'，缺少 '+missing+' 个测试文件的通过记录':'')];
+ });
+}
+function taskAdvice(step,hint){
+ if(step===4)return '先在 CodeHub 按修复分支或 MR 编号核对上传和关联状态。核对前请勿重复推送或创建 MR。';
+ if(hint==='目标分支不存在')return '核对目标仓库和远端分支名称，更正后重新分析。';
+ if(hint==='认证失败或权限不足')return '检查当前工具的登录状态和仓库权限。';
+ if(hint==='磁盘空间不足')return '检查任务工作目录所在磁盘的剩余空间。';
+ if(hint==='模型上下文不足')return '请缩小分析范围，或在 Pi 中选择支持更长上下文的模型。';
+ if(hint==='请求限流')return '请核对模型或服务的请求额度，等待限流解除。';
+ if(['连接超时','连接被拒绝','域名解析失败','证书校验失败'].includes(hint))return '请检查服务地址、访问网络和证书配置。';
+ if(hint==='编译失败'||hint==='依赖解析失败')return '先检查构建依赖和编译结果，再重新分析。';
+ return ['检查仓库地址、目标分支和访问权限。','核对仓库、分支与工作区，补充复现步骤后重新分析。',
+  '核对测试报告和未通过的用例，再补充要求并重新分析。','先核对本地提交和工作区与验证快照是否一致。'][step]||'请按任务编号核对后端记录。';
+}
+function run(r){
+ if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
+ if(r.superseded&&r.state==='已中断'&&!r.diagnostic&&r.message==='目标分支已更换，旧方案已失效，未执行修复')return '';
+ const d=r.diagnostic||{},uncertain=r.state==='待核对'||r.step===4;
+ const step=uncertain?4:count(r.step)&&r.step<4?r.step:null;
+ const code=codes.includes(d.code)?d.code:uncertain?'MR_RESULT_UNKNOWN':r.state==='已中断'?'TASK_INTERRUPTED':r.state==='UT 失败'?'UT_CHECK_FAILED':'TASK_FAILED';
+ const phase=productMessage(d.stage)||(step===1&&r.review&&!r.plan?'只读分析与方案':steps[step])||'任务处理';
+ const title=uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
+ const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
+ const hint=productMessage(d.hint),reason=productMessage(d.reason)||productMessage(r.message);
+ const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
+  (uncertain?'尚未确认远端操作的最终结果。':'任务未完成，请按任务编号核对后端执行记录。');
+ const tool=['git','mvn','npm','pi','codehub-cli'].includes(d.tool)?d.tool:'';
+ const evidence=[tool,productMessage(d.operation),Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
+ const impact=uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
+  step===3?'请核对本地是否已提交。任务未进入推送阶段。':
+  step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
+ const at=timestamp(d.at),created=timestamp(r.created);
+ return card({title,stage,code,cause,impact,uncertain,evidence,context:r,
+  time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',
+  next:taskAdvice(step,hint),reports:testReports(d.reports),extra:runContext(r)});
+}
+
+
+// Only copy known local routes. Drop query strings and never include request bodies.
+function requestPath(path){
+ const route=typeof path==='string'?path.split(/[?#]/,1)[0]:'';
+ return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
+}
+const statusCauses={
+ 400:'请求参数未通过校验。',401:'当前身份认证失败。',403:'当前账号无权执行此操作。',
+ 404:'未找到所请求的资源。',409:'记录或任务状态与当前操作冲突。',413:'上传内容超过大小限制。',
+ 422:'请求数据未通过校验。',424:'依赖的服务未完成请求。',429:'请求过于频繁。',500:'后端处理请求时出现异常。',
+ 502:'网关未收到有效响应。',503:'服务暂不可用。',504:'等待上游服务响应超时。'
+};
+function http(message,method,path,status){
+ status=count(status)&&(status===0||status>=100&&status<=599)?status:undefined;
+ const fallback=status===0?'请求或响应中断，未收到完整结果。':statusCauses[status]||
+  (status>=200&&status<300?'服务响应格式异常，无法确认结果。':'请求失败，请检查服务连接。');
+ return Object.assign(new Error(productMessage(message)||fallback),{
+  status,method:['GET','POST','PUT','DELETE'].includes(method)?method:'',path:requestPath(path),at:new Date().toISOString()
+ });
+}
+function error(e,context={}){
+ const detail=http(e?.message,e?.method,e?.path,e?.status);
+ const {status,path,method,message}=detail;
+ const uncertain=!!method&&method!=='GET'&&!(status>=400&&status<500&&status!==408);
+ const code=status===0?'NETWORK_ERROR':status>=200&&status<300?'RESPONSE_INVALID':status?'HTTP_'+status:'OPERATION_FAILED';
+ const stage=productMessage(context.action)||'处理请求';
+ const evidence=[method,path,status?'HTTP '+status:''].filter(Boolean).join(' · ');
+ const impact=uncertain?'操作结果尚未确认，系统不会自动重试。':'未能完成本次操作。';
+ const next=uncertain?'先刷新列表，核对最新记录和任务状态。确认未生效前请勿重复提交。':
+  status===401||status===403?'检查登录状态、凭据和访问权限。':
+  status===0||status>=500?'检查服务连接和后端日志。':
+  status===409?'请先刷新页面核对当前状态。':'请核对输入和配置，仍有问题时复制诊断信息协助排查。';
+ return card({title:stage+(uncertain?'结果待核对':'失败'),stage,code,cause:message,impact,uncertain,evidence,context,
+  time:'发现时间　'+(timestamp(e?.at)||timestamp(new Date().toISOString())),next,compact:true});
+}
+function validation(message,context={}){
+ const stage=productMessage(context.action)||'表单校验';
+ return card({title:'请检查输入',stage,code:'INPUT_INVALID',cause:productMessage(message)||'请核对必填项和输入格式。',
+  impact:'本次操作未提交。',next:'请修改后再提交。',context,time:'校验时间　'+timestamp(new Date().toISOString()),compact:true,validation:true});
+}
+
+function card({title,stage,code,cause,impact,uncertain,evidence,context,time,next,reports=[],extra=[],compact,validation}){
+ const ref=references(context);
+ const text=['【Ops Studio V'+appMetadata.version+' · 问题单自动化】',title,time,ref,...extra,'阶段　'+stage,'错误标识　'+code,
+  '原因　'+cause,evidence,...reports,'操作结果　'+impact,'建议　'+next].filter(Boolean).join('\n');
+ const reference=[ref,time,code].filter(Boolean).join('　·　');
+ return `<section class="issue-diagnostic${uncertain?' is-uncertain':''}${compact?' is-compact':''}" aria-label="问题诊断">
+  <h3><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>${escapeText(validation?cause:title)}</h3>
+  ${validation?'':`<p>${escapeText(cause)}</p>
+   ${[evidence,...reports].filter(Boolean).map(item=>'<code>'+escapeText(item)+'</code>').join('')}
+   <dl><dt>影响</dt><dd>${escapeText(impact)}</dd><dt>下一步</dt><dd>${escapeText(next)}</dd></dl>
+   <div class="issue-reference">${escapeText(reference)}</div>`}
+  <div class="issue-copy">
+   <div class="issue-copy-row">
+    <button type="button" data-issue-copy class="kc-btn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>复制诊断信息</button>
+    <span role="status" aria-live="polite">不含凭据、工号、原始日志或补充要求。</span>
+   </div>
+   <details><summary>查看复制内容</summary><textarea readonly spellcheck="false" aria-label="待复制的诊断信息" rows="9">${escapeText(text)}</textarea></details>
+  </div>
+ </section>`;
+}
+async function copy(button){
+ const box=button.closest('.issue-copy'),field=box.querySelector('textarea'),status=box.querySelector('[role=status]');
+ try{
+  await button.ownerDocument.defaultView.navigator.clipboard.writeText(field.value);
+  status.textContent='已复制，可粘贴到对话中。';
+ }catch{
+  box.querySelector('details').open=true;
+  field.focus();field.select();
+  status.textContent='浏览器未允许自动复制，已选中内容。请按 Ctrl+C 或 ⌘C。';
+ }
+}
+
+export const issueDiagnostics={run,http,error,validation,copy};

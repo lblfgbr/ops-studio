@@ -1,6 +1,11 @@
 import {version} from '../../shared/issue-version.ts';
 import './knowledge-center.css';
 import './issues.css';
+import {issueHead,issueFilters,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
+import {issueDiagnostics} from './issue-diagnostics.js';
+import {issueTarget} from './issue-target.js';
+import './issue-views.css';
+import './issue-diagnostics.css';
 
 const icons={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',check:'<path d="m5 12 4 4L19 6"/>',link:'<path d="m10 13 4-4M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 3a3 3 0 0 1 0-4l5-5a3 3 0 0 1 4 4l-2 2"/>',alert:'<path d="m12 3 10 18H2zM12 9v5m0 3h.01"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',"layers": "<path d=\"m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>", "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "settings": "<path d=\"M4 7h16M4 17h16\"/><circle cx=\"9\" cy=\"7\" r=\"3\" fill=\"white\"/><circle cx=\"16\" cy=\"17\" r=\"3\" fill=\"white\"/>", "shield": "<path d=\"m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z\"/><path d=\"m8 12 3 3 5-6\"/>"};
 function kcIcon(n){return '<span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true">'+(icons[n])+'</svg></span>';}
@@ -20,7 +25,40 @@ const root=document.querySelector('#issues-app');
 const base='/api/issues';
 let refreshProblem='',rows=[],moduleNames=[],cfg,docs=[],modules=0,filter='',query='',msg='',warning='',busy=false,dtsConfigured=false;
 let modelNames={};
-let mine=true,syncing=false,attempted=false,syncError='',snapshot=null,todoIds=new Set();
+let scope='mine',mode='list',state='',batch=false,scrollLeft=0,previousFilters=null;
+let syncing=false,attempted=false,syncError='',snapshot=null,todoIds=new Set(),fetched=new Set();
+let username='',targetEdit=null,fetchProblems='';
+const latestFor=t=>fixRuns.find(r=>r.id===t.id&&!r.superseded);
+const targetFor=t=>issueTarget.current(t,latestFor(t));
+const targetButton=t=>issueTarget.button(targetFor(t),syncing||working(t));
+const repoFor=t=>latestFor(t)?.repo||fixCards.find(c=>c.name===t.module.name)?.repos?.[0]||t.projects?.[0]||'';
+const errorHtml=(err,action,extra={})=>issueDiagnostics.error(err,{action,...extra});
+function clearFilters(){query=filter=state='';}
+function switchScope(next){
+ if(scope!==next){
+  picked.clear();batch=false;
+  if(next==='fetched')clearFilters();
+  if(next==='mine'&&scope==='fetched'&&previousFilters){
+   ({query,filter,state}=previousFilters);previousFilters=null;
+  }
+  scope=next;
+ }
+ msg='';fetchProblems='';
+}
+function closeRange(event){
+ const menu=root.querySelector('.iv-range[open]');
+ if(!menu)return;
+ if(event.key==='Escape'){menu.open=false;menu.querySelector('summary')?.focus();return}
+ if(!menu.contains(event.target))menu.open=false;
+}
+document.addEventListener('click',closeRange);
+document.addEventListener('focusin',closeRange);
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeRange(event)});
+root.addEventListener('click',event=>{
+ const button=event.target.closest('[data-issue-copy]');
+ if(button){event.preventDefault();void issueDiagnostics.copy(button)}
+});
+
 const stages={queued:'排队中',enriching:'补充资料中',module:'推断中',category:'分类中'};
 const working=t=>!!stages[t.job?.stage];
 let batches=new Set(),revision='',timer,epoch=0;
@@ -39,7 +77,11 @@ function track(){
   for(const t of active)batches.add(t.job.batch);
  }
 }
-function inScope(){return mine?rows.filter(t=>todoIds.has(t.id)):rows;}
+function inScope(){
+ if(scope==='all')return rows;
+ const ids=scope==='mine'?todoIds:fetched;
+ return rows.filter(t=>ids.has(t.id));
+}
 function syncStatus(){
  if(syncing)return '正在同步待处理单…';
  if(!snapshot)return '尚未同步';
@@ -52,7 +94,13 @@ function summary(){
 }
 function result(t){return {v:t.version,m:t.module,title:t.title,status:t.status};}
 function visible(){
- return inScope().filter(t=>{const {v,m,title}=result(t);return (!filter|| (filter==='?'?t.review:v.code===filter))&&[title,t.id,v.raw,v.code,m.name,t.ai?.category?.result?.分类].join(' ').toLowerCase().includes(query.toLowerCase());});
+ const text=query.trim().toLowerCase();
+ return inScope().filter(t=>{
+  const {v,m,title}=result(t),run=latestFor(t);
+  if(filter&&filter!==v.code)return false;
+  if(state&&!issueStateMatches(t,run,state,blocked(t)))return false;
+  return !text||[title,t.id,v.raw,v.code,m.name,t.ai?.category?.result?.分类,targetFor(t).branch,repoFor(t)].join(' ').toLowerCase().includes(text);
+ });
 }
 let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
 const fixSteps=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR'];
@@ -71,7 +119,7 @@ function fixConfig(targets,previous){
  const available=targets.filter(t=>!fixBusy(t.id));
  if(!available.length)return notice.textContent='所选单据已有任务，请先查看进度或审阅原方案';
  const d=document.querySelector('#ixdialog');
- d.innerHTML=`<form id="fixForm"><h2 id="ixhead">开始分析 · ${available.length} 单</h2>
+ d.innerHTML=`<form id="fixForm" novalidate><h2 id="ixhead">开始分析 · ${available.length} 单</h2>
  <p>每单使用独立目录，最多并行分析 2 单。请逐单核对仓库与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
  ${available.map(t=>{
   const v=t.version,card=fixCards.find(c=>c.name===t.module.name);
@@ -81,13 +129,13 @@ function fixConfig(targets,previous){
   return `<section class="fxitem" data-id="${esc(t.id)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
   <p>${esc(t.ai?.category?.result?.理由||t.module.reason)} ${esc(t.ai?.category?.result?.方案)}</p>
   <div class="fxfields"><label>代码仓<input required name="repo" list="repos-${esc(t.id)}" placeholder="选择或输入代码仓名" value="${esc(repo)}"><datalist id="repos-${esc(t.id)}">${repos.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label>
-  <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(previous?.branch||v.branch)}" placeholder="请填写目标分支"></label></div>
+  <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(previous?.branch||t.targetBranch||v.branch)}" placeholder="请填写目标分支"></label></div>
   <small>工作目录　issues/${t.id}/run-〈任务号〉/</small>
   </section>`;
  }).join('')}
  <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
  <p>先拉取指定分支，由 Pi 只读分析并生成修复方案。每单确认方案后才会修改代码，验证通过后自动提交、推送并创建 MR。</p>
- <p id="fxerr" role="alert"></p>
+ <div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
@@ -149,7 +197,7 @@ async function removeFixes(button){
   for(const seq of deleted)fixPicked.delete(seq);
   d.close();
  }catch(e){
-  d.querySelector('#fxerr').textContent=e.message+'。请先核对列表，系统不会自动重试。';
+  d.querySelector('#fxerr').innerHTML=errorHtml(e,'删除任务',{seq:seqs[0]});
   button.remove();
   d.querySelector('[data-ix=close]').textContent='关闭';
  }finally{
@@ -161,49 +209,131 @@ async function removeFixes(button){
   }
  }
 }
+
+let runQuery='',runFilter='all',runMine=false;
+const runGroups={all:'全部',todo:'待我处理',auto:'处理中',mr:'已提 MR'};
+function runGroup(run){
+ if(run.superseded)return '';
+ if(fixing(run))return 'auto';
+ return run.state==='已创建 MR'?'mr':'todo';
+}
+function matchingRuns(){
+ const q=runQuery.trim().toLowerCase();
+ return fixRuns.filter(r=>(!runMine||todoIds.has(r.id))&&(!q||[r.id,r.title,r.seq,r.repo,r.branch].some(v=>v?.toLowerCase().includes(q))));
+}
+const visibleRuns=()=>matchingRuns().filter(r=>runFilter==='all'||runGroup(r)===runFilter);
+function groupButtons(){
+ const matches=matchingRuns();
+ return Object.entries(runGroups).map(([key,label])=>`<button type="button" data-group="${key}" aria-pressed="${runFilter===key}">${label} <b>${key==='all'?matches.length:matches.filter(r=>runGroup(r)===key).length}</b></button>`).join('');
+}
 function fixRows(){
- return fixRuns.map(r=>`<tr><td><input type="checkbox" class="ixpick" data-fxpick="${r.seq}" aria-label="选择任务 #${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${r.id}">${r.id}</a><small>任务 #${r.seq}</small></td>
- <td><button data-fx="detail" data-seq="${r.seq}">${esc(r.title)}</button></td>
- <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
- <td><span class="${['待确认','已暂缓','UT 失败','失败','已中断','待核对'].includes(r.state)?'pending':'ok'}">${esc(fixStatus(r))}</span><small>${r.step} / 5 步完成</small></td>
- <td>${r.step>2?'通过':r.state==='UT 失败'?'失败':'—'}</td>
- <td>${safeMrUrl(r)?`<a class="ixticket" href="${esc(safeMrUrl(r))}" target="_blank" rel="noopener noreferrer">!${esc(r.iid)} · ${r.step===5?"待评审":"待核对"}</a>`:'—'}</td>
- <td class="ixops">${awaitingPlan(r)?`<button data-fx="plan" data-seq="${r.seq}">审阅方案</button>`:''}<button data-fx="detail" data-seq="${r.seq}">查看详情</button><button data-fx="remove" data-seq="${r.seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`).join('');
+ return visibleRuns().map(r=>{
+  const url=safeMrUrl(r),seq=esc(r.seq);
+  const label=r.superseded?'历史任务':fixStatus(r);
+  return `<tr><td><div class="ir-ticket"><input type="checkbox" class="ixpick" data-fxpick="${seq}" aria-label="选择任务 #${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>
+  <div><button data-fx="detail" data-seq="${seq}">${esc(r.title||r.id)}</button>
+  <small><a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(r.id)}">${esc(r.id)}</a></small></div></div></td>
+  <td>${esc(r.repo)}<small>${esc(r.branch)}</small></td>
+  <td>#${seq}<small>${r.plan?'方案 V'+esc(r.plan.version)+' · ':''}${r.step>2?'UT 通过':r.state==='UT 失败'?'UT 失败':esc(r.step)+' / 5 步完成'}</small></td>
+  <td><span class="${runGroup(r)==='todo'?'pending':'ok'}">${esc(label)}</span></td>
+  <td class="ixops">${url?`<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)}</a>`:''}
+  ${awaitingPlan(r)?`<button data-fx="plan" data-seq="${seq}">${r.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`:''}
+  <button data-fx="detail" data-seq="${seq}">${!r.superseded&&!awaitingPlan(r)&&runGroup(r)==='todo'?'查看原因':'查看详情'}</button>
+  <button data-fx="remove" data-seq="${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`;
+ }).join('')||'<tr><td class="ir-empty" colspan="5">没有符合条件的解决任务 <button data-group="reset">清除筛选</button></td></tr>';
 }
 function fixPanel(){
- return `<section class="kc-panel ixbox"><div class="ixline ixbar"><strong id="fxsummary">${fixSummary()}</strong><span>最多并行 2 单</span><button hidden class="kc-btn" data-fx="removeMany"></button><button style="margin-left:auto" class="kc-btn" data-ix="back">返回选单</button></div>
- ${fixRuns.length?`<div style="overflow:auto"><table><thead><tr><th><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务" title="全选可删除的任务" ${fixRuns.some(removable)?'':'disabled'}>单号</th>${['问题单标题','代码仓 / 目标分支','当前进度','UT','合并请求','操作'].map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始分析」。</p>'}</section>`;
+ return `<section class="kc-panel ixbox ir-panel"><div class="ixline ixbar">
+ <div id="fxsummary" role="group" aria-label="筛选解决任务">${groupButtons()}</div>
+ <input type="search" id="ir-query" placeholder="搜索单号、标题、仓库或分支" aria-label="搜索解决任务" value="${esc(runQuery)}">
+ <select id="ir-range" aria-label="任务范围"><option value="all">全部记录</option><option value="mine" ${runMine?'selected':''}>我的待处理</option></select>
+ <button hidden class="kc-btn" data-fx="removeMany"></button><button class="kc-btn" data-ix="back">返回选单</button></div>
+ ${fixRuns.length?`<div class="ir-table"><table aria-label="解决任务"><thead><tr><th><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务" title="全选可删除的任务">问题单 / 单号</th><th>代码仓 / 分支</th><th>执行记录</th><th>当前状态</th><th>下一步</th></tr></thead><tbody id="fxrows">${fixRows()}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始分析」。</p>'}</section>`;
 }
-function fixSummary(){
- const groups=['待确认','分析中','执行中','排队中','已暂缓','UT 失败','失败','已中断','待核对','已创建 MR'];
- return groups.filter(v=>fixRuns.some(r=>r.state===v)).map(v=>v+' '+fixRuns.filter(r=>r.state===v).length).join('　·　')||'解决任务';
+function refreshRuns(){
+ const list=root.querySelector('#fxrows');
+ if(!list)return;
+ const selected=new Set(visibleRuns().filter(removable).map(r=>r.seq));
+ for(const seq of fixPicked)if(!selected.has(seq))fixPicked.delete(seq);
+ root.querySelector('#fxsummary').innerHTML=groupButtons();
+ list.innerHTML=fixRows();fixSelection();
 }
+function resetRuns(){runQuery='';runMine=false;runFilter='all';}
+root.addEventListener('click',e=>{
+ const button=e.target.closest('[data-group]');
+ if(!button||busy)return;
+ if(button.dataset.group==='reset'){
+  resetRuns();
+  root.querySelector('#ir-query').value='';root.querySelector('#ir-range').value='all';
+ }else runFilter=button.dataset.group;
+ refreshRuns();
+ root.querySelector('#fxsummary [aria-pressed=true]')?.focus({preventScroll:true});
+});
 
 let planReview=null;
-const awaitingPlan=r=>!!r?.plan&&['待确认','已暂缓'].includes(r.state);
+const awaitingPlan=r=>!!r?.plan&&!r.superseded&&['待确认','已暂缓'].includes(r.state);
 const fixing=r=>['排队中','分析中','执行中'].includes(r.state);
 function issueAction(t){
- const latest=fixRuns.find(r=>r.id===t.id);
+ const latest=latestFor(t);
  const reason=blocked(t);
- const start=label=>`<button data-fx="start" data-id="${esc(t.id)}" title="${esc(reason)}" ${syncing||reason?'disabled':''}>${label}</button>`;
- if(!latest)return start(working(t)?'识别中':reason?'待复核':'开始分析');
+ if(!latest){
+  if(reason)return `<button data-ix="view" data-id="${esc(t.id)}" title="${esc(reason)}">${working(t)?'查看进度':'复核归属'}</button>`;
+  return `<button data-fx="start" data-id="${esc(t.id)}" ${syncing?'disabled':''}>开始分析</button>`;
+ }
  const url=safeMrUrl(latest);
  if(latest.state==='已创建 MR'&&url)return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR</a>`;
  if(awaitingPlan(latest))return `<button data-fx="plan" data-seq="${esc(latest.seq)}">${latest.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
  const label=fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':latest.state==='已创建 MR'?'查看详情':'查看原因';
  return `<button data-fx="detail" data-seq="${esc(latest.seq)}">${label}</button>`;
 }
+
+function drawerNav(key,task){
+ const list=task?visibleRuns():visible();
+ const index=list.findIndex(row=>(task?row.seq:row.id)===key);
+ if(index<0||list.length<2)return '';
+ const nav=(delta,title,mark)=>{
+  const row=list[(index+delta+list.length)%list.length];
+  return `<button type="button" class="kc-btn quiet" data-neighbor="${esc(task?row.seq:row.id)}" data-kind="${task?'task':'ticket'}" aria-label="${title}">${mark}</button>`;
+ };
+ return `<span class="ir-nav">${nav(-1,'上一单','‹')}${index+1} / ${list.length}${nav(1,'下一单','›')}</span>`;
+}
+function runNav(r){
+ return location.hash==='#/runs'?drawerNav(r.seq,true):drawerNav(r.id,false);
+}
+function runTarget(r){
+ const t=rows.find(t=>t.id===r.id);
+ return t&&latestFor(t)?.seq===r.seq?targetButton(t):`<code>${esc(r.branch)}</code>`;
+}
+root.addEventListener('click',e=>{
+ const button=e.target.closest('[data-neighbor]');
+ if(!button||busy)return;
+ const key=button.dataset.neighbor;
+ const ticket=button.dataset.kind==='ticket'?visible().find(t=>t.id===key):null;
+ const run=ticket?latestFor(ticket):visibleRuns().find(r=>r.seq===key);
+ const drawer=root.querySelector('#ixdialog');
+ const ticketView=drawer.querySelector('[data-ticket-view]');
+ planReview=null;
+ if(ticket&&(ticketView||!run)){
+  drawer.innerHTML=details(ticket);drawer.scrollTop=0;
+  drawer.oncancel=e=>{if(busy)e.preventDefault();};
+ }else if(run){
+  if(awaitingPlan(run))return openPlan(run);
+  showFixDetail(run);
+ }
+ void loadFixes();
+});
+
 function reviewMarkup(){
  const {run:r,editing}=planReview;
  const plan=r.plan,t=rows.find(t=>t.id===r.id);
  const facts=t?.ai?.category?.result;
  const source=[t?.detail,t?.ai?.images?.notes,facts?.分析依据||facts?.理由].flat().filter(Boolean).join('\n');
- const context=[r.id,t?.module?.name,facts?.分类,r.repo+' / '+r.branch+' @ '+plan.baseSha.slice(0,9)].filter(Boolean);
+ const context=[r.id,t?.module?.name,facts?.分类,r.repo+' @ '+plan.baseSha.slice(0,9)].filter(Boolean);
  const blockedReason=blocked(t);
  const paused=r.state==='已暂缓';
  return `<div class="ip-review">
- <div class="ip-line ip-controls"><button class="kc-btn quiet" data-fx="leave-plan">← ${location.hash==='#/runs'?'解决任务':'问题单列表'}</button><span>任务 #${esc(r.seq)}</span></div>
- <div class="kc-heading"><div><h1>${esc(r.title)}</h1><p>${esc(context.join('　·　'))}</p></div></div>
+ <div class="ip-line ip-controls"><button class="kc-btn quiet" data-fx="leave-plan">← ${location.hash==='#/runs'?'解决任务':'问题单列表'}</button><span>任务 #${esc(r.seq)}</span>${editing?'':runNav(r)}</div>
+ <div class="kc-heading"><div><h1 id="ixhead" tabindex="-1" autofocus>${esc(r.title)}</h1><p>${esc(context.join('　·　'))}</p><div class="ir-target">目标分支　${runTarget(r)}</div></div></div>
  <div class="ip-flow"><div aria-current="step"><span>1</span>审阅方案</div><div><span>2</span>自动修复与验证</div><div><span>3</span>创建 MR</div></div>
  <p class="ip-note" role="status">先核对证据和方案，再决定是否让 AI 改代码。当前未修改任何文件。</p>
  <div class="ip-pair">
@@ -229,22 +359,29 @@ function reviewMarkup(){
  <div class="ip-buttons">${paused?'':'<button class="kc-btn" data-fx="hold">暂不修复</button>'}
  <button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>
  <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled':''}>确认方案并启动</button></div></div>`}
- <p role="alert" id="ip-alert">${esc(blockedReason)}</p>
+ <div role="alert" id="ip-alert">${esc(blockedReason)}</div>
  </section></div></div>`;
 }
 function openPlan(run){
  if(!awaitingPlan(run))return showFixDetail(run);
  clearTimeout(fixTimer);
  planReview={run,editing:false};
- render();
- root.querySelector('.ip-review h1')?.scrollIntoView?.({block:'nearest'});
+ const d=root.querySelector('#ixdialog');
+ d.innerHTML=reviewMarkup();
+ d.oncancel=e=>{
+  if(busy)return e.preventDefault();
+  planReview=null;void loadFixes();
+ };
+ if(!d.open)d.showModal();
+ d.querySelector('#ixhead').focus({preventScroll:true});
+ d.scrollTop=0;
 }
 async function decidePlan(action){
  const panel=root.querySelector('.ip-review'),alert=panel.querySelector('#ip-alert');
  const {run}=planReview,body={version:run.plan.version};
  if(action==='revise'){
   body.note=panel.querySelector('#ip-note').value.trim();
-  if(!body.note||body.note===run.note){alert.textContent='请先调整修复要求。';return;}
+  if(!body.note||body.note===run.note){alert.innerHTML=issueDiagnostics.validation('请先调整修复要求。',{action:'调整方案',id:run.id,seq:run.seq});return;}
  }
  lock(panel,true);
  try{
@@ -253,7 +390,7 @@ async function decidePlan(action){
   await goToFixes(action==='hold'?null:run.seq);
  }catch(e){
   // An interrupted decision must be checked against the server before another approval.
-  alert.textContent=e.message+'。请返回列表核对最新状态，系统不会自动重试。';
+  alert.innerHTML=errorHtml(e,'更新修复方案',{id:run.id,seq:run.seq});
   panel.querySelector('[data-fx=leave-plan]').disabled=false;
  }finally{
   busy=false;
@@ -276,7 +413,7 @@ function fixDetailAction(r){
  if(['待确认','已暂缓'].includes(r.state)&&r.plan){
   return `<button class="kc-btn primary" data-fx="plan" data-seq="${esc(r.seq)}">审阅方案</button>`;
  }
- if(['失败','已中断'].includes(r.state)&&!fixBusy(r.id)&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq){
+ if(['失败','已中断'].includes(r.state)&&!r.superseded&&!fixBusy(r.id)&&fixRuns.find(t=>t.id===r.id)?.seq===r.seq){
   const reason=blocked(rows.find(t=>t.id===r.id));
   return `<button class="kc-btn primary" data-fx="reanalyze" data-seq="${esc(r.seq)}" ${reason?'disabled title="'+esc(reason)+'"':''}>补充要求，重新分析</button>`;
  }
@@ -294,26 +431,28 @@ function fixTestResults(r){
 }
 function fixDetail(r){
  const ready=r.state==='已创建 MR',check=r.state==='待核对',queued=r.state==='排队中';
+ const diagnostic=issueDiagnostics.run(r),action=fixDetailAction(r);
+ const replaced=r.superseded&&r.state==='已中断'&&!diagnostic;
  const failed=['失败','已中断','UT 失败'].includes(r.state);
  const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
  const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','单元测试','提交代码','推送与创建 MR'];
- const summary={
+ const summary=replaced?'旧方案已失效':{
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
   '待核对':'MR 状态待核对','排队中':'任务已排队','UT 失败':'验证未通过，已停止提交',
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
  }[r.state]||'正在'+steps[r.step];
- const next=reviewing?'确认方案后才会修改代码。验证通过后自动提交、推送并创建 MR。':
+ const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认方案后才会修改代码。验证通过后自动提交、推送并创建 MR。':
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
   analyzing?'只读检查目标分支并生成方案。确认前不会修改业务代码。':
-  r.message||(ready?'请在 CodeHub 查看合并请求。':failed?'请核对任务记录。':'关闭详情后，任务仍会在后台继续。');
+  failed?'请查看下方诊断信息。':r.message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
  const reports=['已检出 '+r.branch+'。',r.summary,'定向与全量测试通过。','已提交通过验证的代码快照。','已推送分支并关联 '+r.id+'。'];
  const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改业务代码和回归测试。','先执行定向测试，通过后再跑全量回归。','核对工作区与验证快照。','正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
-  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing||check?r.message:failed?'':running[i];
+  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing?r.message:failed||check?'':running[i];
   const mark=state==='done'?kcIcon('check'):state==='failed'?kcIcon('close'):state==='uncertain'?'!':i+1;
   return `<div class="it-step ${state}"><span class="it-dot" aria-label="${esc(label)}">${mark}</span>
    <div><div class="it-stage">${name}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
@@ -321,15 +460,15 @@ function fixDetail(r){
  return `<div class="it-view">
  <div class="it-head"><div><div class="it-kicker it-flex">${kcIcon('layers')}<b>解决任务 #${esc(r.seq)}</b><i></i>${esc(r.id)}${r.attempt>1?' · 第 '+esc(r.attempt)+' 次尝试':''}</div>
   <h2 id="ixhead" tabindex="-1" autofocus>${esc(r.title||r.id)}</h2></div>
-  <button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
- <div class="it-callout ${tone}" role="status"><div class="it-badge">${kcIcon(ready?'check':failed||check?'alert':'clock')}</div>
-  <div><strong>${esc(summary)}</strong><p>${esc(next)}</p></div>${fixDetailAction(r)}</div>
+  ${runNav(r)}<button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
+ ${diagnostic?diagnostic+(action?'<div class="ir-followup">'+action+'</div>':''):`<div class="it-callout ${tone}" role="status"><div class="it-badge">${kcIcon(ready?'check':failed||check?'alert':'clock')}</div>
+  <div><strong>${esc(summary)}</strong><p>${esc(next)}</p></div>${action}</div>`}
  <div class="it-body">
   <section class="it-track"><div class="it-flex"><h3>执行流程</h3><span>${esc(r.step)} / ${steps.length} 步完成</span></div>${timeline}</section>
   <div class="it-info"><h3>任务信息</h3>
-   <dl><dt>代码仓</dt><dd>${esc(r.repo)}</dd><dt>目标分支</dt><dd><code>${esc(r.branch)}</code></dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
+   <dl><dt>代码仓</dt><dd>${esc(r.repo)}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}</dl>
    ${r.note?'<section class="it-group"><h3>修复要求</h3><p>'+esc(r.note)+'</p></section>':''}
-   <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}</section>
+   <section class="it-group"><h3>验证结果</h3>${fixTestResults(r)}<p>定向测试检查本次修复涉及的用例，全量回归检查整个项目的测试用例。</p></section>
    <details><summary>执行信息</summary><dl>
     <dt>修复分支</dt><dd><code>${esc(r.source||'—')}</code></dd>
     <dt>工作目录</dt><dd>${esc(r.dir||'—')}</dd>
@@ -352,19 +491,21 @@ function showFixDetail(r){
 function updateFixDetail(r){
  const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
  if(!panel||busy||panel.dataset.fixDetail!==r.seq)return;
- const d=panel.closest('dialog'),top=d.scrollTop,expanded=panel.querySelector('details').open;
+ const d=panel.closest('dialog'),top=d.scrollTop,expanded=panel.querySelector('.it-info > details').open;
+ const showing=panel.querySelector('.issue-diagnostic details')?.open;
  const selector=['#ixhead','[data-ix=close]','[data-fx=retry]','[data-fx=plan]','[data-fix-locate]','a','summary'].find(key=>panel.querySelector(key)===document.activeElement);
- const message=panel.querySelector('#fxerr').textContent;
+ const message=panel.querySelector('#fxerr');
  panel.innerHTML=fixDetail(r);
- panel.querySelector('details').open=expanded;
- panel.querySelector('#fxerr').textContent=message;
+ panel.querySelector('.it-info > details').open=expanded;
+ if(showing&&panel.querySelector('.issue-diagnostic details'))panel.querySelector('.issue-diagnostic details').open=true;
+ panel.querySelector('#fxerr').replaceWith(message);
  if(selector)(panel.querySelector(selector)||panel.querySelector('#ixhead')).focus({preventScroll:true});
  d.scrollTop=top;
 }
 root.addEventListener('click',event=>{
  const button=event.target.closest('[data-fix-locate]');
  if(!button)return;
- const details=button.closest('.it-view').querySelector('details');
+ const details=button.closest('.it-view').querySelector('.it-info > details');
  details.open=true;
  details.querySelector('summary').focus();
  details.scrollIntoView?.({block:'nearest'});
@@ -378,7 +519,8 @@ async function loadFixes(){
   if(generation!==fixGeneration)return;
   const previous=fixRuns;
   const changed=JSON.stringify(data.runs)!==JSON.stringify(previous);
-  fixError='';fixRuns=data.runs;fixRepos=data.repositories;
+  fixError='';fixRuns=data.runs;fixRepos=data.repositories||[];username=data.username||'';
+  root.querySelector('#ix-fix-error')?.replaceChildren();
   const selectable=new Set(fixRuns.filter(removable).map(r=>r.seq));
   for(const seq of fixPicked)if(!selectable.has(seq))fixPicked.delete(seq);
   const count=root.querySelector('[data-fx=runs] .kc-count');
@@ -388,27 +530,28 @@ async function loadFixes(){
    const list=root.querySelector('#fxrows');
    if(!!list!==!!fixRuns.length)render();
    else if(list){
-    root.querySelector('#fxsummary').textContent=fixSummary();
-    if(changed&&!busy){list.innerHTML=fixRows();fixSelection();}
+    if(changed&&!busy)refreshRuns();
    }
   }else if(changed&&root.querySelector('#ixrows')&&!busy)repaint();
   const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
   if(panel&&!busy&&changed){
    const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
    if(!run)panel.closest('dialog').close();
+   else if(JSON.stringify(previous.find(t=>t.seq===run.seq))===JSON.stringify(run))return;
    else if(awaitingPlan(run)&&previous.some(t=>t.seq===run.seq&&fixing(t)))openPlan(run);
    else updateFixDetail(run);
   }
  }catch(e){
   if(generation!==fixGeneration)return;
-  fixError=e.message;
-  const status=root.querySelector('#fxsummary');
-  if(status)status.textContent='未能更新任务状态 · '+fixError;
+  fixError=errorHtml(e,'更新解决任务');
+  const status=root.querySelector('#ix-fix-error');
+  if(status)status.innerHTML=fixError;
  }finally{
   if(generation===fixGeneration&&!planReview&&(location.hash==='#/runs'||(root.querySelector('#ixrows')&&fixRuns.some(fixing))))fixTimer=setTimeout(loadFixes,fixError?5000:2000);
  }
 }
 async function goToFixes(seq){
+ resetRuns();fixPicked.clear();
  if(location.hash!=='#/runs')history.pushState(null,'','#/runs');
  render();
  await loadFixes();
@@ -419,6 +562,13 @@ async function goToFixes(seq){
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
  const items=form?[...form.querySelectorAll('.fxitem')].map(el=>({id:el.dataset.id,repo:el.querySelector('[name=repo]').value.trim(),branch:el.querySelector('[name=branch]').value.trim()})):[];
+ for(const item of items){
+  const reason=!item.repo?'请选择或填写代码仓。':issueTarget.error(item.branch,username,item.id);
+  if(reason){
+   d.querySelector('#fxerr').innerHTML=issueDiagnostics.validation(reason,{id:item.id,action:'发起修复分析'});
+   return;
+  }
+ }
  const body=form?{items,note:form.elements.note.value.trim(),review:true}:{review:true};
  lock(d,true);
  try{
@@ -428,14 +578,14 @@ async function launchFix(form,retry){
   await goToFixes(result.ids?.length===1?result.ids[0]:null);
  }catch(e){
   const target=d.querySelector('#fxerr')||d.querySelector('p');
-  target.textContent=e.message+'。若请求中断，请先到解决任务核对状态。';
+  target.innerHTML=errorHtml(e,'发起修复分析',{id:items[0]?.id,seq:retry});
  }finally{lock(d,false);}
 }
 root.addEventListener('click',async e=>{
  const btn=e.target.closest('[data-fx]');if(!btn||busy)return;
  const action=btn.dataset.fx;
  if(action==='runs'){location.hash='#/runs';return;}
- if(action==='leave-plan'){planReview=null;render();void loadFixes();return;}
+ if(action==='leave-plan'){planReview=null;root.querySelector('#ixdialog').close();void loadFixes();return;}
  if(action==='adjust'||action==='cancel-adjust'){
   planReview.editing=action==='adjust';
   root.querySelector('.ip-review').outerHTML=reviewMarkup();
@@ -446,15 +596,15 @@ root.addEventListener('click',async e=>{
   const targets=btn.dataset.id?rows.filter(t=>t.id===btn.dataset.id):selectedRows();
   await loadFixes();
   if(!root.querySelector('#ixrows')||busy||root.querySelector('dialog[open]')||syncing)return;
-  if(fixError)return root.querySelector('.ixfoot').textContent=fixError;
+  if(fixError)return;
   if(targets.length>100)return root.querySelector('.ixfoot').textContent='一次最多启动 100 单，请分批选择';
-  const existing=targets.length===1&&fixRuns.find(r=>r.id===targets[0].id);
+  const existing=targets.length===1&&latestFor(targets[0]);
   if(existing&&awaitingPlan(existing))return openPlan(existing);
   if(existing&&fixBusy(existing.id))return showFixDetail(existing);
   return fixConfig(targets);
  }
  if(action==='confirmRemove')return removeFixes(btn);
- if(action==='removeMany')return confirmFixRemoval(root.querySelector('#ixdialog'),fixRuns.filter(t=>fixPicked.has(t.seq)));
+ if(action==='removeMany')return confirmFixRemoval(root.querySelector('#ixdialog'),visibleRuns().filter(t=>fixPicked.has(t.seq)));
  if(action==='retry')return launchFix(null,btn.dataset.seq);
  const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
  if(!r)return;
@@ -478,40 +628,140 @@ function checkState(){
  all.disabled=!count;
  all.checked=count>0&&picked.size===count;
  all.indeterminate=picked.size>0&&picked.size<count;
- document.querySelector('#ixregular').hidden=!!picked.size;
- document.querySelector('#ixbatch').hidden=!picked.size;
- const countBlocked=selectedRows().filter(blocked).length;
- document.querySelector('#ixbatch [data-fx=start]').disabled=syncing||!!countBlocked;
- document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单'+(countBlocked?' · '+countBlocked+' 单识别未完成或待复核':'');
+ const selecting=picked.size>0||mode==='board'&&batch;
+ document.querySelector('#ixregular').hidden=selecting;
+ document.querySelector('#ixbatch').hidden=!selecting;
+ for(const b of root.querySelectorAll('#ixbatch [data-ix]:not([data-ix=clear])'))b.disabled=syncing||!picked.size;
+ const selected=selectedRows(),countBlocked=selected.filter(blocked).length;
+ const available=selected.filter(t=>!blocked(t)&&!latestFor(t)).length;
+ root.querySelector('#ixbatch [data-ix=only-ready]').hidden=!available||available===selected.length;
+ document.querySelector('#ixbatch [data-fx=start]').disabled=syncing||!!countBlocked||available!==selected.length||!picked.size;
+ document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单'+(countBlocked?' · '+countBlocked+' 单识别未完成或待复核':available<selected.length?' · 含已有任务':'');
  for(const input of document.querySelectorAll('#ixrows [data-pick]')){
   input.checked=picked.has(input.dataset.pick);
-  input.closest('tr').classList.toggle('ixselected',input.checked);
+  input.closest('[data-row]').classList.toggle('ixselected',input.checked);
  }
 }
 function capture(d,targets){
  d.dataset.targets=targets.map(t=>t.id).join(',');
  return '<ul class="ixchosen">'+targets.map(t=>'<li><b>'+esc(t.id)+'</b> '+esc(t.title)+'</li>').join('')+'</ul>';
 }
+function issueProblem(t){
+ const run=latestFor(t);
+ if(!run)return '';
+ const label=run.state==='待核对'?'远端状态待核对':run.state==='UT 失败'?'单元测试失败':['失败','已中断'].includes(run.state)?run.state:'';
+ return label?`<button class="iv-problem" data-fx="detail" data-seq="${esc(run.seq)}">${label} · 查看原因</button>`:'';
+}
 function list(){return visible().map(t=>{
- const {v,m,title,status}=result(t);
+ const {m,title,status}=result(t);
  const biz=t.ai?.business,kind=t.ai?.category;
  const pending=!t.manual?.module&&cfg.enabled&&(!m.name||biz?.review);
- return `<tr data-row="${esc(t.id)}" class="${picked.has(t.id)?'ixselected':''}"><td><input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}" ${picked.has(t.id)?'checked':''}><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button></td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td><b>${esc(v.code||'—')}</b>　${esc(v.build||v.spc||'')}<small>${esc(v.raw.split(' ')[0])}${t.manual?.raw?' · 手动':''}</small></td><td>${esc(v.branch||"—")}</td><td>${working(t)&&t.job.module&&!t.manual?.module?`<span class="ixworking">${stages[t.job.stage]}</span>`:`<span class="${pending?'pending':'ok'}">${esc(m.name||(cfg.enabled?'待复核':'未启用'))}</span><small>${esc(t.manual?.module?'手动':biz?.error?'调用失败':biz?.result?[biz.result.置信度+'置信度',pending?'待复核':''].filter(Boolean).join(' · '):m.reason)}</small>`}</td>
- <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops">${issueAction(t)}${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
- }).join('')||'<tr><td colspan="8">'+(mine&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取')+'</td></tr>';
+ return `<tr data-row="${esc(t.id)}" class="${picked.has(t.id)?'ixselected':''}"><td><input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}" ${picked.has(t.id)?'checked':''}><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${esc(t.id)}</a></td><td><button data-ix="view" data-id="${esc(t.id)}">${esc(title||"无标题")}</button>${issueProblem(t)}</td><td>${esc(status)}<small>${esc(t.handler)}</small></td><td>${versionButton(t)}</td><td>${targetButton(t)}</td><td>${working(t)&&t.job.module&&!t.manual?.module?`<span class="ixworking">${stages[t.job.stage]}</span>`:`<span class="${pending?'pending':'ok'}">${esc(m.name||(cfg.enabled?'待复核':'未启用'))}</span><small>${esc(t.manual?.module?'手动':biz?.error?'调用失败':biz?.result?[biz.result.置信度+'置信度',pending?'待复核':''].filter(Boolean).join(' · '):m.reason)}</small>`}</td>
+ <td>${working(t)&&t.job.category?`<span class="ixworking">${t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类'}</span>`:`${esc(kind?.result?.分类||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'))}<small>${kind?.result?esc(kind.result.置信度)+'置信度'+(kind.result.置信度==='低'?' · 待复核':''):kind?.error?'待复核':''}</small>`}</td><td class="ixops">${issueAction(t)}${[['edit','编辑'],['again','重新推断'],['remove','删除']].map(([k,n])=>`<button ${fixBusy(t.id)?'disabled title="请先处理关联的解决任务"':syncing||k==='again'&&working(t)?'disabled':''} data-ix="${k}" data-id="${esc(t.id)}">${n}</button>`).join('')}<small>${esc([...t.warnings,t.job?.stage==='interrupted'?'推断中断，请重试':t.job?.stage==='failed'?'推断失败，请重试':''].filter(Boolean).join('、'))}</small></td></tr>`;
+ }).join('')||'<tr><td colspan="8">'+(scope==='mine'&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取')+'</td></tr>';
 }
+function boardContent(){
+ return issueBoard(visible(),{latest:latestFor,blocked,action:issueAction,target:targetButton,picked,batch:batch||picked.size>0,repo:repoFor});
+}
+function collection(){
+ const board=mode==='board',items=inScope();
+ const head=issueHead({scope,mode,mine:rows.filter(t=>todoIds.has(t.id)).length,total:rows.length,
+  fetched:rows.filter(t=>fetched.has(t.id)).length,sync:syncStatus()});
+ const fields=issueFilters({rows:items,query,filter,state});
+ const labels=['问题单标题','DTS 状态','问题版本','目标分支','业务模块','问题单类型','操作'];
+ const all='<input class="ixpick" type="checkbox" id="ixcheckall" aria-label="全选当前筛选结果" title="全选当前筛选结果">';
+ return `<section class="kc-panel ixbox iv-collection">${head}
+ <div class="ixline ixbar">${fields}<div class="ixline" id="ixregular">
+ ${board?'<button class="kc-btn" data-ix="batch">批量操作</button>':`<button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button>`}
+ <span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
+ <div id="ixbatch" hidden class="ixline">
+  ${board?all:''}<strong id="ixselected" role="status"></strong>
+  <button class="kc-btn primary" data-fx="start">开始分析</button>
+  <button class="kc-btn quiet" data-ix="only-ready" hidden>只选可分析的单据</button>
+  <button class="kc-btn" data-ix="picked">重新推断</button>
+  <button class="kc-btn" data-ix="reload">重新抓取</button>
+  <button class="kc-btn" data-ix="discard">删除本地记录</button>
+  <button data-ix="clear">取消选择</button>
+ </div></div>
+ <div id="ixprogress" role="status">${progress()}</div>
+ ${fetchProblems}
+ ${board?'':`<div class="iv-wide"><table aria-label="问题单列表"><thead><tr><th>${all}单号</th>${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
+ <div class="ixfoot" role="status">${esc(summary())}</div></section>
+ ${board?`<div id="ixrows" class="iv-board">${boardContent()}</div>`:''}`;
+}
+function openTarget(ticket){
+ const target=targetFor(ticket);
+ if(target.locked||working(ticket))return;
+ const dialog=root.querySelector('#iv-target-dialog');
+ const candidates=fixRuns.filter(r=>target.run&&r.repo===target.run.repo).map(r=>r.branch);
+ targetEdit=target;
+ dialog.innerHTML=issueTarget.editor(target,candidates);
+ dialog.oncancel=e=>{if(busy)e.preventDefault();};
+ dialog.showModal();
+ const form=dialog.querySelector('form');
+ issueTarget.preview(form,target,username);
+ form.elements.target.select();
+}
+async function saveTarget(form){
+ const ticket=targetEdit;
+ const dialog=form.closest('dialog'),alert=form.querySelector('#iv-target-error'),value=form.elements.target.value.trim();
+ const problem=issueTarget.error(value,username,ticket.id);
+ if(problem){
+  form.elements.target.setAttribute('aria-invalid','true');form.elements.target.focus();
+  alert.innerHTML=issueDiagnostics.validation(problem,{action:'修改目标分支',id:ticket.id});return;
+ }
+ if(form.querySelector('[type=submit]').disabled)return;
+ const run=ticket.run,body={branch:value===ticket.suggested?null:value};
+ lock(dialog,true);fixGeneration++;clearTimeout(fixTimer);
+ try{
+  let seq;
+  if(run){
+   if(run.plan)body.version=run.plan.version;
+   const result=await request(base+'/runs/'+encodeURIComponent(run.seq)+'/retarget','POST',body);
+   seq=result.ids?.[0];
+   if(!seq)throw Error('未收到新的任务编号，请检查解决任务');
+  }else await request(base+'/'+encodeURIComponent(ticket.id)+'/target','PUT',body);
+  const row=rows.find(t=>t.id===ticket.id);
+  if(row)row.targetBranch=body.branch;
+  dialog.close();
+  planReview=null;targetEdit=null;busy=false;
+  msg=ticket.id+' 的目标分支已更新';
+  if(seq){
+   state='';await goToFixes(seq);
+  }else{
+   if(row&&!visible().includes(row))query='';
+   render();void loadFixes();
+  }
+ }catch(e){
+  alert.innerHTML=errorHtml(e,run?'换分支并重新分析':'修改目标分支',{id:ticket.id,seq:run?.seq});
+  lock(dialog,false);
+  if(run||e.status===409){
+   form.querySelector('[type=submit]').remove();
+   form.querySelector('[data-ix=restore-target]').remove();
+   form.elements.target.disabled=true;
+   form.querySelector('[data-ix=close]').textContent='关闭并核对任务';
+   dialog.onclose=()=>{dialog.onclose=null;planReview=null;showPage();void refreshListAfterTarget();};
+  }
+  void loadFixes();
+ }finally{busy=false;}
+}
+async function refreshListAfterTarget(){
+ try{await refresh();repaint()}catch(e){warning='请刷新页面核对分支设置';}
+}
+
+
 function page(){
  const settings=location.hash==='#/settings',runs=location.hash==='#/runs';
  const check=(key,label)=>`<label><input type="checkbox" name="${key}" ${!cfg.text&&['vision','category'].includes(key)?'disabled':''} ${cfg[key]?'checked':''}> ${label}</label>`;
  return `<div class="kc ix"><aside class="kc-sidebar"><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('grid')}<span>返回工具中心</span></a></nav>
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.255 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.256 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
-<main class="kc-content">${planReview?reviewMarkup():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别发送版本和业务模块。</p></div>
+<main class="kc-content"><div class="kc-heading"><div><h1>问题单自动化</h1><p>首次打开列表时同步当前 DTS 账号的待处理单，自动识别问题版本和业务模块。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
-<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings||runs?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${rows.length}</span></button><button data-fx="runs" class="${runs?'active':''}">${kcIcon('layers')}解决任务<span class="kc-count">${fixRuns.length}</span></button><button data-ix="settings"  class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
+<nav class="kc-tabs" aria-label="问题单自动化功能"><button data-ix="back" class="${settings||runs?'':'active'}">${kcIcon('grid')}问题单列表<span class="kc-count">${inScope().length}</span></button><button data-fx="runs" class="${runs?'active':''}">${kcIcon('layers')}解决任务<span class="kc-count">${fixRuns.length}</span></button><button data-ix="settings"  class="${settings?'active':''}">${kcIcon('settings')}识别配置</button><span class="kc-tab-note">${kcIcon('shield')} ${dtsConfigured?'DTS Token 已配置':'DTS Token 未配置'}　<a data-dts-link href="/index.html#/home/settings?dts">DTS 刷新设置 ↗</a></span></nav>
  ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
- ${!settings&&syncError?`<div class="ixnote" role="alert">${esc(syncError)}</div>`:''}
+ ${!settings?`<div id="ix-sync-error">${syncError}</div><div id="ix-fix-error">${fixError}</div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
  ${!settings&&!dtsConfigured?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
  ${runs?fixPanel():settings?`<form id="ixconfig" class="kc-panel ixform">
@@ -529,37 +779,41 @@ ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh
  <div id="ixfiles">${docs.map(d=>`<label><input type="checkbox" value="${esc(d.id)}" name="doc" ${cfg.documents.includes(d.id)?'checked':''}> ${esc(d.name+" · "+(d.folder||"根目录"))}</label>`).join('')}</div>
  <div class="ixline"><label class="kc-btn">上传文档<input hidden type="file" id="ixupload" accept=".md,.txt"></label><a download="业务模块模板.md" href="data:text/plain;charset=utf-8,${encodeURIComponent(example)}">下载模板</a><span>上传至知识中心根目录 · UTF-8 MD / TXT，最多 8 份，合计 ≤ 1 MB</span></div></fieldset>
  <hr><div class="ixline"><button class="kc-btn primary">保存并编译</button><span role="status" id="ixmsg">${esc(msg)}</span></div></form>`:
- `<section class="kc-panel ixbox"><div class="ixline todo-head"><div class="todo-switch"><button data-ix="mine" aria-pressed="${mine}">我的待处理　${rows.filter(t=>todoIds.has(t.id)).length}</button><button data-ix="local" aria-pressed="${!mine}">全部记录　${rows.length}</button></div><span role="status">${esc(syncStatus())}</span></div><div class="ixline ixbar"><input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、版本或模块" value="${esc(query)}"><select aria-label="筛选问题单" id="ixfilter">${[['','全部问题单'],...(cfg.enabled||cfg.text&&cfg.category?[['?','待复核']]:[]),...Array.from(new Set(inScope().map(t=>result(t).v.code).filter(Boolean)),v=>[v,v])].map(([v,n])=>`<option value="${esc(v)}" ${filter===v?'selected':''}>${esc(n)}</option>`).join('')}</select><div class="ixline" id="ixregular"><button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button><span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
- <div id="ixbatch" hidden class="ixline">
-  <strong id="ixselected" role="status"></strong>
-  <button class="kc-btn primary" data-fx="start" ${syncing?'disabled':''}>开始分析</button>
-  <button class="kc-btn" ${syncing?'disabled':''} data-ix="picked">重新推断</button>
-  <button class="kc-btn" ${syncing?'disabled':''} data-ix="reload">重新抓取</button>
-  <button class="kc-btn" ${syncing?'disabled':''} data-ix="discard">删除本地记录</button>
-  <button data-ix="clear">取消选择</button>
- </div></div>
- <div id="ixprogress" role="status">${progress()}</div><div style="overflow:auto"><table><thead><tr><th><input class="ixpick" type="checkbox" id="ixcheckall" aria-label="全选当前筛选结果" title="全选当前筛选结果">单号</th>${['问题单标题','DTS 状态','发送版本','建议修复分支','业务模块','问题单类型','操作'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>
- <div class="ixfoot" role="status">${esc(summary())}</div></section>`}
-`}
- <dialog id="ixdialog" aria-labelledby="ixhead"></dialog></main></div></div>`;
+ collection()}
+ <dialog id="ixdialog" aria-labelledby="ixhead"></dialog>
+ <dialog id="iv-target-dialog" aria-label="修改目标分支"></dialog></main></div></div>`;
 }
 document.addEventListener('input',e=>{
  const el=e.target;
- if(el.id==='ixquery'||el.id==='ixfilter'){query=document.querySelector('#ixquery').value;filter=document.querySelector('#ixfilter').value;repaint();}
+ if(el.id==='ir-query'){runQuery=el.value;refreshRuns();return;}
+ if(el.id==='ixquery'){query=el.value;repaint()}
+ if(el.form?.id==='iv-target-form')issueTarget.preview(el.form,targetEdit,username);
+ if(el.id==='ixfilter'||el.id==='ixstate')applyFilters();
  if(el.form?.id==='ixconfig'&&el.name==='text')for(const key of ['vision','category'])el.form.elements[key].disabled=!el.checked;
  if(el.form?.id==='ixconfig'&&el.name==='enabled')document.querySelector('#ixdocs').disabled=!el.checked;
 });
 
+function applyFilters(){
+ filter=root.querySelector('#ixfilter').value;state=root.querySelector('#ixstate').value;repaint();
+}
 async function request(path,method='GET',body){
  const options={method};
  if(body instanceof FormData)options.body=body;
  else if(body){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(body);}
- const response=await fetch(path,options);
+ let response;
+ try{response=await fetch(path,options)}catch(e){throw issueDiagnostics.http(e.message,method,path,0)}
  const data=await response.json().catch(()=>null);
- if(!response.ok||!data)throw Error(data?.message||'请求失败，请检查服务连接');
+ if(!response.ok||!data)throw issueDiagnostics.http(data?.message,method,path,response.status);
  return data;
 }
-function render(){trimSelection();root.innerHTML=page();checkState();fixSelection();schedule();}
+function render(){
+ const wide=root.querySelector('.iv-wide');
+ if(wide)scrollLeft=wide.scrollLeft;
+ if(scope==='fetched'&&!inScope().length)switchScope('mine');
+ if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
+ trimSelection();root.innerHTML=page();checkState();fixSelection();schedule();
+ const table=root.querySelector('.iv-wide');if(table)table.scrollLeft=scrollLeft;
+}
 function schedule(ms=1200){
  clearTimeout(timer);
  if(rows.some(working)&&root.querySelector('#ixrows')&&!document.hidden)timer=setTimeout(poll,ms);
@@ -568,6 +822,12 @@ function repaint(){
  const table=root.querySelector('#ixrows');
  if(!table)return;
  trimSelection();
+ if(mode==='board'){
+  const focused=document.activeElement?.closest('[data-row]');
+  const previous=focused&&[...focused.querySelectorAll('input,button,a')].indexOf(document.activeElement);
+  table.innerHTML=boardContent();
+  if(focused)[...table.querySelectorAll('[data-row]')].find(el=>el.dataset.row===focused.dataset.row)?.querySelectorAll('input,button,a')[previous]?.focus({preventScroll:true});
+ }else{
  const next=document.createElement('tbody');
  next.innerHTML=list();
  // Preserve focus, scroll, open dialogs and unchanged controls as results arrive.
@@ -576,6 +836,7 @@ function repaint(){
   const row=table.rows[i],fresh=next.rows[i];
   if(row.dataset.row!==fresh.dataset.row||row.cells.length!==fresh.cells.length){row.replaceWith(fresh.cloneNode(true));continue;}
   for(let j=0;j<row.cells.length;j++)if(!row.cells[j].isEqualNode(fresh.cells[j]))row.cells[j].replaceWith(fresh.cells[j].cloneNode(true));
+ }
  }
  checkState();
  root.querySelector('.ixfoot').textContent=summary();
@@ -602,9 +863,14 @@ async function poll(){
  try{
   const data=await request(base+(revision?'?since='+encodeURIComponent(revision):''));
   if(generation!==epoch||busy||syncing||!root.querySelector('#ixrows'))return schedule();
+  if(!syncError)root.querySelector('#ix-sync-error')?.replaceChildren();
   if(!data.unchanged){accept(data);repaint();}
   else schedule();
- }catch{schedule(4000);}
+ }catch(e){
+  const error=root.querySelector('#ix-sync-error');
+  if(error&&!syncError)error.innerHTML=errorHtml(e,'更新识别进度');
+  schedule(4000);
+ }
 }
 async function refresh(){
  const generation=++epoch;
@@ -618,11 +884,16 @@ async function sync(){
  try{
   await request(base+'/sync','POST',{});
   await refresh();
-  if(filter&&filter!=='?'&&!inScope().some(t=>t.version.code===filter))filter='';
- }catch(error){syncError=error.message;}
+  if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
+ }catch(error){syncError=errorHtml(error,'同步我的待处理');}
  finally{
   syncing=false;
-  if(!planReview&&location.hash!=='#/settings'&&location.hash!=='#/runs'&&!root.querySelector('dialog[open]')){
+  if(!planReview&&location.hash!=='#/settings'&&location.hash!=='#/runs'){
+   const modal=root.querySelector('dialog[open]');
+   if(modal){
+    modal.addEventListener('close',()=>{if(modal.isConnected&&!busy)render();},{once:true});
+    return;
+   }
    const input=document.activeElement,search=input?.id==='ixquery';
    const caret=search?input.selectionStart:0;
    render();
@@ -646,16 +917,18 @@ function lock(form,value){
 }
 root.addEventListener('change',async e=>{
  const input=e.target;
+ if(input.id==='ir-range'){runMine=input.value==='mine';refreshRuns();return;}
+ if(input.id==='ixfilter'||input.id==='ixstate')return applyFilters();
  if(input.id==='ixcheckall'||input.dataset.pick){
   const ids=input.id==='ixcheckall'?visible().map(t=>t.id):[input.dataset.pick];
   for(const id of ids)if(input.checked)picked.add(id);else picked.delete(id);
-  checkState();return;
+  if(mode==='board')repaint();else checkState();return;
  }
  if(input.id!=='ixupload'||busy)return;
  const file=input.files[0],form=input.form,note=form.querySelector('#ixmsg');
  if(!file)return;
  input.value='';note.className='error';
- if(!/\.(md|txt)$/i.test(file.name)||file.size>1048576)return note.textContent='请选择不超过 1 MB 的 Markdown 或 TXT 文档';
+ if(!/\.(md|txt)$/i.test(file.name)||file.size>1048576)return note.innerHTML=issueDiagnostics.validation('请选择不超过 1 MB 的 Markdown 或 TXT 文档',{action:'上传知识文档'});
  const body=new FormData();body.append('file',file);
  lock(form,true);note.textContent='正在上传…';
  try{
@@ -664,19 +937,20 @@ root.addEventListener('change',async e=>{
   docs.push(doc);
   form.querySelector('#ixfiles').insertAdjacentHTML('beforeend',`<label><input type="checkbox" name="doc" value="${esc(doc.id)}" checked> ${esc(doc.name)} · 根目录</label>`);
   note.className='';note.textContent='已上传到知识中心，请保存并编译';
- }catch(error){note.textContent=error.message;}
+ }catch(error){note.innerHTML=errorHtml(error,'上传知识文档');}
  finally{lock(form,false);}
 });
 root.addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy)return;
+ if(e.target.id==='iv-target-form')return saveTarget(e.target);
  if(e.target.id==='fixForm')return launchFix(e.target);
  const f=e.target,data=new FormData(f),note=f.querySelector('#ixmsg');
  const enabled=data.has('enabled'),active=data.get('active').trim().toUpperCase();
  const documents=data.getAll('doc');
  note.className='error';
- if(active&&!/^\d{1,3}[AB]$/.test(active))return note.textContent='请填写版本代号，例如 27B';
- if(enabled&&(!documents.length||documents.length>8))return note.textContent='请勾选 1 至 8 份文档';
+ if(active&&!/^\d{1,3}[AB]$/.test(active))return note.innerHTML=issueDiagnostics.validation('请填写版本代号，例如 27B',{action:'保存自动化设置'});
+ if(enabled&&(!documents.length||documents.length>8))return note.innerHTML=issueDiagnostics.validation('请勾选 1 至 8 份文档',{action:'保存自动化设置'});
  const next={enabled,active,text:data.has('text'),vision:f.elements.vision.checked,category:f.elements.category.checked,documents:enabled?documents:cfg.documents,comments:data.has('comments'),mrs:data.has('mrs')};
  lock(f,true);note.textContent='正在保存…';
  try{
@@ -685,14 +959,14 @@ root.addEventListener('submit',async e=>{
   msg=enabled?'编译成功 · '+saved.modules.length+' 个模块，'+saved.terms+' 个关键词及仓库名':'设置已保存，知识注入已关闭';
   try{await refresh();}catch{warning='配置已保存，列表刷新失败，请刷新页面';}
   render();
- }catch(error){note.textContent=error.message;}
+ }catch(error){note.innerHTML=errorHtml(error,'保存自动化设置');}
  finally{lock(f,false);}
 });
 function analysisPanel(t){
  const {business,category,images}=t.ai||{};
  const mod=working(t)&&t.job.module,kind=working(t)&&t.job.category;
  const b=!mod&&business?.result,c=!kind&&category?.result;
- const trace=(label,record)=>record?`<p>${label} · ${esc(record.model)} · ${esc(new Date(record.at).toLocaleString())}<br>${esc(record.sources.join('、'))}${record.error?'<br>'+esc(record.error):''}</p>`:`<p>${label} · 待重新推断</p>`;
+ const trace=(label,record)=>record?`<p>${label} · ${esc(record.model)} · ${esc(new Date(record.at).toLocaleString())}<br>${esc(record.sources?.join('、'))}${record.error?'<br>推断未完成。':''}</p>${record.error?errorHtml(Error(record.error),label,{id:t.id}):''}`:`<p>${label} · 待重新推断</p>`;
  const line=(label,value)=>value?.length?`<p><b>${label}</b>　${esc(Array.isArray(value)?value.join('、'):value)}</p>`:'';
  return `<section class="ixtrace"><strong>识别记录</strong>
  ${working(t)?`<p>后台推断 · ${stages[t.job.stage]}，关闭窗口后仍会继续处理。</p>`:t.job?.stage==='interrupted'?'<p>服务重启或配置已变更，推断中断，请重新推断。</p>':''}
@@ -705,40 +979,45 @@ function analysisPanel(t){
  ${c?`<hr><h3>问题单类型 · ${esc(c.分类)} · ${esc(c.置信度)}置信度</h3>${line('理由',c.理由)}${line('分析依据',c.分析依据)}${line('建议方案',c.方案)}`:''}`;
 }
 function details(t){
- const v=t.version,m=t.module;
- return `<h2 id="ixhead">${esc(t.title||t.id)}</h2><p>${esc([t.id,t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
+ const v=t.version,m=t.module,reason=blocked(t);
+ return `<div class="ixline" data-ticket-view><h2 id="ixhead">${esc(t.title||t.id)}</h2>${drawerNav(t.id,false)}</div><p>${esc([t.id,t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
  ${t.manual?.raw||t.manual?.module?`<p>已手动修正 · 原始推断为 ${esc(t.automatic.version.raw||'未知版本')} / ${esc(t.automatic.module.name||'待复核')}</p>`:''}
+ ${reason&&!working(t)?'<p class="ixask">'+esc(reason)+'</p>':''}
  ${analysisPanel(t)}
- <hr><h3>发送版本 · ${esc(v.code||'待确认')}</h3><p>${esc(v.raw||'无版本字段')}　${esc(v.source)}</p>
- <p>${esc([v.stage,v.basis].filter(Boolean).join(' · '))}</p><p>建议分支　<b>${esc(v.branch||'待确认')}</b></p>
+ <hr><h3>问题版本 · ${esc(v.code||'待确认')}</h3><p>${esc(v.raw||'无版本字段')}　${esc(v.source)}</p>
+ <p>${esc([v.stage,v.basis].filter(Boolean).join(' · '))}</p><p>建议分支　<b>${esc(v.branch||'待确认')}</b></p><div class="ir-target">目标分支　${targetButton(t)}</div>
  <hr><h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||m.reason)}</h3>
  <p>${working(t)?'':esc(m.reason)+' · '}以下为规则预扫描结果</p>
- ${m.candidates.map(c=>'<p>'+esc([c.name,c.group,c.owner,...c.evidence].filter(Boolean).join('　'))+'</p>').join('')}
- ${m.hints.length?'<p>辅助线索　'+esc(m.hints.join('、'))+'</p>':''}
+ ${(m.candidates||[]).map(c=>'<p>'+esc([c.name,c.group,c.owner,...c.evidence].filter(Boolean).join('　'))+'</p>').join('')}
+ ${m.hints?.length?'<p>辅助线索　'+esc(m.hints.join('、'))+'</p>':''}
  <p>${esc(t.warnings.join('、'))}</p><details><summary>单据详情与抓取记录</summary>
- ${[['特性',t.feature],['详细描述',t.detail],['方案设计',t.solution],['评论',t.comments],['关联仓库',t.projects.join('、')],['抓取时间',new Date(t.updated).toLocaleString()]].filter(([,value])=>value).map(([label,value])=>'<strong>'+label+'</strong><p>'+esc(value)+'</p>').join('')}</details>
- <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button><button class="kc-btn" data-ix="edit" data-id="${esc(t.id)}" ${syncing?'disabled':''}>手动修正</button><button class="kc-btn primary" data-ix="again" data-id="${esc(t.id)}" ${syncing||working(t)?'disabled':''}>重新推断</button></div>`;
+ ${[['特性',t.feature],['详细描述',t.detail],['方案设计',t.solution],['评论',t.comments],['关联仓库',t.projects.join('、')],['抓取时间',t.updated&&new Date(t.updated).toLocaleString()]].filter(([,value])=>value).map(([label,value])=>'<strong>'+label+'</strong><p>'+esc(value)+'</p>').join('')}</details>
+ <div class="ixline ixactions"><button class="kc-btn" data-ix="close">关闭</button><button class="kc-btn" data-ix="edit" data-id="${esc(t.id)}" ${syncing||fixBusy(t.id)?'disabled':''}>手动修正</button><button class="kc-btn primary" data-ix="again" data-id="${esc(t.id)}" ${syncing||working(t)||fixBusy(t.id)?'disabled':''}>重新推断</button></div>`;
 }
 function fetchDialog(){
  return `<h2 id="ixhead">抓取问题单</h2>${dtsConfigured?`<p>输入 DTS 单号，用换行、空格或逗号分隔，最多 20 个。已有单据将更新。</p>
- <textarea id="ixids" aria-label="DTS 单号" rows="5" placeholder="DTS…"></textarea><p id="ixerr" role="alert"></p>`:`<p>请先在 <a href="/index.html#/home/settings">配置中心</a> 中配置 DTS Token。</p>`}
+ <textarea id="ixids" aria-label="DTS 单号" rows="5" placeholder="DTS…"></textarea><div id="ixerr" role="alert"></div>`:`<p>请先在 <a href="/index.html#/home/settings">配置中心</a> 中配置 DTS Token。</p>`}
  <div class="ixline"><button class="kc-btn" data-ix="close">取消</button>${dtsConfigured?'<button class="kc-btn primary" data-ix="go">开始抓取</button>':''}</div>`;
 }
 async function runFetch(dialog){
  const ids=[...new Set(dialog.querySelector('#ixids').value.trim().toUpperCase().split(/[\s,，]+/))];
  const note=dialog.querySelector('#ixerr');
- if(ids.length>20||!ids.every(id=>/^DTS\d{5,24}$/.test(id)))return note.textContent='请输入 1 至 20 个有效的 DTS 单号';
+ if(ids.length>20||!ids.every(id=>/^DTS\d{5,24}$/.test(id)))return note.innerHTML=issueDiagnostics.validation('请输入 1 至 20 个有效的 DTS 单号，每个单号由 DTS 和 5 至 24 位数字组成。',{action:'按单号抓取'});
  lock(dialog,true);note.textContent='正在抓取 '+ids.length+' 张问题单…';
  try{
   const data=await request(base+'/fetch','POST',{ids});
   const updated=new Set(data.items.map(t=>t.id));
-  if(mine)picked.clear();
-  mine=false;rows=[...data.items,...rows.filter(t=>!updated.has(t.id))];
+  if(!updated.size&&data.errors.length){
+   note.innerHTML=data.errors.map(e=>errorHtml(Error(e.message),'按单号抓取',{id:e.id})).join('');return;
+  }
+  if(scope==='mine')previousFilters={query,filter,state};
+  fetched=updated;switchScope('fetched');clearFilters();picked.clear();batch=false;
+  rows=[...data.items,...rows.filter(t=>!updated.has(t.id))];
   warning=data.warning;revision='';track();
-  msg=['成功抓取 '+updated.size+' 单',...data.errors.map(e=>e.id+' '+e.message)].join(' · ');
-  query=filter='';
+  msg='成功抓取 '+updated.size+' 单'+(data.errors.length?' · 失败 '+data.errors.length+' 单':'');
+  fetchProblems=data.errors.map(e=>errorHtml(Error(e.message),'按单号抓取',{id:e.id})).join('');
   dialog.close();render();
- }catch(error){note.textContent=error.message;}
+ }catch(error){note.innerHTML=errorHtml(error,'按单号抓取');}
  finally{lock(dialog,false);}
 }
 async function refreshList(button){
@@ -749,9 +1028,10 @@ async function refreshList(button){
   const data=await request(base);
   if(generation!==epoch||!button.isConnected)return;
   accept(data);
-  msg='列表已刷新 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  syncError='';fetchProblems='';msg='列表已刷新 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
   const input=root.querySelector('#ixquery'),caret=document.activeElement===input?input.selectionStart:null;
   const scroll=root.querySelector('#ixrows').closest('div').scrollLeft;
+  void loadFixes();
   if(root.querySelector('dialog[open]'))return repaint();
   render();
   root.querySelector('#ixrows').closest('div').scrollLeft=scroll;
@@ -760,7 +1040,7 @@ async function refreshList(button){
    next.focus({preventScroll:true});next.setSelectionRange(caret,caret);
   }
  }catch(e){
-  if(button.isConnected)root.querySelector('.ixfoot').textContent='刷新失败 · '+e.message;
+  if(button.isConnected)root.querySelector('#ix-sync-error').innerHTML=errorHtml(e,'刷新问题单列表');
  }finally{button.disabled=false;button.removeAttribute('aria-busy');schedule();}
 }
 async function refetch(d){
@@ -774,10 +1054,11 @@ async function refetch(d){
    const data=await request(base+'/fetch','POST',{ids:ids.slice(i,i+20),selectedOnly:true});
    for(const item of data.items)picked.delete(item.id);
    success+=data.items.length;
-   failures.push(...data.errors.map(e=>e.id+' '+e.message));
+   failures.push(...data.errors.map(e=>errorHtml(Error(e.message),'重新抓取',{id:e.id})));
   }
- }catch(e){failures.push(e.message);}
- msg=['已重新抓取 '+success+' 单',...failures].join(' · ');
+ }catch(e){failures.push(errorHtml(e,'重新抓取'));}
+ msg='已重新抓取 '+success+' 单';
+ fetchProblems=failures.join('');
  try{await refresh();}catch{warning='请刷新列表确认抓取结果';}
  lock(d,false);d.close();render();
 }
@@ -797,7 +1078,7 @@ async function change(d,key,ticket){
   path='/infer';method='POST';
   const ids=d.dataset.targets.split(',');
   payload={ids,version:checked('ixv'),module:checked('ixm'),category:checked('ixcategory'),overwrite:checked('ixoverride')};
-  if(!payload.version&&!payload.module&&!payload.category)return error.textContent='请至少选择一项';
+  if(!payload.version&&!payload.module&&!payload.category)return error.innerHTML=issueDiagnostics.validation('请至少选择一项。',{action:'重新推断'});
   message='已重新推断 '+ids.length+' 单'+(payload.overwrite?' · 成功项采用自动结果':' · 保留手动修正');
  }
  lock(d,true);
@@ -810,9 +1091,9 @@ async function change(d,key,ticket){
   if(key==='drop'){const removed=new Set(payload.ids);rows=rows.filter(t=>!removed.has(t.id));}
   if(key==='delete')rows=rows.filter(t=>t.id!==ticket.id);
   try{await refresh();}catch{warning='操作已完成，列表刷新失败，请刷新页面';}
-  if(!visible().length)query=filter='';
+  if(!visible().length)clearFilters();
   d.close();render();
- }catch(e){error.textContent=e.message;}
+ }catch(e){error.innerHTML=errorHtml(e,({drop:'删除本地记录',delete:'删除本地记录',apply:'手动修正',run:'重新推断'})[key],{id:ticket?.id});}
  finally{lock(d,false);}
 }
 root.addEventListener('click',e=>{
@@ -820,37 +1101,59 @@ root.addEventListener('click',e=>{
  if(!button||busy)return;
  const key=button.dataset.ix,d=root.querySelector('dialog');
  if(key==='settings'||key==='back'){location.hash=key==='settings'?'#/settings':'#/list';return;}
- if(key==='mine'||key==='local'||key==='sync'){
-  if(mine!==(key!=='local'))picked.clear();
-  mine=key!=='local';query=filter=msg='';
-  if(key==='sync')return void sync();
-  return render();
+ if(key==='mode'){
+  if(mode===button.dataset.mode)return;
+  mode=button.dataset.mode;batch=mode==='board'&&picked.size>0;
+  render();root.querySelector('[data-ix=mode][aria-pressed=true]')?.focus({preventScroll:true});return;
+ }
+ if(key==='batch'){batch=true;repaint();return}
+ if(key==='only-ready'){
+  for(const t of selectedRows())if(blocked(t)||latestFor(t))picked.delete(t.id);
+  repaint();return;
+ }
+ if(key==='reset'){clearFilters();render();return}
+ if(['mine','local','fetched','sync'].includes(key)){
+  switchScope(key==='local'?'all':key==='fetched'?'fetched':'mine');
+  if(key==='sync'){clearFilters();return void sync()}
+  render();root.querySelector('.iv-range summary')?.focus({preventScroll:true});return;
+ }
+ if(button.closest('#iv-target-dialog')){
+  const dialog=button.closest('dialog');
+  if(key==='close')dialog.close();
+  if(key==='restore-target'){
+   const form=dialog.querySelector('form');
+   form.elements.target.value=targetEdit.suggested;
+   issueTarget.preview(form,targetEdit,username);form.elements.target.focus();
+  }
+  return;
  }
  if(key==='close'){d.close();if(!syncing)render();return;}
- if(syncing&&key!=='view')return;
+ if(syncing&&!['view','version'].includes(key))return;
  if(key==='refresh')return void refreshList(button);
- if(key==='clear'){picked.clear();checkState();return;}
+ if(key==='clear'){picked.clear();batch=false;repaint();return;}
  if(key==='pull')return void refetch(d);
  if(key==='go')return void runFetch(d);
  const ticket=rows.find(t=>t.id===button.dataset.id);
+ if(key==='target'&&ticket)return openTarget(ticket);
+ if(key==='version'&&ticket)d.innerHTML=versionDetails(ticket,targetFor(ticket).branch);
  if(['delete','drop','apply','run'].includes(key))return void change(d,key,ticket);
  if(key==='fetch')d.innerHTML=fetchDialog();
- if(key==='view'){d.innerHTML=details(ticket);d.onclose=()=>{if(!syncing&&d.isConnected)render();};}
- const actions=(id,text)=>`<p id="ixerr" role="alert"></p><div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary" data-ix="${id}" data-id="${esc(ticket?.id||'')}">${text}</button></div>`;
+ if(key==='view')d.innerHTML=details(ticket);
+ const actions=(id,text)=>`<div id="ixerr" role="alert"></div><div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary" data-ix="${id}" data-id="${esc(ticket?.id||'')}">${text}</button></div>`;
  if(key==='discard'||key==='reload'){
   const chosen=selectedRows(),remove=key==='discard';
-  const targets=remove?chosen:chosen.filter(t=>!working(t));
+  const targets=chosen.filter(t=>!fixBusy(t.id)&&(remove||!working(t)));
   const skipped=chosen.length-targets.length;
-  if(!targets.length)return root.querySelector('.ixfoot').textContent='选中的单据均在处理中，请稍后再试';
+  if(!targets.length)return root.querySelector('.ixfoot').textContent='所选单据正在处理或已有关联任务，请先核对进度';
   d.innerHTML=`<h2 id="ixhead">${remove?'删除本地记录':'从 DTS 重新抓取'} · ${targets.length} 单</h2>
-   <p>${remove?'将清除选中单据的本地记录和手动修正，并停止相关推断。DTS 原单不受影响，仍属待处理的单据下次同步时会重新出现。':'更新单据资料并重新推断，保留手动修正。'}${skipped?' 跳过 '+skipped+' 单正在处理的任务。':''}</p>
+   <p>${remove?'将清除选中单据的本地记录和手动修正，并停止相关推断。DTS 原单不受影响，仍属待处理的单据下次同步时会重新出现。':'更新单据资料并重新推断，保留手动修正。'}${skipped?' 跳过 '+skipped+' 单（正在处理或有关联任务）。':''}</p>
    ${capture(d,targets)}${actions(remove?'drop':'pull',remove?'确认删除':'确认抓取')}`;
  }
  if(key==='remove')d.innerHTML=`<h2 id="ixhead">删除本地记录？</h2><p>${esc(ticket.id)} · ${esc(ticket.title)}</p><p>同时清除本地修正。DTS 原单不受影响。仍在你名下的待处理单会在下次同步时重新出现。</p>${actions('delete','确认删除')}`;
  if(key==='edit'){
   const auto={...result(ticket.automatic||ticket),title:ticket.title};
   d.innerHTML=`<h2 id="ixhead">编辑识别结果</h2><p>${esc(ticket.id)} · ${esc(auto.title)}</p>
-  <div class="ixedit"><label>发送版本<input id="ixraw" maxlength="160" value="${esc(ticket.manual?.raw||'')}" placeholder="${esc(auto.v.raw)}"></label>
+  <div class="ixedit"><label>问题版本<input id="ixraw" maxlength="160" value="${esc(ticket.manual?.raw||'')}" placeholder="${esc(auto.v.raw)}"></label>
   <small>自动推断 · ${esc(auto.v.raw)}　${auto.v.code}</small>
   <p id="ixpreview"></p>
   <label>业务模块<input id="ixmodule" list="ixoptions" maxlength="80" value="${esc(ticket.manual?.module||'')}" placeholder="${esc(auto.m.name||'选择或输入模块')}"></label>
@@ -864,15 +1167,15 @@ root.addEventListener('click',e=>{
  }
  if(key==='again'||key==='all'||key==='picked'){
   const chosen=ticket?[ticket]:key==='picked'?selectedRows():visible();
-  const targets=chosen.filter(t=>!working(t));
+  const targets=chosen.filter(t=>!working(t)&&!fixBusy(t.id));
   if(!targets.length)return root.querySelector('.ixfoot').textContent='当前没有可推断的问题单，正在处理的单据会自动跳过';
   const skipped=chosen.length-targets.length;
   const names=capture(d,targets);
   d.dataset.batch=key==='picked'?'yes':'no';
   const auto=ticket&&{...result(ticket.automatic||ticket),title:ticket.title};
-  d.innerHTML=`<h2 id="ixhead">重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。${skipped?' 已跳过 '+skipped+' 单正在处理的任务。':''}</p>${key==='picked'?names:''}
+  d.innerHTML=`<h2 id="ixhead">重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。${skipped?' 已跳过 '+skipped+' 单（正在处理或有关联任务）。':''}</p>${key==='picked'?names:''}
   ${ticket?`<p>${esc(ticket.id)} · ${esc(auto.title)}</p><p>自动结果　${auto.v.code} · ${esc(auto.m.name||'待复核')}</p>`:''}
-  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 发送版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（知识注入已关闭）'}</label>
+  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 问题版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（知识注入已关闭）'}</label>
   <label><input type="checkbox" id="ixcategory" ${cfg.text&&cfg.category?'checked':'disabled'}> 问题单类型</label><small>${cfg.text?esc(modelNames.text)+' · 复用已保存的截图摘要，更新截图请重新抓取':'仅规则扫描'} · 版本始终按规则解析</small>
   <label><input type="checkbox" id="ixoverride"> 覆盖所选字段的手动修正</label></div>${actions('run','确认推断')}`;
  }
@@ -890,7 +1193,7 @@ async function start(){
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));
   showPage();
- }catch(error){root.innerHTML='<p class="ixnote">'+esc(error.message)+'　<a href="/index.html#/home/tools">返回工具中心</a> · <a href="">重试</a></p>';}
+ }catch(error){root.innerHTML='<div class="kc ix">'+errorHtml(error,'读取问题单')+'</div><p class="ixnote"><a href="/index.html#/home/tools">返回工具中心</a> · <a href="">重试</a></p>';}
 }
 window.addEventListener('hashchange',()=>{if(cfg&&!busy)showPage();});
 window.addEventListener('pageshow',e=>{if(e.persisted&&!busy)void start();});

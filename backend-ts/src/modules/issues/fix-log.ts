@@ -5,6 +5,24 @@ import {redactDiagnostic} from '../autout/diagnostics.js';
 type LogRun={id:string;seq:string;step:number;state:string;attempt:number};
 const stages=['拉取代码','修改代码','补充并运行 UT','提交代码','推送并创建 MR','已完成'];
 type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'finished'|'interrupted';
+export type TestReport={label:string;tests:number;passed:number;failures:number;errors:number;skipped:number;missing:number};
+export type CommandFailure={tool:string;operation:string;exitCode?:number;timedOut?:boolean;hint?:string};
+const localHints:Record<string,string>={
+ ENOENT:'请检查工具是否已安装、可执行文件及工作目录是否存在',EACCES:'本地文件或工具访问权限不足',
+ EPERM:'本机不允许执行此操作',ENOSPC:'磁盘空间不足',EEXIST:'工作目录或文件已存在',
+ ENOTDIR:'工作路径不是目录',EIO:'本地读写失败',EMFILE:'本机打开的文件数已达上限',ETIMEDOUT:'连接超时'
+};
+
+// The caller supplies a controlled failure reason and command metadata, never stdout, argv or paths.
+export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:CommandFailure,reports:TestReport[]=[]){
+ const caseFailed=reports.some(r=>r.errors||r.failures)||command?.hint==='测试用例失败';
+ const code=run.state==='待核对'?'MR_RESULT_UNKNOWN':run.state==='已中断'?'TASK_INTERRUPTED':
+  run.step===0?'CHECKOUT_FAILED':run.step===1?(analyzing?'ANALYSIS_FAILED':'REPAIR_FAILED'):
+  run.step===2?(caseFailed?'UT_CASE_FAILED':'UT_CHECK_FAILED'):'COMMIT_FAILED';
+ const stage=run.step===1&&analyzing?'只读分析':stages[run.step]??'任务处理';
+ const hint=command?.hint??localHints[reason];
+ return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{})};
+}
 
 // Only messages constructed by this workflow may be recorded verbatim.
 export class FixError extends Error {}
@@ -13,7 +31,7 @@ export function failureReason(error:unknown,aborted=false){
  if(aborted)return '任务已中断';
  if(error instanceof FixError)return redactDiagnostic(error.message).slice(0,250);
  if(error instanceof Error){
-  if('code' in error&&typeof error.code==='string'&&/^(?:ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)$/.test(error.code))return error.code;
+  if('code' in error&&typeof error.code==='string'&&Object.hasOwn(localHints,error.code))return error.code;
   if(error.message.startsWith('核验受阻：Jest'))return 'Jest 测试套件或报告校验失败';
   if(error.message.includes('多个 opened MR'))return '修复分支匹配到多个 MR，请人工核对';
   if(error.message.includes('授权名单'))return 'MR 人员配置未通过授权校验';
