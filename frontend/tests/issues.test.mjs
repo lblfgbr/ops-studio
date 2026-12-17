@@ -5,6 +5,7 @@ import {JSDOM} from 'jsdom';
 import * as issueViews from '../src/issue-views.js';
 import {issueDiagnostics} from '../src/issue-diagnostics.js';
 import {issueTarget} from '../src/issue-target.js';
+import {createAnalysis} from '../src/issue-analysis.js';
 import {createRecognition} from '../src/issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 import {version} from '../../shared/issue-version.ts';
@@ -40,7 +41,7 @@ async function page(t,configured,job){
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
  };
- Object.assign(w,issueViews,{createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,{createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await pause();
  return {w,d,writes,ticket,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
@@ -60,6 +61,7 @@ test('选择已就绪的知识资料，保存识别规则，批量查询去重�
  const rec=key=>d.querySelector('[data-rec='+key+']').click();
  assert.equal(d.querySelector('[name=active]'),null);
  assert.equal(d.querySelector('[data-rec=docs]'),null);
+ d.querySelector('[data-config=base]').click();
  d.querySelector('[name=enabled]').click();rec('docs');
  assert.equal(d.querySelectorAll('[name=doc]').length,1);
  d.querySelector('[name=doc]').click();
@@ -101,8 +103,8 @@ test('侧栏一次展开一组，草稿试识别只发送预览请求，保存�
  d.querySelector('[data-config=base]').click();
  assert.equal(d.querySelector('[name=category]').disabled,true);
  d.querySelector('[name=text]').click();d.querySelector('[name=category]').click();
- d.querySelector('[data-config=models]').click();
- assert.equal(d.querySelectorAll('#iq-rec tbody tr').length,8);
+ d.querySelector('[data-rec=models]').click();
+ assert.ok(d.querySelector('#iq-rec a[href="/index.html#/home/models"]'));
  d.querySelector('[data-config=test]').click();
  d.querySelector('[data-rec=run]').click();await pause();
  const settings={enabled:false,text:true,vision:false,category:true,comments:false,mrs:true,documents:[]};
@@ -1147,6 +1149,10 @@ test('识别配置变更后核对范围并重新分析，旧方案不能直接�
  const original=w.fetch,posts=[];
  w.fetch=async(url,options)=>{
   if(url==='/api/issues')return {ok:true,json:async()=>structuredClone({items,modules:1,recognitionStamp:'after'})};
+  if(url==='/api/issues/analysis/preview'){
+   assert.equal(JSON.parse(options.body).id,ticket.id);
+   return {ok:true,json:async()=>({repositoryEnabled:true,services:[],available:[]})};
+  }
   if(options.method==='POST'){
    posts.push([url,JSON.parse(options.body)]);
    return {ok:true,json:async()=>({ids:['ab0000000002']})};

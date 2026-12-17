@@ -58,6 +58,7 @@ test('不同文档的相同编号互不影响，重名别名和不同路径的�
 test('明确的共享 Git 链接保留角色，后端服务名包含 Frontend 时按服务或显式标注判断',()=>{
  const kb=compile([[
   '### 1. 图表',
+  '- **典型关键词**：图表、dashboard',
   '- **Git 仓库**：https://code.example.org/team/ChartFrontendService.git',
   '- **共享仓库**：',
   '  - [页面](https://code.example.org/shared/Dashboard.git)（前端）',
@@ -68,6 +69,7 @@ test('明确的共享 Git 链接保留角色，后端服务名包含 Frontend �
  assert.deepEqual(card.dependencies.map(d=>d.role),['后端','前端','构建','配置']);
  assert.deepEqual(card.repos,['ChartFrontendService','ChartCfg']);
  assert.equal(identify(kb,{标题:'Dashboard'},['ChartPack']).candidates.length,0);
+ assert.doesNotMatch(JSON.stringify(kb.rules),/Dashboard|ChartPack|code.example.org/i);
 });
 
 test('忽略内嵌凭据、非法路径及非合规的 Git URL，不能将其当作仓库或别名',()=>{
@@ -141,4 +143,15 @@ test('问题单按当前业务模块展示仓名与角色，手动修正立即�
  const corrected=await app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module:'Reports'}});
  assert.equal(corrected.statusCode,200);
  assert.deepEqual(await list(),[{name:'ReportService',role:'后端',shared:false},{name:'SiteUI',role:'前端',shared:true}]);
+ // 还未确认问题类型时可以检查分析资料，但不能提前开始分析。别名必须沿用正式模块的绑定。
+ const target={id,branch:'main',repositories:['ReportService']};
+ const preview=await app.inject({method:'POST',url:'/api/issues/analysis/preview',payload:target});
+ assert.equal(preview.statusCode,200);
+ assert.equal(preview.json().moduleName,'统计（Reports）');
+ assert.equal(preview.json().version,'');
+ assert.doesNotMatch(preview.body,/codehub|\.git/);
+ const blocked=await app.inject({method:'POST',url:'/api/issues/runs',payload:{items:[target],review:true}});
+ assert.equal(blocked.statusCode,409);
+ assert.match(blocked.body,/类型/);
+ assert.deepEqual(store.records('issue-fix'),[]);
 });

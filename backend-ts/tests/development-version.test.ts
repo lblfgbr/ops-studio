@@ -37,6 +37,7 @@ test('公共在研版本沿用旧值，独立更新建议分支，不清除旧�
  store.putRecord('issue-data',id,{id,b:'MAE-MIE V100R027C10B041',c:'',title:'FM',feature:'',detail:'',solution:'',comments:'',projects:[],ai,targetBranch:'custom'});
  assert.deepEqual((await app.inject(path)).json(),{active:'27B'});
  const first=(await app.inject('/api/issues')).json();
+ assert.equal(first.legacyRecognitionStamp,signature);
  assert.equal(first.items[0].version.branch,'master');
  assert.deepEqual(first.items[0].ai,ai);
  const updated=await app.inject({method:'PUT',url:path,payload:{active:' 27a ',previous:'27B'}});
@@ -54,6 +55,37 @@ test('公共在研版本沿用旧值，独立更新建议分支，不清除旧�
  assert.deepEqual((await app.inject('/api/issues')).json().items[0].ai,ai);
  assert.equal((await app.inject({method:'PUT',url:settings,payload:{...recognition,comments:false}})).statusCode,200);
  assert.equal((await app.inject('/api/issues')).json().items[0].ai.category,undefined);
+});
+
+test('升级后沿用旧识别同步缓存，轻量规则签名忽略文档正文和地址变化',async t=>{
+ const store=new TaskStore(':memory:'),app=Fastify(),doc=crypto.randomUUID(),id='DTS20001';
+ t.after(async()=>{await app.close();store.close();});
+ const source='### 1. 故障助手\n- **典型关键词**：告警\n- [服务](ssh://example.org/org/FaultService.git)';
+ store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
+ const save=(value:string)=>store.db.prepare('INSERT OR REPLACE INTO knowledge_files VALUES (?,?)').run(doc,Buffer.from(value));
+ save(source);
+ store.putRecord('kc-document',doc,{name:'模块.md',status:'ready'});
+ const cfg={active:'27A',enabled:true,documents:[doc],text:false,vision:false,category:true,comments:false,mrs:false};
+ store.putRecord('issue-settings','main',cfg);
+ const row={dtsBizNo:id,updateAt:'2026-12-16',dtsStatus:'open',currentHandler:'测试'};
+ let details=0;
+ issueRoutes(app,store,async()=>async(_,params)=>{
+  if(params.name==='batchQueryTicket')details++;
+  return {content:[{text:JSON.stringify({status:'success',result:{datas:[row],total:1}})}]};
+ });
+ const list=async()=>(await app.inject('/api/issues')).json();
+ const {legacyRecognitionStamp,recognitionStamp}=await list();
+ const syncKey=createHash('sha256').update(JSON.stringify([row.updateAt,row.dtsStatus,row.currentHandler,legacyRecognitionStamp])).digest('hex');
+ store.putRecord('issue-data',id,{id,b:'',c:'',title:'告警',feature:'',detail:'',solution:'',comments:'',projects:[],warnings:[],syncKey});
+ const sync=async()=>(await app.inject({method:'POST',url:'/api/issues/sync'})).json();
+ assert.equal((await sync()).updated,0);
+ assert.equal(details,0);
+ save(source+'\n- **区分点**：只匹配网元诊断');
+ assert.notEqual((await list()).recognitionStamp,recognitionStamp);
+ assert.equal((await sync()).updated,1);
+ save(source.replace('example.org','mirror.example.org')+'\n- **区分点**：只匹配网元诊断\n- **排障步骤**：查日志');
+ assert.equal((await sync()).updated,0);
+ assert.equal(details,1);
 });
 
 test('在研版本拒绝非法值及过期写入，兼容旧识别接口并允许清空',async t=>{

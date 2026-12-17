@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {setImmediate as tick} from 'node:timers/promises';
+import {JSDOM} from 'jsdom';
+import * as issueViews from '../src/issue-views.js';
+import {issueDiagnostics} from '../src/issue-diagnostics.js';
+import {issueTarget} from '../src/issue-target.js';
+import {createAnalysis} from '../src/issue-analysis.js';
+import {createRecognition} from '../src/issue-recognition.js';
+import {issueCategories} from '../../shared/issue-categories.ts';
+import {version} from '../../shared/issue-version.ts';
+
+const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
+async function setup(t){
+ const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window,d=w.document,$=selector=>d.querySelector(selector);
+ w.HTMLElement.prototype.showPopover=function(){this.setAttribute('data-visible','');};
+ w.HTMLElement.prototype.hidePopover=function(){this.removeAttribute('data-visible');};
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ w.HTMLDialogElement.prototype.close=function(){this.open=false;};
+ const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'待定位',updated:'2026-12-12T12:10:22Z',
+  ai:{business:{at:'2026-12-12T12:11:36Z'}},version:{code:'27B',branch:'master'},module:{name:'故障助手'},warnings:[],projects:[]}));
+ const runs=[{id:items[1].id,state:'分析中',seq:'new',created:'2026-12-12T12:30:30Z'},
+  {id:items[0].id,state:'失败',seq:'prior',created:'2026-12-12T12:23:00Z',
+   diagnostic:{at:'2026-12-12T12:23:32Z',stage:'只读分析',reason:'失败 <img src=x>'}}];
+ const data={
+  '/api/issues/settings':{enabled:false,active:'27B',documents:[]},
+  '/api/auto-ut/dts-settings':{configured:false},'/api/auto-ut/dts-settings/refresh':{},
+  '/api/knowledge':{folders:[],documents:[]},'/api/issues/runs':{runs,repositories:[]},
+  '/api/issues':{items,modules:0,todos:{ids:items.map(t=>t.id)}}
+ };
+ const writes=[];
+ w.fetch=async(path,{method})=>{
+  if(method!=='GET')writes.push(path);
+  return {ok:true,json:async()=>structuredClone(data[path])};
+ };
+ Object.assign(w,issueViews,{createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ w.eval(source);await tick();
+ const key=(key,el=d.activeElement)=>el.dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+ return {w,d,$,key,writes,trigger:$('#ixrows .iv-more'),menu:$('#ixrows .iv-menu')};
+}
+
+test('行尾菜单分组并对齐触发按钮，下方空间不足时翻转，方向键循环并跳过不可用项',async t=>{
+ const {w,d,$,key,trigger,menu}=await setup(t);
+ const second=$('#ixrows tr:nth-child(2) .iv-more');
+ assert.equal(trigger.getAttribute('aria-controls'),menu.id);
+ assert.equal(menu.getAttribute('role'),'menu');
+ assert.equal(menu.querySelectorAll('[role=separator]').length,2);
+ assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(el=>el.textContent),
+  ['问题详情','解决记录','操作记录','试识别','修正识别结果','重新识别','重新抓取','删除本地记录']);
+ trigger.getBoundingClientRect=()=>({right:w.innerWidth,top:w.innerHeight-46,bottom:w.innerHeight-16});
+ Object.defineProperties(menu,{offsetHeight:{value:314},offsetWidth:{value:172}});
+ trigger.click();assert.equal(trigger.getAttribute('aria-expanded'),'true');
+ assert.equal(menu.style.left,w.innerWidth-181+'px');assert.equal(menu.style.top,w.innerHeight-365+'px');
+ assert.equal(d.activeElement.dataset.ix,'view');
+ key('ArrowUp');assert.equal(d.activeElement.dataset.ix,'remove');
+ key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'view');
+ key('End');assert.equal(d.activeElement.dataset.ix,'remove');
+ key('Home');assert.equal(d.activeElement.dataset.ix,'view');
+ key('Escape');assert.equal(d.activeElement,trigger);assert.equal(trigger.getAttribute('aria-expanded'),'false');
+ key('ArrowUp',second);assert.equal(d.activeElement.dataset.ix,'trial');
+ key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'view');
+ key('Tab');assert.equal(second.getAttribute('aria-expanded'),'false');
+});
+test('菜单只打开一处，外部点击、滚动、焦点离开与窗口变化均可关闭',async t=>{
+ const {w,d,$,trigger,menu}=await setup(t);
+ const second=$('#ixrows tr:nth-child(2) .iv-more');
+ trigger.click();second.click();
+ assert.equal(trigger.getAttribute('aria-expanded'),'false');
+ assert.equal(second.getAttribute('aria-expanded'),'true');
+ second.click();assert.equal(second.getAttribute('aria-expanded'),'false');
+ let top=120;
+ trigger.getBoundingClientRect=()=>({top,right:300,bottom:top+30});
+ trigger.click();d.dispatchEvent(new w.Event('scroll'));
+ assert.equal(menu.hasAttribute('data-visible'),true);
+ top--;d.dispatchEvent(new w.Event('scroll'));
+ assert.equal(menu.hasAttribute('data-visible'),false);
+ for(const [target,type] of [[d.body,'pointerdown'],[d.body,'focusin'],[w,'resize']]){
+  trigger.click();menu.dispatchEvent(new w.Event('scroll'));
+  assert.equal(menu.hasAttribute('data-visible'),true);
+  target.dispatchEvent(new w.Event(type));
+  assert.equal(menu.hasAttribute('data-visible'),false);
+ }
+});
+test('打开操作记录与详情抽屉时保持同一张单，删除操作仍需确认',async t=>{
+ const {d,$,trigger,menu,writes}=await setup(t);
+ trigger.click();menu.querySelector('[data-ix=log]').click();
+ assert.equal(menu.hasAttribute('data-visible'),false);
+ assert.ok($('#ixdialog').open);
+ assert.equal($('[data-ticket-view]').dataset.id,'DTS12345');
+ assert.match($('.iv-log').textContent,/只读分析.*创建解决任务 #prior.*业务模块识别完成.*抓取问题单/s);
+ assert.equal(d.querySelectorAll('.iv-log time').length,4);
+ assert.equal($('img'),null);
+ $('#ixdialog .iv-more').click();$('#ixdialog .iv-menu [data-ix=view]').click();
+ assert.equal($('[data-ticket-view]').dataset.ticketView,'view');
+ $('#ixdialog .iv-more').click();$('#ixdialog .iv-menu [data-ix=remove]').click();
+ assert.match($('#ixdialog').textContent,/删除本地记录.*DTS12345.*确认删除/s);
+ assert.deepEqual(writes,[]);
+});

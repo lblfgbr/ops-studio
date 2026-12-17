@@ -8,10 +8,19 @@ import './issue-views.css';
 import './issue-diagnostics.css';
 import './issue-tasks.css';
 import './issue-recognition.css';
+import './issue-analysis.css';
+import {createAnalysis} from './issue-analysis.js';
 import {createRecognition} from './issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 
-const icons={back:'<path d="M20 12H4m6-6-6 6 6 6"/>',chev:'<path d="m9 5 7 7-7 7"/>',spark:'<path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4zM20 2v4m-2-2h4"/>',upload:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',check:'<path d="m5 12 4 4L19 6"/>',link:'<path d="m10 13 4-4M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 3a3 3 0 0 1 0-4l5-5a3 3 0 0 1 4 4l-2 2"/>',alert:'<path d="m12 3 10 18H2zM12 9v5m0 3h.01"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',"layers": "<path d=\"m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>", "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "settings": "<path d=\"M4 7h16M4 17h16\"/><circle cx=\"9\" cy=\"7\" r=\"3\" fill=\"white\"/><circle cx=\"16\" cy=\"17\" r=\"3\" fill=\"white\"/>", "shield": "<path d=\"m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z\"/><path d=\"m8 12 3 3 5-6\"/>"};
+const icons={
+ file:'<path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h8"/>',
+ more:'<path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/>',
+ wrench:'<path d="M14.5 6.5 19 2a6 6 0 0 0-7.3 7.3L3 18a2.1 2.1 0 1 0 3 3l8.7-8.7A6 6 0 0 0 22 5l-4.5 4.5z"/>',
+ sync:'<path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/>',
+ download:'<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+ trash:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
+ back:'<path d="M20 12H4m6-6-6 6 6 6"/>',chev:'<path d="m9 5 7 7-7 7"/>',spark:'<path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4zM20 2v4m-2-2h4"/>',upload:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',check:'<path d="m5 12 4 4L19 6"/>',link:'<path d="m10 13 4-4M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 3a3 3 0 0 1 0-4l5-5a3 3 0 0 1 4 4l-2 2"/>',alert:'<path d="m12 3 10 18H2zM12 9v5m0 3h.01"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>',"layers": "<path d=\"m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>", "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "settings": "<path d=\"M4 7h16M4 17h16\"/><circle cx=\"9\" cy=\"7\" r=\"3\" fill=\"white\"/><circle cx=\"16\" cy=\"17\" r=\"3\" fill=\"white\"/>", "shield": "<path d=\"m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z\"/><path d=\"m8 12 3 3 5-6\"/>"};
 function kcIcon(n){return '<span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true">'+(icons[n])+'</svg></span>';}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const example=`### 1. 故障助手
@@ -33,7 +42,7 @@ let scope='mine',mode='list',state='',batch=false,scrollLeft=0,previousFilters=n
 let syncing=false,attempted=false,syncError='',snapshot=null,todoIds=new Set(),fetched=new Set();
 let username='',targetEdit=null,fetchProblems='';
 let refreshing=false,refreshFeedback='';
-let affectedIds=null,priorList=null,recognitionStamp='';
+let affectedIds=null,priorList=null,recognitionStamp='',legacyRecognitionStamp='';
 const categoryOf=t=>t.manual?.category||t.ai?.category?.result?.分类;
 const changedSuggestion=run=>{
  const t=rows.find(row=>row.id===run.id);
@@ -52,11 +61,12 @@ const recognition=createRecognition({root,request,icon:kcIcon,esc,template:examp
   }
  }
 });
-const recognitionChanged=run=>!!run?.recognitionStamp&&!!recognitionStamp&&run.recognitionStamp!==recognitionStamp;
+const recognitionChanged=run=>!!run?.recognitionStamp&&!!recognitionStamp&&![recognitionStamp,legacyRecognitionStamp].includes(run.recognitionStamp);
 const latestFor=t=>fixRuns.find(r=>r.id===t.id&&!r.superseded);
 const targetFor=t=>issueTarget.current(t,latestFor(t));
 const targetButton=t=>issueTarget.button(targetFor(t),syncing||working(t));
 const moduleRepos=t=>t?.module?.repositories??(fixCards.find(c=>c.name===t?.module?.name)?.repos||[]).map(name=>({name}));
+const analysis=createAnalysis({root,request,esc,context:()=>({rows,cards:fixCards,moduleRepos,targetFor})});
 const repoCount=list=>list?.length?list.length+' 个关联仓':'待选仓库';
 const runRepo=r=>r.repo||repoCount(r.repositories);
 const repoFor=(t,run)=>run?runRepo(run):repoCount(moduleRepos(t));
@@ -79,8 +89,8 @@ root.addEventListener('click',event=>{
  if(button.matches('[data-issue-copy]')){event.preventDefault();void issueDiagnostics.copy(button)}
  if(button.matches('[data-issue-report-copy]'))void issueDiagnostics.copyReport(button);
  if(button.matches('[data-input-reload]')){
-  const slot=button.closest('[data-fix-input]');
-  const run=fixRuns.find(r=>r.seq===slot.closest('[data-fix-detail]').dataset.fixDetail);
+  const slot=button.closest('[data-fix-input],[data-plan-input]');
+  const run=slot.hasAttribute('data-plan-input')?planReview?.run:fixRuns.find(r=>r.seq===slot.closest('[data-fix-detail]').dataset.fixDetail);
   if(run)void loadFixInput(slot,run);
  }else if(button.matches('[data-issue-report-reset]'))issueDiagnostics.resetReport(button);
 });
@@ -173,6 +183,7 @@ function toggleRepo(button){
  }
  section.querySelector('.fxrepos ul').hidden=!input;
  button.textContent=input?'手动指定单仓':'恢复按模块分析';
+ analysis.refresh(section);
  root.querySelector('#fxerr').replaceChildren();
 }
 function fixConfig(targets,previous){
@@ -194,6 +205,7 @@ function fixConfig(targets,previous){
   <datalist id="repos-${esc(t.id)}">${choices.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>
   <div class="fxfields">${list.length?'':repoField(t.id,previous?.repo)}
   <label>目标分支 · ${esc(v.code||'待确认')}<input name="branch" required value="${esc(replace&&changedSuggestion(previous)||previous?.branch||t.targetBranch||v.branch)}" placeholder="请填写目标分支"></label></div>
+  <div class="ia" data-material></div>
   <small>工作目录　issues/${t.id}/run-〈任务号〉/</small>
   </section>`;
  }).join('')}
@@ -204,6 +216,7 @@ function fixConfig(targets,previous){
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
  d.scrollTop=0;
+ void analysis.prepare(d.querySelector('#fixForm'),available);
 }
 function fixStatus(r){
  if(checkingMr(r))return r.state==='排队中'?'自动核对已排队':'自动核对中';
@@ -313,7 +326,7 @@ function matchingRuns(){
 const visibleRuns=()=>matchingRuns().filter(r=>(runFilter==='all'||runGroup(r)===runFilter)&&(!runFailure||failureGroup(r)===runFailure));
 function groupButtons(){
  const matches=matchingRuns();
- return Object.entries(runGroups).map(([key,label])=>`<button type="button" data-group="${key}" aria-pressed="${runFilter===key}">${label}<span>${key==='all'?matches.length:matches.filter(r=>runGroup(r)===key).length}</span></button>`).join('');
+ return Object.entries(runGroups).map(([key,label])=>`<button type="button" data-group="${key}" aria-pressed="${!analysis.active()&&runFilter===key}">${label}<span>${key==='all'?matches.length:matches.filter(r=>runGroup(r)===key).length}</span></button>`).join('');
 }
 function runAction(r){
  const url=safeMrUrl(r),seq=esc(r.seq);
@@ -401,6 +414,7 @@ root.addEventListener('click',e=>{
   button.closest('[popover]')?.hidePopover();
   runFilter=button.dataset.group;runFailure='';
  }
+ if(analysis.active()){location.hash='#/runs';return;}
  refreshRuns();
  root.querySelector('#fxsummary [aria-pressed=true]')?.focus({preventScroll:true});
 });
@@ -490,9 +504,10 @@ function reviewMarkup(){
  <div class="ip-line"><h2>AI 分析</h2><span class="ok">只读分析</span></div>
  ${repoList(t,reviewed)}
  <p>拟修改仓库　<b>${esc(r.repo||'待定位')}</b></p>
+ <div data-plan-input></div>
  <h3>原因判断</h3><p>${esc(plan.cause)}</p>
  ${source?`<details class="ip-evidence"><summary>问题单与识别依据</summary><p>${esc(source)}</p></details>`:''}
- <details class="ip-evidence" open><summary>代码定位</summary>
+ <details class="ip-evidence" open><summary>代码定位与模型判断</summary>
  ${plan.evidence.map(line=>`<pre>${esc(line)}</pre>`).join('')}</details>
  ${r.note?`<div class="ip-evidence"><b>修复要求</b><p>${esc(r.note)}</p></div>`:''}
  </section>
@@ -523,6 +538,7 @@ function openPlan(run){
  planReview={run,editing:false};
  const d=root.querySelector('#ixdialog');
  d.innerHTML=reviewMarkup();
+ void loadFixInput(d.querySelector('[data-plan-input]'),run);
  d.oncancel=e=>{
   if(busy)return e.preventDefault();
   planReview=null;void loadFixes();
@@ -670,7 +686,7 @@ async function loadFixInput(slot,run){
   const legacy=input===null;
   const ticket=legacy?rows.find(t=>t.id===run.id):null;
   const data=ticket?{detail:ticket.detail,images:ticket.ai?.images}:input;
-  slot.innerHTML=issueDiagnostics.inputs(run,data,legacy);
+  slot.innerHTML=(slot.hasAttribute('data-plan-input')?'':issueDiagnostics.inputs(run,data,legacy))+analysis.snapshot(data?.materials,run.branch);
  }catch{
   if(!slot.isConnected)return;
   slot.innerHTML='<div class="it-flex" role="alert">无法读取本次分析输入。<button type="button" class="kc-btn" data-input-reload>重新读取</button></div>';
@@ -814,8 +830,14 @@ async function controlMr(button,r){
 }
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
+ if(form?.querySelector('[data-log-pending]')){
+  d.querySelector('#fxerr').textContent='正在获取日志摘要，请稍后再生成修复方案。';
+  return;
+ }
  const items=form?[...form.querySelectorAll('.fxitem')].map(el=>{
   const item={id:el.dataset.id,branch:el.querySelector('[name=branch]').value.trim()};
+  const choice=analysis.choice(el);
+  if(choice)item.materials=choice;
   const single=el.querySelector('[name=repo]');
   return single?{...item,repo:single.value.trim()}:{...item,repositories:[...el.querySelectorAll('[data-repository]')].map(li=>li.dataset.repository)};
  }):[];
@@ -874,7 +896,9 @@ root.addEventListener('click',async e=>{
  if(action==='leave-plan'){planReview=null;root.querySelector('#ixdialog').close();void loadFixes();return;}
  if(action==='adjust'||action==='cancel-adjust'){
   planReview.editing=action==='adjust';
+  const input=root.querySelector('[data-plan-input]');
   root.querySelector('.ip-review').outerHTML=reviewMarkup();
+  root.querySelector('[data-plan-input]').replaceWith(input);
   root.querySelector('#ip-note')?.focus();return;
  }
  if(['approve','approve-next','revise','hold'].includes(action))return decidePlan(action);
@@ -940,6 +964,72 @@ function capture(d,targets){
  d.dataset.targets=targets.map(t=>t.id).join(',');
  return '<ul class="ixchosen">'+targets.map(t=>'<li><b>'+esc(t.id)+'</b> '+esc(t.title)+'</li>').join('')+'</ul>';
 }
+function issueMenu(t,drawer=false){
+ const id=esc(t.id),menuId=(drawer?'iv-detail-':'iv-more-')+id;
+ const locked=fixBusy(t.id),canEdit=!locked||canRecheck(t);
+ const item=(key,label,symbol,disabled=false,hidden=false)=>`<button type="button" role="menuitem" tabindex="-1" data-ix="${key}" data-id="${id}" ${disabled?'disabled':''} ${hidden?'hidden':''}>${kcIcon(symbol)}${label}</button>`;
+ const separator='<div role="separator"></div>';
+ return `<button type="button" class="iv-more${drawer?' kc-btn quiet icon':''}" aria-label="更多操作 · ${id}" title="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="${menuId}">${kcIcon('more')}</button>
+  <div popover="manual" class="iv-menu" id="${menuId}" role="menu" aria-label="更多操作 · ${id}">
+   ${item('view','问题详情','file')}${item('records','解决记录','layers')}${item('log','操作记录','clock')}
+   ${separator}${item('trial','试识别','spark',syncing)}
+   ${item('edit','修正识别结果','wrench',syncing||!canEdit,!canEdit)}
+   ${item('again','重新识别','sync',syncing||working(t)||!canEdit,!canEdit)}
+   ${item('refetch','重新抓取','download',syncing||working(t)||locked,locked)}
+   ${locked?'':separator}${item('remove','删除本地记录','trash',syncing||locked,locked)}
+  </div>`;
+}
+let rowMenu;
+function closeRowMenu(restore=false){
+ if(!rowMenu)return;
+ const {trigger,menu,events}=rowMenu;
+ rowMenu=null;events.abort();
+ trigger.setAttribute('aria-expanded','false');
+ if(menu.isConnected)menu.hidePopover();
+ if(restore&&trigger.isConnected)trigger.focus({preventScroll:true});
+}
+function toggleRowMenu(trigger,last=false){
+ if(rowMenu?.trigger===trigger)return closeRowMenu(true);
+ closeRowMenu();
+ const menu=document.getElementById(trigger.getAttribute('aria-controls')),events=new AbortController();
+ menu.style.maxHeight='';
+ menu.showPopover();
+ trigger.setAttribute('aria-expanded','true');
+ rowMenu={trigger,menu,events};
+ const rect=trigger.getBoundingClientRect(),gap=5,edge=9;
+ const below=innerHeight-rect.bottom-gap-edge,above=rect.top-gap-edge;
+ const up=menu.offsetHeight>below&&above>below;
+ menu.style.maxHeight=Math.max(0,up?above:below)+'px';
+ menu.style.left=Math.max(edge,Math.min(rect.right,innerWidth-edge)-menu.offsetWidth)+'px';
+ menu.style.top=(up?rect.top-gap-menu.offsetHeight:rect.bottom+gap)+'px';
+ const options={capture:true,signal:events.signal};
+ const outside=e=>{if(!trigger.contains(e.target)&&!menu.contains(e.target))closeRowMenu()};
+ document.addEventListener('pointerdown',outside,options);
+ document.addEventListener('focusin',outside,options);
+ document.addEventListener('scroll',e=>{
+  // 滚动到按钮后，浏览器可能在点击之后才派发上一次滚动事件。
+  if(e.target===menu)return;
+  const next=trigger.getBoundingClientRect();
+  if(next.top!==rect.top||next.right!==rect.right)closeRowMenu();
+ },options);
+ window.addEventListener('resize',()=>closeRowMenu(),options);
+ const entries=[...menu.querySelectorAll('button:not(:disabled,[hidden])')];
+ menu.addEventListener('keydown',e=>{
+  if(e.key==='Tab'){closeRowMenu(true);return}
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeRowMenu(true);return}
+  const pos=entries.indexOf(document.activeElement);
+  const next={ArrowDown:(pos+1)%entries.length,ArrowUp:(pos+entries.length-1)%entries.length,Home:0,End:entries.length-1}[e.key];
+  if(typeof next==='number'){e.preventDefault();entries[next].focus()}
+ },options);
+ entries.at(last?-1:0).focus({preventScroll:true});
+ menu.scrollTop=last?menu.scrollHeight:0;
+}
+root.addEventListener('keydown',e=>{
+ const trigger=e.target.closest('.iv-more');
+ if(!trigger||busy||!['ArrowDown','ArrowUp'].includes(e.key))return;
+ e.preventDefault();toggleRowMenu(trigger,e.key==='ArrowUp');
+});
+
 function list(){
  const items=visible();
  if(!items.length){
@@ -957,7 +1047,6 @@ function list(){
    field(categoryOf(t)||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'),t.manual?.category?'手动修正':confidence(kind));
   const reason=changedSuggestion(run||{})&&awaitingPlan(run)?'分支待核对':mrSetupFailed(run||{})?'MR 配置失败':
    t.job?.stage==='interrupted'?'推断中断':t.job?.stage==='failed'?'推断失败':t.warnings?.length?'资料不完整':'';
-  const menu=[['edit','手动修正'],['trial','试识别'],['again','重新推断'],['refetch','重新抓取'],['records','解决记录'],['remove','删除本地记录']];
   return `<tr data-row="${id}" class="${picked.has(t.id)?'ixselected':''}">
    <td><div class="iv-ticket-cell"><input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>
     <div><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
@@ -965,9 +1054,7 @@ function list(){
     </div></div></td>
    <td>${versionButton(t)}<div>${targetButton(t)}</div></td><td>${mod}</td><td>${category}</td>
    <td><button class="iv-status" data-ix="${run?'work':'result'}" data-id="${id}">${issueBadge(stage,run)}</button>${reason?'<small>'+reason+'</small>':''}</td>
-   <td class="ixops"><div>${issueAction(t)}
-    <button type="button" class="iv-more" popovertarget="iv-more-${id}" aria-label="更多操作 ${id}">•••</button></div>
-    <div popover id="iv-more-${id}" class="iv-menu">${menu.map(([key,name])=>`<button type="button" data-ix="${key}" data-id="${id}" ${!['records','trial'].includes(key)&&(fixBusy(t.id)&&(!['edit','again'].includes(key)||!canRecheck(t))||syncing||(['again','refetch'].includes(key)&&working(t)))?'disabled':''}>${name}</button>`).join('')}</div>
+   <td class="ixops"><div>${issueAction(t)}${issueMenu(t)}</div>
    </td></tr>`;
  }).join('');
 }
@@ -986,7 +1073,7 @@ function collection(){
  return `<section class="kc-panel ixbox iv-collection">${head}
  <div class="ixline ixbar">${fields}<div class="ixline" id="ixregular">
  ${board?'<button class="kc-btn" data-ix="batch">批量操作</button>':`<button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button>`}
- <span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'知识注入已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
+ <span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'模块匹配已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>
  </div>
  <div id="ixstate" role="group" aria-label="按处理状态筛选">${stateButtons()}</div>
  ${affectedIds?`<div class="ixline iv-affected">配置变更影响范围 · ${items.length} 单<button class="kc-btn quiet" data-ix="unaffected">退出筛选</button></div>`:''}
@@ -1071,10 +1158,10 @@ async function refreshListAfterTarget(){
 const compactMenu=window.matchMedia?.('(max-width:900px)');
 compactMenu?.addEventListener('change',()=>root.querySelector('#iq-side')?.toggleAttribute('popover',compactMenu.matches));
 const sections=[['list','问题单列表','grid'],['runs','解决任务','layers'],['settings','识别配置','settings']];
-const currentPage=()=>location.hash==='#/runs'?'runs':location.hash==='#/settings'?'settings':'list';
+const currentPage=()=>location.hash==='#/runs'||analysis.active()?'runs':location.hash==='#/settings'?'settings':'list';
 let collapsed='',keepMenu=false;
 function sectionLinks(){
- if(currentPage()==='runs')return `<div id="fxsummary">${groupButtons()}</div>`;
+ if(currentPage()==='runs')return `<div id="fxsummary">${groupButtons()}</div><button type="button" data-ia="settings" aria-pressed="${analysis.active()}">分析能力</button>`;
  if(currentPage()==='settings')return recognition.links((action,key,label,active)=>`<button type="button" data-config="${key}" aria-pressed="${key===active}">${label}</button>`);
  return issueScopes({scope,mine:rows.filter(t=>todoIds.has(t.id)).length,total:rows.length,fetched:rows.filter(t=>fetched.has(t.id)).length});
 }
@@ -1116,13 +1203,8 @@ root.addEventListener('click',e=>{
   state=button.dataset.state;repaint();
   root.querySelector('#ixstate [aria-pressed=true]')?.focus({preventScroll:true});
  }
- const menu=button.closest('.iv-menu');
- if(menu)menu.hidePopover?.();
- if(button.matches('.iv-more')){
-  const rect=button.getBoundingClientRect(),popup=document.getElementById(button.getAttribute('popovertarget'));
-  popup.style.right=Math.max(8,innerWidth-rect.right)+'px';
-  popup.style.top=Math.max(8,Math.min(innerHeight-268,rect.bottom+4))+'px';
- }
+ if(button.closest('.iv-menu'))closeRowMenu(true);
+ if(button.matches('.iv-more'))toggleRowMenu(button);
 },true);
 
 function page(){
@@ -1130,15 +1212,15 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.265 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.266 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
-${runs?'<button class="kc-btn" data-ix="back">返回问题单列表</button>':settings?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
+${runs?`<div class="ixline">${analysis.active()?'<button class="kc-btn" data-fx="runs">返回解决任务</button>':'<button class="kc-btn" data-ia="settings">分析能力</button>'}<button class="kc-btn" data-ix="back">返回问题单列表</button></div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
  ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
  ${!settings?`<div id="ix-sync-error">${syncError}</div><div id="ix-fix-error">${fixError}</div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
  ${!settings&&!dtsConfigured?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
- ${runs?fixPanel():settings?recognition.render():collection()}
+ ${analysis.active()?analysis.page():runs?fixPanel():settings?recognition.render():collection()}
  <dialog id="ixdialog" aria-labelledby="ixhead"></dialog>
  <dialog id="iv-target-dialog" aria-label="修改目标分支"></dialog></main></div></div>`;
 }
@@ -1165,11 +1247,13 @@ async function request(path,method='GET',body){
  return data;
 }
 function render(){
+ closeRowMenu();
  const wide=root.querySelector('.iv-wide');
  if(wide)scrollLeft=wide.scrollLeft;
  if(scope==='fetched'&&!inScope().length)switchScope('mine');
  if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
  trimSelection();root.innerHTML=page();
+ if(analysis.active())void analysis.show();
  if(keepMenu&&compactMenu?.matches){
   const side=root.querySelector('#iq-side');side.showPopover();side.querySelector('.active .iq-toggle')?.focus();
  }
@@ -1182,6 +1266,7 @@ function schedule(ms=1200){
  if(!refreshing&&rows.some(working)&&root.querySelector('#ixrows,#fxrows')&&!document.hidden)timer=setTimeout(poll,ms);
 }
 function repaint(){
+ closeRowMenu();
  const table=root.querySelector('#ixrows');
  if(!table){
   if(root.querySelector('#fxrows'))refreshRuns();
@@ -1222,7 +1307,7 @@ function repaint(){
 function accept(data){
  snapshot=data.todos||null;todoIds=new Set(snapshot?.ids||[]);
  fixCards=data.repositories||[];rows=data.items;moduleNames=data.moduleNames||[];modules=data.modules;warning=data.warning;
- recognitionStamp=data.recognitionStamp||'';
+ recognitionStamp=data.recognitionStamp||'';legacyRecognitionStamp=data.legacyRecognitionStamp||'';
  if(cfg&&data.activeVersion!==undefined)cfg.active=data.activeVersion;
  revision=data.revision||'';
  track();schedule();
@@ -1259,7 +1344,7 @@ async function sync(){
  }catch(error){syncError=errorHtml(error,'同步我的待处理');}
  finally{
   syncing=false;
-  if(!planReview&&location.hash!=='#/settings'&&location.hash!=='#/runs'){
+  if(!planReview&&currentPage()==='list'){
    const modal=root.querySelector('dialog[open]');
    if(modal){
     modal.addEventListener('close',()=>{if(modal.isConnected&&!busy)render();},{once:true});
@@ -1274,7 +1359,7 @@ async function sync(){
 }
 function showPage(){
  planReview=null;
- if(location.hash==='#/runs'){render();void loadFixes();return;}
+ if(currentPage()==='runs'){render();void loadFixes();return;}
  fixPicked.clear();
  if(location.hash!=='#/settings'&&dtsConfigured&&!attempted&&!affectedIds)void sync();
  else render();
@@ -1330,6 +1415,22 @@ function records(t){
   <b>${esc(fixStatus(r))}${r.superseded?' · 已替代':''}</b><span>#${esc(r.seq)}</span>
   <small>${esc([r.repo,r.branch,r.message].filter(Boolean).join(' · '))}</small></button>`).join('');
 }
+function operationLog(t){
+ const entries=[];
+ const add=(at,label)=>{if(Number.isFinite(Date.parse(at)))entries.push({at,label});};
+ add(t.updated,'从 DTS 抓取问题单');
+ for(const [key,label] of [['business','业务模块识别'],['category','问题分类']]){
+  const trace=t.ai?.[key];
+  if(trace)add(trace.at,label+(trace.error?'失败':'完成'));
+ }
+ for(const r of fixRuns.filter(r=>r.id===t.id)){
+  add(r.created,'创建解决任务 #'+r.seq);
+  if(r.diagnostic)add(r.diagnostic.at,'任务 #'+r.seq+' · '+[r.diagnostic.stage,r.diagnostic.reason].filter(Boolean).join(' · '));
+ }
+ entries.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+ return '<h3>操作记录</h3>'+(entries.length?'<div class="iv-log">'+entries.map(({at,label})=>
+  `<div><time datetime="${esc(at)}">${esc(new Date(at).toLocaleString())}</time>${esc(label)}</div>`).join('')+'</div>':'<p>暂无操作记录。</p>');
+}
 function details(t,tab='view'){
  const v=t.version,m=t.module,reason=blocked(t),run=latestFor(t),id=esc(t.id);
  const manual=[t.manual?.raw,t.manual?.module,t.manual?.category].filter(Boolean);
@@ -1337,11 +1438,12 @@ function details(t,tab='view'){
  const actions=`<div class="ixline ixactions">${edit}<button class="kc-btn" data-ix="trial" data-id="${id}">试识别</button>
   <button class="kc-btn primary" data-ix="again" data-id="${id}" ${syncing||working(t)||fixBusy(t.id)&&!canRecheck(t)?'disabled':''}>重新推断</button></div>`;
  const header=`<div class="ixline" data-ticket-view="${tab}" data-id="${id}">
-  <h2 id="ixhead">${esc(t.title||t.id)}</h2>${run?runNav(run):drawerNav(t.id,false)}
+  <h2 id="ixhead">${esc(t.title||t.id)}</h2>${run?runNav(run):drawerNav(t.id,false)}${issueMenu(t,true)}
   <button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
   <p><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${id}</a>　${esc([t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
   ${issueTabs(t,tab)}`;
- if(tab==='records')return header+records(t);
+ if(tab==='log')return header+operationLog(t);
+ if(tab==='records')return header+records(t)+operationLog(t);
  const common=`${recognitionChanged(run)&&awaitingPlan(run)?'<p class="ixask">识别配置已变更，请核对识别结果后在当前任务中重新分析。</p>':''}
   ${manual.length?`<p>已手动修正 · ${esc(manual.join(' / '))}</p>`:''}
   ${reason&&!working(t)?'<p class="ixask">'+esc(reason)+'</p>':''}
@@ -1524,7 +1626,7 @@ root.addEventListener('click',e=>{
   return;
  }
  if(key==='close'){d.close();if(!syncing)render();return;}
- if(syncing&&!['view','result','records','version'].includes(key))return;
+ if(syncing&&!['view','result','records','log','version'].includes(key))return;
  if(key==='refresh')return void refreshList();
  if(key==='dismiss-refresh'){refreshFeedback='';showRefreshState();return;}
  if(key==='clear'){picked.clear();batch=false;repaint();return;}
@@ -1538,7 +1640,7 @@ root.addEventListener('click',e=>{
  if(key==='trial'&&ticket){
   recognition.go('test',ticket.id);d.close();location.hash='#/settings';return;
  }
- if(['view','result','records','work'].includes(key)&&ticket){
+ if(['view','result','records','log','work'].includes(key)&&ticket){
   if(button.getAttribute('aria-pressed')==='true')return;
   const reviewing=!!planReview;
   planReview=null;
@@ -1589,7 +1691,7 @@ root.addEventListener('click',e=>{
   const auto=ticket&&{...result(ticket.automatic||ticket),title:ticket.title};
   d.innerHTML=`<h2 id="ixhead">重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。${skipped?' 已跳过 '+skipped+' 单（正在处理或有关联任务）。':''}</p>${key==='picked'?names:''}
   ${ticket?`<p>${esc(ticket.id)} · ${esc(auto.title)}</p><p>自动结果　${auto.v.code} · ${esc(auto.m.name||'待复核')}</p>`:''}
-  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 问题版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（知识注入已关闭）'}</label>
+  <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 问题版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（模块匹配已关闭）'}</label>
   <label><input type="checkbox" id="ixcategory" ${cfg.text&&cfg.category?'checked':'disabled'}> 问题单类型</label><small>${cfg.text?esc(modelNames.text)+' · 复用已保存的截图摘要，更新截图请重新抓取':'仅规则扫描'} · 版本始终按规则解析</small>
   <label><input type="checkbox" id="ixoverride"> 覆盖所选字段的手动修正</label></div>${actions('run','确认推断')}`;
  }

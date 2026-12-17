@@ -5,7 +5,7 @@ import {issueCategories as labels} from '../../../../shared/issue-categories.js'
 import {runProcess} from '../../infrastructure/process.js';
 import {complete,Models} from '../models/models.js';
 import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
-import {findCard,identify,version,type compile} from './rules.js';
+import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
 
 type Providers=ReturnType<Models['current']>;
 type Knowledge=ReturnType<typeof compile>;
@@ -27,10 +27,19 @@ export type Prediction={
  business?:Trace&{result:Business|null;review:boolean};
  category?:Trace&{result:Category|null};
 };
-export function signature(cfg:Options,providers:Providers,kb?:Knowledge,legacySignatureVersion=''){
- const {text,vision}=providers;
- // 在研版本仅影响分支建议。保留旧版哈希中的固定值，避免升级使已有识别和同步缓存失效。
- return createHash('sha256').update(JSON.stringify([{...cfg,active:legacySignatureVersion},text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,kb?.fullText])).digest('hex');
+function digest(options:object,{text,vision}:Providers,rules:unknown){
+ return createHash('sha256').update(JSON.stringify([options,text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,rules])).digest('hex');
+}
+export function legacySignature(cfg:Options,providers:Providers,kb:Knowledge|undefined,active:string){
+ return digest({...cfg,active},providers,kb?.fullText);
+}
+export function signature(cfg:Options,providers:Providers,kb?:Knowledge){
+ // 在研版本只控制建议分支。替换文件或补充排障正文时，规则未变就复用已有识别。
+ const {text,vision,category,comments,mrs,enabled}=cfg;
+ return digest({text,vision,category,comments,mrs,enabled},providers,kb?.rules);
+}
+export function categorySignature(cfg:Options,providers:Providers){
+ return signature({...cfg,enabled:false},providers);
 }
 
 function evidenceProblem(lines:string[],hasImages:boolean,reason=''){
@@ -46,8 +55,8 @@ function normalize(result:Business,kb:Knowledge,matched:boolean){
  const card=findCard(kb,raw);
  if(card){
   result.业务=card.name;
-  result.分组=card.group||result.分组;
-  result.建议路由责任人=card.owner||result.建议路由责任人;
+  result.分组=card.group;
+  result.建议路由责任人=card.owner;
  }else{
   result.业务=/eposs/i.test(raw)?'Eposs（内部工具）':/非本组|其他组|其他团队/.test(raw)?'非本组业务':'无法确定';
   if(result.业务==='无法确定')result.置信度='低';
@@ -116,11 +125,16 @@ async function screenshots(html:unknown,t:Input,provider:Providers['vision'],sig
   signal.throwIfAborted();
   try{
    const buffer=await download(new URL(href),signal);
-   const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:t.title,特性:t.feature});
+   const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
    notes.push((await complete(provider,prompt,signal,buffer)).slice(0,1600));
   }catch{signal.throwIfAborted();failed++;}
  }
  return {model,notes,failed,status:[notes.length?'已识别 '+notes.length+' 张':'',failed?'识别失败 '+failed+' 张':'',skipped?'已跳过 '+skipped+' 张':''].filter(Boolean).join(' · ')||'无截图'};
+}
+
+export function ruleScan(t:Input,cfg:Options,kb:Knowledge|undefined){
+ const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
+ return identify(kb,fields,cfg.mrs?t.projects:[]);
 }
 
 export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,providers:Providers,stamp:string,signal:AbortSignal,
@@ -130,9 +144,11 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
  const classify=selection.category&&cfg.category;
  if(!cfg.text||(!module&&!classify))return ai;
  if(cfg.vision&&html!==undefined)ai.images=await screenshots(html,t,providers.vision,signal);
- const images=cfg.vision&&providers.vision.active&&providers.vision.images?ai.images?.notes:undefined;
- const data={单号:t.id,标题:t.title,状态:t.status,严重程度:t.severity,特性:t.feature,发送版本:version(t.manual?.raw||t.b,t.c,cfg.active),
-  详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:undefined,关联MR仓库:cfg.mrs?t.projects:undefined,截图分析:images};
+ const images=cfg.vision&&providers.vision.active&&providers.vision.images?ai.images?.notes.map(withoutAddresses).filter(Boolean):undefined;
+ const data={单号:t.id,标题:withoutAddresses(t.title),状态:withoutAddresses(t.status),严重程度:withoutAddresses(t.severity),特性:withoutAddresses(t.feature),
+  发送版本:version(withoutAddresses(t.manual?.raw||t.b),withoutAddresses(t.c),cfg.active),
+  详细描述:withoutAddresses(t.detail),方案设计:withoutAddresses(t.solution),评论:cfg.comments?withoutAddresses(t.comments):undefined,
+  关联MR仓库:cfg.mrs?t.projects.filter(p=>/^[\w.-]{1,120}$/.test(p)):undefined,截图分析:images};
  const sources=['单据详情与方案设计',data.评论&&'评论',data.关联MR仓库?.length?'关联 MR':'',images?.length?'截图摘要':''].filter((x):x is string=>!!x);
  const trace=()=>({model:providers.text.active?providers.text.model:'Pi CLI',at:new Date().toISOString(),signature:stamp,sources:[...sources],error:''});
  const hasImages=!!images?.length;
@@ -148,10 +164,11 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
   const info=trace();
   if(!kb)ai.business={...info,model:'',error:'知识不可用，请重新编译',review:true,result:null};
   else{
-   info.sources.push('业务知识全文');
-   const evidence=identify(kb,{标题:t.title,特性:t.feature,详细描述:t.detail,方案设计:t.solution,评论:data.评论||''},data.关联MR仓库||[]);
+   info.sources.push('模块识别规则');
+   const scan=ruleScan(t,cfg,kb);
+   const evidence={...scan,candidates:scan.candidates.map(({name,evidence})=>({name,evidence}))};
    try{
-    const output=await structured(business,providers.text,businessPrompt+'\n<knowledge>\n'+kb.fullText+'\n</knowledge>',JSON.stringify({...data,代码预扫描结果:evidence}),signal);
+    const output=await structured(business,providers.text,businessPrompt,JSON.stringify({...data,模块规则:kb.rules,规则匹配:evidence}),signal);
     checkEvidence(info,output);
     ai.business={...info,...normalize(output,kb,evidence.candidates.length>0)};
    }catch(error){ai.business={...info,error:reason(error),review:true,result:null};}
@@ -159,6 +176,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
  }
  if(classify){
   const info=trace();
+  info.signature=categorySignature(cfg,providers);
   try{
    const context=JSON.stringify(data);
    let result=await structured(category,providers.text,categoryPrompt,context,signal);

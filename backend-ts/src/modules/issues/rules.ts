@@ -1,10 +1,18 @@
 export {version} from '../../../../shared/issue-version.js';
 
 export type Dependency={name:string;url:string;role:string;shared:boolean};
-type Card={name:string;source:number;aliases:string[];group:string;owner:string;repos:string[];dependencies:Dependency[];words:string[]};
-const words=(s:string)=>s.split(/[、；;,，/]/).map(w=>w.replace(/（[^）]*）/g,'').trim()).filter(Boolean);
+type Card={name:string;source:number;aliases:string[];contrasts:string[];group:string;owner:string;repos:string[];dependencies:Dependency[];words:string[]};
+// 规则和单据都是外部输入。仓库地址只用于本地解析，不能作为关键词、消歧提示或模型上下文。
+export function withoutAddresses(value=''){
+ return value.replace(/(?<![\w.+-])(?:(?:[a-z][\w+.-]*:\/\/|git@)[^\s）)\]】>、，；。]+|[\w.+-]+@[\w.-]+)/gi,'')
+  .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g,'')
+  .replace(/\b(?:token|password|api[_-]?key|authorization)\s*[:=]\s*(?:Bearer\s+)?[^\s，,；;]+/gi,'')
+  .replace(/\[([^\[\]\n]+)\]\(\)/g,'$1').trim();
+}
+const words=(s:string)=>withoutAddresses(s).split(/[、；;,，/]/).map(w=>w.replace(/（[^）]*）/g,'').trim()).filter(Boolean);
 const registered=/[（(]Excel\s*登记名[：:]([^）)]+)[）)]/i;
 function addAliases(card:Card,label:string){
+ label=withoutAddresses(label);
  const name=label.replace(registered,'').trim();
  for(const alias of [name,...name.split(/[（）()]/),registered.exec(label)?.[1]||'']){
   const value=alias.trim();
@@ -95,20 +103,27 @@ export function compile(sources:string[]){
    const line=row.trim(),head=/^###\s+(\d+)\.\s+(.+)/.exec(line);
    if(/^#{1,3}\s/.test(line)){card=undefined;}
    if(head){
-    const name=head[2]!.replace(registered,'').trim();
+    const name=withoutAddresses(head[2]!.replace(registered,''));
     if(!name||index.has(head[1]!)||cards.some(c=>c.name===name))throw Error('模块名称或文档内编号重复，请检查业务卡片');
-    card={name,source,aliases:[],group:'',owner:'',repos:[],dependencies:[],words:[]};cards.push(card);index.set(head[1]!,card);
+    card={name,source,aliases:[],contrasts:[],group:'',owner:'',repos:[],dependencies:[],words:[]};cards.push(card);index.set(head[1]!,card);
     addAliases(card,head[2]!);
     contrast=false;shared=false;
    }
    if(card){
-    if(/^-\s*\*\*/.test(row)){
-     contrast=/易混淆|区分点/.test(line);
+    const field=/^-\s*\*\*([^*]+)\*\*\s*[：:]?\s*(.*)/.exec(row);
+    if(field){
+     contrast=/易混淆|区分点/.test(field[1]!);
      shared=/^-\s*\*\*(?:依赖|共享|共用)仓库\*\*/.test(line);
+    }
+    if(contrast&&card.contrasts.length<4){
+     const note=field?.[2]??/^\s*[-*]\s+(.+)/.exec(row)?.[1];
+     const text=withoutAddresses(note||'').slice(0,160);
+     if(text)card.contrasts.push(text);
     }
     if(!contrast&&!line.startsWith('|'))repositories.read(card,line,shared);
     const title=/^-\s*\*\*业务名称\*\*[：:]\s*([^｜|]+)/.exec(line);
     if(title)addAliases(card,title[1]!);
+    if(field&&/^(?:业务|模块)?别名$/.test(field[1]!))for(const alias of words(field[2]!))addAliases(card,alias);
     const kw=/^-\s*\*\*典型关键词\*\*[：:]\s*(.+)/.exec(line);
     if(kw)card.words.push(...words(kw[1]!));
     if(line.includes('**责任人**'))card.owner=/现网问题[^；;]*?([\u4e00-\u9fa5]{2,4}\s*\d{8})/.exec(line)?.[1]||'';
@@ -138,12 +153,25 @@ export function compile(sources:string[]){
  }
  repositories.resolve();
  for(const c of cards){
-  c.repos=[...new Set(c.dependencies.filter(d=>!d.shared).map(d=>d.name))];c.words=[...new Set([...c.words,...c.repos])];
+  c.repos=[...new Set(c.dependencies.filter(d=>!d.shared).map(d=>d.name))];
+  const shared=new Set(c.dependencies.filter(d=>d.shared).map(d=>d.name.toLowerCase()));
+  c.words=[...new Set([...c.words.filter(w=>!shared.has(w.toLowerCase())),...c.repos])];
   for(const r of c.repos)levels.set(r.toLowerCase(),'P0');
  }
  const count=cards.reduce((n,c)=>n+c.words.length,0);
  if(!count||count>5000||cards.some(c=>c.words.some(w=>w.length>128)))throw Error('请提供 1 至 5000 个关键词或仓库名，单词最长 128 字符');
- return {cards,levels,count,fullText:sources.join('\n\n')};
+ // 按等级合并关键词，所属仓库单列。依赖仓、责任人、地址和正文不参与模型识别。
+ const rules=cards.map(({name,aliases,contrasts,repos,words,dependencies})=>{
+  const repositories=new Set(dependencies.map(d=>d.name.toLowerCase()));
+  const keywords:Record<string,string[]>={};
+  for(const word of words){
+   const key=word.toLowerCase();
+   if(!repositories.has(key))(keywords[levels.get(key)||'辅助']??=[]).push(word);
+  }
+  return {name,aliases,keywords,contrasts,repositories:repos};
+ });
+ // fullText 仅用于升级前的签名比对与旧待审方案校验。
+ return {cards,levels,count,rules,fullText:sources.join('\n\n')};
 }
 
 export function identify(kb:ReturnType<typeof compile>|undefined,fields:Record<string,string>,projects:string[]){

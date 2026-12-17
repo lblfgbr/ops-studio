@@ -2576,8 +2576,6 @@ body:has(.ix .ip-review) #prototype-mode-note{display:none}
 .ix .iq .iq-modal-body li{margin:7px 0;font-size:13px}
 .ix .iq .iq-modal .iq-error:not(:empty){margin-top:12px;padding:9px 12px;border-radius:6px;color:#af4539;font-size:13px}
 .ix .iq .iq-modal .iq-actions{margin-top:18px}
-.ix .iq .iq-tools{display:grid;gap:6px}
-.ix .iq .iq-tools button{justify-content:flex-start;border-color:var(--iq-stroke)}
 .ix .iq .iq-danger{background:#ae453b;color:white}
 @media(max-width:1250px){
  .ix .iq .iq-board{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -2953,6 +2951,21 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .iq-triage .ixops .iq-ellipsis{border-radius:6px;color:var(--iq-dim);display:inline-grid;place-items:center;width:30px;height:30px;margin-left:3px}
 .ix .iq .iq-triage .iq-ellipsis svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round}
 .ix .iq .iq-triage .iq-ellipsis:hover{background:var(--iq-tint)}
+.ix .iq .iq-triage tr:has(.iq-ellipsis[aria-expanded=true]),.ix .iq .iq-triage tr:has(.iq-ellipsis[aria-expanded=true])>td{background:var(--iq-tint)}
+.ix .iq :is(.iq-triage .ixops,.iq-nav) [data-iq=more][aria-expanded=true]{background:#d6eae1;color:var(--iq-green)}
+.ix .iq .iq-row-menu{position:fixed;inset:auto;margin:0;width:min(172px,calc(100vw - 20px));padding:5px;box-sizing:border-box;border:1px solid var(--iq-stroke);border-radius:10px;background:var(--kc-card);box-shadow:0 8px 24px #142f2321,0 2px 5px #142f230a;color:var(--iq-ink);overflow:auto;overscroll-behavior:contain}
+.ix .iq .iq-row-menu button{display:flex;align-items:center;gap:10px;min-height:36px;width:100%;border:none;border-radius:6px;background:transparent;padding:7px 11px;text-align:left;font:inherit;font-size:13px;line-height:1.5;color:inherit;cursor:pointer}
+.ix .iq .iq-row-menu button:is(:hover,:focus-visible){background:var(--iq-tint);color:var(--iq-green);outline-offset:-2px}
+.ix .iq .iq-row-menu button svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7}
+.ix .iq .iq-row-menu button .kc-icon{display:inline-flex;color:var(--iq-dim)}
+.ix .iq .iq-row-menu button:is(:hover,:focus-visible) .kc-icon{color:inherit}
+.ix .iq .iq-row-menu [role=separator]{height:1px;margin:4px 7px;background:var(--iq-stroke)}
+.ix .iq .iq-row-menu button.iq-red{color:#ac3d32}
+.ix .iq .iq-row-menu button.iq-red:is(:hover,:focus-visible){background:#fff1ee;color:#a33429}
+@media(max-width:720px),(pointer:coarse){
+ .ix .iq .iq-row-menu button{min-height:44px;font-size:14px}
+ .ix .iq .iq-triage .ixops .iq-ellipsis{width:38px;height:38px}
+}
 .ix .iq .iq-table .iq-row button.iq-local{border:0;background:none;color:var(--iq-green);padding:0;font-size:12px}
 .ix .iq .iq-table .iq-row button.iq-local:hover{text-decoration:underline}
 .ix .iq .iq-scope-note{margin-top:16px;margin-bottom:0}
@@ -3075,6 +3088,7 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 #iq-rec .rec-line{justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--iq-stroke)}
 #iq-rec .rec-line>:first-child{min-width:0}
 #iq-rec .rec-line>:last-child{flex:none}
+#iq-rec .rec-line>:only-child{flex:1 1 100%;overflow-wrap:anywhere}
 #iq-rec .rec-line strong{font-size:14px;font-weight:600}
 #iq-rec .rec-title{min-height:64px;padding-block:12px}
 #iq-rec h2{font-size:17px;font-weight:650;outline:none}
@@ -3130,6 +3144,163 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
  #iq-rec :is(th,td){padding:8px}
  #iq-rec dialog{padding-inline:16px}
  #iq-rec dialog .iq-actions{flex-wrap:wrap}
+}
+
+
+
+/* 分类与模块共用已选择的业务索引，详细资料只在分析阶段取用。 */
+#iq-rec .rc-overview{display:grid;grid-template-columns:minmax(0,1.26fr) minmax(0,1fr);gap:18px;align-items:start}
+#iq-rec .rc-overview>section{padding:0;overflow:hidden;min-width:0}
+#iq-rec .rc-top,#iq-rec .rc-banner,#iq-rec .rc-sub,#iq-rec .rc-file,#iq-rec .rc-ticket,#iq-rec .rc-scope>summary,#iq-rec .rc-doc label,#iq-rec .rc-search,#iq-rec .rc-cap label{display:flex;align-items:center;gap:9px}
+#iq-rec .rc-top{padding:14px 20px;min-height:68px;justify-content:space-between}
+#iq-rec .rc-top h2{white-space:nowrap;display:inline-flex;align-items:center;gap:8px;font-size:16px}
+#iq-rec .rc-top h2 .kc-count{font-size:12px;padding:2px 8px;background:var(--iq-tint);color:var(--iq-green);line-height:1.6}
+#iq-rec .rc-search{flex:0 1 242px;position:relative;min-width:0}
+#iq-rec .rc-search .kc-icon{position:absolute;left:11px;color:var(--iq-dim)}
+#iq-rec .rc-search svg,#iq-rec .rc-file svg,.ix .iq .rc-ref summary svg{width:16px;height:16px}
+#iq-rec .rc-search #rc-find{width:100%;min-width:0;min-height:36px;padding:7px 8px 7px 34px;font-size:13px}
+#iq-rec .rc-entry,#iq-rec .rc-head{display:grid;grid-template-columns:minmax(78px,.88fr) minmax(0,2fr) 65px 14px;align-items:center;column-gap:12px;width:100%;padding:10px 20px;text-align:left;border:none;border-bottom:1px solid var(--iq-stroke);color:var(--iq-dim);background:transparent;line-height:1.55;border-radius:0}
+#iq-rec .rc-kinds :is(.rc-entry,.rc-head){grid-template-columns:116px minmax(0,1fr) 14px}
+#iq-rec .rc-entry{cursor:pointer;min-height:58px;font-size:13px;color:#476258}
+#iq-rec .rc-entry:last-child{border-bottom:none}
+#iq-rec .rc-entry strong{font-size:14px;font-weight:600;color:var(--iq-ink)}
+#iq-rec .rc-entry .kc-icon{color:#84978e}
+#iq-rec .rc-entry .kc-icon svg{width:15px;height:15px}
+#iq-rec .rc-head{font-size:12px;font-weight:550;background:#f5f8f6;border-top:1px solid var(--iq-stroke)}
+#iq-rec .rc-entry:is(:hover,:focus-visible),#iq-rec .rc-ticket:hover{background:var(--iq-tint)}
+#iq-rec .rc-entry:is(:hover,:focus-visible) :is(strong,.kc-icon){color:var(--iq-green)}
+#iq-rec .rc-entry .rc-muted{color:#798e83}
+#iq-rec .rc-none,#iq-rec .rc-overview .rec-warn{padding:12px 20px;margin:0}
+#iq-rec .rc-banner{margin-bottom:12px;color:#87601d}
+#iq-rec .rc-status,#iq-rec .rc-result{color:var(--iq-green);margin-top:12px}
+#iq-rec .rc-status:empty,#iq-rec .rc-result:empty{display:none}
+#iq-rec .rc-drawer[open]{margin:0 auto 0 0;position:fixed;inset:0 auto 0 0;max-height:100dvh;height:100dvh;max-width:100vw;width:min(610px,100vw);border-radius:0 13px 13px 0;padding:0 25px;overscroll-behavior:contain}
+#iq-rec .rc-drawer .rec-title,#iq-rec .rc-drawer .iq-actions{position:sticky;z-index:1;background:white;top:0;min-height:72px;margin:0 0 16px;padding:12px 0;justify-content:space-between}
+#iq-rec .rc-drawer .iq-actions{top:auto;bottom:0;margin:24px 0 0;border-top:1px solid var(--iq-stroke);justify-content:flex-end;gap:10px}
+#iq-rec .rc-drawer .iq-actions [data-rec=try-ticket]:disabled{display:none}
+#iq-rec .rc-sub{font-weight:650;font-size:15px;margin-top:24px}
+#iq-rec .rc-sub small,#iq-rec .rc-doc small,#iq-rec .rc-scope small,#iq-rec .rc-ticket small,.ix .iq .rc-material small{display:inline;margin:0;color:var(--iq-dim);font-weight:400;font-size:12px}
+#iq-rec .rc-file{margin:5px 0 10px;color:var(--iq-dim)}
+#iq-rec .rc-file button{margin-left:auto;flex:none}
+#iq-rec .rc-scopes{margin-top:14px;border:1px solid var(--iq-stroke);border-radius:8px;overflow:hidden}
+#iq-rec .rc-scope{margin:0;padding:0;border:0;border-radius:0}
+#iq-rec .rc-scope+.rc-scope{border-top:1px solid var(--iq-stroke)}
+#iq-rec .rc-scope>summary{padding:16px 14px;cursor:pointer;color:var(--iq-ink);list-style:none;font-size:14px;margin:0}
+#iq-rec .rc-scope>summary:before,.ix .iq .rc-ref>summary:before{content:none}
+#iq-rec .rc-scope>summary::-webkit-details-marker,.ix .iq .rc-ref>summary::-webkit-details-marker{display:none}
+#iq-rec .rc-scope[open]>summary{background:var(--iq-tint);color:var(--iq-green)}
+#iq-rec .rc-scope[open]>summary svg{transform:rotate(90deg)}
+#iq-rec .rc-scope>summary small{margin-left:10px}
+#iq-rec .rc-scope>p{padding:8px 14px 12px}
+#iq-rec .rc-doc-count{white-space:nowrap;margin-left:auto;font-size:13px;font-variant-numeric:tabular-nums}
+#iq-rec .rc-drawer [data-rec=bind][hidden]{display:none}
+#iq-rec .rc-repository>summary>span{min-width:0;overflow-wrap:anywhere}
+#iq-rec .rc-repository>summary>span.rc-doc-count{flex:none}
+#iq-rec .rc-extra{margin:22px 0 0}
+#iq-rec .rc-extra>summary{font-size:14px;font-weight:600;cursor:pointer}
+#iq-rec .rc-extra>summary small{display:inline;font-weight:400;color:var(--iq-dim);margin-left:9px;font-size:12px}
+#iq-rec .rc-path{margin:0}
+#iq-rec .rc-path+.rc-path{border-top:1px solid var(--iq-stroke)}
+#iq-rec .rc-path>summary{display:flex;align-items:center;gap:5px 9px;flex-wrap:wrap;list-style:none;margin:0;padding:12px 16px;cursor:pointer}
+#iq-rec .rc-path>summary:before{content:none}
+#iq-rec .rc-path>summary small{margin-left:auto;overflow-wrap:anywhere}
+#iq-rec .rc-path>summary:hover span{text-decoration:underline}
+#iq-rec .rc-path>p{padding:0 16px 12px 39px;margin:0}
+.ix .iq .rc-repo-preview{margin:12px 0 18px}
+.ix .iq .rc-repo-preview .rc-section{margin:0 0 8px}
+.ix .iq .rc-repo-preview label{display:flex;gap:8px;align-items:center;color:var(--iq-dim);font-size:12px;max-width:100%}
+.ix .iq .rc-repo-preview select{width:auto;max-width:100%;min-width:0;height:34px;margin:0;font-size:13px;padding:5px 9px}
+.ix .iq details.rc-repo-result{border:1px solid var(--iq-stroke);border-radius:7px;margin:8px 0;overflow-wrap:anywhere}
+.ix .iq .rc-repo-result>summary{padding:11px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px;cursor:pointer;list-style:none;margin:0}
+.ix .iq .rc-repo-result>summary:before{content:none}
+.ix .iq .rc-repo-result>summary small{margin-left:auto}
+.ix .iq .rc-repo-result[open]>summary{background:var(--iq-tint)}
+.ix .iq .rc-repo-result[open]>summary svg{transform:rotate(90deg)}
+.ix .iq .rc-repo-result>div{padding:11px 16px;line-height:1.65;color:var(--iq-ink)}
+.ix .iq .rc-repo-result>div+div{border-top:1px solid var(--iq-stroke)}
+.ix .iq .rc-repo-result>div small{display:block;margin-bottom:3px}
+.ix .iq .rc-repo-preview .rc-warning{color:#915512}
+.ix .iq .rc-repo-result .kc-icon svg,#iq-rec .rc-path svg{width:15px;height:15px}
+@media(max-width:560px){
+ #iq-rec .rc-path>summary small{flex-basis:100%;margin-left:24px}
+ .ix .iq .rc-repo-result>summary small{margin-left:23px;flex-basis:100%}
+}
+#iq-rec .rc-folder,#iq-rec .rc-folder>div,#iq-rec .rc-folder label,#iq-rec .rc-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#iq-rec .rc-folder{padding:13px 16px;background:#f6f9f7;justify-content:space-between;font-size:12px;color:var(--iq-dim)}
+#iq-rec .rc-folder svg{width:15px;height:15px}
+#iq-rec .rc-folder label{color:var(--iq-green);cursor:pointer;font-size:13px}
+#iq-rec .rc-summary{margin-top:9px;padding:12px 15px;background:var(--iq-tint);gap:12px 24px;border-radius:7px;color:var(--iq-green)}
+#iq-rec .rc-summary strong{font-size:14px}
+#iq-rec .rc-doc{display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px 12px;padding:13px 16px}
+#iq-rec .rc-doc+.rc-doc{border-top:1px solid var(--iq-stroke)}
+#iq-rec .rc-doc label{font-size:13px;cursor:pointer}
+#iq-rec .rc-doc label small{white-space:nowrap}
+#iq-rec .rc-doc details{display:contents}
+#iq-rec .rc-doc details p{grid-column:1/-1;padding:10px 14px;margin:0;background:#f6f9f7}
+#iq-rec .rc-doc summary{margin:0;padding:0;color:var(--iq-green);font-size:13px;cursor:pointer}
+#iq-rec .rc-ticket{border:0;border-bottom:1px solid var(--iq-stroke);background:none;padding:15px 4px;width:100%;font-size:13px;text-align:left;color:var(--iq-green)}
+#iq-rec .rc-ticket>span:first-child{flex:1;color:var(--iq-ink);font-weight:550}
+#iq-rec .rc-ticket small{display:block;margin-top:4px}
+#iq-rec .rc-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 20px;padding:24px 0;border-bottom:1px solid var(--iq-stroke)}
+#iq-rec .rc-cap strong,.ix .iq .rc-section strong{font-size:15px;font-weight:650}
+#iq-rec .rc-cap label{grid-area:1/2/3/3;cursor:pointer}
+#iq-rec .rc-cap :is(small,span){display:inline;font-size:12px;margin-left:10px;color:var(--iq-dim)}
+#iq-rec .rc-cap span{color:var(--iq-green);background:var(--iq-tint);border-radius:4px;padding:4px 7px}
+.ix .iq .rc-material{margin:20px 0 0;border-top:1px solid var(--iq-stroke);padding-top:18px;font-size:13px}
+.ix .iq .rc-section,.ix .iq .rc-services,.ix .iq .rc-services label,.ix .iq .rc-ref summary,.ix .iq .rc-collect{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ix .iq .rc-section{justify-content:space-between;margin:20px 0 10px;color:var(--iq-ink)}
+.ix .iq .rc-section:first-child{margin-top:0}
+.ix .iq .rc-section>span{color:var(--iq-green)}
+.ix .iq .rc-section>span.rec-warn{color:#915512}
+.ix .iq .rc-services{gap:10px 20px}
+.ix .iq .rc-services label{cursor:pointer;padding:4px 0}
+.ix .iq .rc-services input[type=checkbox]{margin:0;display:inline-block;flex:none;width:15px;height:15px;accent-color:var(--iq-green)}
+.ix .iq .rc-ref{padding:0;margin:0;border:none;border-bottom:1px solid var(--iq-stroke)}
+.ix .iq .rc-ref>summary{margin:0;padding:11px 4px;font-size:13px;cursor:pointer;color:var(--iq-green);list-style:none}
+.ix .iq .rc-ref>summary:hover{text-decoration:underline}
+.ix .iq .rc-ref small{margin-left:auto}
+.ix .iq .rc-ref p{background:#f6f9f7;padding:11px 14px;margin:0 0 10px!important}
+.ix .iq .rc-collect{gap:10px;align-items:end}
+.ix .iq .rc-collect label{font-size:12px;flex:1 1 130px;color:var(--iq-dim)}
+.ix .iq .rc-collect select{display:block;margin:5px 0 0;font-size:13px;width:100%;padding:7px 8px;height:36px;min-width:0}
+.ix .iq .rc-collect .kc-btn{padding:7px 12px;font-size:13px;height:36px;min-height:36px}
+.ix .iq .rc-preview{padding:14px;background:var(--iq-tint);margin-top:12px;border-radius:7px}
+@media(max-width:1240px){
+ #iq-rec .rc-kinds :is(.rc-entry,.rc-head){grid-template-columns:112px minmax(0,1fr) 14px}
+ #iq-rec :is(.rc-entry,.rc-head){padding-inline:15px;column-gap:8px}
+ #iq-rec .rc-entry{min-height:64px}
+ #iq-rec .rc-top{padding:12px 15px}
+ #iq-rec .rc-overview{gap:14px}
+ #iq-rec .rc-search{flex-basis:208px}
+}
+@media(max-width:1050px){
+ #iq-rec .rc-overview{grid-template-columns:minmax(0,1fr)}
+ #iq-rec .rc-overview .rc-kinds{grid-row:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0 12px 12px;gap:6px}
+ #iq-rec .rc-kinds .rc-top{grid-column:1/-1;padding:9px 4px;min-height:46px}
+ #iq-rec .rc-kinds .rc-head,#iq-rec .rc-kinds button.rc-entry>span:not(.kc-icon){display:none}
+ #iq-rec .rc-kinds button.rc-entry{display:flex;justify-content:space-between;min-height:38px;border:0;border-radius:6px;padding:7px 9px;background:#f4f8f6}
+ #iq-rec .rc-kinds button.rc-entry strong{font-size:13px}
+ #iq-rec .rc-entry{min-height:51px}
+}
+@media(max-width:620px){
+ #rc-tools{gap:7px}
+ #rc-tools .kc-btn{padding:6px 10px;min-height:35px;font-size:13px}
+ #iq-rec .rc-overview .rc-kinds{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #iq-rec .rc-directory :is(.rc-head,.rc-entry){grid-template-columns:minmax(0,1fr) 58px 14px;gap:3px 9px}
+ #iq-rec .rc-directory .rc-head span:nth-child(2){display:none}
+ #iq-rec .rc-directory .rc-entry>span:nth-child(2){grid-column:1;grid-row:2;color:var(--iq-dim);font-size:12px}
+ #iq-rec .rc-directory .rc-entry>span:nth-child(n+3){grid-row:1/3}
+ #iq-rec .rc-directory .rc-entry>span:nth-child(3){grid-column:2}
+ #iq-rec .rc-directory .rc-entry>span:last-child{grid-column:3}
+ #iq-rec .rc-directory .rc-top{flex-wrap:wrap}
+ #iq-rec .rc-search{flex:1 1 170px}
+ #iq-rec .rc-drawer[open]{padding:0 14px;border-radius:0}
+ #iq-rec .rc-scope>summary small{display:block;margin:2px 0 0}
+ #iq-rec .rc-doc{padding-inline:11px}
+ #iq-rec .rc-cap{grid-template-columns:minmax(0,1fr)}
+ #iq-rec .rc-cap label{grid-area:auto;margin-top:8px}
+ #iq-rec .rc-cap small{display:block;margin:7px 0}
+ .ix .iq .rc-ref>summary small{flex-basis:100%;margin-left:24px}
 }
 
 
@@ -16772,7 +16943,7 @@ function identify(kb, fields, projects) {
         if (evidence.length)
             candidates.push({ name: card.name, group: card.group, owner: card.owner, evidence: evidence.slice(0, 8) });
     }
-    return { name: candidates.length === 1 ? candidates[0].name : '', reason: !kb ? '未启用知识注入' : candidates.length === 1 ? '唯一强匹配' : candidates.length ? '多个模块命中' : '缺少强特征', candidates, hints };
+    return { name: candidates.length === 1 ? candidates[0].name : '', reason: !kb ? '未开启模块匹配' : candidates.length === 1 ? '唯一强匹配' : candidates.length ? '多个模块命中' : '缺少强特征', candidates, hints };
 }
 
 const esc=escapeHtml;
@@ -17217,8 +17388,8 @@ function predict(t){
  return {text,vision:vision?kcModelName('vision'):'',image:vision?image:!cfg.vision?'识图已关闭':!image?'单据没有截图':'视觉模型未启用，已跳过',
   kind:cfg.text&&cfg.category?kind:'',certainty,reason,plan,
   name:candidate,sub:candidate?sub:'',owner:candidate?match.owner||owner:'',confidence:review?'低':confidence,review,
-  why:!cfg.enabled?'未开启业务知识注入，无法核对归属。':name&&!match?'所选知识中没有对应业务卡片。':why,
-  sources:['单据详情与方案设计',cfg.enabled&&'业务知识全文',cfg.comments&&'最近评论',cfg.mrs&&t.a[4]&&'关联 MR',vision&&'截图摘要'].filter(Boolean).join(' · '),
+  why:!cfg.enabled?'未开启模块匹配，无法核对归属。':name&&!match?'所选规则中没有对应模块。':why,
+  sources:['单据详情与方案设计',cfg.enabled&&'模块识别规则',cfg.comments&&'最近评论',cfg.mrs&&t.a[4]&&'关联 MR',vision&&'截图摘要'].filter(Boolean).join(' · '),
   question:name?'请确认问题发生的页面和服务名称。':'异常首先出现在哪个页面或处理步骤？请提供可复现的操作。'};
 }
 function decision(t){
@@ -17512,6 +17683,7 @@ function createIssueFlow(){
  const analysisFailed=t=>t.stage==='failed'&&t.incident?.code==='ANALYSIS_FAILED';
 
  const ui={mode:'list',release:'all',filter:'all',scope:'mine',search:'',id:items[0].id,drawer:false,view:'work',
+  analysisPage:['analysis','capabilities'].includes(flowParams.get('section'))?flowParams.get('section'):'',
   last:clock(),busy:false,refreshing:false,notice:'',picked:new Set(),fetched:new Set(),batch:false,overlay:null,task:false};
  const icon=kcIcon;
  const moreIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>';
@@ -17535,6 +17707,110 @@ function createIssueFlow(){
   t.module==='故障助手'?[['AssistantWebsite','前端'],['FMEMateService','后端']]:
   t.module&&t.module!=='账号管理'&&t.module===details[t.index][0]?[[details[t.index][2],'']]:[];
  // 识别配置草稿仅在当前演示中保留。试识别与列表共用相同的规则和离线示例。
+
+ // 独立模拟每张单据的分析资料。识别规则、知识关联和单次日志各自保存。
+ let materials;
+ function initMaterials(){
+  if(materials)return;
+  const services={
+   故障助手:[
+    ['诊断编排','FMEMateService','诊断|超时|编排'],
+    ['网元查询','FMEMateService','网元|批量'],
+    ['报告导出','AssistantWebsite','导出|报告|耗时单位']
+   ],
+   近端探测:[['探测采集','IncidentRCA','探测|OTDR|采集'],['曲线展示','ProbeWebsite','曲线|图例']],
+   智能对话:[['会话管理','FMEMateService','多轮|会话|追问']],
+   告警管理:[['告警列表','NeOmWebsite','告警|筛选|分页|跨天']],
+   账号管理:[],网元拓扑:[['拓扑渲染','TopologyView','网元|拓扑|缩放']],
+   知识检索:[['引用定位','SearchService','引用|文档|段落']],
+   设备管理:[['设备导入','InventoryService','导入|CSV']]
+  };
+  const library=[
+   ['故障助手','模块通用','故障助手调用链','全部版本','§ 2.1','页面提交诊断任务，编排服务按网元查询，汇总后返回。排查时先用请求标识对齐各阶段耗时。','诊断|超时|网元|报告'],
+   ['故障助手','诊断编排','智能诊断超时排查手册','27B','§ 3.2','先对比单网元和批量请求。编排耗时随网元数增长时，检查下游调用次数、并发上限与超时设置。','超时|诊断'],
+   ['故障助手','网元查询','批量网元查询接口约束','27B','§ 4.1','单批最多 20 个网元，响应顺序可能变化。调用方按网元标识还原次序，单点失败需保留错误信息。','批量|网元'],
+   ['故障助手','报告导出','诊断报告导出规范','全部版本','§ 1.4','按记录标识去重，保留首次出现的顺序。耗时以毫秒展示并标注单位。','导出|报告|单位'],
+   ['故障助手','网元查询','维护版本查询兼容说明','27A','§ 1.2','此版本只支持单个网元查询，应检查调用并发限制。','批量|网元'],
+   ['近端探测','探测采集','探测任务状态与结果字段','全部版本','§ 2','校验任务终态和采集结果分开处理。已完成时仍需检查曲线字段是否完整。','曲线|探测|OTDR'],
+   ['近端探测','曲线展示','曲线渲染异常排查','27A','§ 5','核对接口曲线点数量、坐标单位和空值处理，再检查绘图区宽度。','曲线|图例'],
+   ['告警管理','告警列表','告警筛选与时间边界','全部版本','§ 2','筛选状态由路由参数恢复。跨天查询需要包含结束当天的全部记录。','告警|筛选|跨天'],
+   ['故障助手','诊断编排','诊断队列积压案例复盘','27B','§ 2.3','若执行阶段很快而总耗时偏高，核对排队等待时间，区分线程池饱和与下游慢调用。','诊断|超时|队列'],
+   ['智能对话','会话管理','追问上下文约束','全部版本','§ 2','沿用同一轮的设备标识，跨会话清空已选对象。','会话|追问']
+  ].map(([module,service,title,version,section,excerpt,match],id)=>({id,module,service,title,version,section,excerpt,match}));
+  const enabled=new Set([0,1,2,3,4,5,6,7]);
+  const directories=new Set(['故障助手/模块通用','故障助手/网元查询','近端探测/曲线展示']);
+  const includes=d=>directories.has(d.module+'/'+d.service)||enabled.has(d.id);
+  const list=(name,links)=>Object.hasOwn(services,name)?services[name].filter(([,repo])=>links.some(([r])=>r===repo)):[];
+  const scopes=(name,links)=>['模块通用',...list(name,links).map(([s])=>s)];
+  const sources=(name,links)=>library.filter(d=>d.module===name&&scopes(name,links).includes(d.service));
+  // 离线示例。每个仓的 AGENTS.md 链接只在该仓的目标提交内解析。
+  const repositories=new Map([
+   ['AssistantWebsite',{sha:'d728e9a',links:[
+    ['诊断请求入口','docs/diagnosis/request.md','诊断|超时|网元','页面把所选网元 ID 一次性提交给诊断接口。排查超时时先核对请求次数和服务端耗时。'],
+    ['报告展示','docs/reports/display.md','导出|报告','报告页面按接口返回顺序展示诊断记录。']
+   ]}],
+   ['FMEMateService',{sha:'95a02f3',links:[
+    ['诊断编排','docs/diagnosis/flow.md','诊断|超时|编排','收到诊断请求后，先查询网元信息，再按输入次序汇总结果。查找耗时瓶颈时核对查询次数。'],
+    ['网元查询','docs/query/batch.md','网元|批量','批量查询接口每批最多接收 20 个网元。调用方要保留每个网元的失败原因。'],
+    ['报告聚合','docs/reports/merge.md','导出|报告','生成报告时按记录标识合并多个诊断结果。'],
+    ['会话管理','docs/chat/context.md','会话|追问','同一轮对话沿用设备标识，切换会话时清除。']
+   ]}],
+   ['ProbeWebsite',{sha:'e125c9b',links:[
+    ['曲线展示','docs/curve.md','曲线|OTDR|图例','结果页使用返回的曲线点绘图。缺少点集时检查响应字段。']
+   ]}],
+   ['IncidentRCA',{sha:'4431bc2',links:[
+    ['探测采集','docs/probe.md','探测|采集|OTDR','采集任务完成后，由结果接口返回任务状态和曲线点。']
+   ]}],
+   ['QueryCommon',{sha:'59d81a2',links:null}]
+  ]);
+  function readRepositories(links,branch,text){
+   return links.map(([repo,role])=>{
+    const source=repositories.get(repo);
+    const maintenance=branch==='br_MAEV100R027C00_release';
+    const known=source&&(branch==='master'||maintenance&&['ProbeWebsite','IncidentRCA','QueryCommon'].includes(repo));
+    if(!known)return {repo,role,refs:[],state:'暂无分支示例',note:'本演示没有该仓在此分支的资料，未借用其他分支的文档。'};
+    const sha=maintenance?({ProbeWebsite:'72778ae',IncidentRCA:'6219da5',QueryCommon:'12a3f09'})[repo]:source.sha;
+    if(!source.links)return {repo,role,sha,refs:[],state:'缺少入口',note:'未找到 AGENTS.md。仍核对这个仓的 README、代码和测试。'};
+    const refs=source.links.filter(([, ,match])=>new RegExp(match,'i').test(text)).map(([title,path,,excerpt])=>({title,path,excerpt}));
+    return {repo,role,sha,refs,state:refs.length?'命中 '+refs.length+' 篇':'仅查阅入口',note:refs.length?'':'已查阅 AGENTS.md，没有匹配的链接，继续核对相关代码。'};
+   });
+  }
+  const options={repository:true,knowledge:true,logs:true};
+  // 模拟只读提供方，各自只返回本次证据，不访问外部接口。
+  const providers=[
+   {key:'repository',label:'仓内知识',when:'核对目标分支后',mode:'逐仓读取',description:'从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。',
+    collect(ctx){
+     const rows=readRepositories(ctx.links,ctx.branch,ctx.text);
+     return {summary:rows.length?rows.length+' 个仓 · '+rows.reduce((sum,r)=>sum+r.refs.length,0)+' 篇匹配':'请先指定代码仓',rows};
+    }},
+   {key:'knowledge',label:'知识中心',when:'已关联补充资料时',mode:'自动检索',description:'按服务和版本补充跨仓规范、现场手册和历史案例。仓内文档无需重复上传。',
+    collect(ctx){
+     const refs=sources(ctx.name,ctx.links).filter(d=>includes(d)&&
+      (d.service==='模块通用'||ctx.picked.includes(d.service))&&
+      (d.version==='全部版本'||d.version===ctx.version)&&new RegExp(d.match,'i').test(ctx.text)).slice(0,4);
+     return {summary:refs.length?'引用 '+refs.length+' 个片段':'没有匹配的资料，可继续分析',refs};
+    }},
+   {key:'logs',label:'服务日志',when:'生成方案前',mode:'手动获取',description:'按服务、环境和时间范围获取日志。仅使用脱敏摘要，获取失败时可跳过。',
+    collect(ctx){
+     const {request}=ctx;
+     if(!ctx.picked.length)return {summary:'请先选择服务'};
+     if(!request||!ctx.picked.includes(request.service))return {summary:'尚未获取'};
+     if(request.result!=='ok')return {summary:request.result==='denied'?'无访问权限，已跳过':'获取超时，已跳过',failed:true};
+     const sample=({'网元查询':'同一请求触发 100 次单网元查询，累计耗时 10.4 秒。','诊断编排':'诊断请求耗时 10.8 秒，主要耗时集中在网元查询阶段。','报告导出':'本次时间范围内，导出请求出现重复记录标识。','探测采集':'任务已完成，响应中缺少曲线字段。','曲线展示':'曲线数据为空，未生成绘图点。'})[request.service]||'本次时间范围内未发现匹配的异常记录。';
+     return {summary:'已获取脱敏摘要',log:{...request,sample}};
+    }}
+  ];
+  function collect(t,name,links,session={},branch=t.branch){
+   const text=t.title+' '+t.description,available=list(name,links);
+   const picked=available.filter(([s,,match])=>session.selected?session.selected.includes(s):new RegExp(match,'i').test(text)).map(([s])=>s);
+   const ctx={name,version:t.version,text,picked,links,branch,request:session.request};
+   const results=Object.fromEntries(providers.map(p=>[p.key,options[p.key]?p.collect(ctx):{summary:'已停用'}]));
+   return {name,version:t.version,available,picked,...results};
+  }
+  materials={options,providers,collect,list,sources,scopes,enabled,directories,includes,repositories};
+ }
+
+
  const recognition=(()=>{
 
   const reasons=['其他版本已有修复，需要同步变更','响应时间或资源占用超出目标','功能行为与预期不符','操作或排障体验有待改进','需要明确或调整产品规格','现象明确，修改目标不清晰','缺少复现条件或必要信息','先独立复核，再决定是否归入其它'];
@@ -17586,7 +17862,7 @@ function createIssueFlow(){
    return parsed;
   }
   kb=build(docs);
-  let draft={...cfg},files=docs.slice(),preview=kb,destination='',selected=items[4].id,ran=false,status='',query='';
+  let draft={...cfg},files=docs.slice(),preview=kb,destination='',selected=items[0].id,ran=false,status='',query='';
   const dirty=()=>Object.keys(cfg).some(key=>cfg[key]!==draft[key])||docs.some(d=>d.on!==files.includes(d));
   const vision=c=>c.text&&c.vision&&kcModels.vision.active&&kcModels.vision.images;
   const links=(library,module)=>library?.cards.find(c=>c.name===module)?.links||[];
@@ -17629,40 +17905,162 @@ function createIssueFlow(){
    const t=get(selected)||items[0];
    if(!t)return '<p>暂无本地单据，请先抓取问题单。</p>';
    const picker=`<div class="rec-pick"><select aria-label="选择试识别问题单" id="rec-ticket">${items.map(i=>`<option value="${esc(i.id)}" ${i===t?'selected':''}>${esc(i.id)} · ${esc(i.title)}</option>`).join('')}</select>
-    ${button('run',ran?'重新试识别':'试识别','soft')}</div><p>仅预览，不覆盖单据。</p>`;
+    ${button('run',ran?'重新试识别':'试识别','soft')}</div><p>仅用单据信息和识别规则预览，不覆盖单据。</p>`;
    if(!ran)return picker+line('单据描述',esc(t.description),'');
    const trial=infer(t,draft,preview),branch=productVersion(t.raw,'').branch;
    const result=trial.module||(!draft.enabled?'未启用':'待复核');
    const namesFor=list=>list.map(([r,role])=>r+(role==='共享'?'（共享）':'')).join('、')||'—';
-   const evidence=trial.candidates.map(candidate=>line(esc(candidate.name),esc(candidate.evidence.join('、')),'')).join('');
+   const evidence=trial.candidates.map(candidate=>{
+    const hits=candidate.evidence.map(hit=>hit.replace(/^(.+?) · (?:P[01] )?(.+)$/,'$1命中「$2」'));
+    return (trial.candidates.length>1?esc(candidate.name)+'　':'')+esc(hits.join('、'));
+   }).join('<br>');
    const imageProblem=vision(draft)&&t.images?.status?.includes('失败');
-   const confidence=imageProblem?'低置信度，需复核':trial.module&&trial.kind?'高置信度':'';
    const reason=imageProblem?'截图下载失败，试识别只能复用已有摘要。请返回列表重新抓取后复核。':
     !trial.module&&trial.candidates.length>1?'多个模块同时命中，请对照下方依据确认归属。':
     trial.module&&trial.kind?'已识别业务模块与问题类型。'+(links(preview,trial.module).length?'':'分析前请手动指定代码仓。'):'请补全识别结果后再开始分析。';
-   return picker+table('识别结果对比',['识别项','当前单据',dirty()?'按草稿试识别':'按当前配置试识别'],[
+   const comparison=table('识别结果对比',['识别项','当前单据',dirty()?'按草稿试识别':'按当前配置试识别'],[
     ['业务模块',t.module||'待复核',result],['问题类型',t.kind||'待分类',trial.kind||'未启用'],
     ['建议分支',t.suggestion||'—',t.index===5?'main':branch||'—'],['关联仓库',namesFor(reposFor(t.module)),namesFor(links(preview,trial.module))]
-   ].map(([name,old,next])=>[name,esc(old),next===old?esc(next):'<strong class="rec-ok">'+esc(next)+'</strong>']))+
-    `<p class="iq-tip ${imageProblem||!trial.module||!trial.kind?'rec-warn':''}" role="status">${reason}</p><details class="rec-more"><summary>查看命中依据</summary>${evidence||'<p>'+(draft.enabled?'未命中强特征。':'知识注入已关闭。')+'</p>'}
-     ${draft.text&&(draft.enabled||draft.category)?line('模型判断 · 模拟'+(confidence?' · '+confidence:''),esc(t.description)+'　'+(trial.module?'归属 '+esc(result)+'。':'')+(trial.kind?'问题类型为'+esc(trial.kind)+'。':''),''):''}</details>`;
+   ].map(([name,old,next])=>[name,esc(old),next===old?esc(next):'<strong class="rec-ok">'+esc(next)+'</strong>']));
+   const review=imageProblem||!trial.module||!trial.kind;
+   return picker+`<div class="rc-summary" role="status"><strong>${esc(result)}　·　${esc(trial.kind||'待分类')}</strong>
+    <span>${esc(t.version||'版本待确认')}　·　建议分支 ${esc(t.index===5?'main':branch||'待确认')}</span></div>
+    ${review||!links(preview,trial.module).length?'<p class="rec-warn">'+reason+'</p>':''}
+    ${line('模块依据',evidence||(!draft.enabled?'模块匹配已关闭。':trial.module?'根据单据描述匹配模块（模拟）。':'缺少可识别的模块关键词。'),'')}
+    ${trial.kind?line('分类依据',esc(t.description),''):''}
+    ${line('关联仓库',esc(namesFor(links(preview,trial.module))),'')}
+    <details class="rec-more" ${dirty()||review?'open':''}><summary>与当前单据对比</summary>${comparison}</details>`;
+  }
+
+  const examples=['将已修复的导出问题同步到维护版本','批量智能诊断超过 10 秒','已完成的探测任务没有曲线',
+    '传输正常，但缺少定位问题所需的日志','需要调整导入文件的行数上限','说明了提示不合适，未给出期望文案',
+    '只描述偶发报错，未提供操作步骤','独立复核后仍无法归入前七类'];
+  let findModule='',analysisId=items[0].id,analysisSession={};
+  const sourceList=card=>materials.sources(card.name,card.links);
+  const linked=card=>sourceList(card).filter(materials.includes);
+  const openButton=(label,act,index)=>`<button type="button" class="rc-entry" data-rec="${act}" data-index="${index}">${label}${icon('chev')}</button>`;
+  function catalogRows(){
+   const matches=preview.cards.filter(c=>[c.name,...c.words,...c.links.flat()]
+    .join(' ').toLowerCase().includes(findModule.toLowerCase().trim()));
+   if(!matches.length)return `<div class="rc-none">没有匹配的模块。${button('reset-find','清除搜索','quiet rec-link')}</div>`;
+   return matches.map(card=>{
+    const terms=card.words.filter(w=>!card.repos.includes(w)),count=card.links.length;
+    const label=`<strong>${esc(card.name)}</strong><span>${esc(terms.slice(0,3).join('、')||'—')}${terms.length>3?'…':''}</span>
+      <span class="${count?'rec-ok':'rc-muted'}">${count?count+' 个仓':'未关联'}</span>`;
+    return openButton(label,'module',preview.cards.indexOf(card));
+   }).join('');
+  }
+  function catalog(){
+   const types=kinds.map((k,i)=>openButton(`<strong>${k}</strong><span>${reasons[i]}</span>`,'kind',i)).join('');
+   return `<section id="iq-rec">
+    ${dirty()?`<div class="rc-banner">正在预览未保存的识别选项${button('base','查看更改','quiet rec-link')}</div>`:''}
+    <div class="rc-overview">
+    <section class="kc-panel rc-directory">
+     <div class="rc-top"><h2>业务模块 <span class="kc-count">${preview.cards.length}</span></h2>
+     <label class="rc-search">${icon('search')}<input id="rc-find" type="search" placeholder="搜索模块、关键词或仓库" aria-label="搜索模块、关键词或仓库" value="${esc(findModule)}"></label></div>
+     ${draft.enabled?'':'<p class="rec-warn">自动识别模块已关闭，仍可浏览模块资料。</p>'}
+     <div class="rc-head"><span>模块名称</span><span>识别关键词</span><span>关联仓库</span></div>
+     <div id="rc-list">${catalogRows()}</div>
+    </section>
+    <section class="kc-panel rc-kinds">
+     <div class="rc-top"><h2>问题分类 <span class="kc-count">${kinds.length}</span></h2>
+      ${button('models','查看模型','quiet rec-link')}</div>
+     ${draft.text&&draft.category?'':'<p class="rec-warn">自动分类已关闭，仍可手动选择类型。</p>'}
+     <div class="rc-head"><span>问题类型</span><span>判断依据</span></div>${types}
+    </section></div>
+    <dialog aria-labelledby="rec-title"></dialog></section>`;
+  }
+  function tools(){
+   return current==='catalog'?button('base','识别选项')+button('test',icon('spark')+'试识别','primary'):
+    button('catalog',icon('back')+'分类与模块','quiet');
+  }
+  function openKind(index){
+   const kind=kinds[index];
+   const tickets=items.filter(t=>t.kind===kind);
+   show(kind,`<h3>判断依据</h3><p>${reasons[index]}</p><h3>示例</h3><p>${examples[index]}</p>
+    <h3>本地问题单 · ${tickets.length}</h3>
+    ${tickets.map(t=>`<button type="button" class="rc-ticket" data-rec="try-ticket" data-id="${esc(t.id)}"><span>${esc(t.title)}<small>${esc(t.id)}　${esc(t.module||'待复核')}</small></span>试识别 ${icon('chev')}</button>`).join('')||'<p>暂无此类问题单。</p>'}`);
+  }
+  function repoCatalog(card){
+   if(!card.links.length)return '<p>尚未关联仓库。开始分析时可手动指定单仓。</p>';
+   const services=materials.list(card.name,card.links);
+   return '<div class="rc-scopes">'+card.links.map(([repo,role],index)=>{
+    const source=materials.repositories.get(repo);
+    const scope=[role,...services.filter(([,r])=>r===repo).map(([s])=>s)].filter(Boolean).join(' · ');
+    const info=source?.links?'AGENTS.md':source?'缺少入口':'待分析时检查';
+    const paths=source?.links?.map(([title,path,,excerpt])=>
+     `<details class="rc-path"><summary>${icon('file')}<span>${esc(title)}</span><small>${esc(path)}</small></summary><p>${esc(excerpt)}</p></details>`).join('');
+    return `<details class="rc-scope rc-repository" ${!index&&paths?'open':''}>
+     <summary>${icon('chev')}<span><b>${esc(repo)}</b><small>${esc(scope)}</small></span><span class="rc-doc-count">${info}</span></summary>
+     ${paths||'<p>'+(source?'此示例仓没有 AGENTS.md，仍可查阅 README、代码和测试。':'从所选分支读取入口，本地演示没有该仓的样例资料。')+'</p>'}</details>`;
+   }).join('')+'</div>';
+  }
+  function openModule(card){
+   const t=items.find(t=>t.module===card.name);
+   show(card.name,line('识别关键词',esc(card.words.filter(w=>!card.repos.includes(w)).join('、')||'未配置'),'')+
+    line('关联仓库',card.links.map(([r,role])=>esc(r)+(role?' · '+esc(role):'')).join('<br>')||'分析时手动指定','')+
+    `<div class="rc-file">${icon('file')}${esc(card.file)}${button('rules','查看规则','quiet rec-link')}</div>`,
+    t?button('try-ticket','试识别此模块','primary','data-id="'+esc(t.id)+'"'):'');
+   root().querySelector('dialog').dataset.module=preview.cards.indexOf(card);
+  }
+  function openSources(card){
+   const services=materials.list(card.name,card.links);
+   const blocks=materials.scopes(card.name,card.links).map((name,i)=>{
+    const docs=sourceList(card).filter(d=>d.service===name),list=docs.filter(materials.includes);
+    const service=services[i-1],path=card.name+'/'+name,all=materials.directories.has(path);
+    const folder=`<div class="rc-folder"><div>${icon('folder')}${esc(path)}</div>
+     <label><input type="checkbox" data-directory="${esc(path)}" ${all?'checked':''}>关联整个目录</label></div>`;
+    const files=docs.length?docs.map(d=>`<div class="rc-doc">
+     <label><input type="checkbox" data-source="${d.id}" ${materials.includes(d)?'checked':''} ${all?'disabled':''}>${esc(d.title)} <small>${d.version}</small></label>
+     <details><summary>预览</summary><p>${d.section}　${esc(d.excerpt)}</p></details></div>`).join(''):'<p>知识中心暂无匹配的文档。</p>';
+    return `<details class="rc-scope" ${card.name==='故障助手'&&i===1||!i&&!services.length?'open':''}>
+     <summary>${icon('chev')}<span><b>${esc(name)}</b>${service?`<small>${esc(service[1])}</small>`:''}</span>
+      <span class="rc-doc-count">${list.length} / ${docs.length} 篇</span></summary>${folder}${files}</details>`;
+   }).join('');
+   show(card.name+' · 分析资料',`<div class="rc-sub">仓内知识 <small>${materials.options.repository?card.links.length+' 个关联仓 · 离线示例':'已在分析能力中停用'}</small></div>
+    <p>分析时逐仓读取目标分支的 AGENTS.md，按问题查阅其中的链接。</p>
+    ${repoCatalog(card)}
+    <details class="rc-extra"><summary>知识中心 <small>可选补充 · 已关联 <span data-bound>${linked(card).length}</span> 篇</small></summary>
+     <p>可补充现场手册和历史案例，仓内资料无需重复上传。</p>
+     <div class="rc-scopes">${blocks}</div>
+    </details>
+    <p role="status" class="rc-result"></p>`,
+    button('bind','保存补充资料','primary','disabled hidden'));
+   root().querySelector('dialog').dataset.module=kb.cards.indexOf(card);
+  }
+  function capabilities(){
+   return `<div class="rc-caps"><p>只在分析问题时使用。调整这些设置不会触发重新识别或改变已有方案。</p>
+    ${materials.providers.map(p=>`<section class="rc-cap">
+     <div><strong>${esc(p.label)}</strong><span>${p.mode}</span><small>${p.when}</small></div><p>${p.description}</p>
+     <label><input type="checkbox" data-provider="${p.key}" ${materials.options[p.key]?'checked':''}>${p.key==='logs'?'允许按单获取':'启用'}</label></section>`).join('')}
+    <div class="rec-pick"><strong>模块资料</strong>
+     <select id="rc-source-module" aria-label="选择业务模块">${kb.cards.map((card,i)=>`<option value="${i}">${esc(card.name)} · ${card.links.length} 个关联仓</option>`).join('')}</select>
+     ${button('sources','查看与关联资料')}</div>
+    <div class="rec-bar"><span role="status" class="rec-ok"></span>${button('analysis','预览分析资料')}${button('apply-providers','保存能力设置','primary','disabled')}</div></div>`;
+  }
+  function analysisPage(){
+   initMaterials();
+   const previewing=ui.analysisPage==='analysis',t=get(analysisId)||items[0];
+   const picker=t?`<div class="rec-pick"><select aria-label="选择分析问题单" id="rc-analysis-ticket">
+    ${items.map(i=>`<option value="${esc(i.id)}" ${i===t?'selected':''}>${esc(i.id)} · ${esc(i.title)}</option>`).join('')}
+    </select></div><p>按单据已保存的模块与目标分支预览。仅使用离线示例，不创建任务。</p>`:'<p>暂无本地单据。</p>';
+   const body=previewing?picker+(t?analysisMaterial(t,t.module,reposFor(t.module),analysisSession,true):''):capabilities();
+   return `<section id="iq-rec"><div class="kc-panel rec-page">
+    <div class="rec-line rec-title"><h2>${previewing?'预览分析资料':'分析能力'}</h2>${previewing?button('capabilities','返回分析能力','quiet rec-link'):''}</div>
+    ${body}</div><dialog aria-labelledby="rec-title"></dialog></section>`;
   }
   function models(){
    const text=draft.text?esc(kcModelName('text')):'已关闭';
    const image=vision(draft)?esc(kcModelName('vision')):'未启用';
    return line('文本推断',text,'<a href="#/home/models" class="rec-link">配置模型 ↗</a>')+
     line('截图识别',image,'')+
-    '<p>正式运行时，文本模型会接收所选单据资料和启用的知识文档全文。截图由视觉模型处理。</p>'+
-    '<details class="rec-more"><summary>八类问题单的判断依据</summary>'+table('八类问题单',['问题类型','判断依据','示例'],kinds.map((k,i)=>[k,reasons[i],[
-     '将已修复的导出问题同步到维护版本','批量智能诊断超过 10 秒','已完成的探测任务没有曲线',
-     '传输正常，但缺少定位问题所需的日志','需要调整导入文件的行数上限','说明了提示不合适，未给出期望文案',
-     '只描述偶发报错，未提供操作步骤','独立复核后仍无法归入前七类'
-    ][i]]))+'</details>';
+    '<p>文本模型根据单据和业务模块索引识别归属、判断问题类型。详细知识与日志仅用于后续分析。</p>';
   }
-  const pages={base:'基本配置',models:'模型与分类',mapping:'模块映射',test:'试识别'};
-  let current='base',cardIndex=null;
+  const pages={catalog:'分类与模块',base:'识别选项',test:'试识别',models:'识别模型',mapping:'模块映射'};
+  let current=new Map([['trial','test'],['options','base']]).get(flowParams.get('section'))||'catalog',cardIndex=null;
+  if(current==='test')ran=true;
   function configLinks(entry){
-   return Object.entries(pages).map(([key,title])=>key==='mapping'&&!draft.enabled?'':entry('config',key,title,current)).join('');
+   return ['catalog','base','test'].map(key=>entry('config',key,pages[key],['models','mapping'].includes(current)?'base':current)).join('');
   }
   function select(key){
    if(key==='mapping'&&!draft.enabled)return;
@@ -17670,6 +18068,113 @@ function createIssueFlow(){
    current=key;cardIndex=null;
    refresh();
   }
+
+
+  function taskLinks(t,name){
+   const links=reposFor(name);
+   if(links.length&&!t.draft.single)return links;
+   const repo=(t.draft.repo??(t.task?t.repo:'')).trim();
+   return repo?[links.find(([r])=>r===repo)||[repo,'']]:[];
+  }
+  function repoPreview(data,branch,choices,selected){
+   const rows=data.rows||[];
+   return `<div class="rc-repo-preview">
+    <div class="rc-section"><b>仓内知识 <small>目标分支 · ${esc(branch||'待填写')}</small></b>
+     ${choices.length>1?`<label>预览范围<select data-evidence="scope"><option value="">全部关联仓</option>
+      ${choices.map(([r])=>`<option value="${esc(r)}" ${selected===r?'selected':''}>仅 ${esc(r)}</option>`).join('')}</select></label>`:''}
+     <span aria-live="polite">${esc(data.summary)}</span></div>
+    ${rows.map(r=>`<details class="rc-repo-result" data-repo="${esc(r.repo)}">
+     <summary>${icon('chev')}<b>${esc(r.repo)}</b>${esc(r.role)}
+      <small class="${r.note&&!r.refs.length&&r.state!=='仅查阅入口'?'rc-warning':''}">${r.sha?esc(r.sha)+' · ':''}${esc(r.state)}</small></summary>
+     ${r.refs.map(ref=>`<div><small>AGENTS.md → ${esc(ref.path)}</small><b>${esc(ref.title)}</b>　${esc(ref.excerpt)}</div>`).join('')||'<div>'+esc(r.note)+'</div>'}
+    </details>`).join('')}
+    ${rows.length>1?'<p>展开查看各仓 AGENTS.md 命中的资料。分析后最多修改一个仓，涉及多仓联改时提示拆分。</p>':''}
+   </div>`;
+  }
+  function analysisMaterial(t,name,links,session,previewOnly=false){
+   if(!name||name==='无法确定')return '<div class="rc-material"><h3>分析资料</h3><p>业务模块待复核，暂不检索知识或获取日志。</p></div>';
+   initMaterials();
+   const branch=previewOnly?t.branch:(t.draft.branch??t.branch).trim();
+   const scoped=previewOnly&&session.scope?links.filter(([r])=>r===session.scope):links;
+   const {available,picked,repository,knowledge,logs}=materials.collect(t,name,scoped,session,branch);
+   const target=session.service&&picked.includes(session.service)?session.service:picked[0];
+   const selectable=(key,values,selected)=>`<label>${key[1]}<select data-evidence="${key[0]}">${values.map(([id,label])=>`<option value="${esc(id)}" ${selected===id?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`;
+   const entries=knowledge.refs||[];
+   return `<section class="rc-material" data-source-for="${esc(t.id)}" data-simulation="${previewOnly}">
+    <div class="rc-section"><strong>${previewOnly?esc(name):'分析资料'}</strong><span>${previewOnly?'':esc(name)+'　·　'}${esc(t.version||'版本待确认')}</span></div>
+    ${repoPreview(repository,branch,previewOnly?links:[],session.scope)}
+    <div class="rc-section"><b>补充资料 <small>按服务筛选知识中心和日志</small></b></div>
+    <div class="rc-services">${available.length?available.map(([s,repo])=>`<label title="${esc(repo)}"><input type="checkbox" data-service="${esc(s)}" ${picked.includes(s)?'checked':''}>${esc(s)}</label>`).join(''):'未关联服务，仅检索模块通用资料。'}</div>
+    <div class="rc-section"><b>知识中心</b><span aria-live="polite">${esc(knowledge.summary)}</span></div>
+    ${entries.map(d=>`<details class="rc-ref"><summary>${icon('file')}${esc(d.title)} ${d.section}<small>${esc(d.service)} · ${d.version}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}
+    <div class="rc-section"><b>服务日志 <small>离线模拟</small></b><span role="status" class="${logs.failed?'rec-warn':''}">${esc(logs.summary)}</span></div>
+    ${materials.options.logs&&picked.length?`<div class="rc-collect">
+     ${selectable(['env','环境'],[['集成环境','集成环境'],['测试环境','测试环境']],session.env)}
+     ${selectable(['service','服务'],picked.map(s=>[s,s]),target)}
+     ${selectable(['window','时间范围'],[['5 分钟','故障前后 5 分钟'],['15 分钟','故障前后 15 分钟']],session.window)}
+     ${selectable(['result','模拟结果'],[['ok','成功'],['denied','无权限'],['timeout','超时']],session.result)}
+     <button type="button" class="kc-btn" data-log-request>${session.request?'重新获取':'获取日志'}</button></div>`:''}
+    ${logs.log?`<div class="rc-preview"><b>${esc(logs.log.service)}</b> · ${esc(logs.log.env)} · 故障前后 ${esc(logs.log.window)}
+     <p>${esc(logs.log.sample)}</p><button type="button" class="kc-btn quiet rec-link" data-clear-log>移除摘要</button></div>`:''}
+   </section>`;
+  }
+  function evidenceContext(node){
+   const t=get(node.dataset.sourceFor);
+   if(!t)return;
+   const mock=node.dataset.simulation==='true';
+   const name=!mock&&t.recheck?recheckResult(t).module:t.module;
+   const session=mock?analysisSession:(t.draft.evidence??={});
+   return {t,mock,name,session,links:mock?reposFor(name):taskLinks(t,name)};
+  }
+  function editMaterial(el,action){
+   const node=el.closest('[data-source-for]');
+   if(!node)return;
+   const {t,mock,name,session,links}=evidenceContext(node);
+   session.selected=[...node.querySelectorAll('[data-service]:checked')].map(input=>input.dataset.service);
+   for(const field of node.querySelectorAll('[data-evidence]'))session[field.dataset.evidence]=field.value;
+   if(el.dataset.evidence==='scope'){delete session.selected;delete session.service}
+   delete session.request;
+   if(action==='fetch'&&session.selected.includes(session.service)){
+    const {env,service,window,result}=session;
+    session.request={env,service,window,result};
+   }
+   const parent=node.parentNode;
+   const opened=[...node.querySelectorAll('details[open] summary')].map(el=>el.textContent);
+   node.outerHTML=analysisMaterial(t,name,links,session,mock);
+   for(const details of parent.querySelectorAll('.rc-ref,.rc-repo-result'))if(opened.includes(details.querySelector('summary').textContent))details.open=true;
+   const next=parent.querySelector('.rc-material');
+   const focus=el.dataset.service?[...next.querySelectorAll('[data-service]')].find(i=>i.dataset.service===el.dataset.service):
+    next.querySelector(el.dataset.evidence?'[data-evidence="'+el.dataset.evidence+'"]':'[data-log-request]');
+   focus?.focus({preventScroll:true});
+  }
+  document.addEventListener('change',e=>{
+   if(e.target.matches('#iq-flow [data-service],#iq-flow [data-evidence]'))editMaterial(e.target,'select');
+  });
+  document.addEventListener('click',e=>{
+   const target=e.target.closest('#iq-flow [data-log-request],#iq-flow [data-clear-log]');
+   if(target)editMaterial(target,target.hasAttribute('data-log-request')?'fetch':'clear');
+  });
+  function prepare(t){
+   const name=t.recheck?recheckResult(t).module:t.module;
+   return analysisMaterial(t,name,taskLinks(t,name),t.draft.evidence||{});
+  }
+  function snapshotFor(t){
+   initMaterials();
+   const data=materials.collect(t,t.module,t.reviewed,t.draft.evidence);
+   const repoRefs=(data.repository.rows||[]).map(r=>{
+    const prefix=r.repo+(r.sha?'@'+r.sha:'');
+    return prefix+' · '+(r.refs.map(ref=>'AGENTS.md → '+ref.path+' · '+ref.excerpt).join('\n')||r.note);
+   });
+   const refs=(data.knowledge.refs||[]).map(d=>[d.title,d.section,d.version,d.excerpt].join(' · '));
+   const log=data.logs.log;
+   return [
+    ['仓内知识',repoRefs.join('\n')||data.repository.summary],
+    ['补充资料范围',data.picked.join('、')||'模块通用'],
+    ['知识中心',refs.join('\n')||data.knowledge.summary],
+    ['服务日志',log?[log.env,log.service,'故障前后 '+log.window,log.sample].join(' · '):data.logs.summary]
+   ];
+  }
+
   function render(){
    const changed=dirty(),c=draft;
    const row=(label,fields,extra='',warning='')=>`<div class="rec-setting" role="group" aria-label="${label}">
@@ -17677,25 +18182,27 @@ function createIssueFlow(){
     ${warning?`<p class="rec-warn" role="alert">${esc(warning)}</p>`:''}</div>`;
    const unavailable=c.text&&c.vision&&!vision(c);
    const modelWarning=!c.text||!c.category?'请开启文本推断和问题分类，才能自动分析。':unavailable?'请在模型配置中启用视觉模型并允许带图提问。':'';
-   const documents=c.enabled?`<div class="rec-trigger">${button('docs','选择文档')}<span>已选 ${files.length} 份</span></div>`:'';
+   const documents=c.enabled?`<div class="rec-trigger">${button('docs','选择模块规则')}<span>已选 ${files.length} 份</span></div>`:'';
    if(destination){
     const key=destination;destination='';
     current=key==='test'?'test':'base';cardIndex=null;
+    queueMicrotask(()=>{const bar=document.getElementById('rc-tools');if(bar)bar.innerHTML=tools();syncLinks()});
     if(current==='base')queueMicrotask(()=>root()?.querySelector(key==='models'?'[data-option=text]':'[data-option=enabled]')?.focus());
    }
+   if(current==='catalog')return catalog();
    if(current!=='base'){
     const card=current==='mapping'&&cardIndex!==null?preview.cards[cardIndex]:null;
     const content=current==='test'?testPage():current==='models'?models():card?detail(card):mappings();
     return `<section id="iq-rec"><div class="kc-panel rec-page">
      <div class="rec-line rec-title"><h2>${card?esc(card.name):pages[current]}</h2>
-      ${card?button('mapping','返回映射','quiet rec-link'):button('base','返回基本配置','quiet rec-link')}</div>
+      ${card?button('mapping','返回映射','quiet rec-link'):['models','mapping'].includes(current)?button('base','识别选项','quiet rec-link'):''}</div>
      ${content}</div></section>`;
    }
    return `<section id="iq-rec"><div class="kc-panel rec-main">
     ${row('补充资料',option('comments','最近 10 条评论')+option('mrs','关联 MR'))}
     ${row('模型识别',option('text','文本推断')+option('vision','截图识别',!c.text)+option('category','问题分类',!c.text),
-     button('models','模型与分类','quiet rec-link'),modelWarning)}
-    ${row('业务模块',option('enabled','使用业务知识')+documents,c.enabled?button('mapping','查看映射（'+preview.cards.length+'）','quiet rec-link'):'',
+     button('models','查看模型','quiet rec-link'),modelWarning)}
+    ${row('业务模块',option('enabled','启用模块匹配')+documents,c.enabled?button('mapping','查看映射（'+preview.cards.length+'）','quiet rec-link'):'',
       c.enabled?'':'需手动确认业务模块和仓库。')}
     <div class="rec-bar">
      <span role="status" class="rec-ok">${esc(status)}</span>
@@ -17707,11 +18214,13 @@ function createIssueFlow(){
   function refresh(focusSelector){
    if(!root())return;
    root().outerHTML=render();
+   const bar=document.getElementById('rc-tools');if(bar)bar.innerHTML=tools();
    syncLinks();
    if(focusSelector)root().querySelector(focusSelector)?.focus({preventScroll:true});
   }
   function show(title,contents,footer=''){
    const dialog=root().querySelector('dialog');
+   dialog.classList.toggle('rc-drawer',issuePage==='runs'||current==='catalog');
    dialog.innerHTML=`<div class="rec-line rec-title"><h2 id="rec-title">${esc(title)}</h2>
     ${button('cancel',icon('close'),'quiet icon','aria-label="关闭"')}</div>${contents}<div class="rec-warn" role="alert"></div>
     ${footer?'<div class="iq-actions">'+button('cancel','取消')+footer+'</div>':''}`;
@@ -17729,7 +18238,7 @@ function createIssueFlow(){
   function choose(){
    const list=docs.map((doc,i)=>`<label class="rec-doc"><input type="checkbox" value="${i}" data-doc ${files.includes(doc)?'checked':''}>${esc(doc.name)}</label>`).join('');
    const template=encodeURIComponent(docs[0].raw);
-   show('选择业务知识文档',`<p>选择 1 至 8 份 UTF-8 编码的 MD 或 TXT 文档，合计不超过 1 MB。新增文档只在本次演示中使用。</p>
+   show('选择模块规则',`<p>只提取模块名称、关键词和仓库映射。支持 1 至 8 份 UTF-8 的 MD 或 TXT 文件，合计不超过 1 MB。</p>
     <section class="rec-files">${list}</section>
     <div class="iq-inline">${button('upload',icon('upload')+'上传文档')}<input hidden id="rec-upload" accept=".md,.txt" type="file">
      <a class="rec-link" download="业务模块模板.md" href="data:text/plain;charset=utf-8,${template}">下载模板</a></div>`,button('compile','应用选择','primary'));
@@ -17737,9 +18246,9 @@ function createIssueFlow(){
   function impact(){
    const pending=items.filter(t=>!t.task),running=pending.filter(t=>t.stage==='identifying').length;
    const review=items.filter(t=>['plan','hold'].includes(t.stage));
-   const labels={enabled:'知识注入',category:'问题类型分类',comments:'最近评论',mrs:'关联 MR',text:'文本模型推断',vision:'视觉模型识图'};
+   const labels={enabled:'模块匹配',category:'问题类型分类',comments:'最近评论',mrs:'关联 MR',text:'文本模型推断',vision:'视觉模型识图'};
    const edits=Object.keys(cfg).filter(k=>cfg[k]!==draft[k]).map(k=>labels[k]+' → '+(draft[k]?'开启':'关闭'));
-   if(docs.some(d=>d.on!==files.includes(d)))edits.push('业务知识文档 → '+files.length+' 份');
+   if(docs.some(d=>d.on!==files.includes(d)))edits.push('模块规则 → '+files.length+' 份');
    show('确认配置变更',`<p>${edits.join('　·　')}</p>
     ${line('需更新识别','保留手动修正。'+(running?'其中 '+running+' 单正在识别，保存后会中断。':''),'<b>'+pending.length+' 单</b>')}
     ${line('需重新核对方案','待审和暂缓方案将保留。','<b>'+review.length+' 单</b>')}
@@ -17752,10 +18261,57 @@ function createIssueFlow(){
    ran=false;status='';
   }
   document.addEventListener('click',e=>{
-   const el=e.target.closest('#iq-rec [data-rec]');
+   const el=e.target.closest('#iq-rec [data-rec],#rc-tools [data-rec]');
    if(!el)return;
    const action=el.dataset.rec,dialog=root().querySelector('dialog');
    if(action==='cancel')return dialog.close();
+
+   if(action==='kind')return openKind(Number(el.dataset.index));
+   if(action==='module')return openModule(preview.cards[el.dataset.index]);
+   if(action==='try-ticket'){
+    selected=el.dataset.id;
+    current='test';ran=true;cardIndex=null;
+    dialog.close();refresh('#rec-ticket');return;
+   }
+   if(action==='rules'){
+    const card=preview.cards[dialog.dataset.module];
+    const old=dialog.querySelector('.rc-rule-detail');
+    if(old){old.remove();el.textContent='查看规则';return}
+    el.closest('.rc-file').insertAdjacentHTML('afterend','<div class="rc-rule-detail">'+detail(card)+'</div>');
+    el.textContent='收起规则';return;
+   }
+   if(action==='sources')return openSources(kb.cards[root().querySelector('#rc-source-module').value]);
+   if(action==='analysis'||action==='capabilities'){
+    ui.analysisPage=action;analysisSession={};draw();return;
+   }
+   if(action==='bind'){
+    const card=kb.cards[dialog.dataset.module];
+    for(const input of dialog.querySelectorAll('[data-directory]')){
+     if(input.checked)materials.directories.add(input.dataset.directory);
+     else materials.directories.delete(input.dataset.directory);
+    }
+    for(const input of dialog.querySelectorAll('[data-source]')){
+     const id=Number(input.dataset.source);
+     if(input.checked)materials.enabled.add(id);else materials.enabled.delete(id);
+    }
+    analysisSession={};
+    dialog.querySelector('[data-bound]').textContent=linked(card).length;
+    const scroll=dialog.scrollTop;
+    dialog.querySelector('.rc-result').textContent='已保存关联，后续分析生效。';
+    el.disabled=true;el.hidden=true;
+    dialog.scrollTop=scroll;return;
+   }
+   if(action==='apply-providers'){
+    for(const input of root().querySelectorAll('[data-provider]'))materials.options[input.dataset.provider]=input.checked;
+    root().querySelector('.rc-caps [role=status]').textContent='能力设置已保存';
+    el.disabled=true;analysisSession={};
+    root().querySelector('.rc-caps [data-rec=analysis]').disabled=false;
+    for(const t of items)delete t.draft.evidence;
+    return;
+   }
+   if(action==='reset-find'){findModule='';return refresh('#rc-find')}
+
+
    if(Object.hasOwn(pages,action))return select(action);
    if(action==='run'){ran=true;return refresh('[data-rec=run]')}
    if(action==='card'){cardIndex=Number(el.dataset.index);return refresh('[data-rec=mapping]')}
@@ -17773,7 +18329,7 @@ function createIssueFlow(){
    }
    if(action==='commit'||action==='affected'){
     dialog.close();
-    cfg={...draft};kb=preview;docs.forEach(d=>d.on=files.includes(d));
+    cfg={...draft};kb=preview;docs.forEach(d=>d.on=files.includes(d));analysisSession={};
     ran=false;status='已保存';
     applyRecognition(action==='affected');
     if(action==='affected')return;
@@ -17782,6 +18338,7 @@ function createIssueFlow(){
   });
   document.addEventListener('input',e=>{
    const input=e.target;
+   if(input.id==='rc-find'){findModule=input.value;root().querySelector('#rc-list').innerHTML=catalogRows();return}
    if(input.id==='rec-search'){
     query=input.value;root().querySelector('#rec-matches').innerHTML=moduleRows();
    }
@@ -17789,12 +18346,40 @@ function createIssueFlow(){
   document.addEventListener('change',async e=>{
    const input=e.target;
    if(!input.closest('#iq-rec'))return;
+
+   if(input.dataset.source!==undefined||input.dataset.directory!==undefined){
+    const panel=input.closest('.rc-scope'),dialog=input.closest('dialog');
+    if(input.dataset.directory!==undefined)for(const doc of panel.querySelectorAll('[data-source]')){
+     doc.disabled=input.checked;
+     doc.checked=input.checked||materials.enabled.has(Number(doc.dataset.source));
+    }
+    const count=panel.querySelectorAll('[data-source]:checked').length;
+    panel.querySelector('.rc-doc-count').textContent=count+' / '+panel.querySelectorAll('[data-source]').length+' 篇';
+    const pending=[...dialog.querySelectorAll('[data-source]')].some(el=>el.checked!==materials.enabled.has(Number(el.dataset.source)))||
+     [...dialog.querySelectorAll('[data-directory]')].some(el=>el.checked!==materials.directories.has(el.dataset.directory));
+    dialog.querySelector('[data-rec=bind]').disabled=!pending;
+    dialog.querySelector('[data-rec=bind]').hidden=!pending;
+    dialog.querySelector('.rc-result').textContent=pending?'关联尚未保存':'';
+    return;
+   }
+   if(input.dataset.provider){
+    const box=input.closest('.rc-caps');
+    const pending=[...box.querySelectorAll('[data-provider]')].some(el=>el.checked!==materials.options[el.dataset.provider]);
+    box.querySelector('[data-rec=apply-providers]').disabled=!pending;
+    box.querySelector('[data-rec=analysis]').disabled=pending;
+    box.querySelector('[role=status]').textContent=pending?'更改尚未保存':'';
+    return;
+   }
+
    const key=input.dataset.option;
    if(key&&Object.hasOwn(cfg,key)){
     draft[key]=input.checked;ran=false;status='';
     refresh('[data-option="'+key+'"]');
    }
    if(input.id==='rec-ticket'){selected=input.value;ran=false;refresh('#rec-ticket')}
+   if(input.id==='rc-analysis-ticket'){
+    analysisId=input.value;analysisSession={};draw();root().querySelector('#rc-analysis-ticket').focus({preventScroll:true});return;
+   }
    if(input.id!=='rec-upload'||!input.files.length)return;
    const file=input.files[0],dialog=input.closest('dialog'),alert=dialog.querySelector('[role=alert]');
    input.value='';
@@ -17807,7 +18392,7 @@ function createIssueFlow(){
     dialog.querySelector('.rec-files').insertAdjacentHTML('beforeend',`<label class="rec-doc"><input type="checkbox" value="${index}" data-doc checked>${esc(file.name)}</label>`);
    }catch{alert.textContent='读取失败，请检查文件后重试。'}
   });
-  return {render,go,configLinks,select,repos:reposFor,infer};
+  return {render,go,configLinks,select,repos:reposFor,infer,tools,prepare,snapshotFor,analysisPage};
  })();
 
  const moduleRepos=t=>recognition.repos(t.module);
@@ -17951,8 +18536,9 @@ function createIssueFlow(){
   if(issuePage==='settings')return recognition.configLinks(entry);
   if(issuePage==='runs'){
    const rows=filtered();
-   return Object.entries(groups).map(([key,title])=>entry('filter',key,title,ui.filter,
-    key==='all'?rows.length:rows.filter(t=>group(t)===key).length)).join('');
+   return Object.entries(groups).map(([key,title])=>entry('filter',key,title,ui.analysisPage?'':ui.filter,
+    key==='all'?rows.length:rows.filter(t=>group(t)===key).length)).join('')+
+    entry('capabilities','capabilities','分析能力',ui.analysisPage?'capabilities':'');
   }
   return Object.entries(rangeNames).map(([key,title])=>{
    const count=scoped(key).length;
@@ -18003,7 +18589,7 @@ function createIssueFlow(){
    <td>${waiting?'推断中':link('result',esc(t.module||'待确认'),'iq-field-link')}<small>${waiting?'':t.manual?'手动修正':!t.module?'待复核':t.reason==='images'?'低置信度':cfg.text?'高置信度':'规则识别'}</small></td>
    <td>${waiting?'等待分类':link('result',esc(t.kind||'未识别'),'iq-field-link')}<small>${waiting?'':t.kindManual?'手动修正':t.reason==='images'?'低置信度':t.kind?'高置信度':'待复核'}</small></td>
    <td>${link(check?'result':'open',tag(t),'iq-status-link')}${check||t.recheck?`<small class="iq-reason">${esc(t.recheck?'配置已变更':issue||'需人工复核')}</small>`:''}</td>
-   <td class="ixops"><div>${link(nextKey(t),nextLabel(t),'iq-primary-link')}<button type="button" class="iq-ellipsis" data-iq="more" ${byId(t)} aria-label="更多操作 · ${t.id}" title="更多操作">${moreIcon}</button></div></td></tr>`;
+   <td class="ixops"><div>${link(nextKey(t),nextLabel(t),'iq-primary-link')}<button type="button" class="iq-ellipsis" data-iq="more" ${byId(t)} aria-label="更多操作 · ${t.id}" aria-haspopup="menu" aria-expanded="false" title="更多操作">${moreIcon}</button></div></td></tr>`;
  }
  function issueList(list){
   const all=list.length&&list.every(t=>ui.picked.has(t.id));
@@ -18144,7 +18730,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.265 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.266 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -18174,10 +18760,10 @@ function createIssueFlow(){
   const imageStatus=images?.status||'未提供截图摘要';
   const notes=(images?.notes||[]).map((s,i)=>'摘要 '+(i+1)+'　'+s);
   const fields=[['问题标题',title||'未记录'],['问题描述',description||'未填写'],
-   ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写']];
+   ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.265 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.266 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -18186,7 +18772,7 @@ function createIssueFlow(){
    <div class="iq-line"><h3>${icon('file')}${heading}</h3>
     ${btn('copyReport',icon('copy')+'复制排查信息','primary')}</div>
    ${source?`<p class="iq-tip">${source}</p>`:''}
-   <p class="iq-privacy">含下方四项和${failure?'失败诊断':'任务信息'}${candidates.length?'，包括候选文件路径':''}。分享前请检查敏感内容。</p>
+   <p class="iq-privacy">含下方资料和${failure?'失败诊断':'任务信息'}${candidates.length?'，包括候选文件路径':''}。分享前请检查敏感内容。</p>
    <div role="status" aria-live="polite"></div>
    <details><summary>预览并编辑复制内容</summary>
     <label>可删除敏感内容，修改仅用于本次复制。<textarea spellcheck="false" rows="12">${esc(text)}</textarea></label>
@@ -18210,7 +18796,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.265 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.266 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -18229,7 +18815,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.265 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.266 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -18276,6 +18862,7 @@ function createIssueFlow(){
    <p>${t.reason==='images'?'仍需重新抓取截图后才能开始分析。':'重新推断会保留手动修正。'}</p></section>`;
   if(stage==='ready'||ui.view==='retry')return `<section class="iq-block"><h3>${icon('book')}${ui.view==='retry'?'补充修复要求':'核对分析范围'}</h3><p>${esc(t.description)}</p>
    ${repoFields(t.recheck?{...t,...recheckResult(t)}:t)}${area(t,'note','补充要求（选填）',stage==='failed'&&!analysisFailed(t)?'例如，空结果时返回可重试的提示':'复现步骤、日志片段或修复限制')}
+   ${recognition.prepare(t)}
    <p class="iq-tip">按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后提交、推送并创建 MR。</p></section>`;
   if(stage==='identifying'||stage==='analysis')return `<section class="iq-block"><h3>${icon('clock')}${t.queued?'等待空闲的分析任务':stage==='analysis'?'Pi 正在分析代码':'正在识别版本、模块与问题类型'}</h3><p>${esc(t.description)}</p><div class="iq-loader"></div><p>可继续处理其他单据，完成后会更新列表状态。</p></section>`;
   if(ui.view==='adjust')return `<section class="iq-block"><h3>调整修复方案 · V${t.v}</h3><p>${esc(t.solution)}</p>${area(t,'change','希望怎样调整？','例如，减小批次，并增加超时场景的测试')}<p>原方案会保留。新方案仍需你确认。</p></section>`;
@@ -18341,9 +18928,9 @@ function createIssueFlow(){
   const candidates=recognition.infer(t).candidates||[],repos=moduleRepos(t);
   const status=(value,manual,rule=false)=>manual?'手动修正':!value?'待确认':t.recheck||['stale','interrupted'].includes(t.reason)?'待重新核对':
    rule?'规则识别':t.reason==='images'?'低置信度':'高置信度';
-  const moduleHint=t.manual?'已采用人工确认的模块，重新推断时保留。':!cfg.enabled?'未开启业务知识注入。':
+  const moduleHint=t.manual?'已采用人工确认的模块，重新推断时保留。':!cfg.enabled?'未开启模块匹配。':
    t.reason==='module'&&candidates.length>1?'筛选条件丢失发生在告警列表，请核对关联 MR 是否属于同一问题。':
-   t.module?cfg.text?'根据单据描述及业务知识判断归属。':'按已启用的业务规则匹配。':'请核对候选模块或补充业务知识。';
+   t.module?cfg.text?'根据单据信息和模块关键词判断归属。':'按已启用的模块规则匹配。':'请核对候选模块或补充识别关键词。';
   const typeHint=t.kindManual?'已采用人工确认的问题类型。':!cfg.text||!cfg.category?'当前未启用文本推断或问题类型分类。':
    t.reason==='kind'?'本次分类未返回有效结果。':t.reason==='images'?'截图未能读取，判断依据不完整。':
    t.fileOnly?'英文界面仍有中文提示，影响用户理解。':
@@ -18389,7 +18976,7 @@ function createIssueFlow(){
     <div class="iq-line"><div class="iq-inline">${tag(t)}<span class="iq-code">${t.id}</span></div>
     <div class="iq-nav">${index<0?'':btn('prev',previous(),'quiet icon','aria-label="上一单" '+(list.length<2?'disabled':''))+
      `<span>${index+1} / ${list.length}</span>`+btn('next',icon('chev'),'quiet icon','aria-label="下一单" '+(list.length<2?'disabled':''))}
-     ${btn('more',moreIcon,'quiet icon','aria-label="更多操作" title="更多操作"') }
+     ${btn('more',moreIcon,'quiet icon',byId(t)+' aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" title="更多操作"') }
      ${btn('dismiss',icon('close'),'quiet icon','aria-label="关闭详情"')}</div></div>
     <h2>${esc(t.title)}</h2>
     <div class="iq-line iq-sub"><span>${esc(t.module||'待复核')} · ${esc(t.kind||'待分类')} · ${esc(repoCaption(t))}　${targetButton(t)}</span></div>
@@ -18404,12 +18991,13 @@ function createIssueFlow(){
  }
  function body(){
   const settings=issuePage==='settings',tasks=issuePage==='runs';
+  if(tasks&&ui.analysisPage)return `<div class="kc-heading"><h1>解决任务</h1>${btn('backToTasks',icon('back')+'返回任务列表','quiet')}</div>`+recognition.analysisPage();
   if(ui.scope==='fetched'&&!scoped('fetched').length){ui.scope='mine';clearFilters()}
   if(!ui.task&&ui.release!=='all'&&!scope().some(t=>t.version===ui.release))ui.release='all';
   const list=shown();
   if(!list.some(t=>t.id===ui.id)&&!(ui.drawer&&get(ui.id))){ui.id=list[0]?.id||'';ui.drawer=false;ui.view='work'}
   for(const id of ui.picked)if(!list.some(t=>t.id===id&&(!tasks||!busy(t))))ui.picked.delete(id);
-  const tools=tasks?`<div class="ixline">${!ui.batchOnly&&ui.batchIds?.size?btn('batchOnly','本次分析（'+ui.batchIds.size+'）') :''}${btn('list','返回问题单列表')}</div>`:settings?'':
+  const tools=tasks?`<div class="ixline">${!ui.batchOnly&&ui.batchIds?.size?btn('batchOnly','本次分析（'+ui.batchIds.size+'）') :''}${btn('capabilities','分析能力')}${btn('list','返回问题单列表')}</div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:
    `<div class="ixline">${btn('refresh',syncIcon+(ui.refreshing?'刷新中…':'刷新列表'),'','title="刷新本地列表与推断进度，不重新请求 DTS"'+(ui.refreshing?' disabled aria-busy="true"':ui.busy?' disabled':''))}
     ${btn('fetch',icon('plus')+'按单号抓取') }${btn('sync',ui.busy?'正在同步…':'同步我的待处理','primary',ui.busy?'disabled':'')}</div>`;
   const batch=ui.batchOnly?`<div class="iq-flash iq-scope-note"><b>本次分析 · ${scope().length} 单</b><span>待审方案 ${scope().filter(t=>t.stage==='plan').length} 单</span>${btn('batchOnly','退出本次分析','quiet')}</div>`:'';
@@ -18427,7 +19015,9 @@ function createIssueFlow(){
   return {id,filter,release,scope,search,batch,picked:new Set(picked),scrollX,failure,batchOnly};
  }
  function surface(){
+  closeRowMenu();
   const tasks=issuePage==='runs';
+  if(!tasks)ui.analysisPage='';
   if(issuePage!=='settings'&&ui.task!==tasks){
    if(tasks){
     ui.restore=snapshot();
@@ -18460,6 +19050,8 @@ function createIssueFlow(){
 
  function draw(keep=false){
   const root=host();if(!root||issuePage==='settings')return;
+  closeRowMenu();
+  if(keep&&issuePage==='runs'&&ui.analysisPage){syncLinks();return}
   const sheet=root.querySelector('.iq-sheet'),wide=root.querySelector('.iq-wide');
   if(wide)ui.scrollX=wide.scrollLeft;
   const focus=document.activeElement,field=focus?.dataset.iqfield,search=focus?.id==='iq-search';
@@ -18494,6 +19086,59 @@ function createIssueFlow(){
  const canEdit=t=>['check','ready'].includes(t.stage);
  const busy=t=>['analysis','identifying','running','verify'].includes(t.stage);
  const notice=text=>{ui.notice=text};
+ let rowMenu;
+ function closeRowMenu(restore=false){
+  if(!rowMenu)return;
+  const {trigger,menu,events}=rowMenu;
+  rowMenu=null;events.abort();
+  trigger.setAttribute('aria-expanded','false');
+  trigger.removeAttribute('aria-controls');
+  menu.remove();
+  if(restore&&trigger.isConnected)trigger.focus({preventScroll:true});
+ }
+ function toggleRowMenu(trigger,t,last=false){
+  if(rowMenu?.trigger===trigger)return closeRowMenu(true);
+  closeRowMenu();
+  const menu=document.createElement('div'),events=new AbortController();
+  const item=(key,label,symbol,danger=false)=>`<button type="button" role="menuitem" tabindex="-1" data-iq="${key}" ${byId(t)} class="${danger?'iq-red':''}">${symbol}${label}</button>`;
+  const trash='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
+  const sections=[
+   item('ticket','问题详情',icon('file'))+item('records','解决记录',icon('layers'))+item('log','操作记录',icon('clock')),
+   item('trial','试识别',icon('spark'))+(canEdit(t)?item('edit','修正识别结果',icon('wrench'))+item('recalc','重新识别',syncIcon)+item('pull','重新抓取',icon('download')):'')
+  ];
+  if(!busy(t)&&(!t.task||ui.task))sections.push(item(ui.task?'deleteTask':'delete',ui.task?'删除本地任务':'删除本地记录',trash,true));
+  menu.id='iq-row-menu';menu.className='iq-row-menu';menu.popover='manual';
+  menu.setAttribute('role','menu');menu.setAttribute('aria-label','更多操作 · '+t.id);
+  menu.innerHTML=sections.join('<div role="separator"></div>');
+  // 抽屉是模态对话框，菜单需要留在同一个可交互区域。
+  (trigger.closest('.iq-sheet')||host()).append(menu);
+  trigger.setAttribute('aria-expanded','true');
+  trigger.setAttribute('aria-controls',menu.id);
+  rowMenu={trigger,menu,events};
+  menu.showPopover();
+  const rect=trigger.getBoundingClientRect(),gap=5,edge=9;
+  const below=innerHeight-rect.bottom-gap-edge,above=rect.top-gap-edge;
+  const up=menu.offsetHeight>below&&above>below;
+  menu.style.maxHeight=Math.max(0,up?above:below)+'px';
+  menu.style.left=Math.max(edge,Math.min(rect.right,innerWidth-edge)-menu.offsetWidth)+'px';
+  menu.style.top=(up?rect.top-gap-menu.offsetHeight:rect.bottom+gap)+'px';
+  const options={capture:true,signal:events.signal};
+  const outside=e=>{if(!trigger.contains(e.target)&&!menu.contains(e.target))closeRowMenu()};
+  document.addEventListener('pointerdown',outside,options);
+  document.addEventListener('focusin',outside,options);
+  document.addEventListener('scroll',e=>{if(e.target!==menu)closeRowMenu()},options);
+  window.addEventListener('resize',()=>closeRowMenu(),options);
+  const entries=[...menu.querySelectorAll('button')];
+  menu.addEventListener('keydown',e=>{
+   if(e.key==='Tab'){closeRowMenu(true);return}
+   if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeRowMenu(true);return}
+   const pos=entries.indexOf(document.activeElement);
+   const next={ArrowDown:(pos+1)%entries.length,ArrowUp:(pos+entries.length-1)%entries.length,Home:0,End:entries.length-1}[e.key];
+   if(typeof next==='number'){e.preventDefault();entries[next].focus()}
+  });
+  entries.at(last?-1:0).focus({preventScroll:true});
+  if(last)menu.scrollTop=menu.scrollHeight;
+ }
  function close(){
   const d=host()?.querySelector('.iq-modal');ui.overlay=null;if(d?.open)d.close();
   if(ui.pendingDraw){ui.pendingDraw=false;queueMicrotask(()=>{if(!ui.overlay)draw(true)})}
@@ -18512,11 +19157,6 @@ function createIssueFlow(){
    title='修改目标分支';ok=needsAnalysis(t)?'换分支并重新分析':'保存分支';copy=branchEditor(t);
   }else if(key==='version'){
    title='问题版本';copy=versionDetails(t);
-  }else if(key==='more'){
-   title='更多操作 · '+t.id;
-   copy=`<div class="iq-tools">${btn('ticket','查看问题详情') }${btn('records','解决记录') }${btn('log','查看操作记录')}${btn('trial','试识别这张单')}
-   ${canEdit(t)?btn('edit','修正识别结果')+btn('recalc','重新识别')+btn('pull','重新抓取'):''}
-   ${!busy(t)&&(!t.task||ui.task)?btn(ui.task?'deleteTask':'delete',ui.task?'删除本地任务':'删除本地记录','iq-red'):''}</div>`;
   }else if(key==='fetch'){
    title='按单号抓取';ok='抓取并识别';
    copy=`<label>输入 DTS 单号，支持换行或逗号分隔，最多 20 单<textarea id="iq-ids" rows="4">DTS2026121600023</textarea></label><p>抓取后只显示这批问题单。这里使用模拟数据。</p>
@@ -18548,13 +19188,13 @@ function createIssueFlow(){
   ui.overlay={key,t,targets};
   d.innerHTML=`<div class="iq-line"><h2 id="iq-modal-title">${title}</h2>${btn('close',icon('close'),'quiet icon','aria-label="关闭"')}</div>
   <div class="iq-modal-body">${copy}</div><div class="iq-error" role="alert"></div>
-  ${key==='more'?'':`<div class="iq-actions">${btn('close',ok?'取消':'关闭') }${ok?btn('confirm',ok,key.startsWith('delete')?'iq-danger':'primary'):''}</div>`}`;
+  <div class="iq-actions">${btn('close',ok?'取消':'关闭') }${ok?btn('confirm',ok,key.startsWith('delete')?'iq-danger':'primary'):''}</div>`;
   if(!d.open)d.showModal();
   if(key==='target'){previewTarget(t);d.querySelector('#iq-target-name').select()}
   if(key==='fetch')d.querySelector('textarea').select();
  }
  function archiveTask(t,state){
-  t.past.unshift({seq:t.seq,branch:t.branch,repo:t.repo,v:t.v,state,at:clock(),note:t.edits.at(-1)||t.note||'',solution:t.solution});
+  t.past.unshift({seq:t.seq,branch:t.branch,repo:t.repo,v:t.v,state,at:clock(),note:t.edits.at(-1)||t.note||'',solution:analysisFailed(t)?'':t.solution});
  }
  function recheckResult(t){
   const output=recognition.infer(t);
@@ -18607,7 +19247,18 @@ function createIssueFlow(){
   while(activePlans<2&&waitingPlans.length){
    const t=waitingPlans.shift();activePlans++;t.queued=false;note(t,'Pi 开始只读分析');
    setTimeout(()=>{
-    activePlans--;t.stage='plan';note(t,'方案 V'+t.v+' 已就绪，等待确认');pump();updateProgress(t);
+    activePlans--;
+    if(t.reviewed&&!t.reviewed.some(([name])=>name===details[t.index][2])){
+     t.stage='failed';t.v=0;
+     t.incident={id:t.id,seq:t.seq,repo:t.repo,target:t.branch,time:diagnosticTime(),input:t.input,
+      title:'当前仓库范围内未定位到修复点',stage:'只读分析',code:'ANALYSIS_FAILED',
+      reason:'所选仓库的资料和代码不足以确认修改位置。',detail:[],impact:'未生成方案，未修改代码。',
+      next:'核对模块映射或恢复按模块分析，结合各仓的调用关系重新定位。'};
+     note(t,'证据不足，未生成方案');
+    }else{
+     t.stage='plan';note(t,'方案 V'+t.v+' 已就绪，等待确认');
+    }
+    pump();updateProgress(t);
    },2450);
   }
  }
@@ -18616,7 +19267,7 @@ function createIssueFlow(){
   if(t.recheck)Object.assign(t,recheckResult(t));
   if(!revise){
    t.reviewed=t.draft.single||!moduleRepos(t).length?[[(t.draft.repo??t.repo).trim(),'']]:moduleRepos(t);
-   t.repo=t.reviewed.find(([name])=>name===t.repo)?.[0]||t.reviewed[0][0];
+   t.repo=t.reviewed.find(([name])=>name===details[t.index][2])?.[0]||(t.reviewed.length===1?t.reviewed[0][0]:'待定位');
    const target=(t.draft.branch??t.branch).trim();
    if(target!==t.branch)t.manualBranch=target!==t.suggestion;
    t.branch=target;
@@ -18629,7 +19280,8 @@ function createIssueFlow(){
   }else{
    t.edits.push(t.draft.change.trim());t.v++;
   }
-  t.legacy=false;captureInputs(t);
+  const frozen=revise?t.input?.evidence:recognition.snapshotFor(t);
+  t.legacy=false;captureInputs(t);t.input.evidence=frozen;
   t.draft={};t.task=true;t.stage='analysis';t.queued=true;waitingPlans.push(t);pump();
  }
  function identify(t,mode='recalc'){
@@ -18721,6 +19373,12 @@ function createIssueFlow(){
    if(el.dataset.iq==='config')return recognition.select(el.dataset.value);
   }
   const key=el.dataset.iq,t=get(el.dataset.iqid||ui.id),list=shown();
+  if(key==='more')return toggleRowMenu(el,t);
+  if(el.closest('.iq-row-menu'))closeRowMenu(true);
+  if(key==='capabilities'||key==='backToTasks'){
+   ui.analysisPage=key==='capabilities'?'capabilities':'';
+   draw();return;
+  }
   if(key==='target'&&canRetarget(t))return modal('target',t,[t]);
   if(key==='resetTarget'&&ui.overlay?.key==='target'){
    const field=host().querySelector('#iq-target-name');
@@ -18741,7 +19399,6 @@ function createIssueFlow(){
    recognition.go(key==='trial'?'test':key,t.id);
    return navigateApp('issues','settings');
   }
-  if(key==='more'&&el.dataset.iqid)ui.id=t.id;
   if(key==='classify')return modal(key,t,[t]);
   if(key==='result'&&el.dataset.iqid)focus(t);
   if(key==='batchOnly'){
@@ -18785,7 +19442,7 @@ function createIssueFlow(){
   if(key==='info'||key==='edit'&&el.dataset.iqid){focus(t);ui.view=key==='info'?'ticket':'edit'}
   if(key==='list')return navigateApp('issues','list');
   if(key==='reset'){clearFilters();ui.failure='';ui.affected=null;ui.scope=ui.task?'all':'mine'}
-  if(key==='filter'){ui.filter=el.dataset.value;ui.failure='';ui.notice=''}
+  if(key==='filter'){ui.analysisPage='';ui.filter=el.dataset.value;ui.failure='';ui.notice=''}
   if(key==='clearNote')ui.notice='';
   if(key==='refresh'){
    if(ui.busy||ui.refreshing)return;
@@ -18808,7 +19465,7 @@ function createIssueFlow(){
   }
   if(key==='batch'){ui.batch=!ui.batch;ui.picked.clear()}
   if(key==='onlyReady')for(const id of ui.picked)if(get(id).stage!=='ready')ui.picked.delete(id);
-  if(['more','fetch','mr','remote','recalc','pull','delete','deleteTask','startMany'].includes(key)){
+  if(['fetch','mr','remote','recalc','pull','delete','deleteTask','startMany'].includes(key)){
    const set=el.dataset.bulk||key==='startMany'?list.filter(i=>ui.picked.has(i.id)):t?[t]:[];
    return modal(key,set[0],set);
   }
@@ -18827,6 +19484,7 @@ function createIssueFlow(){
   if(key==='singleRepo'){
    const row=get(el.dataset.iqid);
    row.draft.single=!row.draft.single;
+   delete row.draft.evidence;
    if(ui.overlay)return modal('startMany',ui.overlay.targets[0],ui.overlay.targets);
   }
   if(key==='suggest')t.draft.module=el.dataset.value;
@@ -18874,7 +19532,15 @@ function createIssueFlow(){
   }
   if(el.id==='iq-target-name'){previewTarget(ui.overlay.t);return}
   if(el.id==='iq-search'&&!e.isComposing){ui.search=el.value;ui.notice='';draw(true)}
-  if(el.dataset.iqfield)get(el.dataset.iqid).draft[el.dataset.iqfield]=el.value;
+  if(el.dataset.iqfield){
+   const row=get(el.dataset.iqid);
+   row.draft[el.dataset.iqfield]=el.value;
+   if(['repo','branch'].includes(el.dataset.iqfield)){
+    delete row.draft.evidence;
+    const material=el.closest('.iq-block')?.querySelector('[data-source-for]');
+    if(material)material.outerHTML=recognition.prepare(row);
+   }
+  }
  });
  document.addEventListener('change',e=>{
   const el=e.target;if(!el.closest('#iq-flow'))return;
@@ -18887,6 +19553,9 @@ function createIssueFlow(){
   draw(true);
  });
  document.addEventListener('keydown',e=>{
+  if(e.target.matches('#iq-flow [data-iq=more]')&&['ArrowDown','ArrowUp'].includes(e.key)){
+   e.preventDefault();toggleRowMenu(e.target,get(e.target.dataset.iqid),e.key==='ArrowUp');return;
+  }
   if(e.target.id==='iq-target-name'&&e.key==='Enter'&&!e.isComposing&&ui.overlay?.key==='target'){
    e.preventDefault();if(!e.repeat)host().querySelector('.iq-modal [data-iq=confirm]').click();
   }
@@ -18895,6 +19564,10 @@ function createIssueFlow(){
   if(e.target.matches('#iq-flow .iq-sheet')){ui.drawer=false;ui.view='work'}
   if(e.target.matches('#iq-flow .iq-modal')){ui.overlay=null;ui.pendingDraw=false;draw(true)}
  },true);
+ if(example==='more')window.addEventListener('load',()=>{
+  const trigger=host()?.querySelector('.iq-ellipsis');
+  if(trigger)trigger.click();
+ },{once:true});
  if(['failed','verify','api','branch','version','scope','repos','inputs','legacy','diagnosis','files',...mrExamples].includes(example))window.addEventListener('load',()=>{
   if(['branch','version'].includes(example)&&host()){const t=items.find(i=>i.stage==='ready');modal(example==='branch'?'target':'version',t,[t]);return}
   if(example==='repos'&&host()){focus(items[1]);draw();return}
@@ -18921,7 +19594,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.265 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.266 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 重载页面重置</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -18934,9 +19607,9 @@ ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh
  <div>${check('vision','视觉模型识图')}<p>${esc(kcModelName('vision'))} · 有截图时提取内容作为佐证。</p></div>
  <div>${check('category','问题单类型分类')}<p>按脚本的八类体系输出类型、置信度、依据和建议方案。</p></div></div>
  <details><summary>查看八类问题单</summary><p>同步单、性能单、功能单、易用性、规格单、修改不明确、问题单信息不明确、其它。</p></details>
- <p>启用后，所选单据信息和业务知识全文将发送给配置的文本模型，截图由视觉模型处理。此处仅演示，不发送数据。</p>
- <hr><h3>业务模块</h3>${check('enabled','启用知识中心注入')}
- <fieldset id="ixdocs" ${cfg.enabled?'':'disabled'}><p>选择业务知识文档，编译规则并向文本模型注入全文。低置信度、需澄清和特殊归属进入人工复核。</p>
+ <p>使用单据信息和模块规则推断归属，截图由视觉模型处理。此处仅演示，不发送数据。</p>
+ <hr><h3>业务模块</h3>${check('enabled','启用模块匹配')}
+ <fieldset id="ixdocs" ${cfg.enabled?'':'disabled'}><p>只提取模块名称、关键词和仓库映射。低置信度、需澄清和特殊归属进入人工复核。</p>
  <div id="ixfiles">${docs.map((d,i)=>`<label><input type="checkbox" value="${i}" name="doc" ${d.on?'checked':''}> ${esc(d.name)}</label>`).join('')}</div>
  <div class="ixline"><label class="kc-btn">上传文档<input hidden type="file" id="ixupload" accept=".md,.txt"></label><a download="业务模块模板.md" href="data:text/plain;charset=utf-8,${encodeURIComponent(example)}">下载模板</a><span>MD / TXT，合计 ≤ 1 MB</span></div></fieldset>
  <hr><div class="ixline"><button class="kc-btn primary">保存并编译</button><span role="status" id="ixmsg">${esc(msg||('已编译 '+kb.cards.length+' 个模块 · '+kb.count+' 个关键词及仓库名'))}</span></div></form>`:
@@ -18984,7 +19657,7 @@ document.addEventListener('submit',e=>{
   docs.forEach((d,i)=>d.on=ids.includes(String(i)));
  }
  cfg={enabled,mrs:f.has('mrs'),comments:f.has('comments'),text:f.has('text'),vision:f.has('vision'),category:f.has('category')};rows.forEach(t=>{delete t.job;t.ai=predict(t);});
- msg=enabled?'编译成功 · '+kb.cards.length+' 个模块，'+kb.count+' 个关键词及仓库名':'已关闭知识注入';note.textContent=msg;
+ msg=enabled?'编译成功 · '+kb.cards.length+' 个模块，'+kb.count+' 个关键词及仓库名':'已关闭模块匹配';note.textContent=msg;
 });
 document.addEventListener('click',e=>{
  const btn=e.target.closest('[data-ix]');if(!btn)return;e.preventDefault();
@@ -19374,7 +20047,7 @@ return {page,refreshBranches:issueFlow?.refreshBranches};
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.265</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.265</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.266</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.266</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -21237,7 +21910,7 @@ return {page,refreshBranches:issueFlow?.refreshBranches};
       if(e.key==='Tab'){const ns=[...layer.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')].filter(n=>!n.closest('[hidden]'));if(!ns.length){e.preventDefault();return;}if(e.shiftKey&&document.activeElement===ns[0]){e.preventDefault();ns.at(-1).focus();}else if(!e.shiftKey&&document.activeElement===ns.at(-1)){e.preventDefault();ns[0].focus();}}
     });
 
-function platformTools(){const q=platformUi.query.toLowerCase();const list=platformSpaces.filter(s=>s.id!=='environments'&&(s.name+s.desc+s.links.map(l=>l[1]).join('')).toLowerCase().includes(q));const favorites=appCenter.items.filter(a=>applicationFavorite(a.id));return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">WORKSPACE</div><h1>工具中心</h1><p>选择工作空间，或直接进入常用工具。</p></div><div class="pr-search"><span>⌕</span><input id="pr-search" placeholder="搜索工作空间或工具" value="${escapeHtml(platformUi.query)}" aria-label="搜索工具"></div></div>${platformApplicationNotice()}<div class="pr-space-grid">${!q||'知识中心资料库搜索归档知识问答AI'.includes(q)?`<article class="pr-space-card kc-entry-card" tabindex="0" role="link" data-kc-launch="home" aria-label="进入知识中心"><div class="pr-space-head"><span class="pr-space-icon tone-knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v15M3 4.5c3-1 6-.6 9 1.5 3-2.1 6-2.5 9-1.5v14c-3-1-6-.6-9 1.5-3-2.1-6-2.5-9-1.5z"/><path d="M6 8h2m-2 4h3m7-4h2m-3 4h3"/></svg></span><span class="pr-space-tag">团队知识</span></div><h2><button data-kc-launch="home">知识中心</button></h2><p>集中整理业务资料、流程规范与问题经验，让团队知识随时可查、方便复用。</p><div class="pr-shortcuts"><button data-kc-launch="library">资料库<span>多层目录</span></button><button data-kc-launch="chat">知识问答<span>带来源回答</span></button></div><div class="pr-space-foot"><span>归档 · 搜索 · 预览</span><button data-kc-launch="home">进入空间 →</button></div></article>`:''} ${!q||'问题单自动化dts抓取版本业务模块识别配置'.includes(q)?`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="issues" aria-label="进入问题单自动化"><div class="pr-space-head"><span class="pr-space-icon tone-issue-repair">${navIcon('tasks')}</span><span class="pr-space-tag">缺陷处理</span></div><h2><button data-portal-target="issues:list">问题单自动化</button></h2><p>批量抓取 DTS 问题单，根据发送版本和业务知识识别修复分支与模块。</p><div class="pr-shortcuts"><button data-portal-target="issues:list">问题单列表<span>批量抓取</span></button><button data-portal-target="issues:settings">识别配置<span>知识注入</span></button></div><div class="pr-space-foot"><span>抓取 · 识别 · 复核</span><button data-portal-target="issues:list">进入空间 →</button></div></article>`:''}${list.map((s,i)=>`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="${s.id}" aria-label="进入${s.name}"><div class="pr-space-head"><span class="pr-space-icon tone-${s.id}">${navIcon(s.icon)}</span><span class="pr-space-tag">${s.tag}</span></div><h2><button data-portal-space="${s.id}">${s.name}</button></h2><p>${s.desc}</p><div class="pr-shortcuts">${s.links.map(([page,label])=>`<button data-portal-target="${s.id}:${page}">${label}<span>↗</span></button>`).join('')||`<span>${s.id==='applications'?appCenter.items.length+' 个已配置应用':'现有预留空间'}</span>`}</div><div class="pr-space-foot"><span>${s.id==='issue-repair'?'复现 · 修复 · 验证':s.id==='automation'?'治理 · 检视 · 调度':s.id==='environments'?'版本 · 环境 · 连接测试':s.id==='container'?'环境 · 构建 · 部署':s.id==='applications'?'网站接入 · 关联空间':'按需扩展'}</span><button data-portal-space="${s.id}">进入空间 →</button></div></article>`).join('')||('问题单自动化dts抓取版本业务模块识别配置'.includes(q)?'':'<div class="pr-no-result">没有匹配的工作空间或工具</div>')}</div><div class="pr-section-head"><div><h2>常用入口</h2><p>跨空间直达，减少重复切换。</p></div><button class="qw-link" data-portal-space="applications">管理应用 →</button></div><div class="pr-quick-grid">${[['automation','auto-ut','UT 治理','自动化空间','tools'],['automation','group-mr','MR 检视与合入','自动化空间','tasks'],['container','resources','环境配置','配置中心','resources'],['container','deploy','部署','容器运维','deploy']].map(([d,p,n,s,icon])=>`<button class="pr-quick" data-portal-target="${d}:${p}">${navIcon(icon)}<span><strong>${n}</strong><small>${s}</small></span><b>→</b></button>`).join('')}</div><div class="pr-section-head"><div><h2>收藏的应用 <small>${favorites.length}</small></h2><p>在应用中心收藏后，入口会出现在这里。</p></div></div>${favorites.length?`<div class="pr-quick-grid">${favorites.map(a=>`<button class="pr-quick" data-pr-app="${a.id}">${navIcon('tools')}<span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.category)}</small></span><b>${a.openMode==='newtab'?'↗':'→'}</b></button>`).join('')}</div>`:'<div class="pr-empty-favorite"><span>☆</span><div><strong>把常用的日志与监控入口放在手边</strong><p>创建应用后点击收藏，即可从这里直接打开。</p></div><button class="button" data-portal-space="applications">前往应用中心</button></div>'}</div>`}
+function platformTools(){const q=platformUi.query.toLowerCase();const list=platformSpaces.filter(s=>s.id!=='environments'&&(s.name+s.desc+s.links.map(l=>l[1]).join('')).toLowerCase().includes(q));const favorites=appCenter.items.filter(a=>applicationFavorite(a.id));return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">WORKSPACE</div><h1>工具中心</h1><p>选择工作空间，或直接进入常用工具。</p></div><div class="pr-search"><span>⌕</span><input id="pr-search" placeholder="搜索工作空间或工具" value="${escapeHtml(platformUi.query)}" aria-label="搜索工具"></div></div>${platformApplicationNotice()}<div class="pr-space-grid">${!q||'知识中心资料库搜索归档知识问答AI'.includes(q)?`<article class="pr-space-card kc-entry-card" tabindex="0" role="link" data-kc-launch="home" aria-label="进入知识中心"><div class="pr-space-head"><span class="pr-space-icon tone-knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v15M3 4.5c3-1 6-.6 9 1.5 3-2.1 6-2.5 9-1.5v14c-3-1-6-.6-9 1.5-3-2.1-6-2.5-9-1.5z"/><path d="M6 8h2m-2 4h3m7-4h2m-3 4h3"/></svg></span><span class="pr-space-tag">团队知识</span></div><h2><button data-kc-launch="home">知识中心</button></h2><p>集中整理业务资料、流程规范与问题经验，让团队知识随时可查、方便复用。</p><div class="pr-shortcuts"><button data-kc-launch="library">资料库<span>多层目录</span></button><button data-kc-launch="chat">知识问答<span>带来源回答</span></button></div><div class="pr-space-foot"><span>归档 · 搜索 · 预览</span><button data-kc-launch="home">进入空间 →</button></div></article>`:''} ${!q||'问题单自动化dts抓取版本业务模块识别配置'.includes(q)?`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="issues" aria-label="进入问题单自动化"><div class="pr-space-head"><span class="pr-space-icon tone-issue-repair">${navIcon('tasks')}</span><span class="pr-space-tag">缺陷处理</span></div><h2><button data-portal-target="issues:list">问题单自动化</button></h2><p>批量抓取 DTS 问题单，根据发送版本和业务知识识别修复分支与模块。</p><div class="pr-shortcuts"><button data-portal-target="issues:list">问题单列表<span>批量抓取</span></button><button data-portal-target="issues:settings">识别配置<span>分类与模块</span></button></div><div class="pr-space-foot"><span>抓取 · 识别 · 复核</span><button data-portal-target="issues:list">进入空间 →</button></div></article>`:''}${list.map((s,i)=>`<article class="pr-space-card" tabindex="0" role="link" data-workspace-card="${s.id}" aria-label="进入${s.name}"><div class="pr-space-head"><span class="pr-space-icon tone-${s.id}">${navIcon(s.icon)}</span><span class="pr-space-tag">${s.tag}</span></div><h2><button data-portal-space="${s.id}">${s.name}</button></h2><p>${s.desc}</p><div class="pr-shortcuts">${s.links.map(([page,label])=>`<button data-portal-target="${s.id}:${page}">${label}<span>↗</span></button>`).join('')||`<span>${s.id==='applications'?appCenter.items.length+' 个已配置应用':'现有预留空间'}</span>`}</div><div class="pr-space-foot"><span>${s.id==='issue-repair'?'复现 · 修复 · 验证':s.id==='automation'?'治理 · 检视 · 调度':s.id==='environments'?'版本 · 环境 · 连接测试':s.id==='container'?'环境 · 构建 · 部署':s.id==='applications'?'网站接入 · 关联空间':'按需扩展'}</span><button data-portal-space="${s.id}">进入空间 →</button></div></article>`).join('')||('问题单自动化dts抓取版本业务模块识别配置'.includes(q)?'':'<div class="pr-no-result">没有匹配的工作空间或工具</div>')}</div><div class="pr-section-head"><div><h2>常用入口</h2><p>跨空间直达，减少重复切换。</p></div><button class="qw-link" data-portal-space="applications">管理应用 →</button></div><div class="pr-quick-grid">${[['automation','auto-ut','UT 治理','自动化空间','tools'],['automation','group-mr','MR 检视与合入','自动化空间','tasks'],['container','resources','环境配置','配置中心','resources'],['container','deploy','部署','容器运维','deploy']].map(([d,p,n,s,icon])=>`<button class="pr-quick" data-portal-target="${d}:${p}">${navIcon(icon)}<span><strong>${n}</strong><small>${s}</small></span><b>→</b></button>`).join('')}</div><div class="pr-section-head"><div><h2>收藏的应用 <small>${favorites.length}</small></h2><p>在应用中心收藏后，入口会出现在这里。</p></div></div>${favorites.length?`<div class="pr-quick-grid">${favorites.map(a=>`<button class="pr-quick" data-pr-app="${a.id}">${navIcon('tools')}<span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.category)}</small></span><b>${a.openMode==='newtab'?'↗':'→'}</b></button>`).join('')}</div>`:'<div class="pr-empty-favorite"><span>☆</span><div><strong>把常用的日志与监控入口放在手边</strong><p>创建应用后点击收藏，即可从这里直接打开。</p></div><button class="button" data-portal-space="applications">前往应用中心</button></div>'}</div>`}
     function platformOverview(){
       const s=platformUi.summary,unavailable=!s,error=platformUi.summaryError;
       return `<div class="pr-home"><div class="pr-home-head"><div><div class="pr-eyebrow">PLATFORM OVERVIEW</div><h1>全局概览</h1><p>先看需要处理的事项，再进入对应工作空间。</p></div><button class="button" data-pr-refresh ${platformUi.summaryLoading?'disabled':''}>${platformUi.summaryLoading?'正在刷新…':'刷新状态'}</button></div>${error?`<div class="qw-notice" role="alert">概览读取失败：${escapeHtml(error)}${s?'；以下为上次成功读取的数据。':''}</div>`:''}<div class="pr-stats">${[['需要处理',s?.attention,'待审核 MR、失败或待确认任务'],['正在执行',s?.running,'自动化与构建部署任务'],['环境连接',s?s.environments.reachable+' / '+s.environments.total:null,'以最近一次连接测试为准'],['接入应用',s?.applications,'应用入口，不计入业务任务']].map(([n,v,sub])=>`<div class="pr-stat"><span>${n}</span><strong>${v??'—'}</strong><small>${sub}</small></div>`).join('')}</div><div class="pr-overview-cols"><section class="panel pr-panel"><div class="pr-section-head"><div><h2>待处理事项</h2><p>进入原有业务页面继续处理。</p></div><span class="badge">${unavailable?'未加载':s.attention+' 项'}</span></div>${s?.todos.length?s.todos.map(i=>`<div class="pr-todo"><span class="pr-todo-dot"></span><div><strong>${escapeHtml(i.title)}</strong><small>${i.domain==='automation'?'自动化空间':'容器运维'} · ${escapeHtml(i.reason)}</small></div><button class="qw-link" data-platform-todo="${escapeHtml(i.kind+':'+i.id)}">去处理 →</button></div>`).join(''):`<div class="pr-no-data"><span>◎</span><h3>${unavailable?(platformUi.summaryLoading?'正在加载真实任务状态…':'尚未读取任务状态'):'当前没有需要处理的事项'}</h3><p>${unavailable?'请确认后端正常运行后刷新。':'UT 治理、MR 审核和交付任务仍在各自空间中处理。'}</p><button class="button" data-portal-space="automation">进入自动化空间</button></div>`}${s&&s.attention>s.todos.length?'<p class="qw-muted">展示最近 100 条待处理事项，可进入对应空间查看全部。</p>':''}</section><div><section class="panel pr-panel"><h2>各空间概览</h2><p class="pr-panel-copy">保留专业视角，全局页面负责汇总与跳转。</p>${[['automation','catalog','自动化成果与待办','查看治理成果和 MR 指标'],['container','dashboard','容器运维工作台','查看环境与构建部署情况']].map(([d,p,n,c])=>`<button class="pr-context-row" data-portal-target="${d}:${p}"><span><strong>${n}</strong><small>${c}</small></span><b>→</b></button>`).join('')}</section><section class="panel pr-panel"><h2>执行与调度</h2><button class="pr-context-row" data-portal-target="automation:tasks"><span><strong>执行记录</strong><small>查看任务详情与处理结果</small></span><b>→</b></button><button class="pr-context-row" data-portal-target="automation:schedules"><span><strong>定时计划</strong><small>查看自动化任务的执行计划</small></span><b>→</b></button></section></div></div>${s?`<p class="pr-overview-updated">更新时间：${escapeHtml(new Date(s.updatedAt).toLocaleString('zh-CN'))}</p>`:''}</div>`;
@@ -21451,7 +22124,7 @@ function kcOptions(values,value){return values.map(v=>'<option '+(value===v?'sel
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.265 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.266 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>汇聚业务资料、流程规范与问题经验，让知识随时可用。</p></div><button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button></div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='maintenance'?`<span class="kc-count">${kcDrafts.length+kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)).length}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -26773,7 +27446,7 @@ html.desk{--ds-rail:222px;--ds-bg:#fff;--ds-soft:#f7f8f8;--ds-ink:#202424;--ds-s
                 ["issues/runs","解决任务","问题单自动化","修复流程与进度"]
             ]:[]),
             ["issues/list","问题单列表","问题单自动化","抓取 DTS 并识别版本和模块"],
-			["issues/settings","识别配置","问题单自动化","配置业务知识注入"],
+			["issues/settings","识别配置","问题单自动化","配置模块匹配与问题分类"],
 			[
 				"automation",
 				"自动化概览",

@@ -110,3 +110,27 @@ test('空白依据及引用未提供的截图触发复核，描述图片显示�
  }
  assert.equal((await run('')).category?.result?.置信度,'高');
 });
+
+test('模块与分类仅使用单据可见信息，不发送地址、口令、映射负责人及详细知识',async t=>{
+ const {requests}=mockModels(t,[{...business,建议路由责任人:'模型猜测'},kind]);
+ const rules=compile([[
+  '### 1. 归档服务（Excel 登记名：备份中心）',
+  '- **责任人**：现网问题 张三 12345678',
+  '- **典型关键词**：归档任务、https://code.example.org/secret',
+  '- **Git 仓库**：[归档](ssh://git@code.example.org:2222/project/Archive.git)',
+  '- **共享仓库**：[前端](ssh://git@code.example.org:2222/project/CommonUI.git)',
+  '- **易混淆业务及区分点**：按备份时间判断，参见 git@code.example.org:org/Other.git',
+  '- **详细文档**：'+('大段排障知识'.repeat(1000))
+ ].join('\n')]);
+ const input={...ticket,comments:'地址 https://example.org/private token=secret',detail:'归档任务 192.0.2.1:9000 Authorization: Bearer secret',
+  projects:['Archive','https://example.org/secret']};
+ const ai=await predict(input,{...cfg,mrs:true,comments:true},rules,providers,'test',
+  new AbortController().signal,{module:true,category:true});
+ assert.equal(ai.business?.result?.建议路由责任人,'张三 12345678');
+ assert.equal(requests.length,2);
+ for(const request of requests)assert.doesNotMatch(request,/example.org|192\.0\.2\.1|CommonUI|张三|12345678|大段排障知识|secret|\.git/);
+ assert.match(requests[0]!,/备份中心/);
+ assert.match(requests[0]!,/按备份时间判断/);
+ assert.match(requests[0]!,/MR 仓库 · Archive/);
+ assert.doesNotMatch(requests[1]!,/备份中心|按备份时间判断|MR 仓库 · Archive/);
+});

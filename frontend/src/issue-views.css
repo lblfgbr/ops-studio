@@ -19,7 +19,7 @@
 .ix .iv-wide input.ixpick{margin-right:7px}
 .ix .iv-wide button:not(:disabled):hover{text-decoration:underline}
 .ix .iv-wide button:disabled,.ix .iv-collection .ixline button:disabled{cursor:not-allowed}
-.ix .iv-wide .ixops button:first-child{color:var(--kc-green);font-weight:600}
+.ix .iv-wide .ixops>div>button:first-child{color:var(--kc-green);font-weight:600}
 .ix .iv-wide .ixops small:empty,.ix .iv-wide td small:empty{display:none}
 .ix .iv-wide td small{max-width:20em;white-space:normal;overflow-wrap:anywhere}
 
@@ -201,11 +201,19 @@
 .ix .iv-affected{margin:0 20px 12px;color:var(--kc-green);font-size:13px}
 .ix .iv-triage input.ixpick{flex:none}
 .ix .iv-triage .ixops>div:first-child>:first-child{color:var(--kc-green);font-weight:600}
-.ix .iv-triage .ixops .iv-menu{position:fixed;inset:auto;margin:0;padding:5px;min-width:146px;max-height:calc(100dvh - 16px);border:1px solid var(--kc-line);border-radius:9px;box-shadow:0 7px 24px #162d2421}
-.ix .iv-triage .ixops .iv-menu button{display:block;width:100%;text-align:left;margin:0;padding:9px 13px;border-radius:5px;color:var(--kc-text)}
-.ix .iv-triage .ixops .iv-menu button:not(:disabled):hover{background:var(--kc-pale);text-decoration:none}
-.ix .iv-triage .ixops .iv-menu [data-ix=remove]{color:#aa3d2e}
-.ix .iv-triage .ixops .iv-menu button:disabled{opacity:.5}
+.ix .iv-menu{position:fixed;inset:auto;margin:0;width:min(172px,calc(100vw - 20px));padding:5px;border:1px solid var(--kc-line);border-radius:10px;background:var(--kc-card);box-shadow:0 8px 24px #142f2321,0 2px 5px #142f230a;color:var(--kc-text);overflow:auto;overscroll-behavior:contain}
+.ix .iv-menu [role=menuitem]{display:flex;align-items:center;gap:10px;min-height:36px;width:100%;border:none;border-radius:6px;background:transparent;margin:0;padding:7px 11px;text-align:left;font:inherit;font-size:13px;line-height:1.5;color:inherit;cursor:pointer}
+.ix .iv-menu [role=menuitem][hidden]{display:none}
+.ix .iv-menu [role=menuitem]:not(:disabled):is(:hover,:focus-visible){background:var(--kc-pale);color:var(--kc-green);outline-offset:-2px;text-decoration:none}
+.ix .iv-menu button svg{width:16px;height:16px;stroke-width:1.7}
+.ix .iv-menu button .kc-icon{color:var(--kc-muted)}
+.ix .iv-menu button:is(:hover,:focus-visible,[data-ix=remove]) .kc-icon{color:inherit}
+.ix .iv-menu [role=separator]{height:1px;margin:4px 7px;background:var(--kc-line)}
+.ix .iv-menu button[data-ix=remove]{color:#ac3d32}
+.ix .iv-menu button[data-ix=remove]:not(:disabled):is(:hover,:focus-visible){background:#fff1ee;color:#a33429}
+.ix .iv-menu button:disabled{opacity:.5;cursor:not-allowed}
+.ix .iv-log>div{display:flex;gap:6px 15px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--kc-line);font-size:13px}
+.ix .iv-log time{color:#63786f;min-width:145px}
 .ix .iv-triage td button.iv-version{max-width:100%;overflow-wrap:anywhere}
 .ix .iv-triage .iv-field{max-width:100%;overflow-wrap:anywhere}
 .ix .iv-triage .iv-field small{font-weight:400}
@@ -241,7 +249,10 @@
 .ix .iv-triage td .iv-target span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ix .iv-triage .ixops>div:first-child{display:flex;align-items:center;justify-content:space-between}
 .ix .iv-triage .ixops .iv-more{border-radius:6px;color:#63786f;display:inline-grid;place-items:center;width:30px;height:30px;margin-left:3px}
+.ix .iv-more svg{width:18px;height:18px}
 .ix .iv-triage .iv-more:hover{background:var(--kc-pale)}
+.ix .iv-triage tr:has(.iv-more[aria-expanded=true]),.ix .iv-triage tr:has(.iv-more[aria-expanded=true])>td{background:var(--kc-pale)}
+.ix .iv-triage .ixops .iv-more[aria-expanded=true],.ix .kc-btn.iv-more[aria-expanded=true]{background:#d6eae1;color:var(--kc-green)}
 @media(max-width:1180px){
  .ix .iv-triage table tr>:nth-child(6){width:116px;padding-right:9px}
  .ix .iv-triage table tr>:first-child{padding-left:12px}
@@ -294,12 +305,15 @@
 }
 @media(max-width:520px){
  .ix #ixdialog [data-ticket-view] h2{flex-basis:100%;min-width:0}
- .ix #ixdialog [data-ticket-view] button.icon{margin-left:auto}
+ .ix #ixdialog [data-ticket-view] .iv-more{margin-left:auto}
  .ix .iv-tabs{justify-content:space-between;gap:4px}
  .ix .iv-tabs button{font-size:13px}
  .ix .it-view .iv-tabs{padding-inline:14px}
  .ix .iv-triage table tbody tr{gap:8px}
  .ix .iv-triage table tbody tr>td:nth-child(4){max-width:6em}
  .ix .iv-triage .ixops>div:first-child{flex-wrap:wrap}
- .ix .iv-triage .ixops button.iv-more{width:26px;margin:0 0 0 3px}
+}
+@media(max-width:720px),(pointer:coarse){
+ .ix .iv-menu [role=menuitem]{min-height:44px;font-size:14px}
+ .ix .iv-triage .ixops .iv-more{width:38px;height:38px}
 }

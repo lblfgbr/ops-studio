@@ -10,10 +10,10 @@ import type {TaskStore} from '../../platform/store.js';
 import {client} from '../autout/dts.js';
 import {DtsSettings} from '../autout/dts-settings.js';
 import {developmentVersion,developmentVersionCode,saveDevelopmentVersion} from '../automation/development-version.js';
-import {compile,findCard,identify,version} from './rules.js';
+import {compile,findCard,version} from './rules.js';
 
 import {Models} from '../models/models.js';
-import {predict,signature,type Prediction} from './ai.js';
+import {categorySignature,legacySignature,predict,ruleScan,signature,type Prediction} from './ai.js';
 
 const settings=z.object({
  active:developmentVersionCode.default(''),
@@ -122,8 +122,9 @@ function context(store:TaskStore,cfg:Settings){
  const providers=new Models(store).current();
  let kb:ReturnType<typeof knowledge>,warning='';
  try{kb=knowledge(store,cfg);}catch{warning='知识文档不可用，请重新编译';}
- const stamp=signature(cfg,providers,kb,developmentVersion(store).legacySignatureVersion);
- return {cfg,providers,kb,warning,stamp};
+ const stamp=signature(cfg,providers,kb),categoryStamp=categorySignature(cfg,providers);
+ const legacyStamp=legacySignature(cfg,providers,kb,developmentVersion(store).legacySignatureVersion);
+ return {cfg,providers,kb,warning,stamp,categoryStamp,legacyStamp};
 }
 type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call};
@@ -244,7 +245,7 @@ async function batchDetails(call:Call,ids:string[]){
  return new Map(rows.parse(data.datas).map(row=>[String(row.dtsBizNo),row]));
 }
 async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<typeof issueQueue>){
- const {stamp}=ctx;
+ const {stamp,legacyStamp}=ctx;
  let account='';
  try{
   const info=await read(call,'getUserInfo',{});
@@ -260,9 +261,12 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    const row=list.get(id)!;
    const previous=store.getRecord<Ticket>('issue-data',id);
    if(!previous)added++;
-   const key=createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,stamp])).digest('hex');
+   const syncKey=(signature:string)=>createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,signature])).digest('hex');
+   const key=syncKey(stamp);
+   if(previous?.syncKey&&(previous.syncKey===key||previous.syncKey===syncKey(legacyStamp))&&
+     (active(previous.job)||previous.job?.stage==='interrupted'||!previous.warnings.includes('详情未更新')))return;
    return {id,row,previous,key};
-  }).filter(({previous,key})=>previous?.syncKey!==key||(!active(previous.job)&&previous.job?.stage!=='interrupted'&&previous.warnings.includes('详情未更新')));
+  }).filter(item=>!!item);
   if(!work.length)continue;
   let details=new Map<string,Record<string,unknown>>();
   try{
@@ -289,14 +293,9 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
  return snapshot;
 }
 
-function ruleScan(t:Ticket,cfg:Settings,kb:Context['kb']){
- const fields={特性:t.feature,简要描述:t.title,详细描述:t.detail,方案设计:t.solution,评论:cfg.comments?t.comments:''};
- return identify(kb,fields,cfg.mrs?t.projects:[]);
-}
-
-function analyze(t:Ticket,{cfg,kb,stamp}:Context){
- const business=cfg.text&&cfg.enabled&&t.ai?.business?.signature===stamp?t.ai.business:undefined;
- const category=cfg.text&&cfg.category&&t.ai?.category?.signature===stamp?t.ai.category:undefined;
+function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
+ const business=cfg.text&&cfg.enabled&&t.ai?.business&&[stamp,legacyStamp].includes(t.ai.business.signature)?t.ai.business:undefined;
+ const category=cfg.text&&cfg.category&&t.ai?.category&&[categoryStamp,legacyStamp].includes(t.ai.category.signature)?t.ai.category:undefined;
  const images=cfg.text&&cfg.vision?t.ai?.images:undefined;
  const manual=t.manual??{raw:'',module:''};
  const automatic={version:version(t.b,t.c,cfg.active),module:ruleScan(t,cfg,kb)};
@@ -328,10 +327,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {text,vision}=models.current();
   return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main'),active:developmentVersion(store).active});
  };
- fixRoutes(app,store,(id,prior)=>{
+ fixRoutes(app,store,(id,prior,preview)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
-  if(view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
-  const dependencies=findCard(ctx.kb,view.module.name)?.dependencies??[];
+  if(!preview&&view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
+  const card=findCard(ctx.kb,view.module.name),dependencies=card?.dependencies??[];
   // Reconstruct only the version policy used at analysis time. Current issue data
   // and model results must still match the signed plan before execution.
   let analyzed=view.version;
@@ -343,9 +342,14 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     throw fail('在研版本已变更，请核对目标分支并重新分析',409);
   }
   const {repositories:_,...module}=view.module;
-  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,recognitionStamp:ctx.stamp,activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,context:JSON.stringify({id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
+  const data={id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
-   manualCategory:view.manual.category||undefined,ai:view.ai,knowledge:ctx.kb?.fullText})};
+   manualCategory:view.manual.category||undefined,ai:view.ai};
+  const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
+  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,recognitionStamp,
+   activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
+   context:JSON.stringify(data),
+   ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};
  },undefined,logs,id=>{
   const ticket=existing(id);
   if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改目标分支',409);
@@ -391,18 +395,24 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  });
  const preview=z.object({settings:settings.omit({active:true}),id:ticketId.optional(),runModels:z.boolean().default(false)}).strict();
  const trials=new Set<string>();
+ function mapping(cfg:Settings,kb:Context['kb']){
+  return {categories:issueCategories,terms:kb?.count??0,cards:kb?.cards.map(c=>({
+   name:c.name,document:cfg.documents[c.source],aliases:c.aliases,contrasts:c.contrasts,
+   repositories:c.dependencies.map(({name,role,shared})=>({name,role,shared})),
+   keywords:c.words.map(word=>({word,level:kb.levels.get(word.toLowerCase())||''}))
+  }))??[]};
+ }
+ app.get(base+'/preview',async()=>{
+  const cfg=config();
+  return mapping(cfg,knowledge(store,cfg));
+ });
  app.post(base+'/preview',async req=>{
   const {settings:draft,id,runModels}=preview.parse(req.body);
   if(new Set(draft.documents).size!==draft.documents.length)throw fail('请勿重复选择资料');
   const cfg={...draft,active:config().active},kb=knowledge(store,cfg);
   if(!id){
    if(runModels)throw fail('请选择试识别问题单');
-   // Never expose document contents, clone URLs or owner details in the mapping.
-   return {terms:kb?.count??0,cards:kb?.cards.map(c=>({
-    name:c.name,document:cfg.documents[c.source],
-    repositories:c.dependencies.map(({name,role,shared})=>({name,role,shared})),
-    keywords:c.words.map(word=>({word,level:kb.levels.get(word.toLowerCase())||''}))
-   }))??[]};
+   return mapping(cfg,kb);
   }
   const t=existing(id),scan=ruleScan(t,cfg,kb);
   const useModel=runModels&&cfg.text&&(cfg.enabled||cfg.category);
@@ -421,14 +431,14 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {id,module:name,branch:version(t.manual?.raw||t.b,t.c,cfg.active).branch,
    repositories:findCard(kb,name)?.dependencies.map(({name,role,shared})=>({name,role,shared}))??[],
    candidates:scan.candidates.map(({name,evidence})=>({name,evidence})),hints:scan.hints,reason:scan.reason,
-   business:ai.business&&{result:ai.business.result,error:ai.business.error,review:ai.business.review},
-   category:ai.category&&{result:ai.category.result,error:ai.category.error}};
+   business:ai.business&&{result:ai.business.result,error:ai.business.error,review:ai.business.review,sources:ai.business.sources},
+   category:ai.category&&{result:ai.category.result,error:ai.category.error,sources:ai.category.sources}};
  });
  app.get(base,async req=>{
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx;
-  return {revision:queue.revision,recognitionStamp:ctx.stamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);

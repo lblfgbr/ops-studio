@@ -10,6 +10,7 @@ import {runProcess} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
+import type {Materials} from '../src/modules/issues/analysis.js';
 
 const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
 const source='main_w00000001_DTS10001';
@@ -34,7 +35,7 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
+async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},materials?:{moduleName:string;versionCode:string;prompts:string[]}){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -45,6 +46,11 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
  await git(origin,'init','-b','main');
  await writeFile(join(origin,'pom.xml'),'<project/>');
  await git(origin,'add','src','pom.xml');
+ if(materials){
+  await writeFile(join(origin,'AGENTS.md'),'[默认值](guide.md)');
+  await writeFile(join(origin,'guide.md'),'# 默认值\n先核对初始化参数。');
+  await git(origin,'add','AGENTS.md','guide.md');
+ }
  await git(origin,'-c','user.email=demo@example.com','-c','user.name=test','commit','-m','initial');
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
@@ -53,6 +59,7 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  fixRoutes(app,store,()=>({title,detail:state.context,images:state.images,
+  ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input)=>{
@@ -80,6 +87,7 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={}){
   }
   if(args[0]==='pi'){
    assert.ok(args.includes('read,grep,find,ls'));
+   materials?.prompts.push(input??'');
    state.analyses++;
    if(customPlan)return ok(customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
@@ -401,6 +409,44 @@ test('空 edits 失败后按任务读取当时的四项分析输入，重新分�
  assert.equal((await input(first.seq)).statusCode,404);
  assert.equal((await input('not-a-seq')).statusCode,400);
  assert.equal((await input(second.seq)).json().input.note,'新要求');
+});
+
+test('分析资料按启动时的提交采集，调整复用原始快照，审批核验快照且随任务删除',async t=>{
+ const prompts:string[]=[];
+ const {app,post,begin,wait,state,mr,store}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const first=await begin(),path='/'+first.seq;
+ const input=async()=>(await app.inject(base+path+'/input')).json<{input:{materials:Materials;note:string}}>().input;
+ const {materials}=await input();
+ assert.equal(materials.moduleName,'故障助手');
+ assert.equal(materials.version,'27B');
+ const repo=materials.repositories[0]!;
+ assert.equal(repo.repository,item.repo);
+ assert.equal(repo.revision,first.plan!.baseSha);
+ assert.equal(repo.refs[0]!.location,'guide.md#L2');
+ assert.match(repo.refs[0]!.excerpt,/先核对初始化参数/);
+ assert.ok(prompts[0]!.includes(JSON.stringify(materials)));
+ assert.doesNotMatch((await app.inject(base)).body,/先核对初始化参数/);
+ assert.doesNotMatch(JSON.stringify(mr.events),/先核对初始化参数/);
+ const settings=await app.inject({method:'PUT',url:'/api/issues/analysis',payload:{repository:false,knowledge:false,logs:false}});
+ assert.equal(settings.statusCode,200,settings.body);
+ assert.equal((await post(path+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ const revised=await wait(first.seq);
+ assert.equal(revised.plan?.version,2,revised.message);
+ const saved=await input();
+ assert.equal(saved.note,'改为 3');
+ assert.deepEqual(saved.materials,materials);
+ assert.ok(prompts[1]!.includes(JSON.stringify(materials)));
+ saved.materials.repositories[0]!.refs[0]!.excerpt='被改写的资料';
+ store.putRecord('issue-fix-input',first.seq,saved);
+ assert.equal((await post(path+'/approve',{version:2})).statusCode,200);
+ const rejected=await wait(first.seq);
+ assert.equal(rejected.state,'失败');
+ assert.match(rejected.message,/已变化/);
+ assert.equal(state.tests,0);
+ assert.equal(state.uploads,0);
+ assert.equal(prompts.length,2);
+ assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
 });
 
 test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{

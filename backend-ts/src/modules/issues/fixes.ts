@@ -12,19 +12,17 @@ import {MrConfiguration} from '../autout/mr-settings.js';
 import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type MrRecovery,type MrSnapshot,type Resume} from './fix-mr.js';
 import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
-import {inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
+import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
+import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 
-const repo=z.string().trim().regex(/^[A-Za-z0-9][\w.-]{0,119}$/).refine(v=>!v.includes('..')&&!v.endsWith('.'));
-const branchName=z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/)
- .refine(v=>!v.includes('..')&&!v.endsWith('.')&&!v.split('/').some(part=>!part||part.startsWith('.')||part.endsWith('.lock')));
 const target=z.object({
  id:z.string().regex(/^DTS\d{5,24}$/),repo,branch:branchName
 }).strict();
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
 const moduleTarget=target.omit({repo:true}).extend({repositories:z.array(repo).min(1)});
-const selection=z.union([target,moduleTarget]);
+const selection=z.union([target.extend({materials:materialChoice.optional()}),moduleTarget.extend({materials:materialChoice.optional()})]);
 const start=z.object({items:z.array(selection).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const mrControl=z.object({action:z.enum(['retry','apply-settings'])}).strict();
@@ -62,25 +60,29 @@ function scheduleRecovery(r:Run,readOnly=false){
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
 const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-input';
-// Keep only the four review fields, separately from the polled run list and the full Pi context.
+// Evidence is stored with the review input, never in the polled run list or command logs.
 const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
  images:z.object({status:z.string(),notes:z.array(z.string())}).optional()
 });
-export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+type WorkInput=FixInput&{materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
-function bind(r:Run,sources:Source[],info:FixInput,bases:Baseline[]){
+function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
  // Preserve the signature format of existing single-repository plans.
  const url=r.repositories?[sources,bases]:sources[0]!.url;
- return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.context])).digest('hex');
+ return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,...(info.materials?[info.materials]:[])])).digest('hex');
 }
-export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'>)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings){
+export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
+ const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal);
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
- const saveInput=(r:Run,info:FixInput)=>store.putRecord(inputDomain,r.seq,analysisInput.parse({...info,note:r.note}),r.created);
+ const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
+  ...analysisInput.parse({...info,note:r.note}),materials:info.materials
+ },r.created);
  const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all()){
@@ -150,12 +152,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(r.source!==repairBranch(r))throw fail('工号或修复分支规则已变化，请删除旧方案后重新分析');
  }
  function reviewInput(r:Run){
-  const info=read(r.id,r);
+  const snapshot=store.getRecord<{materials?:Materials}>(inputDomain,r.seq)?.materials;
+  const info:WorkInput=read(r.id,{...r,hasMaterials:!!snapshot});
+  if(snapshot)info.materials=snapshot;
   if(r.recognitionStamp&&info.recognitionStamp&&r.recognitionStamp!==info.recognitionStamp)
    throw fail('识别配置已变更，请核对问题单后重新分析');
   return info;
  }
- function enqueue(r:Run,sources:Source[],info:FixInput|undefined,action:Action){
+ function enqueue(r:Run,sources:Source[],info:WorkInput|undefined,action:Action){
   const promise=work(r,sources,info,action).finally(()=>running.delete(promise));
   running.add(promise);
  }
@@ -165,11 +169,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const jobs=items.map(item=>{
    if(busy.has(item.id))throw fail(item.id+' 已有任务在处理或等待核对');
    busy.add(item.id);
-   const info=read(item.id),seq=randomUUID().replaceAll('-','').slice(0,12);
+   const info:WorkInput=read(item.id),seq=randomUUID().replaceAll('-','').slice(0,12);
    if('repositories' in item&&!review)throw fail('按模块分析必须先审阅方案');
    const sources=resolveSources(store,info.dependencies,item);
    const selected=sources.length===1?sources[0]!.name:'';
-   const r:Run={...item,repo:selected,
+   const {materials:choice,...scope}=item;
+   if(info.moduleName!==undefined)info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),materials:choice});
+   const r:Run={...scope,repo:selected,
     ...(info.suggestedBranch?{suggestedBranch:info.suggestedBranch}:{}),
     ...(info.activeVersion===undefined?{}:{activeVersion:info.activeVersion}),
     ...(info.recognitionStamp===undefined?{}:{recognitionStamp:info.recognitionStamp}),
@@ -254,6 +260,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }else{
     checkSource(r);
     const info=reviewInput(r),sources=resolveSources(store,info.dependencies,r);
+    if(action==='revise'&&info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
     // Claim this version synchronously before waiting for a worker.
     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
     enqueue(r,sources,info,body.data.type==='revise'?body.data:{type:'approve'});
@@ -322,7 +329,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const input=retry.parse(req.body??{});
   return launch([{id:r.id,...(r.repositories?{repositories:r.repositories}:{repo:r.repo}),branch:r.branch}],r.note,r.review||input.review,r);
  });
- async function work(r:Run,sources:Source[],info:FixInput|undefined,action:Action){
+ async function work(r:Run,sources:Source[],info:WorkInput|undefined,action:Action){
   const previous=action.type==='start'?action.previous:undefined;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=controller.signal;
@@ -394,12 +401,17 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
    }
    if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
-   const context=()=>JSON.stringify({单据:info.context,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
+   const context=()=>JSON.stringify({单据:info.context,分析资料:info.materials,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
    const bases=await inspectSources(parent,sources,r.branch,run,action.type!=='start');
    const head=bases.find(base=>base.name===r.repo)?.sha??'';
    let draft:Analysis['draft']|undefined;
    if(action.type==='start'){
     r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
+    if(info.selection){
+     r.message='读取本次分析资料';save(r);
+     info.materials=await materials.collect(info.selection,{parent,bases});
+     saveInput(r,info);
+    }
    }else{
     const saved=store.getRecord<Draft>(draftDomain,r.seq);
     if(!saved||saved.binding!==bind(r,sources,info,bases)||!head||r.plan?.baseSha!==head)
@@ -407,7 +419,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     draft=saved;
    }
    if(action.type!=='approve'){
-    if(action.type==='revise'){r.note=action.note;saveInput(r,info);}
+    if(action.type==='revise'){
+     if(info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
+     r.note=action.note;saveInput(r,info);
+    }
     const analysis=sources.length>1?await reviewRepositories(parent,run,context(),sources.map(s=>s.name)):
      {...await reviewCode(r.dir,run,context()),repo:r.repo};
     const after=await inspectSources(parent,sources,r.branch,run,false);

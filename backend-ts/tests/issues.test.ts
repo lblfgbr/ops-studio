@@ -218,7 +218,7 @@ test('我的待处理按 Token 分页去重，缓存未变单据，失败保持�
  }finally{await app.close();store.close();}
 });
 
-test('唯一强词也调用模型，注入全文和截图摘要，分类独立重跑且列表只读',async()=>{
+test('唯一强词也调用模型，仅使用规则与单据证据，分类独立重跑且列表只读',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:'),doc=crypto.randomUUID(),id='DTS12345';
 
  const text={active:true,url:'https://text.example/v1/chat/completions',model:'example',key:'api-secret'};
@@ -234,7 +234,7 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
  globalThis.fetch=async(url,options)=>{
   if(!options?.body){requests.push(String(url));return new Response(Buffer.from('89504e470d0a1a0a','hex'));}
   const body=String(options.body);requests.push(body);
-  const content=body.includes('image_url')?'截图信息':invalid?'bad':JSON.stringify(body.includes('<knowledge>')?
+  const content=body.includes('image_url')?'截图信息':invalid?'bad':JSON.stringify(body.includes('模块规则')?
    {业务:'光路检测',置信度:'中',判断依据:['截图']}:{分类:'功能单',置信度:'高',理由:'异常',分析依据:['截图'],方案:'定位'});
   return Response.json({choices:[{message:{content}}]});
  };
@@ -249,7 +249,9 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.equal(ready.module.name,'光路检测');
   assert.equal(ready.fixBlocked,'');
   assert.equal(requests.length,4);
-  assert.match(requests[2]!,/知识末尾/);
+  assert.doesNotMatch(requests[2]!,/知识末尾|ssh:|example.org|signed/);
+  assert.match(requests[2]!,/FaultService/);
+  assert.doesNotMatch(requests[3]!,/知识末尾|FaultService|唯一强匹配/);
   assert.match(requests[2]!,/唯一强匹配/);
   assert.match(requests[2]!,/截图信息/);
   assert.ok(ready.ai.business.sources.includes('截图摘要'));
@@ -258,6 +260,18 @@ test('唯一强词也调用模型，注入全文和截图摘要，分类独立�
   assert.equal((await app.inject('/api/issues')).json().items[0].ai.category.result.分类,'功能单');
   await post('infer',{ids:[id],version:true,module:false});
   assert.equal(requests.length,4);
+  const reviseDocument=(text:string)=>store.db.prepare('UPDATE knowledge_files SET content=? WHERE id=?').run(Buffer.from(text),doc);
+  reviseDocument(sample+'\n更新后的排障正文');
+  const unchanged=(await app.inject('/api/issues')).json();
+  assert.equal(unchanged.recognitionStamp,ready.ai.business.signature);
+  assert.deepEqual(unchanged.items[0].ai,ready.ai);
+  reviseDocument(sample.replaceAll('OTDR','OTDR2'));
+  const changed=(await app.inject('/api/issues')).json();
+  assert.notEqual(changed.recognitionStamp,unchanged.recognitionStamp);
+  assert.equal(changed.items[0].ai.business,undefined);
+  assert.deepEqual(changed.items[0].ai.category,ready.ai.category);
+  assert.ok(changed.items[0].review);
+  reviseDocument(sample);
   invalid=true;
   await post('infer',{ids:[id],version:false,module:false,category:true});
   const [item]=await settled(app);
@@ -331,7 +345,7 @@ test('抓取立即返回，最多两单并行，分步保存，删除与人工�
  });
  const original=globalThis.fetch;
  globalThis.fetch=async(_,options)=>{
-  const body=String(options?.body),business=body.includes('<knowledge>');
+  const body=String(options?.body),business=body.includes('模块规则');
   if(business){started++;await modules.promise;}else await categories.promise;
   if(body.includes(ids[3]!)||!business&&body.includes(ids[2]!))throw Error('forced failure');
   return Response.json({choices:[{message:{content:JSON.stringify(business?

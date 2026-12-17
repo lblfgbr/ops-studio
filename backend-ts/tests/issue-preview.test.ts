@@ -2,22 +2,28 @@ import {strict as assert} from 'node:assert';
 import test from 'node:test';
 import Fastify from 'fastify';
 import {ZodError} from 'zod';
+import {issueCategories} from '../../shared/issue-categories.js';
 import {TaskStore} from '../src/platform/store.js';
 import {Models} from '../src/modules/models/models.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
 
 const id='DTS12345',doc=crypto.randomUUID();
 const sample=`### 1. 故障助手
+- **别名**：故障小助手、FM Helper
 - **典型关键词**：智能诊断、告警
+- **责任人**：现网问题 李四 10000001
 - [服务](ssh://example.org/private/FaultService.git)
 - **依赖仓库**：[公共](ssh://example.org/private/Common.git)
+- **易混淆业务及区分点**：
+  - vs 传统告警：按网元诊断场景区分，见 https://example.org/private/doc?token=xxx
+- **排障说明**：具体排障步骤及服务配置
 ### 3.1 关键词优先级
 | P1 | - | - | 智能诊断 |
 | P3 | - | - | 告警 |
 内部文档全文`;
 const ticket={id,title:'设备告警',detail:'无法展示',severity:'',status:'处理中',feature:'',solution:'',comments:'智能诊断',projects:['FaultService'],
  b:'MAE-MIE V100R027C10B041',c:'',manual:{raw:'MAE-NEM V100R027C00SPC100',module:'手工业务',category:'规格单'},targetBranch:'custom',
- ai:{images:{model:'vision',notes:['截图摘要'],status:'已识别 1 张'}}};
+ ai:{images:{model:'vision',notes:['缓存的截图摘要内容'],status:'已识别 1 张'}}};
 const settings={enabled:true,text:true,category:true,vision:true,documents:[doc],comments:false,mrs:false};
 function setup(){
  const app=Fastify(),store=new TaskStore(':memory:');
@@ -37,9 +43,12 @@ test('预览草稿映射与试识别只读，按草稿使用已有评论、关�
  const before=(await app.inject('/api/issues')).json();
  const mapping=await post({settings});
  assert.equal(mapping.statusCode,200);
- assert.doesNotMatch(mapping.body,/private|全文|ssh:|截图摘要/);
+ assert.doesNotMatch(mapping.body,/private|全文|ssh:|截图摘要|具体排障步骤|李四/);
+ assert.deepEqual(mapping.json().categories,issueCategories);
  const card=mapping.json().cards[0];
  assert.equal(card.document,doc);
+ assert.deepEqual(card.aliases,['故障小助手','FM Helper']);
+ assert.deepEqual(card.contrasts,['vs 传统告警：按网元诊断场景区分，见']);
  assert.deepEqual(card.repositories,[{name:'FaultService',role:'后端',shared:false},{name:'Common',role:'',shared:true}]);
  assert.deepEqual(card.keywords.map((k:{level:string})=>k.level),['P1','P3','P0']);
  const plain=(await post({settings,id})).json();
@@ -56,6 +65,14 @@ test('预览草稿映射与试识别只读，按草稿使用已有评论、关�
  assert.deepEqual((await app.inject('/api/issues')).json(),before);
 });
 
+test('读取已保存的模块规则和问题类型与草稿预览一致',async t=>{
+ const {app,post,close}=setup();t.after(close);
+ const read=()=>app.inject('/api/issues/preview');
+ assert.deepEqual((await read()).json(),{categories:issueCategories,terms:0,cards:[]});
+ assert.equal((await app.inject({url:'/api/issues/settings',method:'PUT',payload:settings})).statusCode,200);
+ assert.deepEqual((await read()).json(),(await post({settings})).json());
+});
+
 test('试识别必须显式请求模型，复用图片摘要，不覆盖人工修正，不返回凭据或文档全文',async t=>{
  const {store,post,close}=setup();t.after(close);
  const text={active:true,url:'https://text.example/v1/chat/completions',model:'example',key:'api-secret'};
@@ -65,7 +82,7 @@ test('试识别必须显式请求模型，复用图片摘要，不覆盖人工�
  globalThis.fetch=async(_url,options)=>{
   const payload=String(options?.body);
   requests.push(payload);
-  const content=JSON.stringify(payload.includes('<knowledge>')?
+  const content=JSON.stringify(payload.includes('模块规则')?
    {业务:'故障助手',置信度:'中',判断依据:['截图']}:{分类:'功能单',置信度:'高',理由:'异常',分析依据:['截图'],方案:'定位'});
   return Response.json({choices:[{message:{content}}]});
  };
@@ -74,10 +91,17 @@ test('试识别必须显式请求模型，复用图片摘要，不覆盖人工�
  const result=await post({settings,id,runModels:true});
  assert.equal(result.statusCode,200);
  assert.equal(requests.length,2);
- assert.match(requests[0]!,/内部文档全文/);
- assert.ok(requests.every(request=>request.includes('截图摘要')));
- assert.doesNotMatch(result.body,/api-secret|内部文档全文|截图摘要|ssh:/);
+ assert.match(requests[0]!,/故障小助手/);
+ assert.match(requests[0]!,/按网元诊断场景区分/);
+ assert.match(requests[0]!,/FaultService/);
+ assert.doesNotMatch(requests[1]!,/故障助手|按网元诊断场景区分|FaultService|模块规则/);
+ for(const request of requests)assert.doesNotMatch(request,/内部文档全文|具体排障步骤|private|ssh:|10000001|李四|Common/);
+ assert.ok(requests.every(request=>request.includes('缓存的截图摘要内容')));
+ assert.doesNotMatch(result.body,/api-secret|内部文档全文|缓存的截图摘要内容|ssh:/);
  assert.equal(result.json().module,'故障助手');
+ assert.ok(result.json().business.sources.includes('模块识别规则'));
+ assert.equal(result.json().business.result.建议路由责任人,'李四 10000001');
+ assert.ok(!result.json().category.sources.includes('模块识别规则'));
  assert.equal(result.json().category.result.分类,'功能单');
  assert.deepEqual(store.getRecord('issue-data',id),ticket);
  assert.deepEqual(store.records('issue-fix'),[]);

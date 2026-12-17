@@ -1,11 +1,15 @@
 import {readdir,realpath} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import {repositoryUrl} from '../autout/autout.js';
 import type {Execute} from './fix-code.js';
 import {FixError} from './fix-log.js';
 import type {Dependency} from './rules.js';
 
+export const repo=z.string().trim().regex(/^[A-Za-z0-9][\w.-]{0,119}$/).refine(v=>!v.includes('..')&&!v.endsWith('.'));
+export const branchName=z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/)
+ .refine(v=>!v.includes('..')&&!v.endsWith('.')&&!v.split('/').some(part=>!part||part.startsWith('.')||part.endsWith('.lock')));
 export type Source={name:string;url:string};
 export type Baseline={name:string;sha:string};
 const conflict=(message:string)=>Object.assign(new FixError(message),{statusCode:409});
