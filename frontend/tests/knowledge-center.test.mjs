@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 const models=readFileSync(new URL('../src/model-settings.js',import.meta.url),'utf8').replace('export async function','async function');
-const source=models+readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'');
+const experience=readFileSync(new URL('../src/issue-experience.js',import.meta.url),'utf8').replace('export function','function');
+const source=models+experience+readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
 async function waitForQuestion(d){
  for(let attempt=0;attempt<100;attempt++){
@@ -12,7 +13,7 @@ async function waitForQuestion(d){
  }
  assert.fail('Question did not finish');
 }
-test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,3);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
+test('tool loads real data, navigates nested directories and escapes untrusted filenames',async()=>{const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});try{const {window:w}=dom;w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'},{id:'b',parentId:'a',name:'FMEMate'}],documents:[{id:'d',folderId:'b',name:'<img src=x onerror=alert(1)>.pdf',status:'ready',updatedAt:'2026-12-07'}]})});w.eval(source);await tick();assert.ok(w.document.querySelector('.kc-sidebar'));assert.ok(w.document.querySelector('.kc-home-hero'));assert.ok(w.document.querySelector('.kc-home-summary'));assert.ok(w.document.querySelector('.kc-home-folder-grid'));assert.equal(w.document.querySelectorAll('.kc-tabs [data-action=page]').length,4);assert.equal(w.document.querySelector('.kc-brand').getAttribute('href'),'/index.html#/home/tools');assert.match(w.document.body.textContent,/业务/);assert.equal(w.document.querySelectorAll('img').length,0);w.document.querySelector('[data-action="folder"][data-value="a"]').click();assert.match(w.location.hash,/library/);assert.ok(w.document.querySelector('[data-action="folder"][data-value="b"]'));w.document.querySelector('[data-action="folder"][data-value="b"]').click();assert.match(w.document.body.textContent,/全部资料 \/ 业务 \/ FMEMate/);assert.match(w.document.body.textContent,/可检索/);}finally{dom.window.close();}});
 
 test('upload filters dropped files and archives Markdown with its folder path',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html',runScripts:'outside-only'});
@@ -198,7 +199,7 @@ test('library previews worksheet values safely, pages rows and asks about only t
   assert.equal(asked.documentId,'a');
  }finally{dom.window.close();}
 });
-test('three tabs, global search, nested folder creation, local favorites and legacy routes',async()=>{
+test('four tabs, global search, nested folder creation, local favorites and legacy routes',async()=>{
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
  try{
   const w=dom.window,d=w.document;
@@ -206,7 +207,7 @@ test('three tabs, global search, nested folder creation, local favorites and leg
   const file={id:'doc',folderId:'a',name:'流程.md',updatedAt:'2026-12-10',status:'ready'};
   w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'}],documents:[file]})});
   w.eval(source);await tick();
-  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','chat','library']);
+  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','chat','library','experience']);
   assert.ok(d.querySelector('#scope'));
   d.querySelector('.kc-tabs [data-value=home]').click();
   assert.equal(d.querySelector('[data-action=new-folder]'),null);
@@ -529,4 +530,161 @@ test('XLSX 解析失败显示原因并保留下载入口，不再请求旧表格
   assert.equal(d.querySelector('.kn-head a').download,file.name);
   assert.equal(requests.some(url=>url.endsWith('/preview')),false);
  }finally{dom.window.close();}
+});
+
+function experienceFixture(){
+ return {
+  id:'DTS100003',title:'导出记录重复',status:'待验证',ticket:'导出同一网元的记录',solution:'联合去重',
+  group:'draft',label:'待确认',busy:false,reason:'',version:'27B',module:'故障助手',type:'功能单',branch:'master',
+  revision:'r1',rev:1,cycle:1,previous:[],history:['已流转'],adoption:'部分采纳',
+  mrs:[
+   {repo:'Repo',iid:3,merged:true,url:'https://codehub.example.com/Repo/merge_requests/3',sha:'f26eb12',branch:'master',file:'a.ts',diff:'- old\n+ <img src=x>'},
+   {repo:'Repo2',iid:5,merged:true,url:'javascript:alert(1)',sha:'sha256:123',branch:'master',file:'b.ts',diff:'+ test'}
+  ],
+  compare:[['单键去重','调整','联合去重']],
+  notes:[
+   {kind:'正向',stage:'问题解决',source:'!3',text:'按网元和编号去重',take:true},
+   {kind:'负向',stage:'类型判断',source:'DTS 修正',text:'不要直接判为性能问题',take:true}
+  ]
+ };
+}
+async function openExperience(t,hash,respond){
+ const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html'+hash,runScripts:'outside-only',pretendToBeVisual:true});
+ t.after(()=>dom.window.close());
+ const w=dom.window,d=w.document,calls=[];
+ w.fetch=async(url,opts)=>{
+  if(url.startsWith('/api/knowledge'))return {ok:true,json:async()=>({folders:[],documents:[]})};
+  const body=opts.body?JSON.parse(opts.body):undefined;
+  calls.push([opts.method,url,body]);
+  const {status=200,...data}=respond(url,body);
+  return {ok:status===200,status,json:async()=>structuredClone(data)};
+ };
+ w.eval(source);await tick();
+ function change(i,part,value){
+  const input=d.querySelector(`[data-note="${i}"][data-part="${part}"]`);
+  input.value=value;
+  input.dispatchEvent(new w.Event(part==='text'?'input':'change',{bubbles:true}));
+ }
+ return {w,d,calls,change,click:key=>d.querySelector(`[data-kx="${key}"]`).click()};
+}
+test('问题单经验按单号打开，按实际合入核对部分采纳，逐条确认、撤回和恢复',async t=>{
+ let row=experienceFixture();
+ const other={...row,id:'DTS100002',group:'tracking',label:'待流转',status:'开发人员实施修改',notes:[]};
+ const {d,calls,click,change}=await openExperience(t,'#experience?id='+row.id,(url,body)=>{
+  if(!body)return {items:[other,row]};
+  const group={confirm:'confirmed',skip:'ignored',edit:'draft'}[body.action];
+  row={...row,group,label:{draft:'待确认',confirmed:'已确认',ignored:'已忽略'}[group],notes:body.notes??row.notes,revision:row.revision+'x'};
+  return {item:row};
+ });
+ assert.equal(d.querySelector('.kx-detail').dataset.id,row.id);
+ assert.ok(d.querySelector('#kx a[href="/issues.html#/list"]'));
+ assert.equal(d.querySelector('[data-action=upload]'),null);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
+ assert.equal(d.querySelector('.kx-adopt').textContent,'部分采纳');
+ d.querySelector('#kx-rules').click();
+ assert.match(d.querySelector('.kx-rules').textContent,/未采纳建议不等于建议有误/);
+ d.querySelector('[data-kx-evidence] summary').click();
+ assert.equal(d.querySelectorAll('.kx-source a').length,1);
+ assert.equal(d.querySelector('.kx-source a').href,row.mrs[0].url);
+ const text=d.querySelector('.kx-evidence').textContent;
+ assert.match(text,/合入提交 f26eb12/);assert.match(text,/变更摘要 sha256:123/);assert.match(text,/单键去重/);
+ assert.equal(d.querySelector('#kx img'),null);
+ change(0,'text','首次写入 </textarea><img src=x>');
+ d.querySelector('[data-note="1"][data-part=take]').click();
+ click('negative');
+ assert.equal(d.querySelector('#kx img'),null);
+ assert.ok(d.querySelector('[data-kx-evidence]').open);
+ assert.ok(d.querySelector('[data-kx=confirm]').disabled);
+ change(2,'stage','模块识别');change(2,'text','先查结果订阅');
+ d.querySelector('[data-group=tracking]').click();
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+ d.querySelector('[data-group=draft]').click();
+ assert.equal(d.querySelector('textarea[data-note="2"]').value,'先查结果订阅');
+ assert.equal(calls.length,1);
+ click('confirm');await tick();
+ assert.deepEqual(calls[1],['POST','/api/issues/experience/'+row.id+'/review',{
+  revision:'r1',action:'confirm',notes:[
+   {...experienceFixture().notes[0],text:'首次写入 </textarea><img src=x>'},
+   {...experienceFixture().notes[1],take:false},
+   {kind:'负向',stage:'模块识别',source:'用户补充',text:'先查结果订阅',take:true}
+  ]
+ }]);
+ assert.equal(d.querySelectorAll('.kx-review .kx-entry').length,2);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count'),null);
+ assert.match(d.querySelector('[data-kx-usage]').textContent,/需避免 · 先查结果订阅/);
+ assert.doesNotMatch(d.querySelector('[data-kx-usage]').textContent,/不要直接判为性能问题/);
+ assert.equal(d.querySelector('#kx img'),null);
+ click('edit');await tick();
+ assert.equal(d.querySelector('[data-kx-usage]'),null);
+ assert.equal(d.querySelectorAll('textarea[data-note]').length,3);
+ click('skip');await tick();
+ assert.match(d.querySelector('.kx-review').textContent,/本单未收录/);
+ click('edit');await tick();
+ assert.ok(d.querySelector('[data-kx=confirm]'));
+ assert.deepEqual(calls.slice(2).map(c=>c[2]),[{revision:'r1x',action:'edit'},{revision:'r1xx',action:'skip'},{revision:'r1xxx',action:'edit'}]);
+});
+test('确认冲突后只读刷新，新轮次不会沿用过期草稿或再次提交',async t=>{
+ let row=experienceFixture();
+ const {d,calls,click,change}=await openExperience(t,'#experience',(_url,body)=>{
+  if(!body)return {items:[row]};
+  row={...row,cycle:2,group:'tracking',status:'退回开发',label:'已退回',revision:'r2',reason:'等待本轮修复',previous:row.notes,notes:[]};
+  return {status:409,message:'单据或合入证据已变化'};
+ });
+ change(0,'text','作废的修改');click('confirm');await tick();
+ assert.deepEqual(calls.map(c=>c[0]),['GET','POST','GET']);
+ assert.match(d.querySelector('#kx [role=alert]').textContent,/单据或合入证据已变化/);
+ assert.match(d.querySelector('.kx-wait').textContent,/等待本轮修复/);
+ assert.match(d.querySelector('.kx-history').textContent,/上一轮经验 · 已停用/);
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+ assert.equal(d.querySelector('[data-kx-usage]'),null);
+ assert.doesNotMatch(d.querySelector('#kx').textContent,/作废的修改/);
+ row={...experienceFixture(),cycle:2,revision:'r3'};
+ click('reload');await tick();
+ assert.equal(d.querySelector('textarea[data-note="0"]').value,row.notes[0].text);
+ assert.equal(calls.filter(c=>c[0]==='POST').length,1);
+});
+test('知识页面仅获取待确认计数，单独回查才会指定失败单，批量刷新不发送重试单号',async t=>{
+ const row={...experienceFixture(),group:'tracking',label:'待核实',reason:'总结失败，请单独回查本单后重新生成。',notes:[]};
+ const {d,calls,click}=await openExperience(t,'#home',(url,body)=>{
+  if(url.endsWith('?brief=1'))return {items:[{id:row.id,group:'draft'}]};
+  return {items:[{...row,busy:!!body?.id}]};
+ });
+ assert.deepEqual(calls,[['GET','/api/issues/experience?brief=1',undefined]]);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
+ d.querySelector('.kc-tabs [data-value=experience]').click();await tick();
+ assert.equal(calls[1][1],'/api/issues/experience');
+ assert.equal(d.querySelector('[data-kx=refreshOne]').textContent,'重试总结');
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+ click('refresh');await tick();click('refreshOne');await tick();
+ assert.deepEqual(calls.slice(2),[['POST','/api/issues/experience/refresh',{}],['POST','/api/issues/experience/refresh',{id:row.id}]]);
+ assert.equal(d.querySelector('[data-kx=refreshOne]'),null);
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+});
+test('失效深链不会误选其他问题单，加载失败可重试',async t=>{
+ let online=false;
+ const {d,click}=await openExperience(t,'#experience?id=DTS40404',()=>online?{items:[experienceFixture()]}:{status:503,message:'服务不可用'});
+ assert.match(d.querySelector('#kx [role=alert]').textContent,/服务不可用/);
+ online=true;click('reload');await tick();
+ assert.match(d.querySelector('.kx-empty').textContent,/未找到问题单 DTS40404/);
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+ d.querySelector('.kx-empty [data-kx=filter]').click();
+ assert.equal(d.querySelector('.kx-detail').dataset.id,experienceFixture().id);
+});
+test('回到经验页面时只读检查，原草稿不打断编辑，新证据须重新核对',async t=>{
+ let row={...experienceFixture(),busy:true};
+ const {d,w,calls,change}=await openExperience(t,'#experience',()=>({items:[row]}));
+ const visible=async()=>{d.dispatchEvent(new w.Event('visibilitychange'));await tick();};
+ assert.equal(d.querySelector('[data-kx=confirm]'),null);
+ row.busy=false;
+ await visible();
+ const field=d.querySelector('textarea[data-note="0"]');
+ field.focus();change(0,'text','正在输入');
+ await visible();
+ assert.equal(d.activeElement,field);
+ assert.equal(field.value,'正在输入');
+ row={...experienceFixture(),revision:'r2',rev:2};
+ await visible();
+ assert.match(d.querySelector('#kx [role=status]').textContent,/之前的编辑未提交/);
+ assert.equal(d.querySelector('textarea[data-note="0"]').value,row.notes[0].text);
+ assert.deepEqual(calls.map(c=>c[0]),['GET','GET','GET','GET']);
 });

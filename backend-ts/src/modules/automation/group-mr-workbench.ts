@@ -85,14 +85,15 @@ export async function recoveredReviewDiff(before:string,after:string):Promise<st
  }finally{await rm(dir,{recursive:true,force:true});}
 }
 // A partial list must never be treated as proof that a comment is absent or resolved.
-function rows(output:string,keys:string[]):unknown[]{
+type CheckList=(metadata:Record<string,unknown>,size:number)=>void;
+function rows(output:string,keys:string[],check?:CheckList):unknown[]{
  const values=jsonValues(output);
  const visit=(value:unknown,depth=0):unknown[]|undefined=>{
   if(Array.isArray(value))return value;
   const o=obj(value);if(!o||depth>4)return;
   if(o.truncated===true||o.overflow===true||o.has_more===true||o.hasMore===true||o.next_page||o.nextPage)throw Error('CodeHub 返回分页或截断结果，无法确认完整数据；请检查 CLI 版本');
   if(o.resultCode!==undefined&&o.resultCode!==0&&o.resultCode!=='0')throw Error('CodeHub 返回业务失败');
-  for(const key of keys)if(key in o){const found=visit(o[key],depth+1);if(found){if(typeof o.total==='number'&&o.total>found.length)throw Error('CodeHub 列表不完整');return found;}}
+  for(const key of keys)if(key in o){const found=visit(o[key],depth+1);if(found){if(typeof o.total==='number'&&o.total>found.length)throw Error('CodeHub 列表不完整');check?.(o,found.length);return found;}}
  };
  for(const value of values){const result=visit(value);if(result)return result;}
  throw Error('CodeHub 返回格式不完整，未更新检视数据');
@@ -107,10 +108,10 @@ export function reviewThreads(output:string):ReviewThread[]{
   return {...item,fingerprint:createHash('sha256').update(JSON.stringify(item)).digest('hex')};
  });
 }
-export function reviewFiles(output:string):ReviewFile[]{
- return rows(output,['changes','diffs','items','data','result']).map(value=>{
+export function reviewFiles(output:string,check?:CheckList):ReviewFile[]{
+ return rows(output,['changes','diffs','items','data','result'],check).map(value=>{
   const o=obj(value),name=str(o?.new_path??o?.path??o?.old_path);if(!name)throw Error('变更缺少文件路径');
-  return {path:name,oldPath:str(o?.old_path),diff:str(o?.diff??o?.patch),status:o?.deleted_file?'deleted':o?.new_file?'added':o?.renamed_file?'renamed':'modified',binary:o?.binary===true,unavailable:!str(o?.diff??o?.patch)||typeof (o?.diff??o?.patch)!=='string'||o?.too_large===true||o?.collapsed===true||o?.binary===true};
+  return {path:name,oldPath:str(o?.old_path),diff:str(o?.diff??o?.patch),status:o?.deleted_file?'deleted':o?.new_file?'added':o?.renamed_file?'renamed':'modified',binary:o?.binary===true,unavailable:!str(o?.diff??o?.patch)||typeof (o?.diff??o?.patch)!=='string'||o?.too_large===true||o?.collapsed===true||o?.binary===true||o?.truncated===true||o?.is_limited===true};
  });
 }
 export function addedLines(diff:string):Set<number>{

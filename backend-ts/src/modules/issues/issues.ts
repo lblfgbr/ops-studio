@@ -1,3 +1,6 @@
+import {experienceRoutes,type Description} from './experience.js';
+import {experienceText} from './experience-evidence.js';
+import {read} from './issue-dts.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes} from './fixes.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -53,15 +56,6 @@ function knowledge(store:TaskStore,cfg:Settings){
  try{return compile(sources);}catch(err){throw fail(err instanceof Error?err.message:'编译失败');}
 }
 
-async function read(call:Call,name:string,args:Record<string,unknown>){
- const result=z.object({isError:z.boolean().optional(),content:z.array(z.object({text:z.string().optional()}))}).parse(await call('tools/call',{name,arguments:args}));
- if(result.isError)throw Error();
- const data=obj.parse(JSON.parse(result.content.map(x=>x.text||'').join('')));
- if(name==='getDtsRelMrList'&&Array.isArray(data.result)&&data.totalRows!=null)return data;
- if(data.status!=='success')throw Error();
- return obj.parse(data.result);
-}
-
 async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  const warnings:string[]=[],projects=new Set<string>();
  let comments='';
@@ -86,7 +80,7 @@ async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  return {comments,projects:[...projects],warnings};
 }
 function ticketFromRow(id:string,t:Record<string,unknown>){
- return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),severity:plain(t.serverityNoName||t.serverityNo,80),
+ return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
   detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
@@ -130,7 +124,7 @@ type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
-function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
+function issueQueue(store:TaskStore,appLog:FastifyInstance['log'],observe:(id:string)=>void){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
@@ -175,6 +169,7 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
   for(const {ticket,call,html} of work){
    const {id,job,revision}=ticket;
    cancel(id);
+   observe(id);
    if(!job)continue;
    waiting.set(id,async signal=>{
     // Only patch the current generation. Manual corrections may change during any await.
@@ -202,7 +197,7 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
      if(job.module){
       t=patch('module');
       if(!t)return;
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false},t.ai,html);
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false},t.ai,html,store);
       failed=!!ai.business?.error;
       t=patch(job.category?'category':'module',(row,j)=>{
        row.ai=ai;j.module=false;
@@ -213,7 +208,7 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
      if(job.category){
       t=patch('category');
       if(!t)return;
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,job.module?undefined:html);
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,job.module?undefined:html,store);
       failed||=!!ai.category?.error;
       patch('category',(row,j)=>{
        row.ai=ai;j.category=false;
@@ -222,6 +217,7 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log']){
      }
      patch(failed?'failed':'done');
     }catch{patch('failed');}
+    finally{if(!signal.aborted&&!closed)observe(id);}
    });
   }
   if(waiting.size)setImmediate(pump);
@@ -321,12 +317,55 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
 }
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
- const models=new Models(store),queue=issueQueue(store,app.log);
+ const models=new Models(store),queue=issueQueue(store,app.log,id=>experiences.local(id));
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
   return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main'),active:developmentVersion(store).active});
  };
+ const corrections='issue-corrections';
+ function describe(id:string,row?:Record<string,unknown>,archived?:Description):Description|undefined{
+  const t=store.getRecord<Ticket>('issue-data',id);
+  if(!t){
+   if(!row||!archived)return;
+   // A deleted inbox row must not be recreated just to verify a published lesson.
+   const fresh=ticketFromRow(id,row),code=version(fresh.b,fresh.c).code;
+   return {id,code:fresh.statusCode,status:fresh.status,working:false,corrections:archived.corrections,
+    title:row.briefDesc===undefined?archived.title:experienceText(fresh.title,500),
+    ticket:row.detailDesc===undefined?archived.ticket:experienceText(fresh.detail,8000),
+    solution:row.sSolutionDesign===undefined?archived.solution:experienceText(fresh.solution,4000),
+    version:code&&code!==archived.version?'':archived.version,branch:archived.branch,module:archived.module,type:archived.type};
+  }
+  if(row){
+   const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
+   // Polling by number never changes membership of the personal to-do list.
+   t.status=fresh.status;t.statusCode=fresh.statusCode;
+   if(row.currentHandler!==undefined)t.handler=fresh.handler;
+   if(row.briefDesc!==undefined)t.title=fresh.title;
+   if(row.detailDesc!==undefined)t.detail=fresh.detail;
+   if(row.sSolutionDesign!==undefined)t.solution=fresh.solution;
+   if(row.sProdBNoName!==undefined)t.b=fresh.b;
+   if(row.sProdCNoName!==undefined)t.c=fresh.c;
+   if(JSON.stringify(t)!==before){
+    delete t.syncKey;
+    store.putRecord('issue-data',id,t);
+    queue.changed();
+   }
+  }
+  const view=analyze(t,context(store,config()));
+  const records=store.getRecord<string[]>(corrections,id)??[];
+  const type=t.manual?.category||view.ai.category?.result?.分类||'';
+  const module=view.module.name;
+  if(module&&!t.manual?.module)records.push('模块识别：'+module+'（未复核）');
+  if(type&&!t.manual?.category)records.push('类型判断：'+type+'（未复核）');
+  return {id,status:t.status||'',code:t.statusCode||'',working:active(t.job),title:experienceText(t.title||'',500),
+   ticket:experienceText(t.detail||'',8000),solution:experienceText(t.solution||'',4000),module,type,
+   version:view.version.code,branch:t.targetBranch||view.version.branch,corrections:records};
+ }
+ const experiences=experienceRoutes(app,store,{connect:initialize,details:batchDetails,describe,changed:queue.changed});
+ function remove(id:string){
+  store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);
+ }
  fixRoutes(app,store,(id,prior,preview)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
   if(!preview&&view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
@@ -359,7 +398,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     if(branch===null)delete ticket.targetBranch;
     else ticket.targetBranch=branch;
     store.putRecord('issue-data',id,ticket);
-    queue.changed();
+    experiences.local(id);queue.changed();
    }
   };
  });
@@ -424,7 +463,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     // An explicit trial can reuse cached image notes. Never fetch DTS, enqueue or mutate a ticket.
     const providers=models.current();
     ai=await predict(t,cfg,kb,providers,signature(cfg,providers,kb),AbortSignal.timeout(240000),
-     {module:true,category:true},t.ai?.images?{images:t.ai.images}:{});
+     {module:true,category:true},t.ai?.images?{images:t.ai.images}:{},undefined,store);
    }finally{trials.delete(id);}
   }
   const name=useModel?ai.business?.result?.业务||'':scan.name;
@@ -437,8 +476,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.get(base,async req=>{
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
-  const ctx=context(store,config()),{kb,warning}=ctx;
-  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>analyze(t,ctx)).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  const ctx=context(store,config()),{kb,warning}=ctx,labels=experiences.labels();
+  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>({...analyze(t,ctx),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -451,7 +490,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   for(const id of ids)existing(id);
   store.db.exec('BEGIN IMMEDIATE');
   try{
-   for(const id of ids)store.deleteRecord('issue-data',id);
+   for(const id of ids)remove(id);
    store.db.exec('COMMIT');
   }catch(error){store.db.exec('ROLLBACK');throw error;}
   for(const id of ids)queue.cancel(id);
@@ -462,7 +501,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {id}=z.object({id:ticketId}).parse(req.params);
   existing(id);
   queue.cancel(id);
-  store.deleteRecord('issue-data',id);
+  remove(id);
   queue.changed();
   return {id};
  });
@@ -472,10 +511,21 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const input=correction.parse(req.body);
   if(input.category===undefined&&ticket.manual?.category)input.category=ticket.manual.category;
   if(!input.category)delete input.category;
+  const prior=analyze(ticket,context(store,config()));
+  const records=store.getRecord<string[]>(corrections,id)??[];
+  function capture(stage:string,from:string,to:string){
+   if(!to)return;
+   const change=from&&from!==to?from+' → '+to+'（人工修正）':to+'（人工确认）';
+   const line=stage+'：'+experienceText(change,240);
+   if(!records.includes(line))records.unshift(line);
+  }
+  if(input.module!==ticket.manual?.module)capture('模块识别',prior.module.name,input.module);
+  if(input.category!==ticket.manual?.category)capture('类型判断',prior.manual.category||prior.ai.category?.result?.分类||'',input.category||'');
+  store.putRecord(corrections,id,records.slice(0,10));
   ticket.manual=input;
   ticket.revision=(ticket.revision??0)+1;
   store.putRecord('issue-data',id,ticket);
-  queue.changed();
+  experiences.local(id);queue.changed();
   return {id};
  });
  app.post(base+'/infer',async req=>{
@@ -494,7 +544,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    }
   }
   if(modelRun)queue.submit(tickets.map(ticket=>({ticket})),ctx,input);
-  else if(input.overwrite)for(const t of tickets)store.putRecord('issue-data',t.id,t);
+  else if(input.overwrite)for(const t of tickets){store.putRecord('issue-data',t.id,t);experiences.local(t.id);}
   queue.changed();
   return {queued:modelRun,items:tickets.map(t=>{
    const result=analyze(t,ctx);
@@ -514,7 +564,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   busy=true;
   try{
    const call=await initialize();
-   try{return await syncTodos(call,store,context(store,config()),queue);}
+   try{
+    const snapshot=await syncTodos(call,store,context(store,config()),queue);
+    experiences.refresh(new Set(snapshot.ids));
+    return snapshot;
+   }
    catch{throw fail('待处理同步失败，已保留上次结果。请检查 DTS 权限及网络。',424);}
   }finally{busy=false;}
  });

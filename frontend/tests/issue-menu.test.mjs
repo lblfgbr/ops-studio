@@ -22,6 +22,7 @@ async function setup(t){
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'待定位',updated:'2026-12-12T12:10:22Z',
   ai:{business:{at:'2026-12-12T12:11:36Z'}},version:{code:'27B',branch:'master'},module:{name:'故障助手'},warnings:[],projects:[]}));
+ items[0].experience='待确认';
  const runs=[{id:items[1].id,state:'分析中',seq:'new',created:'2026-12-12T12:30:30Z'},
   {id:items[0].id,state:'失败',seq:'prior',created:'2026-12-12T12:23:00Z',
    diagnostic:{at:'2026-12-12T12:23:32Z',stage:'只读分析',reason:'失败 <img src=x>'}}];
@@ -98,4 +99,13 @@ test('打开操作记录与详情抽屉时保持同一张单，删除操作仍�
  $('#ixdialog .iv-more').click();$('#ixdialog .iv-menu [data-ix=remove]').click();
  assert.match($('#ixdialog').textContent,/删除本地记录.*DTS12345.*确认删除/s);
  assert.deepEqual(writes,[]);
+});
+
+test('问题单行和解决记录指向同一份经验草稿',async t=>{
+ const {$,trigger,menu}=await setup(t);
+ const url='/knowledge.html#experience?id=DTS12345';
+ assert.equal($('#ixrows .iv-experience').getAttribute('href'),url);
+ assert.equal($('#ixrows .iv-experience').textContent,'经验待确认');
+ trigger.click();menu.querySelector('[data-ix=records]').click();
+ assert.equal($('#ixdialog .iv-experience').getAttribute('href'),url);
 });

@@ -1,7 +1,7 @@
 import {environmentOptionLabel} from './environment-presentation.js'
 
 (function () {
-  if (document.getElementById('issues-app')) return
+  if (document.getElementById('issues-app') || document.getElementById('knowledge-app')) return
   const runtime = {
     environmentId: '', connectedEnvironmentId: '', namespaces: [], namespace: '', services: [], groups: [], resources: [], types: [],
     serviceKey: '', resource: null, editable: null, yaml: '', preview: null, tab: 'yaml',

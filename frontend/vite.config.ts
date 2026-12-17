@@ -25,7 +25,7 @@ export default defineConfig({
   transformIndexHtml:{
    order:'pre',
    handler(html){
-    if(!html.includes('id="app"')&&!html.includes('id="issues-app"'))return html;
+    if(!html.includes('id="app"')&&!html.includes('id="issues-app"')&&!html.includes('id="knowledge-app"'))return html;
     return html.replace('</body>','<script type="module" src="/src/studio-runtime.js"></script></body>')
    }
   }

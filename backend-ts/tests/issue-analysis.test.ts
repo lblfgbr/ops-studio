@@ -16,10 +16,10 @@ function fixture(t:TestContext,overrides:Partial<AnalysisProviders>={}){
  const app=Fastify(),store=new TaskStore(':memory:'),controller=new AbortController();
  t.after(async()=>{controller.abort();await app.close();store.close();});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
- const {prepare,collect,checkRevision}=analysisRoutes(app,store,()=>ticket,controller.signal,{logs:undefined,...overrides});
+ const {prepare,collect,checkRevision,followUp}=analysisRoutes(app,store,()=>ticket,controller.signal,{logs:undefined,...overrides});
  const post=(route:string,body:object)=>app.inject({url:api+route,method:'POST',payload:body});
  const put=(route:string,body:object)=>app.inject({url:api+route,method:'PUT',payload:body});
- return {app,store,prepare,collect,post,put,checkRevision};
+ return {app,store,prepare,collect,post,put,checkRevision,followUp};
 }
 test('知识中心按模块、关联仓库、服务、版本隔离，目录含子目录，去重且只取就绪文档',async t=>{
  const previous=process.env.OPS_RAG_KEYWORD_ONLY;
@@ -129,4 +129,50 @@ test('只读预览标明同一分支上次使用的提交，换仓或换分支�
  assert.deepEqual((await post('/preview',{...item,branch:'release'})).json().previous,[]);
  assert.deepEqual((await post('/preview',{...item,repositories:['Reports']})).json().previous,[]);
  assert.deepEqual((await collect(prepare(ticket,item))).repositories,[]);
+});
+
+test('仅补查同模块版本、已确认的解决经验，限制轮次和片段总量，确认撤回后失效',async t=>{
+ const {store,prepare,collect,checkRevision,followUp,put}=fixture(t);
+ const publish=(id:string,overrides:object={})=>store.putRecord('issue-experience',id,{
+  id,title:'缓存',version:'27B',module:moduleName,group:'confirmed',revision:'v1',checked:Date.now(),
+  summary:{notes:[{kind:'正向',stage:'问题解决',take:true,text:'cacheKey '+id},
+   {kind:'负向',stage:'类型判断',take:true,text:'cacheKey 禁止跨阶段'},
+   {kind:'正向',stage:'问题解决',take:false,text:'cacheKey 未勾选'}]},...overrides});
+ for(let i=0;i<12;i++)publish('DTS0000'+i);
+ publish(item.id);publish('DTS12347',{version:'26B'});publish('DTS12348',{module:'另一模块'});
+ publish('DTS12349',{group:'draft'});publish('DTS12350',{checked:0});
+ const plan=prepare(ticket,item),snapshot=await collect(plan);
+ assert.equal(snapshot.knowledge.length,0);
+ publish('DTS88888');
+ const failed=followUp(plan,snapshot,()=>{throw Error('private');})!;
+ assert.deepEqual((await failed('cacheKey',new AbortController().signal)).refs,[]);
+ assert.equal(snapshot.knowledge.length,0);
+ const search=followUp(plan,snapshot,()=>{})!,signal=new AbortController().signal;
+ for(const [query,count] of [['cacheKey',3],['CACHEKEY',0],['cacheKey x',3],['cacheKey y',2],['cacheKey z',0],['cacheKey a',0]] as const)
+  assert.equal((await search(query,signal)).refs.length,count);
+ assert.equal(new Set(snapshot.knowledge.map(k=>k.excerpt)).size,8);
+ assert.ok(snapshot.knowledge.every(k=>k.documentId.startsWith('DTS0000')&&k.excerpt==='cacheKey '+k.documentId));
+ checkRevision(snapshot,item.repositories);
+ publish(snapshot.knowledge[0]!.documentId,{group:'draft'});
+ assert.throws(()=>checkRevision(snapshot,item.repositories),/已撤回/);
+ await put('',{repository:true,knowledge:false,logs:false});
+ assert.equal(followUp(plan,snapshot,()=>{}),undefined);
+});
+
+test('人工关联的普通文档不能开通按线索补查，经验停用后未开始的检索不会返回内容',async t=>{
+ const {store,prepare,collect,followUp,put}=fixture(t);
+ const id=randomUUID();
+ store.putRecord('kc-document',id,{id,name:'agenda.md',folderId:null,status:'ready',updatedAt:'1',sections:[]});
+ await put('/bindings',{moduleName,scopes:[{service:'',repositories:[],documents:[id],folders:[]}]});
+ const plan=prepare(ticket,item),snapshot=await collect(plan);
+ assert.equal(followUp(plan,snapshot,()=>{}),undefined);
+ const lesson='DTS00020';
+ store.putRecord('issue-experience',lesson,{id:lesson,title:'网元查询超时',version:'27B',module:moduleName,group:'confirmed',
+  revision:'v1',checked:Date.now(),summary:{notes:[{stage:'问题解决',kind:'负向',take:true,text:'不要忽略缓存过期'}]}});
+ const second=prepare(ticket,item),initial=await collect(second);
+ assert.equal(initial.knowledge[0]?.documentId,lesson);
+ const search=followUp(second,snapshot,()=>assert.fail())!;
+ const pending=search('缓存过期',new AbortController().signal);
+ store.deleteRecord('issue-experience',lesson);
+ assert.deepEqual((await pending).refs,[]);
 });

@@ -13,8 +13,10 @@ import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type Mr
 import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
+import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
 
 const target=z.object({
  id:z.string().regex(/^DTS\d{5,24}$/),repo,branch:branchName
@@ -261,6 +263,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     checkSource(r);
     const info=reviewInput(r),sources=resolveSources(store,info.dependencies,r);
     if(action==='revise'&&info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
+    if(action==='approve')materials.checkExperience(info.materials);
     // Claim this version synchronously before waiting for a worker.
     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
     enqueue(r,sources,info,body.data.type==='revise'?body.data:{type:'approve'});
@@ -311,7 +314,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
     if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
    }
-   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);store.deleteRecord(mrDomain,seq);}
+   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);store.deleteRecord(mrDomain,seq);forgetExperiencePlan(store,seq);}
    // Removing a newer attempt must not reactivate an older failure.
    for(const r of all()){
     if((r.state==='UT 失败'||setupFailed(r))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
@@ -343,7 +346,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    release=await queue.acquire(signal);
    r.state=r.review&&action.type!=='approve'&&action.type!=='mr'?'分析中':'执行中';save(r);
    log('started',{waitMs:Date.now()-queued});
-   const run:Execute=async(args,label,cwd=r.dir,input)=>{
+   const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
@@ -358,7 +361,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     log('command_start',{tool,label,timeoutMs});
     let result:ProcessResult;
     try{
-     result=await execute(args,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true);
+     result=await execute(args,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true,knowledge);
     }catch(error){
      failedCommand={tool,operation};
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
@@ -401,7 +404,6 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
    }
    if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
-   const context=()=>JSON.stringify({单据:info.context,分析资料:info.materials,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
    const bases=await inspectSources(parent,sources,r.branch,run,action.type!=='start');
    const head=bases.find(base=>base.name===r.repo)?.sha??'';
    let draft:Analysis['draft']|undefined;
@@ -423,13 +425,22 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
      r.note=action.note;saveInput(r,info);
     }
-    const analysis=sources.length>1?await reviewRepositories(parent,run,context(),sources.map(s=>s.name)):
-     {...await reviewCode(r.dir,run,context()),repo:r.repo};
+    const names=sources.map(s=>s.name);
+    const context=()=>{
+     if(info.materials)materials.checkRevision(info.materials,names);
+     return JSON.stringify({单据:info.context,分析资料:info.materials,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
+    };
+    const search=action.type==='start'&&info.selection&&info.materials?
+     materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;
+    const analysis=await withKnowledgeChannel(search,signal,async env=>sources.length>1?
+     reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo});
+    if(info.materials)materials.checkRevision(info.materials,names);
     const after=await inspectSources(parent,sources,r.branch,run,false);
     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
     const selected=bases.find(base=>base.name===analysis.repo);
     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
     r.repo=selected.name;r.dir=resolve(parent,r.repo);
+    rememberExperiencePlan(store,r,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===r.repo)?.url);
     if(r.review||!analysis.automatic){
      r.review=true;
      if(r.plan)r.previousPlan=r.plan;
@@ -445,6 +456,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    const url=sources.find(s=>s.name===r.repo)!.url;
    await checkRemoteBranch();
+   materials.checkExperience(info.materials);
    await git('switch','-c',r.source);
    const changes=await applyReview(r.dir,draft);
    r.files=changes.paths;r.summary=clean(changes.cause+'。'+changes.solution);r.step=2;save(r);
@@ -462,10 +474,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(!description)throw new FixError('缺少有效的修改内容，无法提交');
    const title='['+r.id+'][fix]'+description;
    await checkRemoteBranch();
+   materials.checkExperience(info.materials);
    await git('commit','-m',title);
    if(await git('rev-parse','HEAD^{tree}')!==tree||await git('rev-parse','HEAD^')!==head)throw new FixError('提交与验证快照不一致');
    if(await git('show','-s','--format=%s','HEAD')!==title)throw new FixError('提交信息与修复内容不一致，已停止上传');
    r.sha=await git('rev-parse','HEAD');r.step=4;save(r);log('stage',{sha:checkedSha(r.sha)});
+   materials.checkExperience(info.materials);
    await publish(r,run,url,{type:'upload',title},config,store,save,log);
   }catch(error){
    reason=failureReason(error,signal.aborted);

@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import {test,type TestContext} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import Fastify from 'fastify';
+import {z} from 'zod';
+import {issueRoutes} from '../src/modules/issues/issues.js';
+import {TaskStore} from '../src/platform/store.js';
+
+const id='DTS2026121600012',base='/api/issues',path=base+'/experience';
+const wrap=(result:unknown)=>({content:[{text:JSON.stringify({status:'success',result})}]});
+const items=z.object({items:z.array(z.object({
+ id:z.literal(id),busy:z.boolean(),status:z.string(),label:z.string(),module:z.string(),branch:z.string(),
+ version:z.string(),ticket:z.string(),notes:z.array(z.unknown()),mrs:z.array(z.unknown())
+}))});
+
+async function fixture(t:TestContext){
+ const app=Fastify(),store=new TaskStore(':memory:');
+ const spawn=t.mock.method(childProcess,'spawn',()=>{throw Error('本测试不应启动 CodeHub 或模型进程');});
+ syncBuiltinESMExports();
+ t.after(async()=>{
+  try{await app.close();store.close();assert.equal(spawn.mock.callCount(),0);}
+  finally{spawn.mock.restore();syncBuiltinESMExports();}
+ });
+ const remote={dtsBizNo:id,dtsStatus:'DTS009',dtsStatusName:'开发人员实施修改',briefDesc:'告警缺失',
+  detailDesc:'告警展示不完整',sProdBNoName:'MAE-MIE V100R027C10B041',currentHandler:'developer'};
+ const state={todo:true,remote};
+ const calls:string[]=[];
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  const args=z.record(z.string(),z.unknown()).parse(params.arguments);
+  calls.push(String(params.name));
+  switch(params.name){
+   case 'getUserInfo':return wrap({displayName:'测试用户'});
+   case 'listByVersionAndHead':{
+    assert.equal(args.arg4,'myTodos');
+    const datas=state.todo?[remote]:[];
+    return wrap({datas,total:datas.length});
+   }
+   case 'batchQueryTicket':
+    assert.deepEqual(args.arg0,[id]);
+    return wrap({datas:[remote]});
+   case 'getDtsRelMrList':
+    assert.deepEqual(args,{arg0:id,arg1:50,arg2:1});
+    return wrap({totalRows:0,totalPages:0,result:[]});
+   default:throw Error('未预期的 DTS 调用');
+  }
+ });
+ async function post(url:string,payload:object={}){
+  const response=await app.inject({method:'POST',url,payload});
+  assert.equal(response.statusCode,200,response.body);
+ }
+ async function entry(){
+  for(let i=0;i<100;i++){
+   const [row]=items.parse((await app.inject(path)).json()).items;
+   if(row&&!row.busy)return row;
+   await delay(5);
+  }
+  throw Error('问题单经验回查未完成');
+ }
+ // Disable recognition supplements. Experience must still verify merged changes independently.
+ assert.equal((await app.inject({url:base+'/settings',method:'PUT',payload:{mrs:false}})).statusCode,200);
+ await post(base+'/sync');
+ assert.equal((await entry()).label,'待流转');
+ assert.equal((await app.inject({url:base+'/'+id+'/correction',method:'PUT',payload:{raw:'',module:'故障助手',category:'功能单'}})).statusCode,200);
+ assert.equal((await app.inject({url:base+'/'+id+'/target',method:'PUT',payload:{branch:'patch/27B'}})).statusCode,200);
+ assert.ok(!calls.includes('getDtsRelMrList'));
+ calls.length=0;
+ return {app,store,state,calls,entry,post};
+}
+
+test('转出我的待处理后保留人工修正，挂起不推断进度，按单号核实后续环节和关联 MR',async t=>{
+ const {app,state,calls,entry,post}=await fixture(t);
+ state.todo=false;
+ Object.assign(state.remote,{dtsStatus:'DTS010',dtsStatusName:'挂起',currentHandler:'other'});
+ await post(base+'/sync');
+ const suspended=await entry();
+ assert.equal(suspended.status,'挂起');
+ assert.equal(suspended.label,'待核实');
+ assert.deepEqual(calls,['getUserInfo','listByVersionAndHead','batchQueryTicket']);
+ calls.length=0;
+ Object.assign(state.remote,{dtsStatus:'DTS011',dtsStatusName:'待验证',detailDesc:'补充了最终修复的范围'});
+ await post(path+'/refresh',{id});
+ const waiting=await entry();
+ assert.deepEqual(calls,['batchQueryTicket','getDtsRelMrList']);
+ assert.deepEqual(waiting,{id,busy:false,status:'待验证',label:'待合入',branch:'patch/27B',module:'故障助手',version:'27B',
+  ticket:'补充了最终修复的范围',mrs:[],notes:[]});
+ const list=(await app.inject(base)).json();
+ assert.deepEqual(list.todos.ids,[]);
+ assert.equal(list.items[0].experience,'待合入');
+ assert.equal(list.items[0].status,'待验证');
+ assert.equal(list.items[0].manual.category,'功能单');
+});
+
+test('开发中和撤销不读取 MR，撤销停止批量回查，删除本地单据同时移除跟踪与纠正记录',async t=>{
+ const {app,store,state,calls,post,entry}=await fixture(t);
+ await post(path+'/refresh',{id});
+ assert.equal((await entry()).label,'待流转');
+ Object.assign(state.remote,{dtsStatus:'DTS012',dtsStatusName:'已撤销'});
+ await post(path+'/refresh',{id});
+ assert.equal((await entry()).label,'已停止');
+ await post(path+'/refresh');
+ assert.equal((await entry()).label,'已停止');
+ assert.deepEqual(calls,['batchQueryTicket','batchQueryTicket']);
+ assert.equal((await app.inject({method:'DELETE',url:base+'/'+id})).statusCode,200);
+ assert.deepEqual((await app.inject(path)).json().items,[]);
+ for(const domain of ['issue-data','issue-experience','issue-corrections'])assert.equal(store.getRecord(domain,id),undefined);
+});

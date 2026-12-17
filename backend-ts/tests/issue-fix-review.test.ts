@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
+import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
@@ -35,7 +36,8 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},materials?:{moduleName:string;versionCode:string;prompts:string[]}){
+type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>};
+async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},materials?:AnalysisFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -62,8 +64,10 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
   ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
- }),async(args,cwd,timeout,_file,_line,input)=>{
+ }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
   mr.calls.push(args.slice(0,args[0]==='codehub-cli'?3:2).join(' '));
+  const port=env?.OPS_ISSUE_KNOWLEDGE_PORT,token=env?.OPS_ISSUE_KNOWLEDGE_TOKEN;
+  if(args[0]!=='pi')assert.ok(!port&&!token);
   if(args[0]==='git'){
    if(args[1]==='clone'){
     const target=args.at(-1)!;
@@ -86,9 +90,21 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
    return runProcess(args,cwd,timeout);
   }
   if(args[0]==='pi'){
-   assert.ok(args.includes('read,grep,find,ls'));
    materials?.prompts.push(input??'');
    state.analyses++;
+   const tools=args[args.indexOf('--tools')+1],extension=args.indexOf('--extension');
+   if(port||token){
+    assert.ok(materials?.search&&port&&token);
+    assert.match(port,/^\d{1,5}$/);
+    assert.ok(extension>=0);
+    assert.match(args[extension+1]!,/[\\/]pi-issue-knowledge\.js$/);
+    assert.equal(tools,'read,grep,find,ls,experience_search');
+    assert.ok(!args.join(' ').includes(token)&&!input?.includes(token));
+    await materials.search(port,token);
+   }else{
+    assert.equal(extension,-1);
+    assert.equal(tools,'read,grep,find,ls');
+   }
    if(customPlan)return ok(customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
@@ -447,6 +463,97 @@ test('分析资料按启动时的提交采集，调整复用原始快照，审�
  assert.equal(prompts.length,2);
  assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
  assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
+});
+
+async function knowledgeFixture(t:TestContext,search:NonNullable<AnalysisFixture['search']>){
+ const moduleName='故障助手',prompts:string[]=[];
+ const f=await fixture(t,undefined,{},{moduleName,versionCode:'27B',prompts,search});
+ const documents=['DTS10000001','DTS10000002'];
+ const bind=async(ids:string[])=>{
+  for(const [i,id] of documents.entries()){
+   const text=i?'queryTier 命中分桶后按租户隔离':'shadowCacheLookup 使用二级索引，详见分桶规则';
+   f.store.putRecord('issue-experience',id,{id,title:'缓存查找',module:moduleName,version:'27B',revision:'version1',
+    group:ids.includes(id)?'confirmed':'draft',checked:Date.now(),summary:{notes:[{kind:'正向',stage:'问题解决',take:true,text}]}});
+  }
+ };
+ await bind(documents);
+ return {...f,documents,prompts,bind};
+}
+
+test('只读分析初次未命中时 Pi 可按新线索连续检索，调整复用追加片段，审批校验全部快照',async t=>{
+ const queries=['shadowCacheLookup','queryTier'];
+ const responses:string[]=[];
+ let port='',token='';
+ const lookup=(query:string)=>fetch('http://127.0.0.1:'+port+'/search',{
+  method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Connection:'close'},
+  body:JSON.stringify({query}),redirect:'error',signal:AbortSignal.timeout(3000)
+ });
+ const {app,begin,wait,post,mr,state,store,prompts,documents,bind}=await knowledgeFixture(t,async(p,key)=>{
+  port=p;token=key;
+  for(const query of queries){
+   const response=await lookup(query);
+   assert.equal(response.status,200);
+   responses.push(await response.text());
+  }
+ });
+ const first=await begin(),path='/'+first.seq;
+ const input=async()=>(await app.inject(base+path+'/input')).json<{input:{materials:Materials;note:string}}>().input;
+ assert.match(prompts[0]!,/"knowledge":\[\]/);
+ assert.doesNotMatch(prompts[0]!,/二级索引|按租户隔离/);
+ assert.equal(responses.length,2);
+ const result=z.object({message:z.string(),refs:z.array(z.object({name:z.string(),location:z.string(),service:z.string(),excerpt:z.string()}))});
+ const {materials}=await input();
+ assert.deepEqual(materials.knowledge.map(k=>k.documentId),documents);
+ for(const [i,body] of responses.entries()){
+  const {refs}=result.parse(JSON.parse(body));
+  assert.equal(refs.length,1);
+  assert.ok(refs[0]!.excerpt.includes(queries[i]!));
+  assert.equal(materials.knowledge[i]!.excerpt,refs[0]!.excerpt);
+  assert.doesNotMatch(body,/hidden-data|documentId/);
+  assert.ok(body.includes(documents[i]!));
+ }
+ const expired=await lookup(queries[0]!).catch((error:unknown)=>{
+  assert.ok(error instanceof Error&&error.cause instanceof Error&&'code' in error.cause&&
+   ['ECONNREFUSED','ECONNRESET','UND_ERR_SOCKET'].includes(String(error.cause.code)));
+ });
+ if(expired)assert.ok([401,403,404,410].includes(expired.status));
+ const revise=()=>post(path+'/revise',{version:1,note:'改为 3'});
+ await bind(documents.slice(0,1));
+ const withdrawn=await revise();
+ assert.equal(withdrawn.statusCode,409);
+ assert.equal((await post(path+'/approve',{version:1})).statusCode,409);
+ assert.match(withdrawn.body,/撤回/);
+ assert.equal(state.analyses,1);
+ await bind(documents);
+ assert.equal((await revise()).statusCode,200);
+ const revised=await wait(first.seq);
+ assert.equal(revised.plan?.version,2,revised.message);
+ const saved=await input();
+ assert.deepEqual(saved.materials,materials);
+ assert.ok(prompts[1]!.includes(JSON.stringify(materials)));
+ assert.equal(responses.length,2);
+ saved.materials.knowledge[1]!.name='篡改经验标题';
+ store.putRecord('issue-fix-input',first.seq,saved);
+ assert.equal((await post(path+'/approve',{version:2})).statusCode,200);
+ const rejected=await wait(first.seq);
+ assert.equal(rejected.state,'失败');
+ assert.match(rejected.message,/已变化/);
+ assert.deepEqual([state.analyses,state.tests,state.uploads],[2,0,0]);
+ const publicData=(await app.inject(base)).body+JSON.stringify(mr.events);
+ assert.doesNotMatch(publicData,/shadowCacheLookup|queryTier|内部手册|二级索引|按租户隔离|hidden-data/);
+ assert.ok(!publicData.includes(token)&&!JSON.stringify(saved).includes(token));
+});
+
+test('知识中心停用或经验均已撤回时 Pi 不加载检索扩展且无检索令牌',async t=>{
+ const {app,begin,post,store,documents,state}=await knowledgeFixture(t,async()=>assert.fail('不应提供检索工具'));
+ const enable=(knowledge:boolean)=>app.inject({method:'PUT',url:'/api/issues/analysis',payload:{repository:true,knowledge,logs:false}});
+ assert.equal((await enable(false)).statusCode,200);
+ const first=await begin();
+ assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ for(const id of documents)store.deleteRecord('issue-experience',id);
+ assert.equal((await enable(true)).statusCode,200);
+ await begin();
+ assert.equal(state.analyses,2);
 });
 
 test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{

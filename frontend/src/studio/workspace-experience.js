@@ -6,7 +6,7 @@ import { enhanceContainerWorkspace } from './container-experience.js';
 import { enhanceAutomationRefinements } from './automation-refinements.js';
 import { enhancePortalRefinements } from './portal-refinements.js';
 (() => {
-  if (document.getElementById('issues-app')) return;
+  if (document.getElementById('issues-app') || document.getElementById('knowledge-app')) return;
   const routes = [
     ['container/dashboard','容器工作台','容器运维','任务与环境总览'],
     ['container/build','构建','容器运维','单分支、双分支对比、产物、日志'],
@@ -26,6 +26,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['automation/settings','自动化设置','自动化','执行配置、MR 与通知'],
     ['home/models','模型配置','配置中心','文本模型和视觉模型'],
     ['home/settings','通用配置','配置中心','工号、工作目录、在研版本、MR 默认规则、CodeHub、WeLink、DTS Token、Grafana、Java 与 Maven'],
+    ['knowledge/experience','问题单经验','知识中心','合入 MR、正向经验、负向经验'],
     ['issues/list','问题单列表','问题单自动化','抓取 DTS、版本和业务模块识别'],
     ['issues/runs','解决任务','问题单自动化','审阅方案、执行进度和异常处理'],
     ['issues/settings','识别配置','问题单自动化','业务知识、模型与分类、模块映射和试识别'],
@@ -41,6 +42,11 @@ import { enhancePortalRefinements } from './portal-refinements.js';
   let navReturnFocus=null;
   const navInert=new Map();
   const sectionState=new Map();
+  function routeHref(path){
+    if(path.startsWith('issues/'))return '/issues.html#/'+path.slice(7);
+    if(path.startsWith('knowledge/'))return '/knowledge.html#'+path.slice(10);
+    return '#/'+path;
+  }
   function route(){return location.hash.replace(/^#\/?/,'').split('?')[0]||'home/tools'}
   function releaseNavigationBackground(){for(const [node,inert]of navInert)node.inert=inert;navInert.clear()}
   function syncNavigation(shell){
@@ -79,7 +85,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     dialog.innerHTML='<div class="ux-command-input">'+icon('search')+'<input aria-label="搜索功能" placeholder="搜索功能，例如 MR、部署、YAML…" autocomplete="off"><button type="button" data-ux-close aria-label="关闭功能搜索">Esc</button></div><div class="ux-command-results"></div><footer>↑ ↓ 选择 · Enter 打开 · Esc 关闭</footer>';
     document.body.append(dialog);
     const input=dialog.querySelector('input');
-    function results(){const query=input.value.toLowerCase().trim();const results=dialog.querySelector('.ux-command-results');results.replaceChildren();for(const [path,name,group,description]of routes.filter(row=>row.join(' ').toLowerCase().includes(query))){const a=make('a','ux-command-item');a.href=path.startsWith('issues/')?'/issues.html#/'+path.slice(7):'#/'+path;const title=make('span');title.append(make('strong','',name),make('small','',description));a.append(title,make('em','',group));a.addEventListener('click',()=>dialog.close());results.append(a)}if(!results.childElementCount)results.append(make('p','ux-command-empty','没有匹配的功能，试试“构建”“检视”或“设置”。'))}
+    function results(){const query=input.value.toLowerCase().trim();const results=dialog.querySelector('.ux-command-results');results.replaceChildren();for(const [path,name,group,description]of routes.filter(row=>row.join(' ').toLowerCase().includes(query))){const a=make('a','ux-command-item');a.href=routeHref(path);const title=make('span');title.append(make('strong','',name),make('small','',description));a.append(title,make('em','',group));a.addEventListener('click',()=>dialog.close());results.append(a)}if(!results.childElementCount)results.append(make('p','ux-command-empty','没有匹配的功能，试试“构建”“检视”或“设置”。'))}
     input.addEventListener('input',results);dialog.addEventListener('keydown',e=>{const items=[input,...dialog.querySelectorAll('.ux-command-item')];const index=items.indexOf(document.activeElement);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();items[(index+(e.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus()}if(e.key==='Enter'&&document.activeElement===input){dialog.querySelector('.ux-command-item')?.click()}});dialog.addEventListener('click',e=>{if(e.target===dialog||e.target.closest('[data-ux-close]'))dialog.close()});dialog.addEventListener('close',()=>document.querySelector('[data-ux-search]')?.focus());results();
   }
   function openCommand(){if(navOpen)setNavigation(false,false);addCommand();const d=document.querySelector('.ux-command');d.showModal();d.querySelector('input').focus()}
@@ -91,7 +97,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     if(key.startsWith('automation')){
       const original=shell.querySelector('.capability-switch');
       const nav=original||make('nav','ux-direct-nav');nav.classList.add('ux-direct-nav');nav.setAttribute('aria-label','自动化能力直达');nav.prepend(make('div','nav-section','研发能力'));
-      for(const path of (original?['automation/knowledge']:['automation/group-mr','automation/auto-ut','automation/quality','automation/knowledge'])){const item=routes.find(r=>r[0]===path);const a=make('a',key===path?'active':'',item[1]);a.href=path.startsWith('issues/')?'/issues.html#/'+path.slice(7):'#/'+path;if(key===path)a.setAttribute('aria-current','page');a.prepend(make('span','ux-nav-dot'));nav.append(a)}
+      for(const path of (original?['automation/knowledge']:['automation/group-mr','automation/auto-ut','automation/quality','automation/knowledge'])){const item=routes.find(r=>r[0]===path);const a=make('a',key===path?'active':'',item[1]);a.href=routeHref(path);if(key===path)a.setAttribute('aria-current','page');a.prepend(make('span','ux-nav-dot'));nav.append(a)}
       const mr=nav.querySelector('[data-automation-nav="group-mr"]');if(mr)nav.insertBefore(mr,nav.querySelector('button'));
       if(!original){const back=make('a','ux-all-tools','所有工具 ↗');back.href='#/automation/tools';nav.append(back)}
       sidebar.querySelector('.variant-a-nav')?.after(nav);
@@ -202,7 +208,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     const home=shell.querySelector('.pr-home'),input=home?.querySelector('#pr-search');if(!input||home.querySelector('.ux-home-results'))return;
     input.placeholder='搜索功能：部署、JSON、质量检查…';
     const query=input.value.toLowerCase().trim(),results=make('section','ux-home-results');results.setAttribute('aria-label','功能搜索结果');results.hidden=!query;
-    if(query){const matches=routes.filter(r=>(!r[0].startsWith('home/')||['home/settings','home/models'].includes(r[0]))&&r.join(' ').toLowerCase().includes(query));results.append(make('h2','','功能直达 · '+matches.length+' 项'));const list=make('div','ux-home-result-grid');matches.forEach(([path,name,group,description])=>{const a=make('a');a.href=path.startsWith('issues/')?'/issues.html#/'+path.slice(7):'#/'+path;a.append(make('small','',group),make('strong','',name),make('span','',description));list.append(a)});results.append(list);if(!matches.length)results.append(make('p','','没有找到功能，试试“构建”“日志”或“JSON”。'))}
+    if(query){const matches=routes.filter(r=>(!r[0].startsWith('home/')||['home/settings','home/models'].includes(r[0]))&&r.join(' ').toLowerCase().includes(query));results.append(make('h2','','功能直达 · '+matches.length+' 项'));const list=make('div','ux-home-result-grid');matches.forEach(([path,name,group,description])=>{const a=make('a');a.href=routeHref(path);a.append(make('small','',group),make('strong','',name),make('span','',description));list.append(a)});results.append(list);if(!matches.length)results.append(make('p','','没有找到功能，试试“构建”“日志”或“JSON”。'))}
     home.querySelector('.pr-home-head').after(results);
     const heads=[...home.querySelectorAll(':scope>.pr-section-head')];if(heads.length===2){const dock=make('div','ux-home-dock');heads[0].before(dock);heads.forEach(head=>{const body=head.nextElementSibling,section=make('section','ux-home-dock-section');dock.append(section);section.append(head);if(body)section.append(body)})}
   }

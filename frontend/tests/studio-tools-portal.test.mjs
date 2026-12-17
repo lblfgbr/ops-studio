@@ -117,6 +117,7 @@ test('studio home keeps card actions and presents a single consistent search res
   const page=await createStudio({route:'home/tools'}),{d,w}=page,{find,click,input}=controls(page);
   try{
     await pause();assert.equal(d.querySelectorAll('.pr-space-card').length,7);assert.ok(find('.ux-home-dock'));
+    await input('#pr-search','问题单经验');assert.ok(find('.ux-home-result-grid a[href="/knowledge.html#experience"]'));
     await input('#pr-search','YAML');assert.equal(d.querySelectorAll('.ux-home-result-grid a').length,1);assert.equal(find('.pr-space-grid').hidden,true);assert.equal(find('.ux-home-results').hidden,false);
     await input('#pr-search','虚机');assert.equal(d.querySelectorAll('.pr-space-card').length,1);assert.equal(find('.pr-space-grid').hidden,false);assert.equal(find('.ux-home-results').hidden,false);
     await input('#pr-search','不存在的功能');assert.equal(find('.ux-home-results h2').textContent,'没有搜索结果');assert.equal(find('.pr-space-grid').hidden,true);
