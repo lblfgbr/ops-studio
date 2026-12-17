@@ -9,6 +9,8 @@
 .ix .iv-views button[aria-pressed=true]{color:#067559;background:var(--kc-card);box-shadow:0 1px 4px #172d241c}
 .ix .iv-views svg{height:16px;width:16px}
 .ix .iv-collection .ixbar{padding-top:13px}
+.ix .iv-collection .iv-muted{font-size:13px;color:var(--kc-muted)}
+.ix .iv-collection .iv-by-id{color:var(--kc-green);font-weight:500}
 .ix .iv-collection .ixbar select{padding-inline:10px}
 .ix .iv-collection #ixquery{width:min(290px,32%)}
 .ix .iv-collection #ixbatch{flex-wrap:wrap}
@@ -248,9 +250,9 @@
 .ix .iv-triage td .iv-target{padding-block:3px 0;max-width:100%;gap:4px;font-size:12px;color:#63786f}
 .ix .iv-triage td .iv-target span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ix .iv-triage .ixops>div:first-child{display:flex;align-items:center;justify-content:space-between}
-.ix .iv-triage .ixops .iv-more{border-radius:6px;color:#63786f;display:inline-grid;place-items:center;width:30px;height:30px;margin-left:3px}
-.ix .iv-more svg{width:18px;height:18px}
-.ix .iv-triage .iv-more:hover{background:var(--kc-pale)}
+.ix .iv-triage .ixops :is(.iv-more,.iv-records){border-radius:6px;color:#63786f;display:inline-grid;place-items:center;width:30px;height:30px;margin-left:3px}
+.ix :is(.iv-more,.iv-records) svg{width:18px;height:18px}
+.ix .iv-triage :is(.iv-more,.iv-records):hover{background:var(--kc-pale)}
 .ix .iv-triage tr:has(.iv-more[aria-expanded=true]),.ix .iv-triage tr:has(.iv-more[aria-expanded=true])>td{background:var(--kc-pale)}
 .ix .iv-triage .ixops .iv-more[aria-expanded=true],.ix .kc-btn.iv-more[aria-expanded=true]{background:#d6eae1;color:var(--kc-green)}
 @media(max-width:1180px){
@@ -272,6 +274,7 @@
  .ix .iv-triage table tbody tr>td:nth-child(2){grid-area:2/1/3/4;display:flex;align-items:center;gap:10px;padding-left:24px}
  .ix .iv-triage table tbody tr>td:nth-child(2)>div{min-width:0}
  .ix .iv-triage table tbody tr>td:nth-child(3){grid-area:3/1;padding-left:24px}
+ .ix .iv-closed .iv-triage table tbody tr>td:is(:nth-child(2),:nth-child(3)){padding-left:0}
  .ix .iv-triage table tbody tr>td:nth-child(4){grid-area:3/2}
  .ix .iv-triage table tbody tr>td:nth-child(6){grid-area:3/3}
  .ix .iv-triage .iv-ticket-cell .iv-ticket-title{font-size:13px}
@@ -315,8 +318,9 @@
 }
 @media(max-width:720px),(pointer:coarse){
  .ix .iv-menu [role=menuitem]{min-height:44px;font-size:14px}
- .ix .iv-triage .ixops .iv-more{width:38px;height:38px}
+ .ix .iv-triage .ixops :is(.iv-more,.iv-records){width:38px;height:38px}
 }
 
 #issues-app .iv-experience{display:inline-flex;color:var(--kc-green);font-size:12px;padding:1px 0;font-weight:550;text-decoration:none}
+#issues-app .ixops .iv-experience{font-size:13px;font-weight:600}
 #issues-app .iv-experience:hover{text-decoration:underline}

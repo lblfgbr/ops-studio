@@ -1,24 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {issueHead,issueScopes,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
+import {issueHead,issueScopes,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
 
 const fragment=html=>JSDOM.fragment(html);
 
-test('默认展示我的待处理与列表，抓取后可切换三种范围和进度看板',()=>{
- const initial=fragment(issueHead({sync:'DTS <img src=x>'})+issueScopes({scope:'mine',mine:2,total:7}));
- assert.equal(initial.querySelector('.iv-scope-title').textContent,'我的待处理');
+test('仅展示待处理和已处理两个入口，待处理保留列表、看板，已处理仅展示列表',()=>{
+ const initial=fragment(issueHead({sync:'DTS <img src=x>'})+issueScopes({scope:'mine',mine:2,closed:0}));
+ assert.equal(initial.querySelector('.iv-scope-title').textContent,'待处理');
  assert.equal(initial.querySelector('[data-ix]:not([data-mode])[aria-pressed=true]').dataset.ix,'mine');
  assert.equal(initial.querySelector('.iv-views [aria-pressed=true]').dataset.mode,'list');
- assert.equal(initial.querySelector('[data-ix=fetched],.iv-back,img'),null);
+ assert.equal(initial.querySelector('[data-ix=fetched],[data-ix=local],.iv-back,img'),null);
+ assert.equal(initial.querySelector('[data-ix=closed] span').textContent,'0');
  assert.equal(initial.querySelector('[role=status]').textContent,'DTS <img src=x>');
- const fetched=fragment(issueHead({scope:'fetched',mode:'board'})+issueScopes({scope:'fetched',mine:2,total:7,fetched:3}));
- assert.equal(fetched.querySelector('.iv-scope-title').textContent,'本次抓取');
- assert.equal(fetched.querySelector('[data-ix]:not([data-mode])[aria-pressed=true]').dataset.ix,'fetched');
- assert.equal(fetched.querySelector('.iv-views [aria-pressed=true]').dataset.mode,'board');
- assert.equal(fetched.querySelector('.iv-back').dataset.ix,'mine');
- assert.deepEqual([...fetched.querySelectorAll('button:has(span):not([data-mode])')].map(b=>[b.dataset.ix,b.querySelector('span').textContent]),
-  [['mine','2'],['fetched','3'],['local','7']]);
+ assert.equal(fragment(issueHead({mode:'board'})).querySelector('.iv-views [aria-pressed=true]').dataset.mode,'board');
+ const closed=fragment(issueHead({scope:'closed',mode:'board'})+issueScopes({scope:'closed',mine:2,closed:3}));
+ assert.equal(closed.querySelector('.iv-scope-title').textContent,'已处理');
+ assert.equal(closed.querySelector('[aria-pressed=true]').dataset.ix,'closed');
+ assert.equal(closed.querySelector('.iv-views'),null);
+ assert.equal(closed.querySelector('.iv-back').dataset.ix,'mine');
+ assert.deepEqual([...closed.querySelectorAll('button:has(span)')].map(b=>[b.dataset.ix,b.textContent]),
+  [['mine','待处理2'],['closed','已处理3']]);
+ assert.equal(fragment(issueHead({scope:'all'})).querySelector('.iv-scope-title').textContent,'受影响的问题单');
+});
+
+test('已处理单展示经验与解决记录，缺少经验时仅展示记录，不开放编辑和执行操作',()=>{
+ const id='DTS12345';
+ for(const [experience,next,tone] of [
+  ['待确认','确认经验','warm'],['待合入','核对 MR','plain'],['已确认','查看经验','good'],['已忽略','查看经验','plain']
+ ]){
+  const row=fragment(issueClosedCells({id,experience}));
+  assert.equal(row.querySelector('.iv-tag.iv-'+tone).textContent,experience);
+  const link=row.querySelector('.ixops .iv-experience');
+  assert.equal(link.textContent,next);
+  assert.equal(link.getAttribute('href'),'/knowledge.html#experience?id='+id);
+  assert.equal(row.querySelector('[data-ix=records]').dataset.id,id);
+  assert.equal(row.querySelector('[data-ix=records]').getAttribute('aria-label'),'查看解决记录');
+  assert.equal(row.querySelector('button:not([data-ix=records]),input,[data-fx]'),null);
+ }
+ const missing=fragment(issueClosedCells({id}));
+ assert.equal(missing.querySelector('a'),null);
+ assert.equal(missing.querySelector('.iv-tag').textContent,'待核实');
+ assert.equal(missing.querySelector('[data-ix=records]').textContent,'解决记录');
+ const escaped=fragment(issueClosedCells({id:'"><img src=x>',experience:'<img src=x>'}));
+ assert.equal(escaped.querySelector('img'),null);
 });
 
 test('问题版本按范围去重排序，切换视图后搜索和两种筛选仍显示当前取值',()=>{

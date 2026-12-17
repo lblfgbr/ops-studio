@@ -472,7 +472,7 @@ async function knowledgeFixture(t:TestContext,search:NonNullable<AnalysisFixture
  const bind=async(ids:string[])=>{
   for(const [i,id] of documents.entries()){
    const text=i?'queryTier 命中分桶后按租户隔离':'shadowCacheLookup 使用二级索引，详见分桶规则';
-   f.store.putRecord('issue-experience',id,{id,title:'缓存查找',module:moduleName,version:'27B',revision:'version1',
+   f.store.putRecord('issue-experience',id,{id,title:'缓存查找',status:'已关闭',module:moduleName,version:'27B',revision:'version1',
     group:ids.includes(id)?'confirmed':'draft',checked:Date.now(),summary:{notes:[{kind:'正向',stage:'问题解决',take:true,text}]}});
   }
  };

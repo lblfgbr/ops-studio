@@ -534,9 +534,9 @@ test('XLSX 解析失败显示原因并保留下载入口，不再请求旧表格
 
 function experienceFixture(){
  return {
-  id:'DTS100003',title:'导出记录重复',status:'待验证',ticket:'导出同一网元的记录',solution:'联合去重',
+  id:'DTS100003',title:'导出记录重复',status:'已关闭',ticket:'导出同一网元的记录',solution:'联合去重',
   group:'draft',label:'待确认',busy:false,reason:'',version:'27B',module:'故障助手',type:'功能单',branch:'master',
-  revision:'r1',rev:1,cycle:1,previous:[],history:['已流转'],adoption:'部分采纳',
+  revision:'r1',rev:1,cycle:1,previous:[],history:['DTS 已关闭'],adoption:'部分采纳',
   mrs:[
    {repo:'Repo',iid:3,merged:true,url:'https://codehub.example.com/Repo/merge_requests/3',sha:'f26eb12',branch:'master',file:'a.ts',diff:'- old\n+ <img src=x>'},
    {repo:'Repo2',iid:5,merged:true,url:'javascript:alert(1)',sha:'sha256:123',branch:'master',file:'b.ts',diff:'+ test'}
@@ -567,9 +567,24 @@ async function openExperience(t,hash,respond){
  }
  return {w,d,calls,change,click:key=>d.querySelector(`[data-kx="${key}"]`).click()};
 }
+test('经验筛选和待确认计数只包含已关闭的问题单，验证通过和已撤销仍不显示',async t=>{
+ const statuses=['待验证','验证通过','待关闭','已撤销','DTS999','开发人员实施修改','关闭','已关闭'];
+ const items=statuses.map((status,i)=>({...experienceFixture(),id:'DTS30000'+i,status}));
+ const {d,w}=await openExperience(t,'#experience',()=>({items}));
+ assert.deepEqual([...d.querySelectorAll('.kx-ticket')].map(b=>b.dataset.id),['DTS300006','DTS300007']);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'2');
+ assert.equal(d.querySelector('[data-group=all] span').textContent,'2');
+ assert.equal(d.querySelector('[data-group=draft] span').textContent,'2');
+ items[6].status='退回开发';
+ d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
+ assert.equal(d.querySelector('[data-group=all] span').textContent,'1');
+ assert.equal(d.querySelector('[data-id=DTS300006]'),null);
+ assert.equal(d.querySelector('.kx-detail').dataset.id,'DTS300007');
+});
 test('问题单经验按单号打开，按实际合入核对部分采纳，逐条确认、撤回和恢复',async t=>{
  let row=experienceFixture();
- const other={...row,id:'DTS100002',group:'tracking',label:'待流转',status:'开发人员实施修改',notes:[]};
+ const other={...row,id:'DTS100002',group:'tracking',label:'待合入',status:'关闭',notes:[]};
  const {d,calls,click,change}=await openExperience(t,'#experience?id='+row.id,(url,body)=>{
   if(!body)return {items:[other,row]};
   const group={confirm:'confirmed',skip:'ignored',edit:'draft'}[body.action];
@@ -577,11 +592,13 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
   return {item:row};
  });
  assert.equal(d.querySelector('.kx-detail').dataset.id,row.id);
- assert.ok(d.querySelector('#kx a[href="/issues.html#/list"]'));
+ assert.ok(d.querySelector('#kx a[href="/issues.html#/list?scope=closed"]'));
+ assert.match(d.querySelector('.kc-heading').textContent,/DTS 关闭并核实合入代码后/);
  assert.equal(d.querySelector('[data-action=upload]'),null);
  assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
  assert.equal(d.querySelector('.kx-adopt').textContent,'部分采纳');
  d.querySelector('#kx-rules').click();
+ assert.match(d.querySelector('.kx-rules').textContent,/仅 DTS 状态为“关闭”或“已关闭”才总结/);
  assert.match(d.querySelector('.kx-rules').textContent,/未采纳建议不等于建议有误/);
  d.querySelector('[data-kx-evidence] summary').click();
  assert.equal(d.querySelectorAll('.kx-source a').length,1);
@@ -597,6 +614,7 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
  assert.ok(d.querySelector('[data-kx=confirm]').disabled);
  change(2,'stage','模块识别');change(2,'text','先查结果订阅');
  d.querySelector('[data-group=tracking]').click();
+ assert.equal(d.querySelector('.kx-detail').dataset.id,other.id);
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
  d.querySelector('[data-group=draft]').click();
  assert.equal(d.querySelector('textarea[data-note="2"]').value,'先查结果订阅');
@@ -626,20 +644,21 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
 test('确认冲突后只读刷新，新轮次不会沿用过期草稿或再次提交',async t=>{
  let row=experienceFixture();
  const {d,calls,click,change}=await openExperience(t,'#experience',(_url,body)=>{
-  if(!body)return {items:[row]};
-  row={...row,cycle:2,group:'tracking',status:'退回开发',label:'已退回',revision:'r2',reason:'等待本轮修复',previous:row.notes,notes:[]};
+  if(!body)return {items:row?[row]:[]};
+  row=null;
   return {status:409,message:'单据或合入证据已变化'};
  });
  change(0,'text','作废的修改');click('confirm');await tick();
  assert.deepEqual(calls.map(c=>c[0]),['GET','POST','GET']);
  assert.match(d.querySelector('#kx [role=alert]').textContent,/单据或合入证据已变化/);
- assert.match(d.querySelector('.kx-wait').textContent,/等待本轮修复/);
- assert.match(d.querySelector('.kx-history').textContent,/上一轮经验 · 已停用/);
+ assert.equal(d.querySelector('.kx-detail'),null);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count'),null);
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
  assert.equal(d.querySelector('[data-kx-usage]'),null);
  assert.doesNotMatch(d.querySelector('#kx').textContent,/作废的修改/);
- row={...experienceFixture(),cycle:2,revision:'r3'};
+ row={...experienceFixture(),cycle:2,revision:'r3',previous:experienceFixture().notes};
  click('reload');await tick();
+ assert.match(d.querySelector('.kx-history').textContent,/上一轮经验 · 已停用/);
  assert.equal(d.querySelector('textarea[data-note="0"]').value,row.notes[0].text);
  assert.equal(calls.filter(c=>c[0]==='POST').length,1);
 });

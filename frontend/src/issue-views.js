@@ -4,27 +4,38 @@ const icons={
  list:'<path d="M8 5h13M8 12h13M8 19h13M3 5h.2M3 12h.2M3 19h.2" stroke-width="2"/>',
  board:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
  chevron:'<path d="m9 6 6 6-6 6"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
  check:'<path d="m5 12 4 4L19 6"/>',
  layers:'<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',
  close:'<path d="m6 6 12 12M6 18 18 6"/>'
 };
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
-const scopes={mine:'我的待处理',fetched:'本次抓取',all:'全部问题单'};
-export function issueScopes({scope,mine,total,fetched}){
- const counts={mine,fetched,all:total};
- return Object.entries(scopes).filter(([key])=>key!=='fetched'||fetched).map(([key,label])=>
-  `<button type="button" data-ix="${key==='all'?'local':key}" aria-pressed="${scope===key}">${label}<span>${counts[key]}</span></button>`).join('');
+const scopes={mine:'待处理',closed:'已处理'};
+export function issueScopes({scope,mine,closed}){
+ const counts={mine,closed};
+ return Object.entries(scopes).map(([key,label])=>
+  `<button type="button" data-ix="${key}" aria-pressed="${scope===key}">${label}<span>${esc(counts[key])}</span></button>`).join('');
 }
 
 export function issueHead({scope='mine',mode='list',sync}){
  return `<div class="ixline todo-head">
-  <strong class="iv-scope-title">${scopes[scope]}</strong>
+  <strong class="iv-scope-title">${scopes[scope]||'受影响的问题单'}</strong>
   <span role="status" class="iv-synced">${esc(sync)}</span>
-  ${scope==='mine'?'':'<button type="button" class="kc-btn quiet iv-back" data-ix="mine">返回我的待处理</button>'}
-  <div class="iv-views" role="group" aria-label="问题单视图">${[['list','列表'],['board','进度看板']].map(([key,title])=>
-   `<button type="button" data-ix="mode" data-mode="${key}" aria-pressed="${mode===key}">${icon(key)}${title}</button>`).join('')}</div>
+  ${scope==='closed'?'<button type="button" class="kc-btn quiet iv-back" data-ix="mine">返回待处理</button>':
+   `<div class="iv-views" role="group" aria-label="问题单视图">${[['list','列表'],['board','进度看板']].map(([key,title])=>
+    `<button type="button" data-ix="mode" data-mode="${key}" aria-pressed="${mode===key}">${icon(key)}${title}</button>`).join('')}</div>`}
  </div>`;
+}
+
+export function issueClosedCells(t){
+ const label=t.experience||'待核实',tone=label==='待确认'?'warm':label==='已确认'?'good':'plain';
+ const next=label==='待确认'?'确认经验':label==='待合入'?'核对 MR':'查看经验';
+ const link=t.experience?`<a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${next}</a>`:'';
+ return `<td><span class="iv-tag iv-${tone}">${esc(label)}</span></td>
+  <td class="ixops"><div>${link}
+   <button type="button" data-ix="records" data-id="${esc(t.id)}" ${link?'class="iv-records" aria-label="查看解决记录" title="查看解决记录"':''}>${link?icon('clock'):'解决记录'}</button>
+  </div></td>`;
 }
 
 const states=[
@@ -32,10 +43,13 @@ const states=[
  ['error','异常'],['hold','已暂缓'],['mr','已提 MR']
 ];
 const option=(value,text,selected)=>`<option value="${esc(value)}"${value===selected?' selected':''}>${esc(text)}</option>`;
-export function issueFilters({rows,query='',filter=''}){
+export function issueVersionOptions(rows,filter=''){
  const versions=[...new Set(rows.map(t=>t.version?.code).filter(Boolean))].sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
+ return '<option value="">问题版本</option>'+versions.map(v=>option(v,v,filter)).join('');
+}
+export function issueFilters({rows,query='',filter=''}){
  return `<input type="search" aria-label="搜索问题单" id="ixquery" placeholder="搜索单号、标题、分支或模块" value="${esc(query)}">
-  <select id="ixfilter" aria-label="按问题版本筛选"><option value="">问题版本</option>${versions.map(v=>option(v,v,filter)).join('')}</select>`;
+  <select id="ixfilter" aria-label="按问题版本筛选">${issueVersionOptions(rows,filter)}</select>`;
 }
 export function issueStates(items,state,latest,blocked){
  const counts=new Map([['',items.length]]);

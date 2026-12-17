@@ -12,8 +12,9 @@ import {issueCategories} from '../../shared/issue-categories.ts';
 import {version} from '../../shared/issue-version.ts';
 
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
-async function setup(t){
- const dom=new JSDOM('<div id="issues-app"></div>',{url:'http://localhost/issues.html#/list',runScripts:'outside-only'});
+async function setup(t,closed=false){
+ const url='http://localhost/issues.html#/list'+(closed?'?scope=closed':'');
+ const dom=new JSDOM('<div id="issues-app"></div>',{url,runScripts:'outside-only'});
  t.after(()=>dom.window.close());
  const w=dom.window,d=w.document,$=selector=>d.querySelector(selector);
  w.HTMLElement.prototype.showPopover=function(){this.setAttribute('data-visible','');};
@@ -22,7 +23,7 @@ async function setup(t){
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'待定位',updated:'2026-12-12T12:10:22Z',
   ai:{business:{at:'2026-12-12T12:11:36Z'}},version:{code:'27B',branch:'master'},module:{name:'故障助手'},warnings:[],projects:[]}));
- items[0].experience='待确认';
+ if(closed)Object.assign(items[0],{status:'已关闭',closed:true,experience:'待确认'});
  const runs=[{id:items[1].id,state:'分析中',seq:'new',created:'2026-12-12T12:30:30Z'},
   {id:items[0].id,state:'失败',seq:'prior',created:'2026-12-12T12:23:00Z',
    diagnostic:{at:'2026-12-12T12:23:32Z',stage:'只读分析',reason:'失败 <img src=x>'}}];
@@ -30,7 +31,7 @@ async function setup(t){
   '/api/issues/settings':{enabled:false,active:'27B',documents:[]},
   '/api/auto-ut/dts-settings':{configured:false},'/api/auto-ut/dts-settings/refresh':{},
   '/api/knowledge':{folders:[],documents:[]},'/api/issues/runs':{runs,repositories:[]},
-  '/api/issues':{items,modules:0,todos:{ids:items.map(t=>t.id)}}
+  '/api/issues':{items,modules:0,todos:{ids:items.filter(t=>!t.closed).map(t=>t.id)}}
  };
  const writes=[];
  w.fetch=async(path,{method})=>{
@@ -101,11 +102,19 @@ test('打开操作记录与详情抽屉时保持同一张单，删除操作仍�
  assert.deepEqual(writes,[]);
 });
 
-test('问题单行和解决记录指向同一份经验草稿',async t=>{
- const {$,trigger,menu}=await setup(t);
+test('从知识中心返回已处理，问题单行和解决记录指向同一份经验草稿，详情不提供修复操作',async t=>{
+ const {$,writes}=await setup(t,true);
  const url='/knowledge.html#experience?id=DTS12345';
+ assert.equal($('#iq-links-list [aria-pressed=true]').dataset.ix,'closed');
  assert.equal($('#ixrows .iv-experience').getAttribute('href'),url);
- assert.equal($('#ixrows .iv-experience').textContent,'经验待确认');
- trigger.click();menu.querySelector('[data-ix=records]').click();
+ assert.equal($('#ixrows .iv-experience').textContent,'确认经验');
+ $('#ixrows [data-ix=records]').click();
  assert.equal($('#ixdialog .iv-experience').getAttribute('href'),url);
+ $('#ixdialog [data-ix=view]').click();
+ assert.equal($('[data-ticket-view]').dataset.id,'DTS12345');
+ assert.equal($('#ixdialog .iv-more,#ixdialog [data-ix=edit],#ixdialog [data-ix=target]'),null);
+ $('#ixdialog [data-ix=result]').click();
+ assert.ok($('#ixdialog [data-ix=edit]'));
+ assert.equal($('#ixdialog [data-ix=work],#ixdialog [data-ix=again],#ixdialog [data-fx=start]'),null);
+ assert.deepEqual(writes,[]);
 });

@@ -134,13 +134,14 @@ test('只读预览标明同一分支上次使用的提交，换仓或换分支�
 test('仅补查同模块版本、已确认的解决经验，限制轮次和片段总量，确认撤回后失效',async t=>{
  const {store,prepare,collect,checkRevision,followUp,put}=fixture(t);
  const publish=(id:string,overrides:object={})=>store.putRecord('issue-experience',id,{
-  id,title:'缓存',version:'27B',module:moduleName,group:'confirmed',revision:'v1',checked:Date.now(),
+  id,title:'缓存',status:'已关闭',version:'27B',module:moduleName,group:'confirmed',revision:'v1',checked:Date.now(),
   summary:{notes:[{kind:'正向',stage:'问题解决',take:true,text:'cacheKey '+id},
    {kind:'负向',stage:'类型判断',take:true,text:'cacheKey 禁止跨阶段'},
    {kind:'正向',stage:'问题解决',take:false,text:'cacheKey 未勾选'}]},...overrides});
  for(let i=0;i<12;i++)publish('DTS0000'+i);
  publish(item.id);publish('DTS12347',{version:'26B'});publish('DTS12348',{module:'另一模块'});
  publish('DTS12349',{group:'draft'});publish('DTS12350',{checked:0});
+ publish('DTS12351',{status:'已解决'});publish('DTS12352',{status:'关闭',code:'DTS009'});
  const plan=prepare(ticket,item),snapshot=await collect(plan);
  assert.equal(snapshot.knowledge.length,0);
  publish('DTS88888');
@@ -167,7 +168,7 @@ test('人工关联的普通文档不能开通按线索补查，经验停用后�
  const plan=prepare(ticket,item),snapshot=await collect(plan);
  assert.equal(followUp(plan,snapshot,()=>{}),undefined);
  const lesson='DTS00020';
- store.putRecord('issue-experience',lesson,{id:lesson,title:'网元查询超时',version:'27B',module:moduleName,group:'confirmed',
+ store.putRecord('issue-experience',lesson,{id:lesson,title:'网元查询超时',status:'关闭',version:'27B',module:moduleName,group:'confirmed',
   revision:'v1',checked:Date.now(),summary:{notes:[{stage:'问题解决',kind:'负向',take:true,text:'不要忽略缓存过期'}]}});
  const second=prepare(ticket,item),initial=await collect(second);
  assert.equal(initial.knowledge[0]?.documentId,lesson);

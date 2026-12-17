@@ -16,7 +16,7 @@ const proposal={cause:'使用上一轮任务',solution:'读取本轮任务',edit
 const mr={repo:'team/Example',iid:81,merged:true,branch:'master',sha:'1'.repeat(40),url:'https://ignored.example/path',file:'main.ts, list.ts',
  diff:'--- main.ts\n+++ main.ts\n@@ -2 +2 @@\n- return latest();\n+ return current(id);\n--- list.ts\n+++ list.ts\n@@ -1 +1 @@\n-const key=id;\n+const key=row.id+row.neId;'};
 const input:ExperienceInput={id:run.id,title:'任务超时',ticket:'报告显示上一轮结果',module:'故障助手',type:'功能单',version:'27B',
- branch:'master',status:'待验证',solution:'请按本轮任务号查询',corrections:['模块识别：诊断 → 故障助手（人工修正）','类型判断：性能单 → 功能单（人工修正）'],mrs:[mr]};
+ branch:'master',status:'已关闭',solution:'请按本轮任务号查询',corrections:['模块识别：诊断 → 故障助手（人工修正）','类型判断：性能单 → 功能单（人工修正）'],mrs:[mr]};
 const note={kind:'正向',stage:'问题解决',text:'报告重复请求时按本轮任务号查询结果。',source:'M1',quote:'current(id)'};
 const change={item:2,change:'调整',suggestion:'按任务号生成键',actual:'增加网元维度',source:'M1',quote:'row.id+row.neId'};
 const answer={solution:'改为按本轮任务号查询，并补上网元维度。',compare:[change],notes:[note,
@@ -128,6 +128,9 @@ test('不下载附件、不发送凭据或执行指令，不接受无法追溯�
 
 test('MR 未合入、错分支、缺少差异、已取消的请求不会调用模型',async t=>{
  const {store,prompts,summarize}=fixture(t);
+ for(const status of ['待验证','验证通过','待关闭','已撤销','DTS099','']){
+  await assert.rejects(summarize({...input,status}),/仅总结 DTS 已关闭/);
+ }
  for(const changed of [{merged:false},{branch:'wrong'},{diff:''},{sha:''}]){
   await assert.rejects(summarize({...input,mrs:[{...mr,...changed}]}),/目标分支已合入/);
  }

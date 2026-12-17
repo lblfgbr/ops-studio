@@ -1,4 +1,5 @@
 import type {TaskStore} from '../../platform/store.js';
+import {isDtsClosed} from './dts-status.js';
 import type {ExperienceNote} from './experience-types.js';
 
 export const experienceDomain='issue-experience';
@@ -9,6 +10,7 @@ export function confirmedLessons(store:TaskStore,scope:Scope){
  if(!scope.version||!scope.modules.length)return [];
  // Select only the approved text. Neither code changes nor the ticket body leave governance.
  const rows=store.db.prepare(`SELECT id,json_extract(payload,'$.module') AS module,
+  json_extract(payload,'$.status') AS status,json_extract(payload,'$.code') AS code,
   coalesce(json_extract(payload,'$.approval'),json_extract(payload,'$.revision')) AS revision,json_extract(payload,'$.title') AS title,
   json_extract(payload,'$.summary.notes') AS notes FROM domain_records
   WHERE domain=? AND id<>? AND json_extract(payload,'$.group')='confirmed'
@@ -17,6 +19,7 @@ export function confirmedLessons(store:TaskStore,scope:Scope){
   .all(experienceDomain,scope.id,Date.now()-freshness,scope.version,JSON.stringify(scope.modules));
  const lessons:Lesson[]=[];
  for(const row of rows){
+  if(!isDtsClosed(String(row.status??''),String(row.code??'')))continue;
   const notes:ExperienceNote[]=JSON.parse(String(row.notes));
   const selected=notes.filter(n=>n.take&&n.stage===scope.stage);
   if(selected.length)lessons.push({id:String(row.id),module:String(row.module),title:String(row.title),revision:String(row.revision),notes:selected});

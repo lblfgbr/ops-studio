@@ -1,6 +1,7 @@
 import {experienceRoutes,type Description} from './experience.js';
 import {experienceText} from './experience-evidence.js';
 import {read} from './issue-dts.js';
+import {isDtsCancelled,isDtsClosed} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes} from './fixes.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -87,8 +88,25 @@ function ticketFromRow(id:string,t:Record<string,unknown>){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string};
+type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
+const closed=(ticket:Ticket)=>isDtsClosed(ticket.status||'',ticket.statusCode);
+
+// Keep the server's personal queue separate. A manual fetch survives the next
+// complete sync and status refreshes can move it out of, or back into, the inbox.
+function todoView(tickets:Ticket[],snapshot?:TodoSnapshot){
+ const open=tickets.filter(t=>!closed(t)&&!isDtsCancelled(t.status||''));
+ const available=new Set(open.map(t=>t.id));
+ const ids=new Set(snapshot?.ids.filter(id=>available.has(id)));
+ let at='';
+ for(const ticket of open){
+  if(!ticket.manualTodoAt)continue;
+  ids.add(ticket.id);
+  if(ticket.manualTodoAt>at)at=ticket.manualTodoAt;
+ }
+ if(snapshot)return {...snapshot,ids:[...ids]};
+ return at?{ids:[...ids],at,synced:false,account:'',added:0,updated:0,partial:0}:null;
+}
 const todoFields=['currentHandler','creator','createAt','updateAt','closedTime','sFeatureNoName','defectowner','sSuspendReason'];
 async function listTodos(call:Call){
  const byId=new Map<string,Record<string,unknown>>();
@@ -259,7 +277,8 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    if(!previous)added++;
    const syncKey=(signature:string)=>createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,signature])).digest('hex');
    const key=syncKey(stamp);
-   if(previous?.syncKey&&(previous.syncKey===key||previous.syncKey===syncKey(legacyStamp))&&
+   if(previous?.syncKey&&(!row.dtsStatusName||previous.status===plain(row.dtsStatusName,100))&&
+     (previous.syncKey===key||previous.syncKey===syncKey(legacyStamp))&&
      (active(previous.job)||previous.job?.stage==='interrupted'||!previous.warnings.includes('详情未更新')))return;
    return {id,row,previous,key};
   }).filter(item=>!!item);
@@ -273,6 +292,7 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    const ticket:Ticket=ticketFromRow(id,{...row,...detail});
    if(previous?.manual)ticket.manual=previous.manual;
    if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
+   if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
    if(!detail){
     ticket.warnings.push('详情未更新');
     ticket.detail||=previous?.detail||'';
@@ -310,7 +330,7 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
   !name||name==='无法确定'||(!manual.module&&business?.review)?'请先识别或手动确认业务模块':
   !manual.category&&!category?.result?'请先手动确认问题单类型或重新分类':
   review?'识别结果待复核，请重新推断或修正业务模块':'';
- return {...t,ai:{business,category,images},review,fixBlocked,manual,automatic,
+ return {...t,closed:closed(t),cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:{...automatic.module,...(manual.module?{name:manual.module,reason:'手动修正'}:{}),repositories}};
 
@@ -338,7 +358,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }
   if(row){
    const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
-   // Polling by number never changes membership of the personal to-do list.
+   // Preserve the account snapshot and manual source while updating DTS status.
    t.status=fresh.status;t.statusCode=fresh.statusCode;
    if(row.currentHandler!==undefined)t.handler=fresh.handler;
    if(row.briefDesc!==undefined)t.title=fresh.title;
@@ -477,7 +497,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
   if(since===queue.revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx,labels=experiences.labels();
-  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos:store.getRecord<TodoSnapshot>('issue-todos','current')??null,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:store.records<Ticket>('issue-data').map(t=>({...analyze(t,ctx),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  const tickets=store.records<Ticket>('issue-data'),todos=todoView(tickets,store.getRecord<TodoSnapshot>('issue-todos','current'));
+  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...analyze(t,ctx),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -567,7 +588,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    try{
     const snapshot=await syncTodos(call,store,context(store,config()),queue);
     experiences.refresh(new Set(snapshot.ids));
-    return snapshot;
+    return todoView(store.records<Ticket>('issue-data'),snapshot);
    }
    catch{throw fail('待处理同步失败，已保留上次结果。请检查 DTS 权限及网络。',424);}
   }finally{busy=false;}
@@ -593,6 +614,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     const previous=store.getRecord<Ticket>('issue-data',id);
     if(previous?.manual)ticket.manual=previous.manual;
     if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
+    if(!input.selectedOnly)ticket.manualTodoAt=ticket.updated;
+    else if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
     work.push({ticket,call,html:row.detailDesc??''});
    }
    queue.submit(work,ctx);

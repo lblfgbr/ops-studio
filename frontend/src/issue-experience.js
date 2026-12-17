@@ -1,6 +1,9 @@
 // Keep issue experience out of the document library and knowledge search.
 export function createIssueExperience(root,esc,icon){
  const endpoint='/api/issues/experience';
+ const archive='/issues.html#/list?scope=closed';
+ const closed=row=>['关闭','已关闭'].includes(row.status?.trim());
+ const linkedId=()=>new URLSearchParams(location.hash.split('?')[1]).get('id');
  const groups={all:'全部',draft:'待确认',tracking:'跟踪中',confirmed:'已确认',ignored:'已忽略'};
  const stages=['模块识别','类型判断','问题解决'];
  const edits=new Map();
@@ -128,7 +131,7 @@ export function createIssueExperience(root,esc,icon){
   const row=selected();
   if(!row){
    const text=active?'未找到问题单 '+esc(active)+' 的跟踪记录。':!rows.length?'暂时没有跟踪的问题单。':'没有“'+groups[filter]+'”问题单。';
-   return `<div class="kc-panel kx-empty"><p>${text}</p>${rows.length?link('filter','查看全部','data-group="all"'):'<a href="/issues.html#/list">查看问题单列表</a>'}</div>`;
+   return `<div class="kc-panel kx-empty"><p>${text}</p>${rows.length?link('filter','查看全部','data-group="all"'):`<a href="${archive}">查看问题单列表</a>`}</div>`;
   }
   return `<div class="kx-split kc-panel"><div class="kx-list" role="group" aria-label="跟踪的问题单">
     ${rows.filter(matches).map(ticket).join('')}</div>${details(row)}</div>`;
@@ -137,13 +140,13 @@ export function createIssueExperience(root,esc,icon){
   const counts={all:rows.length,draft:0,tracking:0,confirmed:0,ignored:0};
   for(const row of rows)counts[row.group]++;
   return `${rules?`<div class="kx-rules">
-    <section><h3>按单号跟踪</h3><p>离开个人待办仍继续回查。核实从开发修改进入待验证等后续环节，转派、撤销或未知状态不触发总结。</p></section>
+    <section><h3>按单号跟踪</h3><p>离开个人待办仍继续回查。仅 DTS 状态为“关闭”或“已关闭”才总结。验证通过、已合入或撤销均不算闭环。</p></section>
     <section><h3>以实际合入为准</h3><p>核对目标版本的关联 MR、合入提交和代码差异，包含手工修复。未采纳建议不等于建议有误。</p></section>
     <section><h3>逐条确认后复用</h3><p>按正向做法、负向教训分别收录。退回开发或补充合入会停用旧结论，新草稿需要重新确认。</p></section>
    </div>`:''}
    <div class="kx-tabs" role="group" aria-label="按经验状态筛选">${Object.entries(groups).map(([key,label])=>`<button type="button" data-kx="filter" data-group="${key}" aria-pressed="${filter===key}" ${disabled(loading||sending)}>${label} <span>${counts[key]}</span></button>`).join('')}
     ${link('refresh','刷新跟踪',disabled(loading||sending||stale))}
-    ${origin?'<a class="kx-link" href="/issues.html#/list">返回问题单列表</a>':''}</div>
+    ${origin?`<a class="kx-link" href="${archive}">返回问题单列表</a>`:''}</div>
    ${error?`<div class="kx-banner" role="alert">${esc(error)}${link('reload','重新加载',disabled(sending))}</div>`:
     notice?`<div class="kx-banner" role="status">${esc(notice)}</div>`:''}
    ${content()}`;
@@ -178,7 +181,7 @@ export function createIssueExperience(root,esc,icon){
   }
  }
  function reconcile(items){
-  rows=items;
+  rows=items.filter(closed);
   for(const [id,edit] of edits){
    const row=rows.find(r=>r.id===id);
    if(!row||row.revision!==edit.revision||row.group!=='draft'){
@@ -187,7 +190,8 @@ export function createIssueExperience(root,esc,icon){
    }
   }
   if(active&&selected()&&!matches(selected()))filter='all';
-  if(!active)active=rows.find(matches)?.id||'';
+  // Reopening can remove the default selection. Never replace an explicit deep link with another ticket.
+  if(!selected()&&!linkedId())active=rows.find(matches)?.id||'';
   updateBadge(rows);
  }
  async function api(path='',body){
@@ -200,7 +204,7 @@ export function createIssueExperience(root,esc,icon){
  // The server watches DTS and CodeHub. Polling this view only reads its latest snapshot.
  function schedule(){
   clearTimeout(timer);
-  if(panel()&&!document.hidden&&!sending&&!stale&&rows.length){
+  if(panel()&&!document.hidden&&!sending&&!stale){
    timer=setTimeout(()=>void load(true),rows.some(r=>r.busy)?2500:60000);
   }
  }
@@ -219,7 +223,7 @@ export function createIssueExperience(root,esc,icon){
    // Avoid resetting IME composition, scroll positions or selections on a quiet poll.
    if(quiet&&!stale&&items.length===rows.length&&items.every((r,i)=>{
     const old=rows[i];
-    return old.id===r.id&&old.revision===r.revision&&old.group===r.group&&old.busy===r.busy;
+    return old.id===r.id&&old.status===r.status&&old.revision===r.revision&&old.group===r.group&&old.busy===r.busy;
    })){
     redraw=false;
     return;
@@ -322,7 +326,7 @@ export function createIssueExperience(root,esc,icon){
    }
    return;
   }
-  const id=new URLSearchParams(location.hash.split('?')[1]).get('id');
+  const id=linkedId();
   origin=!!id;
   filter='all';active=id||'';
   if(sending)draw();

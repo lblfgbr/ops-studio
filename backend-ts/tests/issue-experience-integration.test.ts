@@ -51,6 +51,11 @@ async function fixture(t:TestContext){
   const response=await app.inject({method:'POST',url,payload});
   assert.equal(response.statusCode,200,response.body);
  }
+ async function absent(){
+  await delay(0);
+  for(const route of [path,path+'?brief=1'])assert.deepEqual((await app.inject(route)).json().items,[]);
+  assert.equal((await app.inject(base)).json().items[0].experience,undefined);
+ }
  async function entry(){
   for(let i=0;i<100;i++){
    const [row]=items.parse((await app.inject(path)).json()).items;
@@ -62,46 +67,50 @@ async function fixture(t:TestContext){
  // Disable recognition supplements. Experience must still verify merged changes independently.
  assert.equal((await app.inject({url:base+'/settings',method:'PUT',payload:{mrs:false}})).statusCode,200);
  await post(base+'/sync');
- assert.equal((await entry()).label,'待流转');
+ await absent();
  assert.equal((await app.inject({url:base+'/'+id+'/correction',method:'PUT',payload:{raw:'',module:'故障助手',category:'功能单'}})).statusCode,200);
  assert.equal((await app.inject({url:base+'/'+id+'/target',method:'PUT',payload:{branch:'patch/27B'}})).statusCode,200);
  assert.ok(!calls.includes('getDtsRelMrList'));
  calls.length=0;
- return {app,store,state,calls,entry,post};
+ return {app,store,state,calls,entry,absent,post};
 }
 
-test('转出我的待处理后保留人工修正，挂起不推断进度，按单号核实后续环节和关联 MR',async t=>{
- const {app,state,calls,entry,post}=await fixture(t);
+test('转出我的待处理后按单号跟踪，保留人工修正，仅实际关闭后进入经验并核实 MR',async t=>{
+ const {app,state,calls,entry,absent,post}=await fixture(t);
  state.todo=false;
  Object.assign(state.remote,{dtsStatus:'DTS010',dtsStatusName:'挂起',currentHandler:'other'});
  await post(base+'/sync');
- const suspended=await entry();
- assert.equal(suspended.status,'挂起');
- assert.equal(suspended.label,'待核实');
+ await absent();
+ assert.equal((await app.inject(base)).json().items[0].status,'挂起');
  assert.deepEqual(calls,['getUserInfo','listByVersionAndHead','batchQueryTicket']);
  calls.length=0;
  Object.assign(state.remote,{dtsStatus:'DTS011',dtsStatusName:'待验证',detailDesc:'补充了最终修复的范围'});
  await post(path+'/refresh',{id});
+ await absent();
+ assert.deepEqual(calls,['batchQueryTicket']);
+ calls.length=0;
+ Object.assign(state.remote,{dtsStatus:'UNKNOWN_CLOSED_CODE',dtsStatusName:'已关闭'});
+ await post(path+'/refresh',{id});
  const waiting=await entry();
  assert.deepEqual(calls,['batchQueryTicket','getDtsRelMrList']);
- assert.deepEqual(waiting,{id,busy:false,status:'待验证',label:'待合入',branch:'patch/27B',module:'故障助手',version:'27B',
+ assert.deepEqual(waiting,{id,busy:false,status:'已关闭',label:'待合入',branch:'patch/27B',module:'故障助手',version:'27B',
   ticket:'补充了最终修复的范围',mrs:[],notes:[]});
  const list=(await app.inject(base)).json();
  assert.deepEqual(list.todos.ids,[]);
  assert.equal(list.items[0].experience,'待合入');
- assert.equal(list.items[0].status,'待验证');
+ assert.equal(list.items[0].status,'已关闭');
  assert.equal(list.items[0].manual.category,'功能单');
 });
 
 test('开发中和撤销不读取 MR，撤销停止批量回查，删除本地单据同时移除跟踪与纠正记录',async t=>{
- const {app,store,state,calls,post,entry}=await fixture(t);
+ const {app,store,state,calls,post,absent}=await fixture(t);
  await post(path+'/refresh',{id});
- assert.equal((await entry()).label,'待流转');
+ await absent();
  Object.assign(state.remote,{dtsStatus:'DTS012',dtsStatusName:'已撤销'});
  await post(path+'/refresh',{id});
- assert.equal((await entry()).label,'已停止');
+ await absent();
  await post(path+'/refresh');
- assert.equal((await entry()).label,'已停止');
+ await absent();
  assert.deepEqual(calls,['batchQueryTicket','batchQueryTicket']);
  assert.equal((await app.inject({method:'DELETE',url:base+'/'+id})).statusCode,200);
  assert.deepEqual((await app.inject(path)).json().items,[]);
