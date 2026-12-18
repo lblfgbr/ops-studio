@@ -116,6 +116,22 @@ function inScope(){
  if(affectedIds)return rows.filter(t=>!t.closed&&affectedIds.has(t.id));
  return rows.filter(scope==='closed'?t=>t.closed:inTodo);
 }
+function readDtsRefresh(){
+ return request('/api/auto-ut/dts-settings/refresh').catch(()=>null);
+}
+function dtsRefreshMessage(status){
+ if(!status?.enabled)return '';
+ if(status.problem==='network')return 'DTS Token 刷新失败，请检查内网连接。';
+ if(status.problem==='storage')return 'DTS Token 保存失败，请检查本机密钥目录权限。';
+ if(!status.authorizationIssue&&status.problem!=='authorization')return status.problem?'DTS Token 刷新失败。':'';
+ const reason={
+  unconfigured:'后端未配置 SSO 授权文件','invalid-path':'SSO 授权文件需要使用绝对路径',
+  'file-missing':'找不到 SSO 授权文件','file-unreadable':'无法读取 SSO 授权文件',
+  'file-permissions':'SSO 授权文件权限过宽','file-format':'SSO 授权文件格式或大小不符合要求',
+  rejected:'SSO 拒绝了当前会话','invalid-response':'SSO 未返回有效的 DTS Token'
+ }[status.authorizationIssue]||'SSO 授权不可用';
+ return reason+(status.next?'，请检查 DTS 自动刷新设置。':'，DTS 自动刷新已暂停。');
+}
 function syncStatus(){
  if(syncing)return '正在同步待处理单…';
  if(!snapshot||snapshot.synced===false)return '尚未同步';
@@ -1221,14 +1237,14 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.269 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.270 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
 ${runs?`<div class="ixline">${analysis.active()?'<button class="kc-btn" data-fx="runs">返回解决任务</button>':'<button class="kc-btn" data-ia="settings">分析能力</button>'}<button class="kc-btn" data-ix="back">返回问题单列表</button></div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
- ${refreshProblem?`<div class="ixnote" role="alert">${refreshProblem==='authorization'?'SSO 授权已失效或不可用，自动刷新已暂停。':'DTS Token 刷新失败。'} <a href="/index.html#/home/settings?dts">检查刷新设置</a></div>`:''}
+ ${refreshProblem?`<div class="ixnote" role="alert">${esc(refreshProblem)} <a href="/index.html#/home/settings?dts">打开 DTS 设置</a></div>`:''}
  ${!settings?`<div id="ix-sync-error">${syncError}</div><div id="ix-fix-error">${fixError}</div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
- ${!settings&&!dtsConfigured?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
+ ${!settings&&!dtsConfigured&&!refreshProblem?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
  ${analysis.active()?analysis.page():runs?fixPanel():settings?recognition.render():collection()}
  <dialog id="ixdialog" aria-labelledby="ixhead"></dialog>
  <dialog id="iv-target-dialog" aria-label="修改目标分支"></dialog></main></div></div>`;
@@ -1543,8 +1559,12 @@ async function refreshList(){
  refreshing=true;refreshFeedback='';showRefreshState();
  clearTimeout(timer);
  try{
-  const data=await request(base);
+  const [data,renew]=await Promise.all([request(base),readDtsRefresh()]);
   if(!current())return;
+  if(renew){
+   refreshProblem=dtsRefreshMessage(renew);
+   if(typeof renew.configured==='boolean')dtsConfigured=renew.configured;
+  }
   const changed=JSON.stringify(data.todos?.ids)!==JSON.stringify(snapshot?.ids)||
    data.items.length!==rows.length||data.items.some((t,i)=>JSON.stringify(t)!==JSON.stringify(rows[i]));
   accept(data);
@@ -1737,9 +1757,9 @@ root.addEventListener('click',e=>{
 async function start(){
  root.textContent='正在读取问题单…';
  try{
-  const [settings,status,kb,renew]=await Promise.all([request(base+'/settings'),request('/api/auto-ut/dts-settings'),request('/api/knowledge').catch(()=>null),request('/api/auto-ut/dts-settings/refresh').catch(()=>null),refresh()]);
+  const [settings,status,kb,renew]=await Promise.all([request(base+'/settings'),request('/api/auto-ut/dts-settings'),request('/api/knowledge').catch(()=>null),readDtsRefresh(),refresh()]);
   modelNames=settings.modelNames||{};cfg=settings;dtsConfigured=status.configured;
-  refreshProblem=renew?.enabled?renew.problem:'';
+  refreshProblem=dtsRefreshMessage(renew);
   if(!kb)warning='知识中心读取失败，请刷新后再配置知识文档';
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));

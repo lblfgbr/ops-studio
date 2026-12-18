@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,unlinkSync,readFileSync,writeFileSync} from 'node:fs';
+import {chmodSync,mkdtempSync,rmSync,unlinkSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {TaskStore} from '../src/platform/store.js';
@@ -41,11 +41,94 @@ test('SSO 按小时刷新，失效暂停，失败不替换旧值，重启恢复�
    denied=true;
    const failed=await resumed.refresh();
    assert.equal(failed.problem,'authorization');assert.equal(failed.next,0);
+   assert.equal(failed.authorizationIssue,'rejected');
    assert.equal(settings.token(),'fresh');
    denied=false;assert.equal((await resumed.refresh()).problem,'');
    assert.equal(resumed.disable().enabled,false);
   }finally{resumed.stop();}
  }finally{job.stop();store.close();rmSync(root,{recursive:true,force:true});}
+});
+test('SSO 未配置时不启用新任务，旧版暂停状态可诊断，修正文件后手动恢复',async t=>{
+ const previous=process.env.OPS_DTS_SSO_COOKIE_FILE;
+ const root=mkdtempSync(join(tmpdir(),'sso-private-')),path=join(root,'session.cookie');
+ const store=new TaskStore(':memory:'),settings=new DtsSettings(store,join(root,'key'));
+ const request=t.mock.method(globalThis,'fetch',async(_url:unknown,options?:RequestInit)=>{
+  assert.equal(new Headers(options?.headers).get('cookie'),'session=approved');
+  return Response.json({status:'ok',result:{newToken:'replacement',ticket:'example-ticket',token:'replacement'}});
+ });
+ delete process.env.OPS_DTS_SSO_COOKIE_FILE;
+ let job=new DtsRefresh(store,settings);
+ try{
+  settings.save('previous-token');
+  assert.equal(job.status().authorizationIssue,'unconfigured');
+  assert.equal(job.status().problem,'');
+  const first=await job.refresh(true);
+  assert.equal(first.enabled,false);assert.equal(first.next,0);
+  assert.equal(first.problem,'authorization');
+  assert.equal(first.authorizationIssue,'unconfigured');
+  const retry=await job.refresh();
+  assert.equal(retry.enabled,false);assert.equal(retry.authorizationIssue,'unconfigured');
+  assert.equal(settings.token(),'previous-token');assert.equal(request.mock.callCount(),0);
+  assert.equal(job.disable().problem,'');assert.equal(settings.token(),'previous-token');
+  job.stop();
+  store.putRecord('dts-settings','refresh',{enabled:true,last:123,next:0,problem:'authorization'});
+  job=new DtsRefresh(store,settings);
+  assert.equal(job.status().authorizationIssue,'unconfigured');
+  async function paused(issue:string){
+   const state=await job.refresh();
+   assert.equal(state.problem,'authorization');assert.equal(state.authorizationIssue,issue);
+   assert.equal(state.enabled,true);assert.equal(state.next,0);assert.equal(state.last,123);
+   assert.equal(settings.token(),'previous-token');
+   assert.doesNotMatch(JSON.stringify(state),/sso-private-|previous-token|session=/);
+  }
+  process.env.OPS_DTS_SSO_COOKIE_FILE='relative.cookie';
+  await paused('invalid-path');
+  process.env.OPS_DTS_SSO_COOKIE_FILE=root;
+  await paused('file-unreadable');
+  process.env.OPS_DTS_SSO_COOKIE_FILE=path;
+  await paused('file-missing');
+  for(const invalid of ['session=private\nsecond=value','Cookie: session=private','session='+'x'.repeat(16384)]){
+   writeFileSync(path,invalid,{mode:0o600});await paused('file-format');
+  }
+  writeFileSync(path,'session=approved\r\n');
+  if(process.platform!=='win32'){
+   chmodSync(path,0o644);await paused('file-permissions');chmodSync(path,0o600);
+  }
+  assert.equal(request.mock.callCount(),0);
+  const resumed=await job.refresh();
+  assert.equal(resumed.authorizationIssue,'');assert.equal(resumed.problem,'');
+  assert.equal(resumed.next-resumed.last,3600000);assert.equal(settings.token(),'replacement');
+  assert.doesNotMatch(JSON.stringify([resumed,store.records('dts-settings')]),/sso-private-|session=|approved|replacement|example-ticket/);
+ }finally{
+  if(previous===undefined)delete process.env.OPS_DTS_SSO_COOKIE_FILE;else process.env.OPS_DTS_SSO_COOKIE_FILE=previous;
+  job.stop();store.close();rmSync(root,{recursive:true,force:true});
+ }
+});
+test('SSO 返回一个有效 Token 时允许另一字段为空',async()=>{
+ for(const result of [{newToken:'valid',token:null},{newToken:'',token:'valid'}]){
+  const value=await obtainDtsToken(new AbortController().signal,async()=>'session=test',async()=>Response.json({status:'ok',result}));
+  assert.equal(value,'valid');
+ }
+});
+test('SSO 只返回 ticket 时不把票据当作 DTS Token',async()=>{
+ const result={ticket:'example-ticket'};
+ await assert.rejects(obtainDtsToken(new AbortController().signal,async()=>'session=test',async()=>Response.json({status:'ok',result})),
+  {issue:'invalid-response'});
+});
+test('SSO 响应体中断按网络错误继续排期，异常响应暂停且不返回原文',async()=>{
+ const store=new TaskStore(':memory:'),settings=new DtsSettings(store);
+ let interrupted=true;
+ const job=new DtsRefresh(store,settings,signal=>obtainDtsToken(signal,async()=>'session=test',async()=>interrupted
+  ?new Response(new ReadableStream({start(controller){controller.error(new TypeError('private'));}}))
+  :new Response('private')));
+ try{
+  const failed=await job.refresh(true);
+  assert.equal(failed.problem,'network');assert.ok(failed.next>Date.now());
+  interrupted=false;
+  const invalid=await job.refresh();
+  assert.equal(invalid.authorizationIssue,'invalid-response');assert.equal(invalid.next,0);
+  assert.doesNotMatch(JSON.stringify([failed,invalid]),/private|session=/);
+ }finally{job.stop();store.close();}
 });
 test('关闭刷新会取消进行中的写入，重复刷新被拒绝',async()=>{
  const store=new TaskStore(':memory:'),settings=new DtsSettings(store);

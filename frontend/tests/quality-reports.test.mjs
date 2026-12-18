@@ -109,6 +109,74 @@ test('DTS Token 仅在密码框输入，保存后不回显并支持清除',async
  }finally{await pause();dom.window.close();}
 });
 
+test('DTS 深链打开设置，未配置后台授权时只读检查且可关闭已暂停的刷新',async()=>{
+ const methods=[];let enabled=true;
+ const dom=page((path,o)=>{
+  if(path==='/api/auto-ut/dts-settings')return{configured:true};
+  if(path!=='/api/auto-ut/dts-settings/refresh')return;
+  methods.push(o?.method??'GET');
+  if(o?.method==='PUT')enabled=JSON.parse(o.body).enabled;
+  return{enabled,configured:true,problem:enabled?'authorization':'',authorizationIssue:'unconfigured',next:0};
+ },'http://localhost/#/home/settings?dts');
+ try{
+  await pause();const d=dom.window.document,link=d.querySelector('a[data-dts-sso]');
+  assert.equal(link.href,'https://ssoproxysvr.cd-cloud-ssoproxysvr.szv.dragon.tools.huawei.com/ssoproxysvr/v2/tokens');
+  assert.equal(link.target,'_blank');assert.ok(link.relList.contains('noopener')&&link.relList.contains('noreferrer'));
+  assert.match(d.querySelector('#ixrenew [role=status]').textContent,/未配置.*暂停.*保留原 Token/);
+  assert.equal(d.querySelector('#ixhour').checked,true);assert.equal(d.querySelector('#ixhour').disabled,false);
+  assert.equal(d.querySelector('#dts-now').textContent,'重新检查配置');
+  d.querySelector('#dts-now').click();await pause();assert.deepEqual(methods,['GET','GET']);
+  d.querySelector('#ixhour').click();await pause();
+  assert.equal(enabled,false);assert.equal(d.querySelector('#ixhour').disabled,true);
+  assert.equal(d.querySelector('#ixhour').checked,false);assert.doesNotMatch(d.querySelector('#ixrenew').textContent,/暂停/);
+  assert.deepEqual(methods,['GET','GET','PUT']);assert.match(d.querySelector('#dts-status').textContent,/已配置/);
+ }finally{await pause();dom.window.close();}
+});
+
+test('DTS 抽屉在后台刷新期间打开时会自动恢复按钮，不重复请求刷新',async()=>{
+ const methods=[];let busy=true;
+ const dom=page((path,o)=>{
+  if(path==='/api/auto-ut/dts-settings')return{configured:!busy};
+  if(path!=='/api/auto-ut/dts-settings/refresh')return;
+  methods.push(o?.method??'GET');
+  return{enabled:true,configured:!busy,problem:'',busy};
+ },'http://localhost/#/home/settings?dts');
+ try{
+  await pause();const d=dom.window.document;
+  assert.equal(d.querySelector('#dts-now').disabled,true);
+  busy=false;
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.equal(d.querySelector('#dts-now').disabled,false);
+  assert.match(d.querySelector('#dts-status').textContent,/已配置/);
+  assert.deepEqual(methods,['GET','GET']);
+ }finally{dom.window.close();}
+});
+
+test('DTS 手动刷新区分文件缺失与 SSO 拒绝，恢复后手动保存 Token 可关闭自动刷新',async()=>{
+ const methods=[],issues=['file-missing','rejected',''];let saved;
+ const dom=page((path,o)=>{
+  if(path==='/api/auto-ut/dts-settings'){
+   if(o?.method==='PUT')saved=JSON.parse(o.body).token;
+   return{configured:true};
+  }
+  if(path!=='/api/auto-ut/dts-settings/refresh')return;
+  methods.push(o?.method??'GET');
+  const issue=o?.method==='POST'?issues.shift():'';
+  return{configured:true,enabled:true,authorizationIssue:issue,problem:issue?'authorization':'',next:issue?0:Date.now()+3600000};
+ },'http://localhost/#/home/settings?dts');
+ try{
+  await pause();const d=dom.window.document,status=()=>d.querySelector('#ixrenew [role=status]').textContent;
+  assert.equal(d.querySelector('#dts-now').textContent,'读取授权文件并刷新');
+  d.querySelector('#dts-now').click();await pause();assert.match(status(),/找不到|不存在/);
+  d.querySelector('#dts-now').click();await pause();assert.match(status(),/SSO.*拒绝.*暂停/);
+  d.querySelector('#dts-now').click();await pause();assert.match(status(),/已启用/);
+  assert.equal(d.querySelector('#ixhour').checked,true);
+  d.querySelector('#dts-token').value='manual-test';d.querySelector('#dts-save').click();await pause();
+  assert.equal(saved,'manual-test');assert.equal(d.querySelector('#ixhour').checked,false);
+  assert.deepEqual(methods,['GET','POST','POST','POST']);
+ }finally{await pause();dom.window.close();}
+});
+
 test('UT 原仓库列表按版本分支匹配进度和详情，无任务不显示虚假进度',async()=>{
  const now=new Date().toISOString();
  const tasks=[{id:'old',repository:'Demo',reportVersion:'R27C10',baseBranch:'release/27',sourceReportId:'older',createdAt:'2026-01-01',status:'RESOLVED',nextStage:'DONE',progress:100},{id:'current',repository:'Demo',reportVersion:'R27C10',baseBranch:'release/27',sourceReportId:'r-progress',createdAt:now,status:'VERIFYING',nextStage:'VERIFY',progress:75,message:'完整回归中'},{id:'wrong',repository:'Demo',reportVersion:'R27C00',baseBranch:'other',createdAt:now,status:'RESOLVED',nextStage:'DONE',progress:100}];

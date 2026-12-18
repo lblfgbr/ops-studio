@@ -160,13 +160,31 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 
 ## 问题单与 DTS 自动刷新
 
-在「配置中心 → 通用配置 → DTS」保存手动 Token，或在本机启用每小时刷新。问题单抓取和 UT 建单共用该配置。手动保存或清除 Token 会关闭定时刷新。
+问题单抓取和 UT 建单共用「配置中心 → 通用配置 → DTS」里的 Token。
 
-自动刷新需要后端能访问内网 SSO，并取得获准用于该服务的会话。后端不会读取浏览器的登录数据。
+**手动保存 Token**
+
+点击「打开 SSO 获取 Token」，在新标签页登录内网 SSO。复制 Token 值，回到 DTS 设置粘贴并保存，无需设置环境变量。不要粘贴整段 JSON 或 Cookie。手动保存或清除 Token 会关闭定时刷新。
+
+如果手动 Token 能正常使用，但问题单列表仍提示自动刷新已暂停，点击「打开 DTS 设置」，取消勾选「每 1 小时刷新 DTS Token」。关闭开关会保留已保存的 Token。回到问题单页面，点击「刷新列表」即可更新提示，不会重新请求 DTS。
+
+**每小时自动刷新**
+
+后端需要独立的服务授权。浏览器登录不会生成后台授权文件，Ops Studio 也不会读取浏览器的登录数据。只有手动 Token 时请保持自动刷新关闭。
 
 1. 由本机授权流程在仓库外提供一个仅服务账号可读的 UTF-8 文件，内容为供该 SSO 服务使用的单行 Cookie 请求头值（不带头名，最多 16 KiB）。请勿保存完整浏览器会话或 PowerShell 脚本。Linux 文件权限设为 600，Windows 使用文件访问权限限制读取。
-2. 启动后端前将环境变量 `OPS_DTS_SSO_COOKIE_FILE` 设为该文件的绝对路径。例如在启动服务的 PowerShell 窗口运行 `$env:OPS_DTS_SSO_COOKIE_FILE = "$HOME\.container-ops-kit\dts-sso.cookie"`。环境变量中只填文件路径。
-3. 在运行服务的电脑通过 localhost 打开配置中心并勾选刷新开关。系统立即刷新一次，之后由后端每小时刷新，关闭页面仍有效。每次读取最新授权文件，成功后加密保存 Token。网络失败保留旧值，授权失效会暂停。更新授权文件后点击「重新授权并刷新」。
+2. 启动后端前将环境变量 `OPS_DTS_SSO_COOKIE_FILE` 设为该文件的绝对路径。Windows 示例假设已取得授权文件，请在项目根目录的同一个 PowerShell 窗口执行以下命令。单独双击 `start.bat` 无法继承窗口里的临时变量。
+
+   ```powershell
+   $env:OPS_DTS_SSO_COOKIE_FILE = "$HOME\.container-ops-kit\dts-sso.cookie"
+   .\start.bat
+   ```
+
+3. 在运行服务的电脑通过 localhost 打开 DTS 设置。若页面仍提示缺少路径，点击「重新检查配置」。勾选每小时刷新后，系统立即刷新一次，之后由后端每小时读取最新授权文件并加密保存 Token，关闭页面仍有效。网络失败保留旧值并按计划重试。授权失效会暂停，原 Token 保留。更新同一路径下的文件后，点击「读取授权文件并刷新」即可恢复。更换路径或首次设置环境变量后需要重启后端。
+
+SSO 返回 `status: "ok"` 时，后端优先使用 `result.newToken`，缺省或为空时使用 `result.token`。两者相同也能正常解析。`result.ticket` 不参与刷新。请勿将返回的 JSON、Token 或票据写入授权文件。
+
+若问题单列表提示自动刷新已暂停，可查看本机 `GET /api/auto-ut/dts-settings/refresh` 的 `authorizationIssue`。`unconfigured` 或 `invalid-path` 表示后端缺少有效的绝对路径，`file-*` 表示文件不存在、不可读、权限过宽或格式不符，`rejected` 表示 SSO 拒绝请求或重定向，`invalid-response` 表示未收到有效的 Token 响应。该接口不返回文件路径、Cookie 或 Token。
 
 「问题单自动化」左侧采用手风琴导航。点击「问题单列表」「解决任务」或「识别配置」展开对应菜单，再次点击可收起。
 

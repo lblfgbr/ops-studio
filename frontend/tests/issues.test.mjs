@@ -16,7 +16,7 @@ function inbox(items){
  const ids=items.filter(t=>!t.closed).map(t=>t.id);
  return {items,modules:0,todos:{ids,at:'2026-12-15T10:00:00Z',account:'测试账号',added:0,updated:0}};
 }
-async function page(t,configured,job){
+async function page(t,configured,job,renew){
  let fetched=false,syncs=0;
  const writes=[],assigned=[],cfg={enabled:false,active:'27B',comments:false,mrs:true,documents:[]};
  const ticket={job,id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'待处理',handler:'',projects:[],warnings:[],version:{code:'27B',branch:'master',raw:'MAE-MIE V100R027C10'},module:{name:'',reason:'未启用知识注入',hints:[],candidates:[]}};
@@ -40,6 +40,7 @@ async function page(t,configured,job){
   }
   if(options.method!=='GET')writes.push([url,options.body&&JSON.parse(options.body)]);
   const data={
+   '/api/auto-ut/dts-settings/refresh':renew,
    '/api/auto-ut/dts-settings':{configured},'/api/issues':list,'/api/issues/infer':{items:[ticket]},
    '/api/issues/runs':{runs:[],repositories:[],username:'w12345678'},
    '/api/issues/preview':{cards:[{name:'探测',keywords:[{word:'OTDR',level:'P1'}],repositories:[{name:'Demo'}],document:'a'}],
@@ -64,6 +65,48 @@ test('未配置 Token 时指向首页配置中心，不在业务页输入凭据'
  assert.equal(d.querySelector('[type=password]'),null);
  assert.equal(d.querySelector('#ixids'),null);
  assert.equal(writes.length,0);
+});
+test('未配置 SSO 文件只提示一次，手动保存 Token 后刷新本地状态即可同步',async t=>{
+ const renew={enabled:true,problem:'authorization',authorizationIssue:'unconfigured',configured:false};
+ const {d,click,syncs}=await page(t,false,undefined,renew);
+ const notice=d.querySelector('main .ixnote[role=alert]');
+ assert.match(notice.textContent,/后端未配置 SSO 授权文件，DTS 自动刷新已暂停/);
+ assert.doesNotMatch(notice.textContent,/过期|失效/);
+ assert.equal(notice.querySelector('a').getAttribute('href'),'/index.html#/home/settings?dts');
+ assert.equal(notice.querySelector('a').textContent,'打开 DTS 设置');
+ assert.equal(d.querySelectorAll('main .ixnote').length,1);
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,true);
+ Object.assign(renew,{enabled:false,problem:'',configured:true});
+ click('refresh');await pause();
+ assert.equal(syncs(),0);
+ assert.equal(d.querySelector('main .ixnote'),null);
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,false);
+ click('sync');await pause();
+ assert.equal(syncs(),1);
+});
+test('已保存的 Token 可独立同步，自动刷新按授权、网络和存储问题显示原因',async t=>{
+ const renew={enabled:true,problem:'authorization'};
+ const {d,click,syncs}=await page(t,true,undefined,renew);
+ const message=()=>d.querySelector('main .ixnote[role=alert]')?.textContent;
+ assert.match(message(),/SSO 授权不可用，DTS 自动刷新已暂停/);
+ assert.equal(syncs(),1);
+ for(const [issue,expected] of [
+  ['invalid-path',/绝对路径/],['file-missing',/找不到/],['file-unreadable',/无法读取/],
+  ['file-permissions',/权限/],['file-format',/格式/],['rejected',/SSO 拒绝了当前会话/],
+  ['invalid-response',/未返回有效的 DTS Token/]
+ ]){
+  renew.authorizationIssue=issue;click('refresh');await pause();
+  assert.match(message(),expected);
+  assert.match(message(),/DTS 自动刷新已暂停/);
+ }
+ for(const [problem,expected] of [['network',/内网/],['storage',/保存失败/]]){
+  Object.assign(renew,{problem,authorizationIssue:''});click('refresh');await pause();
+  assert.match(message(),expected);
+  assert.doesNotMatch(message(),/暂停|失效/);
+ }
+ renew.problem='';click('refresh');await pause();
+ assert.equal(message(),undefined);
+ assert.equal(syncs(),1);
 });
 test('选择已就绪的知识资料，保存识别规则，批量查询去重并展示部分失败',async t=>{
  const {d,w,click,writes}=await page(t,true);
