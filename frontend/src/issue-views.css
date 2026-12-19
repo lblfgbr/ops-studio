@@ -238,11 +238,11 @@
 .ix #ixstate button:hover{background:#eaf0ec}
 .ix #ixstate [aria-pressed=true]{font-weight:650;background:#dceee5;color:#10654e}
 .ix .iv-triage{container-type:inline-size}
-.ix .iv-triage .iv-code{display:flex;align-items:center;gap:3px;min-width:0}
-.ix .iv-triage .iv-code .ixticket{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;user-select:all}
-.ix .iv-triage .iv-code .iv-copy-id{display:inline-grid;place-items:center;width:26px;min-width:0;height:28px;flex:none;color:#63786f;border-radius:5px}
-.ix .iv-triage .iv-copy-id svg{width:15px;height:15px}
-.ix .iv-triage .iv-copy-id:is(:hover,:focus-visible){background:var(--kc-pale);color:var(--kc-green)}
+.ix :is(.iv-triage,.ir-table) .iv-code{display:flex;align-items:center;gap:3px;min-width:0}
+.ix :is(.iv-triage,.ir-table) .iv-code .ixticket{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;user-select:all}
+.ix :is(.iv-triage,.ir-table) .iv-code .iv-copy-id{display:inline-grid;place-items:center;width:26px;min-width:0;height:28px;flex:none;color:#63786f;border-radius:5px}
+.ix :is(.iv-triage,.ir-table) .iv-copy-id svg{width:15px;height:15px}
+.ix :is(.iv-triage,.ir-table) .iv-copy-id:is(:hover,:focus-visible){background:var(--kc-pale);color:var(--kc-green)}
 .ix #iv-copy-feedback:not(:empty){position:fixed;bottom:24px;right:24px;z-index:1000;pointer-events:none;padding:12px 16px;background:#243644;color:white;font-size:13px;border-radius:9px;box-shadow:0 8px 24px #172d2426}
 .ix .iv-triage small{color:#63786f;margin-top:4px;line-height:1.5}
 .ix .iv-triage .iv-ticket-cell .iv-ticket-title{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:14px;line-height:1.5;color:var(--kc-text);font-weight:600}
@@ -277,7 +277,7 @@
  .ix .iv-triage th.iv-dts-cell{width:87px}
  .ix .iv-triage th:nth-last-child(2){width:99px}
  .ix .iv-triage th:last-child{width:113px}
- .ix .iv-triage .iv-code .ixpick{margin-right:3px}
+ .ix :is(.iv-triage,.ir-table) .iv-code .ixpick{margin-right:3px}
  .ix .iv-triage .iv-tag{padding-inline:6px;gap:4px}
 }
 @container (max-width:914px){
@@ -308,7 +308,7 @@
  .ix .iv-triage td:nth-last-child(2),.ix .iv-triage td.ixops{justify-self:end}
  .ix .iv-triage table tbody tr[data-row]>td:nth-last-child(5){display:flex;align-items:center;gap:10px}
  .ix .iv-triage td:nth-last-child(5)>div{min-width:0}
- .ix .iv-triage .iv-code .iv-copy-id{width:30px;height:32px}
+ .ix :is(.iv-triage,.ir-table) .iv-code .iv-copy-id{width:30px;height:32px}
  .ix .iv-triage .iv-ticket-cell .iv-ticket-title{font-size:13px}
  .ix .iv-triage .iv-ticket-cell small{font-size:11px;margin-top:2px}
  .ix .iv-triage table td .iv-target{padding:0}
