@@ -14,8 +14,9 @@ import {jsonValues} from '../autout/mr-codehub.js';
 
 export type Execute=(args:string[],label:string,cwd?:string,input?:string,knowledge?:PiKnowledgeEnv)=>Promise<string>;
 type ReviewContext=string|(()=>string);
+const solutionLimit=4000;
 const patch=z.object({
- cause:z.string().trim().min(1).max(600),solution:z.string().trim().min(1).max(600),
+ cause:z.string().trim().min(1).max(600),solution:z.string().trim().min(1).max(solutionLimit),
  evidence:z.array(z.string().trim().min(1).max(400)).max(12).optional(),
  risks:z.string().trim().min(1).max(600).optional(),validation:z.string().trim().min(1).max(600).optional(),
  edits:z.array(z.object({path:z.string().max(260),before:z.string(),after:z.string()})).min(1).max(40)
@@ -85,7 +86,7 @@ async function parsePlan(dir:string,output:string,repositories?:string[]){
  if(!output.trim())throw new FixError('Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型');
  if(!plan)return plans.length?'缺少 edits 字段':'未返回完整的 JSON 对象';
  const issue=parsed.error.issues[0]!;
- return '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过长度或数量限制':'缺失或格式错误');
+ return '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过 '+issue.maximum+(issue.origin==='array'?' 项':' 字')+'上限':'缺失或格式错误');
 }
 // Literal search hints also work for Java bundles that store no Chinese characters.
 function searchHints(context:string){
@@ -112,7 +113,7 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
   ...(knowledge?['可使用 experience_search 按新线索补查同模块同版本已确认的问题解决经验。阅读代码或资料后发现新的错误码、接口、方法名、状态或业务术语，且已有证据不足时，传入 {"query":"具体线索"}。即使初次检索未命中也可补查。只使用简短关键词，禁止发送原始日志、凭据和代码。最多补查 4 次，每次只返回新片段。无匹配时继续核对代码，不猜测缺失信息。']:[]),
   searchHints(context),
   context,
-  '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。cause 和 solution 分别为 1 至 600 字。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。无法定位时返回空 edits。',
+  '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。cause 为 1 至 600 字。solution 为 1 至 '+solutionLimit+' 字，建议在 600 字内简明说明修改方案。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。无法定位时返回空 edits。',
   ...(review?['先给开发人员审阅可验证的方案。evidence 为最多 12 条可核对的依据，每条不超过 400 字，不含源码。risks 写明影响范围、假设和风险；validation 说明验证计划，两项各不超过 600 字。不编造日志、行号、测量值或已执行的测试。证据不足时不要猜测，返回空 edits。']:[]),
   '无法修改时返回 {"edits":[],"reason":"not_found","candidates":[]}，reason 按实际选择 not_found（未找到）、ambiguous_match（多处匹配）、already_fixed（已修复）、insufficient_evidence（证据不足）、multiple_repositories（必须跨仓修改）。candidates 最多列出 5 个实际查看的相关文件，每项含 repository（仓库名）、path（仓库相对路径）及可选的 line（行号）。不要强选仓库。',
   JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],risks:'风险',validation:'计划验证的具体场景'}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})

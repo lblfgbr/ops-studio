@@ -1,7 +1,6 @@
 import {isUtf8} from 'node:buffer';
 import {execFile} from 'node:child_process';
 import {lstat,realpath} from 'node:fs/promises';
-import {devNull} from 'node:os';
 import {posix,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {marked} from 'marked';
@@ -12,22 +11,50 @@ type Reference={location:string;excerpt:string};
 type Result={repository:string;revision:string;status:'ok'|'empty'|'unavailable';summary:string;refs:Reference[]};
 type Target={path:string;anchor:string;depth:number;score:number};
 type Match=Reference&{score:number;constraint:boolean};
+type GitOperation='ls-tree'|'cat-file';
+type Failure={operation:GitOperation|'workspace'|'retrieve';reason:string;exitCode?:number};
+export type RepositoryCheckout={
+ parent:string;bases:readonly Baseline[];
+ onFailure?:(event:Failure&{repository:string;durationMs:number})=>void;
+};
 const entry='AGENTS.md',fileLimit=65536,maxPaths=20,maxDepth=3;
 const execute=promisify(execFile);
+
+// execFile errors include argv, stdout and stderr. Only allow controlled metadata into the task log.
+class ReadFailure extends Error {
+ constructor(readonly details:Failure){super(details.reason);}
+}
+function gitFailure(operation:GitOperation,error:unknown){
+ const code=error instanceof Error&&'code' in error?error.code:undefined;
+ const stderr=error instanceof Error&&'stderr' in error&&Buffer.isBuffer(error.stderr)?error.stderr.toString():'';
+ const reason=code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?'GIT_OUTPUT_LIMIT':
+  error instanceof Error&&'killed' in error&&error.killed?'GIT_TIMEOUT':
+  code==='ENOENT'?'GIT_NOT_FOUND':code==='EACCES'||code==='EPERM'?'GIT_ACCESS_DENIED':
+  /unable to access .{0,100}nul.{0,20}invalid argument|bad config line|reading the configuration files/i.test(stderr)?'GIT_CONFIG_ERROR':'GIT_FAILED';
+ return new ReadFailure({operation,reason,...(typeof code==='number'?{exitCode:code}:{})});
+}
+function failureDetails(error:unknown,deadline:AbortSignal):Failure{
+ if(deadline.aborted)return {operation:'retrieve',reason:'REPOSITORY_TIMEOUT'};
+ if(error instanceof ReadFailure)return error.details;
+ if(error instanceof Error&&'code' in error&&typeof error.code==='string'&&['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))
+  return {operation:'workspace',reason:error.code};
+ return {operation:'retrieve',reason:'READ_FAILED'};
+}
 
 // Work only with committed objects. A path from a document is never a filesystem
 // path, a revision expression, a glob or an argument to a network transport.
 async function reader(parent:string,{name,sha}:Baseline,signal:AbortSignal){
  if(!/^[a-z0-9][\w.-]{0,119}$/i.test(name)||name.includes('..')||name.endsWith('.')||
-    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha))throw Error();
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha))throw new ReadFailure({operation:'workspace',reason:'INVALID_BASELINE'});
  const cwd=resolve(await realpath(parent),name),gitDir=resolve(cwd,'.git');
- if(await realpath(gitDir)!==gitDir||!(await lstat(gitDir)).isDirectory())throw Error();
- const git=async(...args:string[])=>{
-  const {stdout}=await execute('git',['--git-dir=.git','--no-replace-objects','--literal-pathspecs',...args],{
+ if(await realpath(gitDir)!==gitDir||!(await lstat(gitDir)).isDirectory())throw new ReadFailure({operation:'workspace',reason:'INVALID_GIT_DIR'});
+ const git=async(operation:GitOperation,...args:string[])=>{
+  const {stdout}=await execute('git',['--git-dir=.git','--no-replace-objects','--literal-pathspecs',operation,...args],{
    cwd,signal,encoding:'buffer',maxBuffer:256*1024,timeout:3000,windowsHide:true,
-   env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:devNull,
+   // Git for Windows recognizes /dev/null but can reject Node's Windows device path.
+   env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,LC_ALL:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',
     GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1',GIT_ALLOW_PROTOCOL:''}
-  });
+  }).catch((error:unknown)=>{throw gitFailure(operation,error);});
   return stdout;
  };
  return {
@@ -192,25 +219,27 @@ async function retrieve(parent:string,base:Baseline,score:(value:string)=>number
  return {hasEntry,refs:selected.map(({location,excerpt})=>({location,excerpt}))};
 }
 
-export async function repositoryKnowledge(context:{parent:string;bases:readonly Baseline[];query:string;signal:AbortSignal}):Promise<Result[]>{
+export async function repositoryKnowledge(context:RepositoryCheckout&{query:string;signal:AbortSignal}):Promise<Result[]>{
  const {parent,bases,query,signal}=context;
  const results:Result[]=[],score=scorer(query);
- const deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
  let remaining=24;
  for(const [i,base] of bases.entries()){
   signal.throwIfAborted();
+  const started=Date.now(),deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
   const identity={repository:base.name,revision:base.sha};
   try{
    deadline.throwIfAborted();
    const {hasEntry,refs}=await retrieve(parent,base,score,deadline);
-   signal.throwIfAborted();
+   deadline.throwIfAborted();
    const selected=refs.slice(0,Math.ceil(remaining/(bases.length-i)));
    remaining-=selected.length;
    const label=hasEntry?'已读 AGENTS.md':'无可用 AGENTS.md，已补查仓内文档';
    results.push({...identity,status:selected.length?'ok':'empty',summary:label+'，'+
     (selected.length?'引用 '+selected.length+' 条':refs.length?'已达引用上限':'未命中相关片段'),refs:selected});
-  }catch{
+  }catch(error){
    signal.throwIfAborted();
+   const failure=failureDetails(error,deadline);
+   context.onFailure?.({...failure,repository:failure.reason==='INVALID_BASELINE'?'':base.name,durationMs:Date.now()-started});
    results.push({...identity,status:'unavailable',summary:'仓内知识读取失败，继续依据代码分析',refs:[]});
   }
  }
