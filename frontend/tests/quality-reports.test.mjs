@@ -251,6 +251,21 @@ test('DTS 浏览器模式在手动配置上方登录，轮询成功后可立即�
  assert.deepEqual(writes.slice(1),[['POST','/refresh',{}],['POST','/refresh/login',{}],['PUT','/refresh',{enabled:false}]]);
 });
 
+test('DTS 重启后显示已恢复的排期，打开设置不重新认证，关闭自动刷新保留 Token',async t=>{
+ const {d,api,writes,open,status,action}=await browserDts(t);
+ d.querySelector('[data-qw-close]').click();await pause();
+ api.status={...dtsReady,restored:true};
+ await open();
+ assert.equal(status(),'已恢复本机登录状态，将按原计划每小时刷新。');
+ assert.match(d.querySelector('#ixrenew').textContent,/本机加密保存.*关闭自动刷新会清除本机登录状态/);
+ assert.equal(action('login'),null);assert.ok(action('now'));assert.deepEqual(writes,[]);
+ api.status=dtsReady;action('now').click();await pause();
+ assert.equal(status(),'已登录，每小时自动刷新一次。');
+ action('off').click();await pause();
+ assert.equal(status(),'未开启自动刷新。');assert.equal(d.querySelector('#dts-status').textContent,'Token 已配置');
+ assert.deepEqual(writes,[['POST','/refresh',{}],['PUT','/refresh',{enabled:false}]]);
+});
+
 test('DTS 关闭抽屉停止轮询，取消登录和手动保存均丢弃迟到的登录结果',async t=>{
  const {d,api,writes,timers,tick,open,status,action}=await browserDts(t);
  action('login').click();await pause();

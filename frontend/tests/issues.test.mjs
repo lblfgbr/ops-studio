@@ -567,6 +567,28 @@ async function runList(t,states){
  return {d,w,writes,data,click,poll:()=>poll(),action:key=>d.querySelector('[data-fx='+key+']').click()};
 }
 
+test('解决任务行尾始终显示删除按钮，批量模式只切换选择栏和复选框',async t=>{
+ const {d,w,action,click,writes,data}=await runList(t,['失败','待核对']);
+ const first=data.runs[0].seq;
+ const style=d.createElement('style');
+ style.textContent=await readFile(new URL('../src/issue-tasks.css',import.meta.url),'utf8');
+ d.head.append(style);
+ const visible=selector=>w.getComputedStyle(d.querySelector(selector)).display!=='none';
+ function check(batch){
+  assert.equal(visible('.ir-selection'),batch);
+  assert.equal(visible('#fxrows [data-fxpick]'),batch);
+  assert.ok(visible('#fxrows [data-fx=remove]:enabled'));
+  assert.ok(visible('#fxrows [data-fx=remove]:disabled'));
+ }
+ check(false);
+ action('batch');check(true);
+ action('batch');check(false);
+ action('remove');click('close');
+ assert.equal(writes.length,0);
+ action('remove');action('confirmRemove');await pause();
+ assert.deepEqual(writes,[['POST',[first]]]);
+});
+
 test('解决任务按编号单删，取消保留选择，删除最后一条后同步计数和空态',async t=>{
  const {d,writes,data,click,action}=await runList(t,['已创建 MR','UT 失败']);
  const [newer,older]=data.runs;

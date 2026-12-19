@@ -1,10 +1,12 @@
 import timers from 'node:timers/promises';
-import type {Browser,BrowserContext,Page} from 'playwright-core';
+import type {APIRequestContext,Browser,BrowserContext,Page} from 'playwright-core';
+import type {SessionState} from '../sso/session-store.js';
 import {AuthorizationRequired,endpoint,readDtsToken,rejectSsoResponse} from './dts-sso.js';
 
 export interface DtsBrowserSession {
  login(signal:AbortSignal):Promise<string>;
  refresh(signal:AbortSignal):Promise<string>;
+ sessionState():Promise<SessionState>;
  close():Promise<void>;
 }
 
@@ -43,15 +45,15 @@ function loginPortal(headers:Record<string,string>){
  return url.href;
 }
 
-function requestToken(context:BrowserContext,timeout:number){
- return context.request.get(endpoint,{
+function requestToken(request:APIRequestContext,timeout:number){
+ return request.get(endpoint,{
   headers:{accept:'application/json','cache-control':'no-store'},maxRedirects:0,maxRetries:0,timeout
  });
 }
 
 const redirects=[301,302,303,307,308];
 async function preflight(context:BrowserContext){
- const res=await requestToken(context,20000);
+ const res=await requestToken(context.request,20000);
  try{
   const status=res.status();
   if(status===401)return {portal:loginPortal(res.headers())};
@@ -70,7 +72,7 @@ async function waitForLogin(context:BrowserContext,page:Page,signal:AbortSignal)
  let leftAt:number|undefined,visited=false;
  for(;;){
   signal.throwIfAborted();
-  const res=await requestToken(context,10000).catch(()=>undefined);
+  const res=await requestToken(context.request,10000).catch(()=>undefined);
   if(res){
    try{
     signal.throwIfAborted();
@@ -100,11 +102,37 @@ async function waitForLogin(context:BrowserContext,page:Page,signal:AbortSignal)
  }
 }
 
-// An explicit local login owns one temporary context. Never open a user profile,
-// inspect the login form or export browser storage to a file or the web client.
+function loginRedirect(location:string|undefined){
+ if(!location||!URL.canParse(location,endpoint))return false;
+ const url=new URL(location,endpoint);
+ return !url.username&&!url.password&&(url.origin===portalOrigin||
+  url.origin===target.origin&&['/auth','/login'].includes(url.pathname));
+}
+
+async function renew(request:APIRequestContext,signal:AbortSignal){
+ signal.throwIfAborted();
+ const res=await requestToken(request,15000);
+ try{
+  signal.throwIfAborted();
+  if(!res.ok()){
+   const status=res.status();
+   if(status===401||redirects.includes(status)&&loginRedirect(res.headers().location)){
+    throw new AuthorizationRequired('rejected');
+   }
+   // A permission failure, rate limit or service outage is not a login challenge.
+   throw Error();
+  }
+  try{return await readDtsToken(res);}
+  catch{throw Error();}
+ }finally{await res.dispose();}
+}
+
+// Only an explicit local login opens an isolated browser. A remembered session
+// can renew through the fixed request API without opening a desktop window.
 export class DtsBrowser implements DtsBrowserSession {
  private browser:Browser|undefined;
  private context:BrowserContext|undefined;
+ constructor(private saved?:SessionState){}
  async login(signal:AbortSignal){
   const browser=await launch(signal);
   if(signal.aborted){
@@ -144,26 +172,34 @@ export class DtsBrowser implements DtsBrowserSession {
   // Token when the first one is valid.
   return value??this.refresh(signal);
  }
+ async sessionState():Promise<SessionState>{
+  if(this.context&&this.browser?.isConnected()){
+   this.saved={cookies:await this.context.cookies(endpoint),origins:[]};
+  }
+  if(!this.saved)throw new AuthorizationRequired('login-required');
+  return this.saved;
+ }
  async refresh(signal:AbortSignal){
   signal.throwIfAborted();
-  const context=this.context;
-  if(!context||!this.browser?.isConnected())throw new AuthorizationRequired('login-required');
+  if(this.context&&this.browser?.isConnected())return renew(this.context.request,signal);
+  const saved=this.saved;
+  if(!saved)throw new AuthorizationRequired('login-required');
+  const {request}=await import('playwright-core');
+  signal.throwIfAborted();
+  const client=await request.newContext({storageState:saved});
   try{
-   const res=await requestToken(context,15000);
-   try{
-    signal.throwIfAborted();
-    if(!res.ok())rejectSsoResponse(res.status());
-    return await readDtsToken(res);
-   }finally{await res.dispose();}
-  }catch(error){
-   if(!this.context||!this.browser?.isConnected())throw new AuthorizationRequired('login-required');
-   throw error;
-  }
+   const value=await renew(client,signal);
+   const updated=await client.storageState();
+   signal.throwIfAborted();
+   this.saved=updated;
+   return value;
+  }finally{await client.dispose();}
  }
  async close(){
   const browser=this.browser;
   this.browser=undefined;
   this.context=undefined;
+  this.saved=undefined;
   await browser?.close();
  }
 }

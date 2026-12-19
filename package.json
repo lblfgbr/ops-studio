@@ -1,6 +1,6 @@
 {
   "name": "ops-studio",
-  "version": "0.2.272",
+  "version": "0.2.274",
   "private": true,
   "type": "module",
   "engines": {

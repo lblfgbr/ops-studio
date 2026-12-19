@@ -6,7 +6,8 @@ import test,{type TestContext} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import {DtsRefresh} from '../src/modules/autout/dts-refresh.js';
 import {DtsSettings} from '../src/modules/autout/dts-settings.js';
-import {AuthorizationRequired} from '../src/modules/autout/dts-sso.js';
+import {AuthorizationRequired,endpoint} from '../src/modules/autout/dts-sso.js';
+import {SsoSessionStore,type SessionState} from '../src/modules/sso/session-store.js';
 import {TaskStore} from '../src/platform/store.js';
 
 const hour=3600000;
@@ -19,10 +20,16 @@ function fixture(t:TestContext){
  const login=t.mock.fn(async(_signal:AbortSignal)=>'private-login-token');
  const refresh=t.mock.fn(async(_signal:AbortSignal)=>'private-renewed-token');
  const close=t.mock.fn(async()=>{});
- const open=t.mock.fn(()=>({login,refresh,close}));
+ const sessions=new SsoSessionStore(store,endpoint,join(root,'sso.key'));
+ const state:SessionState={cookies:[{
+  name:'session',value:'private-login-state',domain:new URL(endpoint).hostname,path:'/',expires:-1,
+  secure:true,httpOnly:true,sameSite:'Lax'
+ }],origins:[]};
+ const sessionState=t.mock.fn(async()=>state);
+ const open=t.mock.fn((_saved?:SessionState)=>({login,refresh,close,sessionState}));
  const jobs:DtsRefresh[]=[];
  function start(){
-  const job=new DtsRefresh(store,settings,undefined,open);
+  const job=new DtsRefresh(store,settings,undefined,open,sessions);
   jobs.push(job);
   return job;
  }
@@ -31,7 +38,7 @@ function fixture(t:TestContext){
   for(const job of jobs)await job.stop();
   store.close();rmSync(root,{recursive:true,force:true});
  });
- return {job:start(),start,settings,store,open,login,refresh,close};
+ return {job:start(),start,settings,store,open,login,refresh,close,sessions,state,sessionState};
 }
 
 test('显式登录后每小时复用会话，关闭刷新释放窗口并保留最近的 Token',async t=>{
@@ -118,12 +125,13 @@ test('网络故障保留排期，授权过期暂停并保留旧 Token，重新�
  assert.equal(resumed.problem,'');assert.equal(resumed.next-resumed.last,hour);assert.equal(login.mock.callCount(),2);
 });
 
-test('服务重启后保留开关和加密 Token，等待用户登录，不自动启动窗口',async t=>{
+test('兼容旧版本仅保存 Token 的记录，需首次认证，不自动启动窗口',async t=>{
  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
- const {job,start,settings,open,refresh,close}=fixture(t);
+ const {job,start,settings,open,refresh,close,sessions}=fixture(t);
  job.login();await setImmediate();
  const last=job.status().last;
  await job.stop();assert.equal(close.mock.callCount(),1);
+ sessions.clear();
  const restored=start(),paused=restored.status();
  assert.equal(paused.mode,'browser');assert.equal(paused.enabled,true);assert.equal(paused.last,last);
  assert.equal(paused.authorizationIssue,'login-required');assert.equal(paused.next,0);
@@ -158,9 +166,87 @@ test('刷新状态保存失败时回滚 Token，释放未启用的会话，修�
  job.login();await setImmediate();
  assert.equal(job.status().problem,'storage');assert.equal(job.status().enabled,false);
  assert.equal(job.status().next,0);assert.equal(job.status().busy,false);assert.equal(close.mock.callCount(),1);
- assert.equal(settings.token(),'previous-token');
+ assert.equal(settings.token(),'previous-token');assert.equal(store.getRecord('sso','session'),undefined);
  store.db.exec('DROP TRIGGER block_refresh');
  job.login();await setImmediate();
  assert.equal(job.status().problem,'');assert.equal(job.status().enabled,true);
  assert.equal(settings.token(),'private-login-token');
+});
+
+test('重启按原定时间静默刷新，保留轮换后的登录状态，关闭自动刷新后彻底清除',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+ const {job,start,login,refresh,state,sessions,settings,open,store}=fixture(t);
+ job.login();await setImmediate();
+ const ready=job.status();
+ assert.deepEqual(sessions.read(),state);
+ await job.stop();
+ t.mock.timers.tick(100000);
+ const restored=start();
+ assert.equal(restored.status().restored,true);assert.equal(restored.status().next,ready.next);
+ assert.deepEqual(open.mock.calls[1]?.arguments[0],state);
+ assert.equal(login.mock.callCount(),1);assert.equal(refresh.mock.callCount(),0);
+ state.cookies[0]!.value='private-rotated-state';
+ t.mock.timers.tick(hour-100001);await setImmediate();assert.equal(refresh.mock.callCount(),0);
+ t.mock.timers.tick(1);await setImmediate();
+ assert.equal(restored.status().restored,false);assert.equal(refresh.mock.callCount(),1);
+ assert.equal(settings.token(),'private-renewed-token');assert.deepEqual(sessions.read(),state);
+ assert.doesNotMatch(JSON.stringify([restored.status(),store.records('sso'),store.records('dts-settings')]),/private-/);
+ await restored.stop();
+ const again=start();assert.deepEqual(open.mock.calls[2]?.arguments[0],state);
+ again.disable();assert.equal(sessions.read(),undefined);assert.equal(settings.token(),'private-renewed-token');
+ const off=start();assert.equal(off.status().enabled,false);assert.equal(off.status().next,0);
+ assert.equal(login.mock.callCount(),1);
+});
+
+test('重启时错过的多轮刷新仅补一次，断网保留会话，失效后暂停且不自动重新认证',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+ const {job,start,login,refresh,sessions,settings}=fixture(t);
+ job.login();await setImmediate();await job.stop();
+ t.mock.timers.tick(hour*5);
+ refresh.mock.mockImplementationOnce(async()=>{throw Error('offline');});
+ const restored=start();t.mock.timers.tick(10);await setImmediate();
+ assert.equal(refresh.mock.callCount(),1);assert.equal(restored.status().problem,'network');
+ assert.ok(sessions.read());assert.ok(restored.status().next>Date.now());
+ await restored.stop();
+ const online=start();
+ refresh.mock.mockImplementationOnce(async()=>{throw new AuthorizationRequired('rejected');});
+ const expired=await online.refresh();
+ assert.equal(expired.next,0);assert.equal(expired.restored,false);
+ assert.equal(expired.authorizationIssue,'rejected');assert.equal(sessions.read(),undefined);
+ assert.equal(settings.token(),'private-login-token');
+ await online.stop();
+ const paused=start();t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(paused.status().next,0);assert.equal(refresh.mock.callCount(),2);assert.equal(login.mock.callCount(),1);
+});
+
+test('重启时已过期的会话不发送请求，原 Token 保留',async t=>{
+ const {job,start,state,login,refresh,settings,sessions}=fixture(t);
+ state.cookies[0]!.expires=Date.now()/1000-1;
+ job.login();await setImmediate();await job.stop();
+ const paused=start().status();
+ assert.equal(paused.authorizationIssue,'login-required');assert.equal(paused.next,0);
+ assert.equal(login.mock.callCount(),1);assert.equal(refresh.mock.callCount(),0);
+ assert.equal(sessions.read(),undefined);assert.equal(settings.token(),'private-login-token');
+});
+
+test('登录状态受损时不误报为 SSO 到期，服务可启动且可手动重新授权',async t=>{
+ const {job,start,store,settings,login,sessions}=fixture(t);
+ job.login();await setImmediate();await job.stop();
+ store.putRecord('sso','session',{encrypted:'corrupt'});
+ const restored=start();
+ assert.equal(restored.status().problem,'storage');assert.equal(restored.status().next,0);
+ assert.equal(restored.status().authorizationIssue,'');assert.equal(settings.token(),'private-login-token');
+ assert.equal(login.mock.callCount(),1);
+ restored.login();await setImmediate();
+ assert.ok(sessions.read());assert.equal(restored.status().problem,'');
+});
+
+test('读取登录状态期间关闭自动刷新，迟到的状态和 Token 都不能写回',async t=>{
+ const {job,state,sessionState,sessions,settings}=fixture(t);
+ let release!:(state:SessionState)=>void;
+ sessionState.mock.mockImplementationOnce(()=>new Promise<SessionState>(resolve=>{release=resolve;}));
+ job.login();await setImmediate();
+ job.disable();settings.save('manual-token');
+ release(state);await setImmediate();
+ assert.equal(job.status().enabled,false);assert.equal(sessions.read(),undefined);assert.equal(settings.token(),'manual-token');
 });

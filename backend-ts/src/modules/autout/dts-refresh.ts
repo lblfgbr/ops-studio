@@ -1,6 +1,7 @@
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {isAbsolute,normalize} from 'node:path';
+import {SsoSessionStore,type SessionState} from '../sso/session-store.js';
 import {DtsBrowser,type DtsBrowserSession} from './dts-browser.js';
 import {AuthorizationRequired,endpoint,readDtsToken,rejectSsoResponse,type AuthorizationIssue} from './dts-sso.js';
 import type {TaskStore} from '../../platform/store.js';
@@ -50,14 +51,35 @@ export class DtsRefresh {
  private running:{controller:AbortController;login:boolean}|undefined;
  private browser:DtsBrowserSession|undefined;
  private state:Status;
+ private restored=false;
  constructor(private readonly store:TaskStore,private readonly settings:DtsSettings,private readonly obtain=obtainDtsToken,
-  private readonly openBrowser:()=>DtsBrowserSession=()=>new DtsBrowser()){
+  private readonly createSession:(saved?:SessionState)=>DtsBrowserSession=saved=>new DtsBrowser(saved),
+  private readonly sessions=new SsoSessionStore(store,endpoint)){
   this.state=store.getRecord<Status>('dts-settings','refresh')??{enabled:false,last:0,next:0,problem:''};
-  // Browser sessions are deliberately not restored or started in the background.
-  if(this.state.mode==='browser'&&this.state.enabled){
-   this.state={...this.state,next:0,problem:'authorization',authorizationIssue:'login-required'};
-  }
+  if(this.state.mode==='browser'&&this.state.enabled&&this.state.next)this.restore();
   this.schedule();
+ }
+ private restore(){
+  try{
+   const saved=this.sessions.read();
+   if(saved){
+    const now=Date.now()/1000;
+    const cookies=saved.cookies.filter(c=>c.expires===-1||c.expires>now);
+    // Some intranet deployments grant a Token without any cookies. In
+    // that case let the next scheduled request check the service directly.
+    if(cookies.length||!saved.cookies.length){
+     this.browser=this.createSession({cookies,origins:[]});
+     this.restored=true;
+     return;
+    }
+    this.sessions.clear();
+   }
+   // Earlier versions kept the session only in memory. Never open a login
+   // window from startup or infer authentication from a saved DTS Token.
+   this.state={...this.state,next:0,problem:'authorization',authorizationIssue:'login-required'};
+  }catch{
+   this.state={...this.state,next:0,problem:'storage',authorizationIssue:''};
+  }
  }
  private mode(){
   if(this.browser||this.state.mode==='browser'&&this.state.enabled)return 'browser';
@@ -70,11 +92,12 @@ export class DtsRefresh {
   if(this.obtain===obtainDtsToken&&(mode==='file'||this.state.mode!=='browser')){
    authorizationIssue=pathIssue()||(isPathIssue(authorizationIssue)?'':authorizationIssue);
   }
-  return {...this.state,...this.settings.status(),mode,busy:!!this.running,loginPending:!!this.running?.login,authorizationIssue};
+  return {...this.state,...this.settings.status(),mode,restored:this.restored,busy:!!this.running,loginPending:!!this.running?.login,authorizationIssue};
  }
  private releaseBrowser(){
   const browser=this.browser;
   this.browser=undefined;
+  this.restored=false;
   return browser?.close().catch(()=>{});
  }
  stop(){
@@ -89,12 +112,14 @@ export class DtsRefresh {
   this.timer=setTimeout(()=>{void this.refresh().catch(()=>{});},Math.max(0,this.state.next-Date.now()));
   this.timer.unref();
  }
- private save(state:Status,value?:string){
-  // The Token and its successful refresh time must change together.
+ private save(state:Status,value?:string,session?:SessionState){
+  // Commit the Token, rotated login state and refresh time together.
   const {db}=this.store;
   db.exec('BEGIN IMMEDIATE');
   try{
    if(value!==undefined)this.settings.save(value);
+   if(!state.enabled||!state.next||state.mode!=='browser')this.sessions.clear();
+   else if(session)this.sessions.save(session);
    this.store.putRecord('dts-settings','refresh',state);
    db.exec('COMMIT');
   }catch(error){
@@ -115,7 +140,7 @@ export class DtsRefresh {
  login(){
   this.checkIdle();
   if(this.mode()!=='browser'||this.browser)throw Object.assign(Error('请先关闭当前自动刷新'),{statusCode:409});
-  this.browser=this.openBrowser();
+  this.browser=this.createSession();
   void this.run(true,true).catch(()=>{});
   return this.status();
  }
@@ -129,18 +154,25 @@ export class DtsRefresh {
   this.running={controller,login};
   const {signal}=controller;
   const mode=this.browser||this.state.mode==='browser'&&this.state.enabled?'browser':'file';
-  let value:string|undefined;
+  let result:{value:string;session:SessionState|undefined}|undefined;
   let problem:Status['problem']='';
   let authorizationIssue:AuthorizationIssue|''='';
   const timeout=setTimeout(()=>controller.abort(),login?300000:15000);
   try{
    if(mode==='browser'&&!this.browser)throw new AuthorizationRequired('login-required');
-   const request=this.browser?(login?this.browser.login(signal):this.browser.refresh(signal)):this.obtain(signal);
-   value=await Promise.race([request,new Promise<never>((_,reject)=>{
+   const browser=this.browser;
+   const request=async()=>{
+    const value=await (browser?(login?browser.login(signal):browser.refresh(signal)):this.obtain(signal));
+    signal.throwIfAborted();
+    const session=await browser?.sessionState();
+    return {value,session};
+   };
+   result=await Promise.race([request(),new Promise<never>((_,reject)=>{
     signal.addEventListener('abort',()=>reject(Error()),{once:true});
    })]);
    signal.throwIfAborted();
   }catch(error){
+   result=undefined;
    if(signal.aborted&&login){
     problem='authorization';
     authorizationIssue='login-timeout';
@@ -160,7 +192,8 @@ export class DtsRefresh {
   const schedule=enabled&&problem!=='authorization'&&(mode==='file'||!!this.browser);
   const next=schedule?now+hour:0;
   try{
-   this.save({mode,enabled,problem,authorizationIssue,last:problem?this.state.last:now,next},problem?undefined:value);
+   this.save({mode,enabled,problem,authorizationIssue,last:problem?this.state.last:now,next},result?.value,result?.session);
+   if(!problem)this.restored=false;
   }catch{
    // Even when SQLite cannot record the failure, keep the job recoverable.
    if(login)void this.releaseBrowser();

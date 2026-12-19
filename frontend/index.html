@@ -1054,7 +1054,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.272</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.272</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.274</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.274</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -2515,11 +2515,12 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const message=waiting?dtsLoginMessage
         :r.busy?'正在刷新…'
         :problem?problem+(r.configured&&r.authorizationIssue!=='login-cancelled'?'已保留原 Token。':'')
+        :active&&r.restored?'已恢复本机登录状态，将按原计划每小时刷新。'
         :active?'已登录，每小时自动刷新一次。'
         :r.enabled?'SSO 会话已结束，自动刷新已暂停。已保留原 Token。':'未开启自动刷新。';
       return `<h3>SSO 自动刷新</h3>
         <p role="status">${escapeHtml(message)}</p>
-        <p class="qw-muted">登录成功后，独立窗口会自动关闭。关闭 Ops Studio 页面后，后台仍会刷新。重启服务或会话到期后需要重新登录。</p>
+        <p class="qw-muted">登录成功后自动关窗，登录状态仅在本机加密保存。重启服务后继续按原计划刷新，会话失效时再提示认证。关闭自动刷新会清除本机登录状态，保留 Token。</p>
         ${r.last?`<p>最近成功　${time(r.last)}<br>下次刷新　${time(r.next)}</p>`:''}
         <div class="head-actions">
           ${waiting?`<button class="button" type="button" data-renew="cancel" ${disabled}>取消登录</button>`

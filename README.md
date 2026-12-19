@@ -167,9 +167,10 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 在运行 Ops Studio 后端的电脑上，通过 `127.0.0.1` 或 `localhost` 打开 DTS 设置。未配置授权文件时，点击「登录 SSO 并开启自动刷新」，在独立的 Edge 或 Chrome 窗口中完成内网登录。使用本机已安装的浏览器，后端需要能在当前桌面打开窗口。无需复制 Token 或准备授权文件。
 
 - 首次登录时，Token 接口可能返回 HTTP 401。后台会校验响应头里的登录门户地址和应用 ID，再打开 `https://login.huawei.com`。请在 5 分钟内完成认证。等待期间，后台每 3 秒用同一个独立会话查询一次 Token。
-- 获取有效 Token 后，系统自动关窗、加密保存并开启每小时刷新。无需复制 Token，也不会生成明文 Token 文件。取消或登录失败时保留之前的 Token。若内网策略不允许后台获取 Token，可改用手动保存。
-- 关闭 Ops Studio 网页后，后端继续使用本次独立会话。系统不读取日常浏览器的登录数据，也不导出登录会话。后端重启或会话到期后，点击「重新登录 SSO」恢复。启动服务、打开设置和定时任务都不会自行弹出登录窗口。
-- 已开启刷新后，网络故障会保留原 Token 并按小时重试。授权失效时刷新暂停，可从问题单列表进入 DTS 设置。点击「取消登录」或「关闭自动刷新」可结束会话，已保存的 Token 会保留。
+- 登录成功后，系统自动关窗、加密保存 Token 并开启每小时刷新。只记住本次独立登录中可用于固定 Token 接口的会话信息，不读取日常浏览器的个人资料，不保存账号密码或网页本地存储。
+- 关闭网页不影响刷新。在同一电脑用同一系统用户重启服务，后台会从 SQLite 恢复加密会话和原有排期。下次刷新直接使用已保存的会话，无需打开浏览器。停机期间错过多次刷新时，启动后只补一次。旧版本未保存会话，首次升级后需要重新登录一次。
+- 恢复登录状态不会延长 SSO 有效期。系统在重启时检查已知有效期，在定时或手动刷新时确认服务端是否仍认可会话。会话失效后暂停刷新、清除失效的登录状态并保留原 Token。点击「重新登录 SSO」即可恢复。网络故障保留会话，按计划重试。
+- 点击「关闭自动刷新」、手动保存或清除 Token 都会删除本机记住的登录状态。仅关闭自动刷新会保留当前 Token。会话密钥位于运行服务用户目录下的 `.container-ops-kit/sso.key`，请妥善保护密钥和数据库，不要将它们上传到代码仓库或与他人共享。
 
 **手动保存 Token**
 
@@ -191,7 +192,7 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 
 SSO 返回 `status: "ok"` 时，后端优先使用 `result.newToken`，缺省或为空时使用 `result.token`。两者相同也能正常解析。`result.ticket` 不参与刷新。请勿将返回的 JSON、Token 或票据写入授权文件。
 
-本机 `GET /api/auto-ut/dts-settings/refresh` 返回刷新方式 `mode`、登录进度 `loginPending` 和故障原因 `authorizationIssue`，不返回文件路径、Cookie 或 Token。`browser` 模式下，`login-required` 表示需重新登录，`browser-unavailable` 表示无法启动浏览器。`file` 模式下，`invalid-path` 表示路径无效，`file-*` 表示文件不存在、不可读、权限过宽或格式不符。`unconfigured` 仅说明没有配置文件，不影响浏览器登录。`rejected` 表示 SSO 拒绝后台请求或要求跳转，`invalid-response` 表示未收到有效的 Token 响应。
+本机 `GET /api/auto-ut/dts-settings/refresh` 返回刷新方式 `mode`、登录进度 `loginPending`、是否已恢复并等待首次刷新 `restored` 和故障原因 `authorizationIssue`，不返回文件路径、Cookie 或 Token。`browser` 模式下，`login-required` 表示需重新登录，`browser-unavailable` 表示无法启动浏览器。`file` 模式下，`invalid-path` 表示路径无效，`file-*` 表示文件不存在、不可读、权限过宽或格式不符。`unconfigured` 仅说明没有配置文件，不影响浏览器登录。`rejected` 表示 SSO 拒绝后台请求或要求跳转，`invalid-response` 表示未收到有效的 Token 响应。
 
 「问题单自动化」左侧采用手风琴导航。点击「问题单列表」「解决任务」或「识别配置」展开对应菜单，再次点击可收起。
 

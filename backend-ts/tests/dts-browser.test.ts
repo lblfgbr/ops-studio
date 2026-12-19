@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import test,{type TestContext} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
-import {chromium,type LaunchOptions} from 'playwright-core';
+import {chromium,request,type LaunchOptions} from 'playwright-core';
 import {createApp} from '../src/app.js';
 import {readConfig} from '../src/config.js';
 import {DtsBrowser} from '../src/modules/autout/dts-browser.js';
@@ -67,7 +67,7 @@ test('独立窗口仅接受固定回调，成功后关窗，无界面刷新不�
  const get=t.mock.fn(async(url:string,options:{maxRedirects:number;maxRetries:number})=>{
   assert.equal(url,endpoint);assert.equal(options.maxRedirects,0);assert.equal(options.maxRetries,0);
   const code=closed?status:302;
-  return {ok:()=>code===200,status:()=>code,dispose:async()=>{disposed++;},
+  return {ok:()=>code===200,status:()=>code,headers:()=>({location:'https://login.huawei.com/portal'}),dispose:async()=>{disposed++;},
    json:async()=>({status:'ok',result:{newToken:disposed>1?'after-close':'initial',token:'other',ticket:'ignored'}})};
  });
  const context={once:()=>{},newPage:async()=>page,pages:()=>[page],request:{get}};
@@ -192,4 +192,32 @@ test('预检直接返回有效 Token 时不重复请求或打开门户',async t=
  const f=loginFixture(t,[{status:200,data:{status:'ok',result:{token:'ready'}}}]);
  assert.equal(await f.session.login(f.controller.signal),'ready');
  assert.deepEqual(f.visits,[]);assert.equal(f.get.mock.callCount(),1);assert.equal(f.disposed(),1);
+});
+
+test('恢复登录只使用无窗口请求，拒绝重定向并更新会话，网络故障和权限不足不误判为过期',async t=>{
+ const original={cookies:[],origins:[]};
+ const session=new DtsBrowser(original),{signal}=new AbortController();
+ const launch=t.mock.method(chromium,'launch',async()=>{throw Error('unexpected browser launch');});
+ let code=200,disposed=0,closed=0;
+ const api=t.mock.method(request,'newContext',async(options:{storageState:unknown})=>{
+  assert.deepEqual(options.storageState,original);
+  return {
+   get:async(url:string,params:{maxRedirects:number;maxRetries:number})=>{
+    assert.equal(url,endpoint);assert.equal(params.maxRedirects,0);assert.equal(params.maxRetries,0);
+    return {status:()=>code,ok:()=>code===200,headers:()=>({location:'https://other.example/redirect'}),
+     json:async()=>valid.data,dispose:async()=>{disposed++;}};
+   },
+   storageState:async()=>({cookies:[],origins:[]}),
+   dispose:async()=>{closed++;}
+  };
+ });
+ assert.equal(await session.refresh(signal),'first');
+ assert.notEqual(await session.sessionState(),original);
+ for(code of [302,403,429,503]){
+  await assert.rejects(session.refresh(signal),error=>error instanceof Error&&!('issue' in error));
+ }
+ code=401;await assert.rejects(session.refresh(signal),{issue:'rejected'});
+ await session.close();await assert.rejects(session.refresh(signal),{issue:'login-required'});
+ assert.equal(api.mock.callCount(),6);assert.equal(launch.mock.callCount(),0);
+ assert.equal(disposed,6);assert.equal(closed,6);
 });
