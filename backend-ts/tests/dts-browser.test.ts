@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import {EventEmitter} from 'node:events';
+import test,{type TestContext} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 import {chromium,type LaunchOptions} from 'playwright-core';
 import {createApp} from '../src/app.js';
 import {readConfig} from '../src/config.js';
@@ -50,6 +52,7 @@ test('独立窗口仅接受固定回调，成功后关窗，无界面刷新不�
  const session=new DtsBrowser(),{signal}=new AbortController();
  let connected=true,closed=false,disposed=0,status=200;
  const page={
+  once:()=>{},off:()=>{},
   goto:async(url:string)=>{assert.equal(url,endpoint);return {ok:()=>true};},
   waitForURL:async(match:(url:URL)=>boolean)=>{
    assert.equal(match(new URL(endpoint+'?ticket=simulated')),true);
@@ -62,9 +65,10 @@ test('独立窗口仅接受固定回调，成功后关窗，无界面刷新不�
   close:async()=>{closed=true;}
  };
  const get=t.mock.fn(async(url:string,options:{maxRedirects:number;maxRetries:number})=>{
-  assert.equal(closed,true);assert.equal(url,endpoint);assert.equal(options.maxRedirects,0);assert.equal(options.maxRetries,0);
-  return {ok:()=>status===200,status:()=>status,dispose:async()=>{disposed++;},
-   json:async()=>({status:'ok',result:{newToken:disposed?'after-close':'initial',token:'other',ticket:'ignored'}})};
+  assert.equal(url,endpoint);assert.equal(options.maxRedirects,0);assert.equal(options.maxRetries,0);
+  const code=closed?status:302;
+  return {ok:()=>code===200,status:()=>code,dispose:async()=>{disposed++;},
+   json:async()=>({status:'ok',result:{newToken:disposed>1?'after-close':'initial',token:'other',ticket:'ignored'}})};
  });
  const context={once:()=>{},newPage:async()=>page,pages:()=>[page],request:{get}};
  const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
@@ -77,7 +81,7 @@ test('独立窗口仅接受固定回调，成功后关窗，无界面刷新不�
  assert.equal(await session.refresh(signal),'after-close');
  status=302;await assert.rejects(session.refresh(signal),{issue:'rejected'});
  status=503;await assert.rejects(session.refresh(signal),error=>error instanceof Error&&!('issue' in error));
- assert.equal(launch.mock.callCount(),1);assert.equal(get.mock.callCount(),4);assert.equal(disposed,4);
+ assert.equal(launch.mock.callCount(),1);assert.equal(get.mock.callCount(),5);assert.equal(disposed,5);
  await session.close();assert.equal(connected,false);
  await assert.rejects(session.refresh(signal),{issue:'login-required'});
 });
@@ -95,4 +99,97 @@ test('使用本机已安装的浏览器，启动失败不暴露诊断信息，�
  late=true;
  await assert.rejects(session.login(controller.signal),{name:'AbortError'});
  assert.equal(closed,true);
+});
+
+const portal='https://login.huawei.com/portal';
+const challengeHeaders={'x-login-url':portal,'x-login-appid':'demo-app'};
+type Reply={status:number;headers?:Record<string,string>;data?:unknown};
+function loginFixture(t:TestContext,replies:(Reply|Error)[]){
+ const session=new DtsBrowser(),controller=new AbortController(),events=new EventEmitter();
+ const visits:string[]=[];
+ let current='',closed=false,disposed=0,connected=true;
+ const page={
+  once:events.once.bind(events),off:events.off.bind(events),
+  isClosed:()=>closed,url:()=>current,
+  goto:async(url:string)=>{visits.push(url);current=url;return {ok:()=>true};},
+  close:async()=>{closed=true;events.emit('close');}
+ };
+ const get=t.mock.fn(async(url:string,options:{maxRedirects:number;maxRetries:number;headers:Record<string,string>})=>{
+  assert.equal(url,endpoint);assert.equal(options.maxRedirects,0);assert.equal(options.maxRetries,0);
+  assert.deepEqual(options.headers,{accept:'application/json','cache-control':'no-store'});
+  const reply=replies.shift();
+  if(!reply)throw Error('unexpected request');
+  if(reply instanceof Error)throw reply;
+  return {status:()=>reply.status,headers:()=>reply.headers??{},ok:()=>reply.status===200,
+   json:async()=>reply.data,dispose:async()=>{disposed++;}};
+ });
+ const context={once:()=>{},request:{get},newPage:async()=>page,pages:()=>[page]};
+ t.mock.method(chromium,'launch',async()=>{
+  connected=true;
+  return {newContext:async()=>context,isConnected:()=>connected,close:async()=>{connected=false;}};
+ });
+ t.after(async()=>{controller.abort();await session.close();});
+ return {session,controller,visits,get,page,disposed:()=>disposed,navigate:(url:string)=>{current=url;}};
+}
+const challenge={status:401,headers:challengeHeaders};
+const valid={status:200,data:{status:'ok',result:{newToken:'first',token:'old',ticket:'ignored'}}};
+
+test('首次 401 指向登录门户，同会话轮询，拿到首个有效值即关窗，续期 401 不再弹窗',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const f=loginFixture(t,[challenge,{status:401},new Error('temporary'),{status:200,data:{status:'pending'}},valid,challenge]);
+ const pending=f.session.login(f.controller.signal);
+ await setImmediate();
+ assert.deepEqual(f.visits,[portal+'/?x_app_id=demo-app']);assert.equal(f.get.mock.callCount(),2);
+ t.mock.timers.tick(2999);await setImmediate();assert.equal(f.get.mock.callCount(),2);
+ for(const ms of [1,3000,3000]){t.mock.timers.tick(ms);await setImmediate();}
+ assert.equal(await pending,'first');assert.equal(f.page.isClosed(),true);
+ assert.equal(f.get.mock.callCount(),5);assert.equal(f.disposed(),4);
+ await assert.rejects(f.session.refresh(f.controller.signal),{issue:'rejected'});
+ assert.equal(f.disposed(),5);assert.equal(f.visits.length,1);
+});
+
+test('完整 x_app_id 参数只拼一次，离开门户足够久才补一次固定端点导航',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const first={status:401,headers:{'x-login-url':portal+'/','x-login-appid':'x_app_id=demo-app'}};
+ const f=loginFixture(t,[first,...Array<Reply>(7).fill({status:401}),valid]);
+ const pending=f.session.login(f.controller.signal);
+ await setImmediate();
+ const tick=async()=>{t.mock.timers.tick(3000);await setImmediate();};
+ f.navigate(endpoint+'?ticket=sample');await tick();
+ f.navigate(portal+'/continue');await tick();
+ f.navigate(endpoint+'/done');await tick();await tick();
+ assert.deepEqual(f.visits,[portal+'/?x_app_id=demo-app']);
+ await tick();await tick();await tick();
+ assert.equal(await pending,'first');
+ assert.deepEqual(f.visits,[portal+'/?x_app_id=demo-app',endpoint]);assert.equal(f.disposed(),9);
+});
+
+test('预检拒绝伪造门户、无效应用 ID 及响应头注入，不发起浏览器导航',async t=>{
+ const replies=[
+  ...['','http://login.huawei.com','https://login.huawei.com.example.org','https://fake@login.huawei.com',
+   'https://login.huawei.com:9999',portal+'?return=bad',portal+'#login','https://127.0.0.1'].map(value=>({...challengeHeaders,'x-login-url':value})),
+  ...['','other=id','x_app_id=','id&param=bad','x_app_id=id&x_app_id=id2','id\r\nextra','id#part'].map(value=>({...challengeHeaders,'x-login-appid':value}))
+ ];
+ const f=loginFixture(t,replies.map(headers=>({status:401,headers})));
+ for(let i=0;i<replies.length;i++){
+  await assert.rejects(f.session.login(f.controller.signal),{issue:'rejected',message:''});
+  await f.session.close();
+ }
+ assert.deepEqual(f.visits,[]);assert.equal(f.disposed(),replies.length);
+});
+
+test('等待 SSO 期间关窗立即停止轮询，不将后续结果当作登录成功',async t=>{
+ const f=loginFixture(t,[challenge,{status:401},valid]);
+ const pending=f.session.login(f.controller.signal);
+ await setImmediate();
+ assert.equal(f.get.mock.callCount(),2);
+ await f.page.close();
+ await assert.rejects(pending,{issue:'login-cancelled'});
+ assert.equal(f.get.mock.callCount(),2);assert.equal(f.disposed(),2);
+});
+
+test('预检直接返回有效 Token 时不重复请求或打开门户',async t=>{
+ const f=loginFixture(t,[{status:200,data:{status:'ok',result:{token:'ready'}}}]);
+ assert.equal(await f.session.login(f.controller.signal),'ready');
+ assert.deepEqual(f.visits,[]);assert.equal(f.get.mock.callCount(),1);assert.equal(f.disposed(),1);
 });
