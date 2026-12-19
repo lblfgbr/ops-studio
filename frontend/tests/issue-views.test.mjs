@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {issueHead,issueScopes,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
+import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
 
 const fragment=html=>JSDOM.fragment(html);
 
@@ -24,6 +24,14 @@ test('待处理保留列表和看板，已处理与已忽略分别计数且仅�
    [['mine','待处理2'],['closed','已处理3'],['ignored','已忽略1']]);
  }
  assert.equal(fragment(issueHead({scope:'all'})).querySelector('.iv-scope-title').textContent,'受影响的问题单');
+});
+
+test('已处理单的 DTS 状态以纯文本展示，缺少名称时回退到状态码',()=>{
+ const badge=fragment(issueDtsBadge({status:'<img src=x>',statusCode:'DTS099'}));
+ assert.equal(badge.querySelector('img'),null);
+ assert.equal(badge.textContent,'DTS <img src=x>');
+ assert.equal(fragment(issueDtsBadge({statusCode:'DTS099'})).textContent,'DTS099');
+ assert.equal(fragment(issueDtsBadge({})).textContent,'DTS 状态未知');
 });
 
 test('已处理单展示经验与解决记录，缺少经验时仅展示记录，不开放编辑和执行操作',()=>{
@@ -126,8 +134,8 @@ test('四栏看板不重复显示单据，保留勾选、真实仓库与分支�
  assert.equal(board.querySelectorAll('[data-pick]').length,rows.length);
  assert.equal(board.querySelector('.ixselected input:checked').dataset.pick,'DTS3');
  assert.equal(board.querySelector('[data-row=DTS5] .iv-card-foot span').textContent,'真实仓库');
- assert.equal(board.querySelector('[data-row=DTS5] .iv-dts-state').textContent,'DTS · 开发人员实施修改');
- assert.equal(board.querySelector('[data-row=DTS0] .iv-dts-state').textContent,'DTS · <img src=x>');
+ assert.equal(board.querySelector('.iv-dts-state'),null);
+ assert.doesNotMatch(board.textContent,/开发人员实施修改/);
  assert.equal(board.querySelector('[data-row=DTS5] .iv-tag').textContent,'验证中');
  assert.equal(board.querySelector('[data-row=DTS6] .iv-tag').textContent,'验证失败');
  assert.equal(board.querySelector('img,script'),null);

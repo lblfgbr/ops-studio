@@ -30,7 +30,8 @@ export function issueHead({scope='mine',mode='list',sync}){
 
 export function issueDtsBadge(t){
  const status=t.status||t.statusCode||'状态未知';
- return `<span class="iv-dts-state${t.developerFix?'':' other'}">DTS · ${esc(status)}</span>`;
+ const prefix=/^DTS/i.test(status)?'':'<span class="iv-prefix">DTS</span> ';
+ return `<span class="iv-dts-state">${prefix}${esc(status)}</span>`;
 }
 
 export function issueClosedCells(t,menu=''){
@@ -158,7 +159,6 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
     <button type="button" data-ix="view" data-id="${esc(t.id)}">
      <span class="iv-card-top"><span>${esc(t.id)}</span>${issueBadge(stage,run)}</span>
      <strong>${esc(t.title||'无标题')}</strong>
-     ${issueDtsBadge(t)}
      <span class="iv-meta">${esc(t.module?.name||'归属不明')}<i></i>${esc(shortVersion(t.version))}</span>
     </button>
    </div>

@@ -2976,18 +2976,33 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .iq-dts-state::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
 .ix .iq .iq-dts-state.other{color:var(--iq-dim);background:var(--kc-bg)}
 .ix .iq .iq-triage small{color:var(--iq-dim);margin-top:4px;line-height:1.5}
-.ix .iq .iq-triage .iq-ticket-cell button,.ix .iq .iq-triage td:nth-child(2) button{min-width:0;text-align:left}
-.ix .iq .iq-triage .iq-ticket-cell .ixticket{font-size:12px;font-weight:450;letter-spacing:.1px}
+.ix .iq .iq-triage .iq-ticket-cell button{min-width:0;text-align:left}
 .ix .iq .iq-triage .iq-ticket-cell .iq-ticket-title{display:block;max-width:none;font-size:14px;line-height:1.5;color:var(--iq-ink);font-weight:600}
 .ix .iq .iq-triage .iq-ticket-cell .iq-ticket-title:hover,.ix .iq .iq-triage .iq-field-link:hover{color:var(--iq-green)}
 .ix .iq .iq-triage table{table-layout:fixed;width:100%}
 .ix .iq .iq-triage table :is(td,th){white-space:normal;padding:14px 10px;line-height:1.5;overflow-wrap:anywhere}
 .ix .iq .iq-triage table th{padding-block:11px;background:#f5f8f6;color:var(--iq-dim);font-size:12px;font-weight:550}
-.ix .iq .iq-triage table tr>:first-child{padding-left:20px}
-.ix .iq .iq-triage table tr>:nth-child(2){width:20%}
-.ix .iq .iq-triage table tr>:nth-child(3),.ix .iq .iq-triage table tr>:nth-child(4){width:12%}
-.ix .iq .iq-triage table tr>:nth-child(5){width:12%;min-width:0}
-.ix .iq .iq-triage table tr>:nth-child(6){width:136px;padding-right:18px}
+.ix .iq .iq-triage .iq-code{display:flex;align-items:center;gap:3px;min-width:0}
+.ix .iq .iq-triage .iq-code .ixticket{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;user-select:all}
+.ix .iq .iq-triage .iq-code .iq-copy-id{display:inline-grid;place-items:center;width:26px;min-width:0;height:28px;padding:0;flex:none;background:none;color:var(--iq-dim);border:0;border-radius:5px;cursor:pointer}
+.ix .iq .iq-triage .iq-code .iq-copy-id:is(:hover,:focus-visible){background:#e2f2eb;color:var(--iq-green)}
+.ix .iq .iq-triage table tr>:first-child{width:196px;padding-left:16px;padding-right:0}
+.ix .iq .iq-triage table tr>:nth-child(2){width:auto}
+.ix .iq .iq-triage table tr>.iq-dts-cell{width:100px}
+.ix .iq .iq-triage table tr>:nth-last-child(5){width:16%}
+.ix .iq .iq-triage table tr>:nth-last-child(4){width:10%}
+.ix .iq .iq-triage table tr>:nth-last-child(3){width:9%}
+.ix .iq .iq-triage table tr>:nth-last-child(2){width:10%}
+.ix .iq .iq-triage table tr>:nth-last-child(1){width:124px;padding-right:14px}
+@media(min-width:821px) and (max-width:1400px){
+ .ix .iq .iq-triage table :is(td,th){padding-inline:6px}
+ .ix .iq .iq-triage table tr>:first-child{width:183px;padding-left:11px}
+ .ix .iq .iq-triage table tr>.iq-dts-cell{width:87px}
+ .ix .iq .iq-triage table tr>:nth-last-child(2){width:99px}
+ .ix .iq .iq-triage table tr>:nth-last-child(1){width:113px;padding-right:9px}
+ .ix .iq .iq-triage table .iq-code .ixpick{margin-right:3px}
+ .ix .iq .iq-triage .iq-tag{padding-inline:6px;gap:4px}
+}
 .ix .iq .iq-triage td .iq-field-link{font-size:13px;color:var(--iq-ink);text-align:left}
 .ix .iq .iq-triage td .iq-status-link{max-width:100%;text-align:left}
 .ix .iq .iq-triage td .iq-status-link:hover{text-decoration:none;filter:brightness(.96)}
@@ -3027,31 +3042,9 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .iq-modal .iq-actions{flex-wrap:wrap}
 @media(max-width:1180px){
  .ix .iq .iq-collection .iq-states{gap:2px;margin-inline:12px}
- .ix .iq .iq-triage table tr>:nth-child(6){width:116px;padding-right:9px}
- .ix .iq .iq-triage table tr>:first-child{padding-left:12px}
- .ix .iq .iq-triage table :is(td,th){padding-inline:6px}
- .ix .iq .iq-triage .iq-tag{padding-inline:6px;gap:4px}
- .ix .iq .iq-triage table tr>:nth-child(5){width:99px}
- .ix .iq .iq-triage table tr>:nth-child(2){width:18%}
- .ix .iq .iq-triage .iq-ticket-cell{gap:1px}
 }
 @media(max-width:820px){
- .ix .iq .iq-triage table thead{display:none}
- .ix .iq .iq-triage :is(table,tbody){display:block;width:100%}
- .ix .iq .iq-triage table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto auto;align-items:center;gap:8px 12px;padding:13px 15px;border-top:1px solid var(--iq-stroke)}
- .ix .iq .iq-triage table tbody tr>td:nth-child(n){display:block;grid-row:auto;grid-column:auto;border:0;padding:0;width:auto;min-width:0;max-width:none}
- .ix .iq .iq-triage table tbody tr>td:first-child{grid-area:1/1/2/3}
- .ix .iq .iq-triage table tbody tr>td:nth-child(5){grid-area:1/3;justify-self:end}
- .ix .iq .iq-triage table tbody tr>td:nth-child(2){grid-area:2/1/3/4;display:flex;align-items:center;gap:10px;padding-left:24px}
- .ix .iq .iq-triage table tbody tr>td:nth-child(2)>div{min-width:0}
- .ix .iq .iq-triage table tbody tr>td:nth-child(3){grid-area:3/1;padding-left:24px}
- .ix .iq .iq-triage table tbody tr>td:nth-child(4){grid-area:3/2}
- .ix .iq .iq-triage table tbody tr>td:nth-child(6){grid-area:3/3}
- .ix .iq .iq-triage .iq-ticket-cell .iq-ticket-title{font-size:13px}
- .ix .iq .iq-triage .iq-ticket-cell small{font-size:11px;margin-top:2px}
- .ix .iq .iq-triage table td .iq-target{padding:0}
- .ix .iq .iq-triage .ixops button:first-child{min-width:0}
- .ix .iq .iq-triage table td:nth-child(2) .iq-version{flex:none}
+ .ix .iq .iq-triage .iq-code .ixpick{margin-right:3px}
  .ix .iq .iq-collection .iq-states{width:auto;justify-content:flex-start}
  .ix .iq .iq-collection .iq-states button{padding:6px 8px}
  .ix .iq .iq-collection .iq-states b{margin-left:3px}
@@ -3074,9 +3067,53 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 }
 @media(prefers-reduced-motion:reduce){.ix .iq .iq-loader:after{animation:none}}
 
+.ix .iq .iq-triage{container-type:inline-size}
+.ix .iq .iq-triage table tr>td:nth-child(2) button.iq-ticket-title{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.ix .iq .iq-triage .iq-dts-state .iq-prefix{display:none}
+@container (max-width:914px){
+ .ix .iq .iq-triage table thead{display:none}
+ .ix .iq .iq-triage :is(table,tbody){display:block;width:100%}
+ .ix .iq .iq-triage table tbody tr{display:grid;align-items:center;gap:7px;padding:12px;border-top:1px solid var(--iq-stroke);
+  grid-template-columns:166px minmax(0,1fr) minmax(0,1fr) 149px 94px;
+  grid-template-areas:"code title title title actions" "version module kind workflow actions"}
+ .ix .iq .iq-triage tr:has(.iq-dts-cell){grid-template-areas:"code title title dts actions" "version module kind workflow actions"}
+ .ix .iq .iq-triage table tbody tr[data-row]>td{display:block;border:0;padding:0;width:auto;min-width:0;max-width:none}
+ .ix .iq .iq-triage table tbody tr>td:first-child{grid-area:code}
+ .ix .iq .iq-triage table tbody tr>td:nth-child(2){grid-area:title}
+ .ix .iq .iq-triage table tbody tr>td.iq-dts-cell{grid-area:dts}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(5){grid-area:version}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(4){grid-area:module}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(3){grid-area:kind}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(2){grid-area:workflow}
+ .ix .iq .iq-triage table tbody tr>td.ixops{grid-area:actions}
+ .ix .iq .iq-triage .iq-dts-state{padding-inline:4px;gap:3px}
+ .ix .iq .iq-triage .iq-dts-state .iq-prefix{display:inline}
+}
+@container (max-width:635px){
+ .ix .iq .iq-triage table tbody tr{gap:8px 12px;padding:13px 15px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;
+  grid-template-areas:"code code workflow" "title title title" "version version version" "module kind actions"}
+ .ix .iq .iq-triage tr:has(.iq-dts-cell){
+  grid-template-areas:"code code dts" "title title title" "version version version" "module kind workflow" "actions actions actions"}
+ .ix .iq .iq-triage table tbody tr>td.iq-dts-cell{justify-self:end}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(2),.ix .iq .iq-triage table tbody tr>td.ixops{justify-self:end}
+ .ix .iq .iq-triage table tbody tr[data-row]>td:nth-last-child(5){display:flex;align-items:center;gap:10px}
+ .ix .iq .iq-triage table tbody tr>td:nth-last-child(5)>div{min-width:0}
+ .ix .iq .iq-triage .iq-code .iq-copy-id{width:30px;height:32px}
+ .ix .iq .iq-triage .iq-ticket-cell .iq-ticket-title{font-size:13px}
+ .ix .iq .iq-triage .iq-ticket-cell small{font-size:11px;margin-top:2px}
+ .ix .iq .iq-triage table td .iq-target{padding:0}
+ .ix .iq .iq-triage .ixops button:first-child{min-width:0}
+ .ix .iq .iq-triage table td .iq-version{flex:none}
+}
+@media(max-width:520px){
+ .ix .iq .iq-triage table tbody tr{gap:6px;padding:10px 12px}
+ .ix .iq .iq-triage tr:has(.iq-dts-cell){
+  grid-template-areas:"code code workflow" "title title title" "dts dts dts" "version version version" "module kind actions"}
+ .ix .iq .iq-triage table tbody tr>td.iq-dts-cell{justify-self:start}
+}
 .ix .iq .iq-candidates{display:flex;gap:8px;flex-wrap:wrap}
 .ix .iq .iq-candidates button{white-space:normal;text-align:left;overflow-wrap:anywhere;font-size:13px}
-.ix .iq .iq-triage table td:nth-child(2) button.iq-version{min-width:0;width:fit-content}
+.ix .iq .iq-triage table td:nth-last-child(5) button.iq-version{min-width:0;width:fit-content}
 .ix .iq .iq-filters{column-gap:12px;row-gap:12px}
 .ix .iq .iq-filters .iq-inline{flex:1 1 auto;justify-content:flex-end}
 .ix .iq .iq-filters .iq-query{flex:1 1 195px;max-width:275px}
@@ -3086,7 +3123,7 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 }
 @media(max-width:820px){
  .ix .iq .iq-filters .iq-query{max-width:100%}
- .ix .iq .iq-triage table td:nth-child(2) button.iq-version{width:auto}
+ .ix .iq .iq-triage table td:nth-last-child(5) button.iq-version{width:auto}
  .ix .iq .iq-subtabs{margin-bottom:-10px}
 }
 @media(max-width:560px){
@@ -18065,7 +18102,11 @@ function createIssueFlow(){
  const ignored=new Set(history.state?.ignoredIssues??[]);
  const developer=t=>['开发人员实施修改','开发人员修改'].includes(displayStatus(t).trim());
  const inTodo=t=>!ignored.has(t.id)&&developer(t)&&(t.mine||manuallyAdded.has(t.id));
- const dtsBadge=t=>`<span class="iq-dts-state${developer(t)?'':' other'}">DTS · ${esc(displayStatus(t)||'状态未知')}</span>`;
+ const dtsBadge=t=>{
+  const status=displayStatus(t)||'状态未知';
+  const prefix=/^DTS/i.test(status)?'':'<span class="iq-prefix">DTS</span> ';
+  return `<span class="iq-dts-state other">${prefix}${esc(status)}</span>`;
+ };
  const destination=t=>closed(t)?'已处理':developer(t)&&(t.mine||manuallyAdded.has(t.id))?'待处理':'暂不列入';
 
  // 两种模拟记录共用同一份示例单据，不读取本机 DTS 或 Pi。
@@ -19176,7 +19217,6 @@ function createIssueFlow(){
    ${ui.batch||ui.picked.size?pick(t):''}<button type="button" data-iq="info" ${byId(t)}>
     <span class="iq-line"><span class="iq-code">${t.id}</span>${tag(t)}</span>
     <strong>${esc(t.title)}</strong>
-    ${dtsBadge(t)}
     <span class="iq-meta">${esc(t.module||'归属不明')}<i></i>${esc(shortVersion(t))}</span>
    </button><div class="iq-card-branch">${targetButton(t)}</div><div class="iq-card-foot"><span>${esc(repoCaption(t))}</span>${action(t)}</div>
   </article>`;
@@ -19274,17 +19314,20 @@ function createIssueFlow(){
   const waiting=t.stage==='identifying',check=t.stage==='check';
   const issue=({kind:'分类失败',images:'截图下载失败',off:'分类未开启',stale:'配置已变更',interrupted:'识别中断',missing:'缺少模块',module:'模块冲突'})[t.reason];
   const link=(k,label,style='')=>`<button type="button" class="${style}" data-iq="${k}" ${byId(t)}>${label}</button>`;
+  const selectable=!ignored.has(t.id)&&!closed(t);
+  const ticket=`<td><div class="iq-code">${selectable?pick(t):''}${link('info',esc(t.id),'ixticket')}
+   <button type="button" class="iq-copy-id" data-iq="copyId" ${byId(t)} title="复制问题单编码" aria-label="复制问题单编码 ${esc(t.id)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div></td>
+   <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}${selectable&&manuallyAdded.has(t.id)&&!t.mine?'<small><span class="iq-by-id">按号抓取</span></small>':''}</div></div></td>
+   ${ui.scope==='closed'?`<td class="iq-dts-cell">${dtsBadge(t)}</td>`:''}`;
   if(ignored.has(t.id))return `<tr data-row="${t.id}">
-   <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}
-    <small>${link('info',t.id,'ixticket')}${dtsBadge(t)}</small></div></div></td>
+   ${ticket}
    <td>${versionButton(t)}<small>${esc(t.branch)}</small></td>
    <td>${esc(t.module||'待确认')}</td><td>${esc(t.kind||'未识别')}</td>
    <td>${destination(t)}</td><td class="ixops"><div>${link('restoreIssue','恢复','iq-primary-link')}</div></td></tr>`;
   if(closed(t)){
    const row=experienceDemo.get(t.id),state=row?experienceFlow.status(row):'待核实';
    return `<tr data-row="${t.id}">
-    <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}
-     <small>${link('info',t.id,'ixticket')}${dtsBadge(t)}</small></div></div></td>
+    ${ticket}
     <td>${versionButton(t)}<small>${esc(t.branch)}</small></td>
     <td>${esc(t.module)}</td><td>${esc(t.kind)}</td>
     <td><span class="iq-tag iq-${state==='待确认'?'warm':state==='已确认'?'good':'plain'}">${state}</span></td>
@@ -19292,8 +19335,7 @@ function createIssueFlow(){
      <button type="button" class="iq-ellipsis" data-iq="more" ${byId(t)} aria-label="更多操作 · ${t.id}" aria-haspopup="menu" aria-expanded="false">${moreIcon}</button></div></td></tr>`;
   }
   return `<tr class="${ui.picked.has(t.id)?'ixselected':''}" data-row="${t.id}">
-   <td><div class="iq-ticket-cell">${pick(t)}<div>${link('info',esc(t.title),'iq-ticket-title')}
-   <small>${link('info',t.id,'ixticket')}${dtsBadge(t)}${manuallyAdded.has(t.id)&&!t.mine?'<span class="iq-by-id">按号抓取</span>':''}</small></div></div></td>
+   ${ticket}
    <td>${versionButton(t)}<div>${targetButton(t)}</div></td>
    <td>${waiting?'推断中':link('result',esc(t.module||'待确认'),'iq-field-link')}<small>${waiting?'':t.manual?'手动修正':!t.module?'待复核':t.reason==='images'?'低置信度':cfg.text?'高置信度':'规则识别'}</small></td>
    <td>${waiting?'等待分类':link('result',esc(t.kind||'未识别'),'iq-field-link')}<small>${waiting?'':t.kindManual?'手动修正':t.reason==='images'?'低置信度':t.kind?'高置信度':'待复核'}</small></td>
@@ -19303,7 +19345,7 @@ function createIssueFlow(){
  function issueList(list){
   const all=list.length&&list.every(t=>ui.picked.has(t.id));
   return `<div class="iq-wide iq-triage"><table aria-label="问题单列表"><thead><tr>
-   <th>${['closed','ignored'].includes(ui.scope)?'':`<input type="checkbox" class="ixpick" id="iq-all" aria-label="全选当前筛选结果" ${all?'checked':''} ${list.length?'':'disabled'}>`}问题单 / DTS 状态</th>
+   <th>${['closed','ignored'].includes(ui.scope)?'':`<input type="checkbox" class="ixpick" id="iq-all" aria-label="全选当前筛选结果" ${all?'checked':''} ${list.length?'':'disabled'}>`}问题单编码</th><th>问题标题</th>${ui.scope==='closed'?'<th class="iq-dts-cell">DTS 状态</th>':''}
    ${['版本 / 目标分支','业务模块','问题类型',ui.scope==='ignored'?'恢复后':ui.scope==='closed'?'经验状态':'自动化状态','下一步'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead>
    <tbody>${list.map(listRow).join('')}</tbody></table>${list.length?'':empty()}</div>`;
  }
@@ -19462,7 +19504,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.283 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -19495,7 +19537,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.283 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -19528,7 +19570,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.283 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -19547,7 +19589,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.283 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -20147,6 +20189,15 @@ function createIssueFlow(){
    if(el.dataset.iq==='config')return recognition.select(el.dataset.value);
   }
   const key=el.dataset.iq,t=get(el.dataset.iqid||ui.id),list=shown();
+  if(key==='copyId'&&t){
+   copyToClipboard(t.id).then(()=>showToast('已复制问题单编码'),()=>{
+    const text=el.parentElement.querySelector('.ixticket');
+    const selection=window.getSelection();
+    selection?.selectAllChildren(text);
+    showToast('复制失败，请手动复制单号');
+   });
+   return;
+  }
   if(key==='transition'){
    const value=el.dataset.value;
    if(value==='forget'){
@@ -20432,7 +20483,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.282 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.283 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -20885,7 +20936,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.282</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.282</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.283</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.283</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -23229,7 +23280,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.282 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.283 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}

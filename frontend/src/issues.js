@@ -14,6 +14,7 @@ import {createRecognition} from './issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 
 const icons={
+ copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/>',
  file:'<path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h8"/>',
  more:'<path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/>',
  wrench:'<path d="M14.5 6.5 19 2a6 6 0 0 0-7.3 7.3L3 18a2.1 2.1 0 1 0 3 3l8.7-8.7A6 6 0 0 0 22 5l-4.5 4.5z"/>',
@@ -105,6 +106,7 @@ root.addEventListener('error',event=>{
 root.addEventListener('click',event=>{
  const button=event.target.closest('button');
  if(!button)return;
+ if(button.matches('[data-copy-ticket]'))return void copyTicketId(button);
  if(button.matches('[data-shot]'))return issueDiagnostics.viewScreenshot(button);
  if(button.matches('[data-issue-copy]')){event.preventDefault();void issueDiagnostics.copy(button)}
  if(button.matches('[data-issue-report-copy]'))void issueDiagnostics.copyReport(button);
@@ -1085,20 +1087,48 @@ function experienceLink(t,detail=false){
  const label=t.experience==='待确认'?'经验待确认':'经验 · '+esc(t.experience);
  return `<small><a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${label}${detail?' · 去知识中心':''}</a></small>`;
 }
+let copyFeedbackTimer;
+async function copyTicketId(button){
+ const id=button.dataset.copyTicket,feedback=root.querySelector('#iv-copy-feedback');
+ let copied=false;
+ try{
+  await navigator.clipboard.writeText(id);
+  copied=true;
+ }catch{
+  // Intranet HTTP pages may not expose the Clipboard API. Copy plain text, not the DTS link.
+  if(!button.isConnected)return;
+  const field=document.createElement('textarea');
+  field.value=id;field.readOnly=true;
+  field.style.cssText='position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.append(field);
+  try{field.select();copied=document.execCommand?.('copy')}
+  catch{copied=false}
+  finally{field.remove();button.focus({preventScroll:true})}
+  if(!copied)window.getSelection()?.selectAllChildren(button.parentElement.querySelector('.ixticket'));
+ }
+ if(!feedback.isConnected)return;
+ feedback.textContent=copied?'已复制问题单编码':'复制失败，请手动复制单号';
+ clearTimeout(copyFeedbackTimer);
+ copyFeedbackTimer=setTimeout(()=>{feedback.textContent=''},2400);
+}
 function list(){
  const items=visible();
  if(!items.length){
   const message=scope==='ignored'&&!inScope().length?'暂无已忽略的问题单':scope==='closed'&&!inScope().length?'暂无 DTS 已关闭的问题单':
    scope==='mine'&&!inScope().length?(syncing?'正在读取待处理单…':syncError||!snapshot?'暂无待处理数据':'当前没有待处理的问题单'):'没有匹配的问题单，请调整筛选条件或按单号抓取';
-  return `<tr><td colspan="6">${message}</td></tr>`;
+  return `<tr><td colspan="${scope==='closed'?8:7}">${message}</td></tr>`;
  }
  return items.map(t=>{
   const {m,title}=result(t),id=esc(t.id),run=latestFor(t);
   const pick=t.closed||t.ignored?'':`<input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>`;
-  const ticket=`<td><div class="iv-ticket-cell">${pick}
-    <div><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
-     <small><a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${id}</a>${issueDtsBadge(t)}${!t.closed&&!t.ignored&&t.manualTodoAt?'<span class="iv-by-id">按号抓取</span>':''}</small>
-    </div></div></td>`;
+  const ticket=`<td><div class="iv-code">${pick}
+    <a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${id}</a>
+    <button type="button" class="iv-copy-id" data-copy-ticket="${id}" title="复制问题单编码" aria-label="复制问题单编码 ${id}">${kcIcon('copy')}</button>
+   </div></td>
+   <td><div class="iv-ticket-cell"><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
+    ${!t.closed&&!t.ignored&&t.manualTodoAt?'<small><span class="iv-by-id">按号抓取</span></small>':''}
+   </div></td>
+   ${scope==='closed'?`<td class="iv-dts-cell">${issueDtsBadge(t)}</td>`:''}`;
   if(t.closed||t.ignored){
    const cells=t.ignored?`<td>${restoreName(t.restoreScope)}</td>
     <td class="ixops"><div><button type="button" data-ix="restore" data-id="${id}" ${syncing?'disabled':''}>恢复</button></div></td>`:issueClosedCells(t,issueMenu(t));
@@ -1156,7 +1186,8 @@ function collection(){
  <div id="ixprogress" role="status">${progress()}</div>
  <div id="ix-refresh-status" role="status"></div>
  ${fetchProblems}
- ${board?'':`<div class="iv-wide iv-triage"><table aria-label="问题单列表"><thead><tr><th>${archived?'':all}问题单 / DTS 状态</th>${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
+ ${board?'':`<div class="iv-wide iv-triage"><table aria-label="问题单列表"><thead><tr><th>${archived?'':all}问题单编码</th><th>问题标题</th>${scope==='closed'?'<th class="iv-dts-cell">DTS 状态</th>':''}${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
+ <div id="iv-copy-feedback" role="status"></div>
  <div class="ixfoot" role="status">${esc(summary())}</div></section>
  ${board?`<div id="ixrows" class="iv-board">${boardContent()}</div>`:''}`;
 }
@@ -1280,7 +1311,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.282 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.283 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
 ${runs?`<div class="ixline">${analysis.active()?'<button class="kc-btn" data-fx="runs">返回解决任务</button>':'<button class="kc-btn" data-ia="settings">分析能力</button>'}<button class="kc-btn" data-ix="back">返回问题单列表</button></div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>

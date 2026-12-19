@@ -11,9 +11,9 @@
 .ix .iv-collection .ixbar{padding-top:13px}
 .ix .iv-collection .iv-muted{font-size:13px;color:var(--kc-muted)}
 .ix .iv-collection .iv-by-id{color:var(--kc-green);font-weight:500}
-.ix .iv-dts-state{display:inline-flex;align-items:center;gap:5px;border-radius:5px;background:var(--kc-pale);color:var(--kc-green);font-size:12px;line-height:1.6;font-weight:550;padding:1px 7px;overflow-wrap:anywhere}
+.ix .iv-dts-state{display:inline-flex;align-items:center;gap:5px;border-radius:5px;background:var(--kc-bg);color:var(--kc-muted);font-size:12px;line-height:1.6;font-weight:550;padding:1px 7px;overflow-wrap:anywhere}
 .ix .iv-dts-state::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
-.ix .iv-dts-state.other{color:var(--kc-muted);background:var(--kc-bg)}
+.ix .iv-dts-state .iv-prefix{display:none}
 .ix .iv-environment{white-space:normal;font-size:13px;line-height:1.65;margin-top:6px}
 .ix .iv-environment strong{color:var(--kc-green);margin-right:9px}
 .ix .iv-environment .iv-link-actions{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:5px}
@@ -237,22 +237,27 @@
 .ix #ixstate b{font-size:12px;margin-left:4px;opacity:.86;font-variant-numeric:tabular-nums}
 .ix #ixstate button:hover{background:#eaf0ec}
 .ix #ixstate [aria-pressed=true]{font-weight:650;background:#dceee5;color:#10654e}
-.ix .iv-triage .iv-ticket-cell{display:flex;align-items:center;min-width:0;gap:5px}
-.ix .iv-triage .iv-ticket-cell>div{white-space:normal;overflow-wrap:anywhere;min-width:0}
-.ix .iv-triage .iv-ticket-cell small{display:flex;align-items:center;flex-wrap:wrap;gap:3px 9px}
+.ix .iv-triage{container-type:inline-size}
+.ix .iv-triage .iv-code{display:flex;align-items:center;gap:3px;min-width:0}
+.ix .iv-triage .iv-code .ixticket{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;user-select:all}
+.ix .iv-triage .iv-code .iv-copy-id{display:inline-grid;place-items:center;width:26px;min-width:0;height:28px;flex:none;color:#63786f;border-radius:5px}
+.ix .iv-triage .iv-copy-id svg{width:15px;height:15px}
+.ix .iv-triage .iv-copy-id:is(:hover,:focus-visible){background:var(--kc-pale);color:var(--kc-green)}
+.ix #iv-copy-feedback:not(:empty){position:fixed;bottom:24px;right:24px;z-index:1000;pointer-events:none;padding:12px 16px;background:#243644;color:white;font-size:13px;border-radius:9px;box-shadow:0 8px 24px #172d2426}
 .ix .iv-triage small{color:#63786f;margin-top:4px;line-height:1.5}
-.ix .iv-triage .iv-ticket-cell button,.ix .iv-triage td:nth-child(2) button{min-width:0;text-align:left}
-.ix .iv-triage .iv-ticket-cell .ixticket{font-size:12px;font-weight:450;letter-spacing:.1px}
-.ix .iv-triage .iv-ticket-cell .iv-ticket-title{display:block;min-width:0;max-width:100%;font-size:14px;line-height:1.5;color:var(--kc-text);font-weight:600}
+.ix .iv-triage .iv-ticket-cell .iv-ticket-title{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:14px;line-height:1.5;color:var(--kc-text);font-weight:600}
 .ix .iv-triage .iv-ticket-cell .iv-ticket-title:hover,.ix .iv-triage .iv-field:hover{color:var(--kc-green)}
 .ix .iv-triage table{table-layout:fixed;width:100%}
 .ix .iv-triage table :is(td,th){white-space:normal;padding:14px 10px;line-height:1.5;overflow-wrap:anywhere}
 .ix .iv-triage table th{padding-block:11px;background:#f5f8f6;color:#63786f;font-size:12px;font-weight:550}
-.ix .iv-triage table tr>:first-child{padding-left:20px}
-.ix .iv-triage table tr>:nth-child(2){width:20%}
-.ix .iv-triage table tr>:nth-child(3),.ix .iv-triage table tr>:nth-child(4){width:12%}
-.ix .iv-triage table tr>:nth-child(5){width:12%;min-width:0}
-.ix .iv-triage table tr>:nth-child(6){width:136px;padding-right:18px}
+.ix .iv-triage table tr>:first-child{padding-left:16px;padding-right:0}
+.ix .iv-triage th:first-child{width:196px}
+.ix .iv-triage th.iv-dts-cell{width:100px}
+.ix .iv-triage th:nth-last-child(5){width:16%}
+.ix .iv-triage th:nth-last-child(4),.ix .iv-triage th:nth-last-child(2){width:10%}
+.ix .iv-triage th:nth-last-child(3){width:9%}
+.ix .iv-triage th:last-child{width:124px}
+.ix .iv-triage table tr>:last-child{padding-right:14px}
 .ix .iv-triage td .iv-field{font-size:13px;color:var(--kc-text);text-align:left}
 .ix .iv-triage td .iv-status{max-width:100%;text-align:left}
 .ix .iv-triage td .iv-status:hover{text-decoration:none;filter:brightness(.96)}
@@ -264,33 +269,51 @@
 .ix .iv-triage :is(.iv-more,.iv-records):hover{background:var(--kc-pale)}
 .ix .iv-triage tr:has(.iv-more[aria-expanded=true]),.ix .iv-triage tr:has(.iv-more[aria-expanded=true])>td{background:var(--kc-pale)}
 .ix .iv-triage .ixops .iv-more[aria-expanded=true],.ix .kc-btn.iv-more[aria-expanded=true]{background:#d6eae1;color:var(--kc-green)}
-@media(max-width:1180px){
- .ix .iv-triage table tr>:nth-child(6){width:116px;padding-right:9px}
- .ix .iv-triage table tr>:first-child{padding-left:12px}
+@media(max-width:1400px){
  .ix .iv-triage table :is(td,th){padding-inline:6px}
+ .ix .iv-triage table tr>:first-child{padding-left:11px}
+ .ix .iv-triage table tr>:last-child{padding-right:9px}
+ .ix .iv-triage th:first-child{width:183px}
+ .ix .iv-triage th.iv-dts-cell{width:87px}
+ .ix .iv-triage th:nth-last-child(2){width:99px}
+ .ix .iv-triage th:last-child{width:113px}
+ .ix .iv-triage .iv-code .ixpick{margin-right:3px}
  .ix .iv-triage .iv-tag{padding-inline:6px;gap:4px}
- .ix .iv-triage table tr>:nth-child(5){width:99px}
- .ix .iv-triage table tr>:nth-child(2){width:18%}
- .ix .iv-triage .iv-ticket-cell{gap:1px}
 }
-@media(max-width:820px){
+@container (max-width:914px){
  .ix .iv-triage table thead{display:none}
  .ix .iv-triage :is(table,tbody){display:block;width:100%}
- .ix .iv-triage table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto auto;align-items:center;gap:8px 12px;padding:13px 15px;border-top:1px solid var(--kc-line)}
- .ix .iv-triage table tbody tr>td:nth-child(n){display:block;grid-row:auto;grid-column:auto;border:0;padding:0;width:auto;min-width:0;max-width:none}
- .ix .iv-triage table tbody tr>td:first-child{grid-area:1/1/2/3}
- .ix .iv-triage table tbody tr>td:nth-child(5){grid-area:1/3;justify-self:end}
- .ix .iv-triage table tbody tr>td:nth-child(2){grid-area:2/1/3/4;display:flex;align-items:center;gap:10px;padding-left:24px}
- .ix .iv-triage table tbody tr>td:nth-child(2)>div{min-width:0}
- .ix .iv-triage table tbody tr>td:nth-child(3){grid-area:3/1;padding-left:24px}
- .ix .iv-closed .iv-triage table tbody tr>td:is(:nth-child(2),:nth-child(3)){padding-left:0}
- .ix .iv-triage table tbody tr>td:nth-child(4){grid-area:3/2}
- .ix .iv-triage table tbody tr>td:nth-child(6){grid-area:3/3}
+ .ix .iv-triage table tbody tr{display:grid;align-items:center;gap:7px;padding:12px;border-top:1px solid var(--kc-line);
+  grid-template-columns:166px minmax(0,1fr) minmax(0,1fr) 149px 94px;
+  grid-template-areas:"code title title title actions" "version module kind workflow actions"}
+ .ix .iv-triage tr:has(.iv-dts-cell){grid-template-areas:"code title title dts actions" "version module kind workflow actions"}
+ .ix .iv-triage table tbody tr[data-row]>td{display:block;border:0;padding:0;width:auto;min-width:0;max-width:none}
+ .ix .iv-triage tr[data-row]>td:first-child{grid-area:code}
+ .ix .iv-triage td:nth-child(2){grid-area:title}
+ .ix .iv-triage td.iv-dts-cell{grid-area:dts}
+ .ix .iv-triage td:nth-last-child(5){grid-area:version}
+ .ix .iv-triage td:nth-last-child(4){grid-area:module}
+ .ix .iv-triage td:nth-last-child(3){grid-area:kind}
+ .ix .iv-triage td:nth-last-child(2){grid-area:workflow}
+ .ix .iv-triage td.ixops{grid-area:actions}
+ .ix .iv-triage .iv-dts-state{padding-inline:4px;gap:3px}
+ .ix .iv-triage .iv-dts-state .iv-prefix{display:inline}
+}
+@container (max-width:635px){
+ .ix .iv-triage table tbody tr{gap:8px 12px;padding:13px 15px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;
+  grid-template-areas:"code code workflow" "title title title" "version version version" "module kind actions"}
+ .ix .iv-triage tr:has(.iv-dts-cell){
+  grid-template-areas:"code code dts" "title title title" "version version version" "module kind workflow" "actions actions actions"}
+ .ix .iv-triage td.iv-dts-cell{justify-self:end}
+ .ix .iv-triage td:nth-last-child(2),.ix .iv-triage td.ixops{justify-self:end}
+ .ix .iv-triage table tbody tr[data-row]>td:nth-last-child(5){display:flex;align-items:center;gap:10px}
+ .ix .iv-triage td:nth-last-child(5)>div{min-width:0}
+ .ix .iv-triage .iv-code .iv-copy-id{width:30px;height:32px}
  .ix .iv-triage .iv-ticket-cell .iv-ticket-title{font-size:13px}
  .ix .iv-triage .iv-ticket-cell small{font-size:11px;margin-top:2px}
  .ix .iv-triage table td .iv-target{padding:0}
  .ix .iv-triage .ixops button:first-child{min-width:0}
- .ix .iv-triage table td:nth-child(2) .iv-version{flex:none}
+ .ix .iv-triage table td .iv-version{flex:none}
 }
 
 .ix #ixdialog [data-ticket-view] h2{flex:1;min-width:min(220px,100%)}
@@ -312,8 +335,7 @@
 @media(max-width:820px){
  .ix #ixstate{margin:0 10px 12px;gap:4px}
  .ix #ixstate button{font-size:12px}
- .ix .iv-triage table tbody tr>td[colspan]{grid-column:1/-1}
- .ix .iv-triage table tbody tr>td:nth-child(2) .iv-target span{min-width:0}
+ .ix .iv-triage td .iv-target span{min-width:0}
 }
 @media(max-width:520px){
  .ix #ixdialog [data-ticket-view] h2{flex-basis:100%;min-width:0}
@@ -321,8 +343,10 @@
  .ix .iv-tabs{justify-content:space-between;gap:4px}
  .ix .iv-tabs button{font-size:13px}
  .ix .it-view .iv-tabs{padding-inline:14px}
- .ix .iv-triage table tbody tr{gap:8px}
- .ix .iv-triage table tbody tr>td:nth-child(4){max-width:6em}
+ .ix .iv-triage table tbody tr{gap:6px;padding:10px 12px}
+ .ix .iv-triage tr:has(.iv-dts-cell){
+  grid-template-areas:"code code workflow" "title title title" "dts dts dts" "version version version" "module kind actions"}
+ .ix .iv-triage td.iv-dts-cell{justify-self:start}
  .ix .iv-triage .ixops>div:first-child{flex-wrap:wrap}
 }
 @media(max-width:720px),(pointer:coarse){
