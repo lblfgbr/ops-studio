@@ -1,4 +1,5 @@
 import type {osmuRoutes} from '../osmu/jobs.js';
+import type {EnvironmentLink} from './issue-environment.js';
 import {confirmedLessons,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
@@ -25,14 +26,14 @@ const options=z.object({repository:z.boolean(),knowledge:z.boolean(),logs:z.bool
 export const materialChoice=z.object({services:names.optional(),logId:z.uuid().optional()}).strict();
 type Scope=z.infer<typeof scope>;
 type Settings=z.infer<typeof options>;
-type Ticket={title:string;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
+type Ticket={title:string;environmentLink?:EnvironmentLink|undefined;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
 type Target={id:string;branch:string;repositories:string[];materials?:z.infer<typeof materialChoice>|undefined};
 type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|{
  source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
 };
 type Receipt={key:string;expires:number;log:LogSummary};
 type Prepared={lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
- options:Settings;log?:LogSummary;key:string};
+ options:Settings;log?:LogSummary;key:string;osmuKey:string};
 const target=z.object({
  id:z.string().regex(/^DTS\d{5,24}$/),branch:z.string().trim().max(200),
  repositories:z.array(repo).max(100).refine(unique),materials:materialChoice.optional()
@@ -165,11 +166,14 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    if(current.moduleName!==moduleName||current.versionCode!==version)return [];
    return confirmedLessons(store,scope).filter(l=>eligible.get(l.id)===l.revision);
   };
-  const result:Prepared={moduleName,version,query,services,available,documents,lessons,options,key};
+  // A ticket-level link is a local default, independent of the log gateway.
+  // Moving to another environment invalidates prior OSMU jobs and receipts.
+  const osmuKey=ticket.environmentLink?.id?key+':'+ticket.environmentLink.id:key;
+  const result:Prepared={moduleName,version,query,services,available,documents,lessons,options,key,osmuKey};
   if(item.materials?.logId){
    const receipt=store.getRecord<Receipt>(receipts,item.materials.logId);
    const allowed=receipt&&('source' in receipt.log?osmu:providers.logs);
-   if(!options.logs||!allowed||!receipt||receipt.expires<Date.now()||receipt.key!==key)throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
+   if(!options.logs||!allowed||!receipt||receipt.expires<Date.now()||receipt.key!==('source' in receipt.log?osmuKey:key))throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
    result.log=receipt.log;
   }
   return result;
@@ -257,7 +261,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
   return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.options.logs&&!!providers.logs,
-   canCollect:plan.options.logs&&hasOsmu()};
+   environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu()};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());
  purge();
@@ -288,13 +292,13 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   app.post(path+'/osmu',async(req,reply)=>{
    const {selection:range,...item}=source.extend({selection}).parse(req.body);
    const plan=checked(item);
-   const job=osmu.start({...range,services:plan.services},plan.key);
+   const job=osmu.start({...range,services:plan.services},plan.osmuKey);
    return reply.code(202).header('Cache-Control','no-store').send({job});
   });
   app.post(path+'/osmu/summary',async(req,reply)=>{
    const {jobId,...item}=source.extend({jobId:z.uuid()}).parse(req.body);
    const plan=checked(item);
-   const job=osmu.read(jobId,plan.key);
+   const job=osmu.read(jobId,plan.osmuKey);
    if(job.status!=='finished')throw conflict('采集任务尚未完成，请查看采集进度');
    const results=job.items.filter(i=>i.state==='downloaded'&&i.summary&&plan.services.includes(i.service));
    if(!results.length)throw conflict('没有可用的日志摘要，可跳过日志继续分析');
@@ -303,7 +307,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    // Re-opening the same result does not create unbounded receipts.
    const logId=job.id;
    purge();
-   store.putRecord(receipts,logId,{log,key:plan.key,expires:Date.now()+15*60_000});
+   store.putRecord(receipts,logId,{log,key:plan.osmuKey,expires:Date.now()+15*60_000});
    return reply.header('Cache-Control','no-store').send({logId,log});
   });
  }

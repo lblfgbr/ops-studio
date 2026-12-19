@@ -1,7 +1,8 @@
 import {experienceRoutes,type Description} from './experience.js';
 import {experienceText} from './experience-evidence.js';
 import {read} from './issue-dts.js';
-import {isDtsCancelled,isDtsClosed} from './dts-status.js';
+import {issueEnvironments} from './issue-environment.js';
+import {isDtsCancelled,isDtsClosed,isDtsDeveloperFix} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes} from './fixes.js';
 import {maxScreenshotHtml} from './screenshot-source.js';
@@ -38,6 +39,7 @@ const rerun=z.object({
  ids:z.array(ticketId).min(1),version:z.boolean(),module:z.boolean(),category:z.boolean().default(false),overwrite:z.boolean().default(false)
 }).strict().refine(input=>input.version||input.module||input.category);
 const selection=z.object({ids:z.array(ticketId).min(1)}).strict();
+const ignore=selection.extend({ignored:z.boolean()});
 const batch=selection.extend({ids:selection.shape.ids.max(20),selectedOnly:z.boolean().default(false)});
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
@@ -113,7 +115,8 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
   hasScreenshots=true;
   for(const key of ['src','data-src','data-original'])sources.update(attrs[key]??'').update('\0');
  });
- return {id,...(occurredAt?{occurredAt}:{}),title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
+ const statusCode=plain(t.dtsStatus,60);
+ return {id,...(occurredAt?{occurredAt}:{}),title:plain(t.briefDesc,500),status:plain(t.dtsStatusName,100)||statusCode,statusCode,severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
   detail,...typeof t.detailDesc==='string'?{hasScreenshots}:{},...hasScreenshots?{imageSourceKey:sources.digest('hex')}:{},
@@ -121,14 +124,25 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string};
+type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
 const closed=(ticket:Ticket)=>isDtsClosed(ticket.status||'',ticket.statusCode);
+const developerFix=(ticket:Ticket)=>isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
+
+function refreshedTicket(id:string,row:Record<string,unknown>,previous?:Ticket){
+ const ticket:Ticket=ticketFromRow(id,row,previous?.occurredAt);
+ if(previous?.manual)ticket.manual=previous.manual;
+ if(previous?.manualEnvironmentId)ticket.manualEnvironmentId=previous.manualEnvironmentId;
+ if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
+ if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
+ if(previous?.ignored!==undefined)ticket.ignored=previous.ignored;
+ return ticket;
+}
 
 // Keep the server's personal queue separate. A manual fetch survives the next
 // complete sync and status refreshes can move it out of, or back into, the inbox.
 function todoView(tickets:Ticket[],snapshot?:TodoSnapshot){
- const open=tickets.filter(t=>!closed(t)&&!isDtsCancelled(t.status||''));
+ const open=tickets.filter(t=>!t.ignored&&developerFix(t));
  const available=new Set(open.map(t=>t.id));
  const ids=new Set(snapshot?.ids.filter(id=>available.has(id)));
  let at='';
@@ -319,25 +333,31 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    const row=list.get(id)!;
    const previous=store.getRecord<Ticket>('issue-data',id);
    if(!previous)added++;
-   const syncKey=(signature:string)=>createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,signature])).digest('hex');
-   const key=syncKey(stamp);
+   // Distinguish a name supplied only by details from a name that just vanished
+   // from the list. Keep existing cache keys for named and code-only tickets.
+   const nodeName=plain(row.dtsStatusName,100);
+   const syncKey=(ticket:Ticket,signature=stamp)=>createHash('sha256').update(JSON.stringify([
+    row.updateAt||row,row.dtsStatus,row.currentHandler,signature,...(!nodeName&&ticket.status!==ticket.statusCode?['detail']:[])
+   ])).digest('hex');
    if(previous?.syncKey&&(row.dDefectOccurTime===undefined||previous.occurredAt===occurrenceTime(row.dDefectOccurTime))&&
-     (!row.dtsStatusName||previous.status===plain(row.dtsStatusName,100))&&
-     (previous.syncKey===key||previous.syncKey===syncKey(legacyStamp))&&
+     (!nodeName||previous.status===nodeName)&&
+     (previous.syncKey===syncKey(previous)||previous.syncKey===syncKey(previous,legacyStamp))&&
      (active(previous.job)||previous.job?.stage==='interrupted'||!previous.warnings.includes('详情未更新')))return;
-   return {id,row,previous,key};
+   return {id,row,previous,syncKey};
   }).filter(item=>!!item);
   if(!work.length)continue;
   let details=new Map<string,Record<string,unknown>>();
   try{
    details=await batchDetails(call,work.map(t=>t.id));
   }catch{/* 单据详情不可用时保留列表信息和已有详情。 */}
-  for(const {id,row,previous,key} of work){
+  for(const {id,row,previous,syncKey} of work){
    const detail=details.get(id);
-   const ticket:Ticket=ticketFromRow(id,{...row,...detail},previous?.occurredAt);
-   if(previous?.manual)ticket.manual=previous.manual;
-   if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
-   if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
+   const merged={...row,...detail};
+   // A transition between list and detail reads must not pair the new node
+   // with an old name or code from the other response.
+   if(detail?.dtsStatus!==undefined&&detail.dtsStatus!==row.dtsStatus)merged.dtsStatusName=detail.dtsStatusName;
+   if(detail?.dtsStatusName!==undefined&&detail.dtsStatusName!==row.dtsStatusName)merged.dtsStatus=detail.dtsStatus;
+   const ticket=refreshedTicket(id,merged,previous);
    let html:unknown=detail?.detailDesc??row.detailDesc??'';
    if(!detail){
     ticket.warnings.push('详情未更新');
@@ -352,7 +372,7 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
     ticket.solution||=previous?.solution||'';
    }
    if(ticket.warnings.length)partial++;
-   ticket.syncKey=key;
+   ticket.syncKey=syncKey(ticket);
    pending.push({ticket,call,html});
   }
  }
@@ -362,7 +382,7 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
  return snapshot;
 }
 
-function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
+function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,environments?:ReturnType<typeof issueEnvironments>,assigned?:ReadonlySet<string>){
  const business=cfg.text&&cfg.enabled&&t.ai?.business&&[stamp,legacyStamp].includes(t.ai.business.signature)?t.ai.business:undefined;
  const category=cfg.text&&cfg.category&&t.ai?.category&&[categoryStamp,legacyStamp].includes(t.ai.category.signature)?t.ai.category:undefined;
  const images=cfg.text&&cfg.vision?t.ai?.images:undefined;
@@ -385,8 +405,14 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
   review?'识别结果待复核，请重新推断或修正业务模块':'';
  // Derive a read-only fallback for older tickets without changing a signed analysis input.
  const information=pending||category?.result?.信息初判?undefined:initialInformation(t,cfg,images);
- const {imageSourceKey:_,...ticket}=t;
- return {...ticket,closed:closed(t),cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},information,review,fixBlocked,manual,automatic,
+ const environmentLink=environments?.resolve(cfg.comments?t:{...t,comments:''},category?.result?.信息初判??information,images?.notes??[]);
+ const {imageSourceKey:_,manualEnvironmentId:_manual,...ticket}=t;
+ const status=t.status||t.statusCode||'',development=developerFix(t),archived=closed(t);
+ // Restore a local preference only. An assignment may have changed while hidden.
+ const restoreScope=t.ignored&&assigned?
+  archived?'closed':development&&(t.manualTodoAt||assigned.has(t.id))?'mine':'none':undefined;
+ return {...ticket,status:status==='DTS009'&&development?'开发人员实施修改':status,developerFix:development,ignored:t.ignored===true,restoreScope,environmentLink,
+  closed:archived,cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},information,review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:{...automatic.module,...(manual.module?{name:manual.module,reason:'手动修正'}:{}),repositories}};
 
@@ -469,7 +495,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);
  }
  fixRoutes(app,store,(id,prior,preview)=>{
-  const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx);
+  const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx,issueEnvironments(store));
   if(!preview&&view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
   const card=findCard(ctx.kb,view.module.name),dependencies=card?.dependencies??[];
   // Reconstruct only the version policy used at analysis time. Current issue data
@@ -490,7 +516,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
    manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
-  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,images:view.ai.images,dependencies,recognitionStamp,
+  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,images:view.ai.images,dependencies,recognitionStamp,environmentLink:view.environmentLink,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
    context:JSON.stringify(data),
    ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};
@@ -586,12 +612,15 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    business:ai.business&&{result:ai.business.result,error:ai.business.error,review:ai.business.review,sources:ai.business.sources},
    category:ai.category&&{result:ai.category.result,error:ai.category.error,sources:ai.category.sources}};
  });
+ const todoSnapshot=()=>store.getRecord<TodoSnapshot>('issue-todos','current');
  app.get(base,async req=>{
   const {since}=z.object({since:z.string().optional()}).parse(req.query);
-  if(since===queue.revision)return {unchanged:true};
+  const environments=issueEnvironments(store),revision=queue.revision+'-'+environments.revision;
+  if(since===revision)return {unchanged:true};
   const ctx=context(store,config()),{kb,warning}=ctx,labels=experiences.labels();
-  const tickets=store.records<Ticket>('issue-data'),todos=todoView(tickets,store.getRecord<TodoSnapshot>('issue-todos','current'));
-  return {revision:queue.revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...analyze(t,ctx),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  const tickets=store.records<Ticket>('issue-data'),snapshot=todoSnapshot(),todos=todoView(tickets,snapshot);
+  const assigned=new Set(snapshot?.ids);
+  return {revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...analyze(t,ctx,environments,assigned),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -599,6 +628,41 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(!ticket)throw fail('本地记录不存在，请刷新列表',404);
   return ticket;
  }
+ app.get(base+'/environments',async(_req,reply)=>{
+  reply.header('Cache-Control','private, no-store');
+  return {items:issueEnvironments(store).items};
+ });
+ app.post(base+'/:id/environment',async(req,reply)=>{
+  const params=z.object({id:ticketId}).safeParse(req.params);
+  const input=z.object({environmentId:z.number().int().positive().nullable()}).strict().safeParse(req.body);
+  if(!params.success||!input.success)throw fail('请核对问题单和环境');
+  const ticket=existing(params.data.id),environments=issueEnvironments(store),{environmentId}=input.data;
+  if(environmentId===null)delete ticket.manualEnvironmentId;
+  else{
+   if(!environments.items.some(e=>e.id===environmentId))throw fail('环境已不存在，请刷新后重新选择',409);
+   ticket.manualEnvironmentId=environmentId;
+  }
+  const {environmentLink}=analyze(ticket,context(store,config()),environments);
+  store.putRecord('issue-data',ticket.id,ticket);
+  queue.changed();
+  reply.header('Cache-Control','private, no-store');
+  return {environmentLink};
+ });
+ app.post(base+'/ignore',async req=>{
+  const parsed=ignore.safeParse(req.body);
+  if(!parsed.success)throw fail('请选择有效的问题单和忽略状态');
+  const {ignored}=parsed.data,ids=[...new Set(parsed.data.ids)];
+  const changed=ids.map(existing).filter(t=>!!t.ignored!==ignored);
+  if(changed.length){
+   store.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const ticket of changed)store.putRecord('issue-data',ticket.id,{...ticket,ignored});
+    store.db.exec('COMMIT');
+   }catch(error){store.db.exec('ROLLBACK');throw error;}
+   queue.changed();
+  }
+  return {ids,ignored};
+ });
  app.post(base+'/remove',async req=>{
   const ids=[...new Set(selection.parse(req.body).ids)];
   for(const id of ids)existing(id);
@@ -704,15 +768,13 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     const row=details.get(id);
     if(!row){errors.push({id,message:'未查到对应单号'});continue;}
     const previous=store.getRecord<Ticket>('issue-data',id);
-    const ticket:Ticket=ticketFromRow(id,row,previous?.occurredAt);
-    if(previous?.manual)ticket.manual=previous.manual;
-    if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
+    const ticket=refreshedTicket(id,row,previous);
     if(!input.selectedOnly)ticket.manualTodoAt=ticket.updated;
-    else if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
     work.push({ticket,call,html:row.detailDesc??''});
    }
    queue.submit(work,ctx);
-   return {items:work.map(({ticket})=>analyze(ticket,ctx)),errors,warning};
+   const assigned=new Set(todoSnapshot()?.ids),environments=issueEnvironments(store);
+   return {items:work.map(({ticket})=>analyze(ticket,ctx,environments,assigned)),errors,warning};
   }finally{busy=false;}
  });
 }

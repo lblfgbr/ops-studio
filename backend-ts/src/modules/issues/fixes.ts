@@ -15,6 +15,7 @@ import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
+import type {EnvironmentLink} from './issue-environment.js';
 import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
 import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
@@ -68,7 +69,7 @@ const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
  images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
-export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;occurredAt?:string|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
@@ -77,10 +78,11 @@ function hasOsmuLog(info:WorkInput){
  return log&&'source' in log&&log.source==='osmu';
 }
 function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
- // Only OSMU evidence depends on the ticket's occurrence time. Keep existing bindings intact.
+ // Only OSMU evidence depends on the incident time and linked environment.
+ // Preserve existing bindings for unlinked tickets and other log sources.
  const url=r.repositories?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,
-  ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt]:[])])).digest('hex');
+  ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[])])).digest('hex');
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store)){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
@@ -401,8 +403,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(!info)throw new FixError('缺少问题单信息');
    const checkEvidence=(repositories?:string[])=>{
     if(!info.materials)return;
-    if(hasOsmuLog(info)&&read(r.id,undefined,true).occurredAt!==info.occurredAt)
-     throw new FixError('问题单发生时间已变更，请重新获取日志或移除摘要后重新分析');
+    if(hasOsmuLog(info)){
+     const current=read(r.id,undefined,true);
+     if(current.occurredAt!==info.occurredAt)throw new FixError('问题单发生时间已变更，请重新获取日志或移除摘要后重新分析');
+     if(current.environmentLink?.id!==info.environmentLink?.id)throw new FixError('问题单关联环境已变更，请重新获取日志或移除摘要后重新分析');
+    }
     if(repositories)materials.checkRevision(info.materials,repositories);
     else materials.checkEvidence(info.materials);
    };

@@ -12,6 +12,7 @@ import {EnvironmentService,environmentInput} from '../src/modules/environment/en
 import {osmuRoutes} from '../src/modules/osmu/jobs.js';
 import {TaskStore} from '../src/platform/store.js';
 import {analysisRoutes} from '../src/modules/issues/analysis.js';
+import type {EnvironmentLink} from '../src/modules/issues/issue-environment.js';
 
 test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内实际生成的统计摘要',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'analysis-osmu-'));
@@ -31,7 +32,8 @@ test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内
   }
  });
  app.decorate('osmu',osmu);
- const moduleName='示例模块',ticket={moduleName,occurredAt:'2026-01-02 03:40:00',versionCode:'27B',title:'异常',dependencies:[{name:'Probe'},{name:'Portal'}]};
+ const link=(id:number):EnvironmentLink=>({state:'matched',match:'手动关联',name:'示例',type:'CONTAINER',id});
+ const moduleName='示例模块',ticket={moduleName,environmentLink:link(1),occurredAt:'2026-01-02 03:40:00',versionCode:'27B',title:'异常',dependencies:[{name:'Probe'},{name:'Portal'}]};
  const {prepare,collect}=analysisRoutes(app,store,()=>ticket,new AbortController().signal,{logs:undefined});
  const api='/api/issues/analysis';
  const post=(url:string,body:object)=>app.inject({url:api+url,method:'POST',payload:body});
@@ -79,6 +81,11 @@ test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内
  const choice={...item,materials:{services,logId}};
  assert.deepEqual((await collect(prepare(ticket,choice))).log,log);
  assert.throws(()=>prepare(ticket,{...choice,branch:'other'}),/分析范围/);
+ ticket.environmentLink=link(2);
+ assert.equal((await post('/osmu/summary',summary)).statusCode,404);
+ assert.throws(()=>prepare(ticket,choice),/分析范围/);
+ assert.throws(()=>prepare({...ticket,environmentLink:{state:'missing'}},choice),/分析范围/);
+ ticket.environmentLink=link(1);
  assert.throws(()=>prepare({...ticket,occurredAt:'2026-01-02 14:10:00'},choice),/分析范围/);
  const none={...item,materials:{services:['portal-js']}};
  const empty=await start({...none,selection});

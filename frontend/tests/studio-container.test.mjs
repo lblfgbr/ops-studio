@@ -6,10 +6,12 @@ const buildId='21111111-1111-4111-8111-111111111111';
 const deployId='31111111-1111-4111-8111-111111111111';
 const now='2026-10-25T01:02:03.000Z';
 const release={id:1,code:'R27C10',name:'集成验证'};
+const planes={businessPlaneUrl:'https://business.example.test',businessPlaneUser:'business',businessPlanePassword:'business-secret',
+  managementPlaneUrl:'https://management.example.test',managementPlaneUser:'admin',managementPlanePassword:'management-secret'};
 const coordinates={namespace:'team-a',group:'apps',version:'v1',resource:'deployments',name:'gateway'};
 const originalYaml='apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: gateway\nspec:\n  replicas: 2\n';
 
-async function scene(route,{storageFailure=false}={}){
+async function scene(route,{storageFailure=false,search=''}={}){
   const calls=[],streams=[];
   const environment=(id,type,name)=>({id,type,name,host:`192.0.2.${id}`,sshPort:22,releaseVersion:release,version:1,workDirectory:'/srv/build',architecture:'X86_64',connectionStatus:'REACHABLE',rootPasswordConfigured:true});
   const task={id:buildId,mode:'SINGLE',environmentId:1,environmentName:'验证构建机',module:'mae-access',baseline:{cbbWebDevBranch:'main',archDesignBranch:'main',businessRepositories:[]},candidate:null,status:'RUNNING',progress:0,createdAt:now,workspaceRoot:'/srv/build/'+buildId,events:[],directories:[]};
@@ -19,6 +21,7 @@ async function scene(route,{storageFailure=false}={}){
   const types=[{group:'',version:'v1',resource:'configmaps',kind:'ConfigMap'},{group:'apps',version:'v1',resource:'statefulsets',kind:'StatefulSet'}];
   const history=[{...task,status:'SUCCEEDED',progress:100}];
   const app=await createStudio({route,beforeParse(w){
+    if(search)w.history.replaceState({},'','/index.html'+search+w.location.hash);
     const fallback=w.fetch;
     w.EventSource=class{
       constructor(url){this.url=String(url);this.listeners=new Map();this.closed=false;streams.push(this)}
@@ -32,7 +35,12 @@ async function scene(route,{storageFailure=false}={}){
       const record={path,search:url.search,method,body};
       const reply=(value,status=200)=>{calls.push(record);return new Response(status===204?null:JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}})};
       if(path==='/api/release-versions')return reply([release]);
-      if(path==='/api/environments')return reply([environment(1,'BUILD','验证构建机'),environment(2,'CONTAINER','验证集群'),{...environment(3,'VM','联调虚机'),sshUser:'ossuser'}]);
+      if(path==='/api/environments'&&method==='POST')return reply({id:4});
+      if(path==='/api/environments')return reply([environment(1,'BUILD','验证构建机'),
+        {...environment(2,'CONTAINER','验证集群'),...planes,password:'container-secret',rootPassword:'root-secret'},
+        {...environment(3,'VM','联调虚机'),...planes,sshUser:'ossuser',password:'vm-secret'}]);
+      if(['/api/environments/2','/api/environments/3'].includes(path)&&method==='PUT')return reply({});
+      if(path==='/api/connection-tests/preview')return reply({status:'REACHABLE',architecture:'AARCH64'});
       if(path==='/api/environments/3/connection-test'||path==='/api/environments/2/connection-test')return reply({status:'REACHABLE',architecture:'AARCH64',version:2,latencyMs:18});
       if(path==='/api/environments/2'&&method==='DELETE')return reply({message:'模拟删除失败'},503);
       if(path==='/api/build-configuration')return reply({cbbWebDevRepository:'https://example.test/CBB-Web-Dev.git',archDesignRepository:'https://example.test/ArchDesign.git',defaultBranch:'main',buildCommand:'mvn clean install',modules:[{name:'mae-access'}]});
@@ -188,6 +196,109 @@ test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()
   await click('.drawer-header [data-close-drawer]');
   await click('[data-resource-type=build]');
   assert.equal(w.location.hash,'#/environments/build');
+  await click('[data-new-environment]');
+  assert.equal(d.querySelector('[name=businessPlaneUrl],[name=managementPlaneUrl]'),null);
   assert.deepEqual(app.errors,[]);
  }finally{app.close()}
+});
+
+test('编辑虚机不回显密码，留空保留各自密码，SSH 预览只提交 SSH 连接信息',async()=>{
+ const app=await scene('environments/vm');
+ try{
+  const {find,click}=app;
+  await click('[data-edit-environment="db-3"]');
+  assert.match(find('#environment-form').textContent,/前台连接.*每小时/);
+  for(const name of ['password','businessPlanePassword','managementPlanePassword']){
+   const field=find('[name='+name+']');
+   assert.equal(field.type,'password');
+   assert.equal(field.value,'');
+   assert.match(field.placeholder,/留空表示不修改/);
+  }
+  assert.equal(find('[name=businessPlaneUrl]').value,planes.businessPlaneUrl);
+  assert.equal(find('[name=managementPlaneUser]').value,planes.managementPlaneUser);
+  await click('[data-drawer-test]');
+  assert.deepEqual(count(app,'/api/connection-tests/preview','POST')[0].body,{user:'VM',sshUser:'ossuser',host:'192.0.2.3',sshPort:22,password:'vm-secret'});
+  await click('[data-save-environment]');
+  const {body}=count(app,'/api/environments/3','PUT')[0];
+  assert.equal(body.password,'vm-secret');
+  assert.equal(body.rootPassword,null);
+  assert.equal(body.architecture,'AARCH64');
+  for(const [name,value] of Object.entries(planes))assert.equal(body[name],value);
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('虚机更换前台来源或账号必须重新输入密码，同源路径调整可留空',async()=>{
+ const app=await scene('environments/vm');
+ try{
+  const {find,input,click}=app;
+  await click('[data-edit-environment="db-3"]');
+  await input('[name=businessPlaneUrl]',planes.businessPlaneUrl+':8443');
+  await click('[data-save-environment]');
+  assert.equal(count(app,'/api/environments/3','PUT').length,0);
+  assert.match(find('[name=businessPlanePassword]').validationMessage,/重新输入/);
+  await input('[name=businessPlaneUrl]',planes.businessPlaneUrl+'/login');
+  await input('[name=managementPlaneUser]','new-user');
+  await click('[data-save-environment]');
+  assert.equal(count(app,'/api/environments/3','PUT').length,0);
+  assert.match(find('[name=managementPlanePassword]').validationMessage,/重新输入/);
+  await input('[name=managementPlanePassword]','new-password');
+  await click('[data-save-environment]');
+  const {body}=count(app,'/api/environments/3','PUT')[0];
+  assert.equal(body.businessPlanePassword,planes.businessPlanePassword);
+  assert.equal(body.managementPlanePassword,'new-password');
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('问题单链接只打开一次新增抽屉，可切换到虚机并在校验后单独配置管理面',async()=>{
+ const app=await scene('environments/container',{search:'?from=issues&addEnvironment=1'});
+ try{
+  const {find,input,click,d,w}=app;
+  assert.equal(w.location.search,'?from=issues');
+  assert.equal(w.location.hash,'#/environments/container');
+  assert.equal(find('#environment-type-selector').value,'container');
+  await input('#environment-type-selector','vm','change');
+  for(const [name,value] of Object.entries({name:'测试虚机',ip:'192.0.2.4',sshUser:'tester',workdir:'/srv/test',password:'test-ssh',businessPlaneUrl:planes.businessPlaneUrl})){
+   await input('[name='+name+']',value);
+  }
+  await click('[data-save-environment]');
+  assert.equal(count(app,'/api/environments','POST').length,0);
+  assert.match(find('[name=businessPlaneUser]').validationMessage,/业务面/);
+  await input('[name=businessPlaneUrl]','');
+  await input('[name=managementPlaneUrl]',planes.managementPlaneUrl);
+  await input('[name=managementPlaneUser]',planes.managementPlaneUser);
+  await click('[data-save-environment]');
+  assert.equal(count(app,'/api/environments','POST').length,0);
+  assert.match(find('[name=managementPlanePassword]').validationMessage,/管理面/);
+  await input('[name=managementPlanePassword]','new-password');
+  await click('[data-save-environment]');
+  const writes=count(app,'/api/environments','POST');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].body.type,'VM');
+  assert.equal(writes[0].body.managementPlanePassword,'new-password');
+  assert.equal(writes[0].body.businessPlanePassword,'');
+  assert.equal(w.location.hash,'#/environments/vm');
+  assert.equal(d.querySelector('#environment-form'),null);
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('虚机和容器编辑可整组移除前台配置，不复用已清除的密码',async()=>{
+ for(const [type,id] of [['vm',3],['container',2]]){
+  const app=await scene('environments/'+type);
+  try{
+   const {click,input}=app;
+   await click('[data-edit-environment="db-'+id+'"]');
+   await input('[name=businessPlaneUrl]','');
+   await input('[name=businessPlaneUser]','');
+   await input('[name=businessPlanePassword]','');
+   await input('[name=managementPlanePassword]','changed');
+   await click('[data-save-environment]');
+   const {body}=count(app,'/api/environments/'+id,'PUT')[0];
+   assert.deepEqual([body.businessPlaneUrl,body.businessPlaneUser,body.businessPlanePassword],['','','']);
+   assert.equal(body.managementPlanePassword,'changed');
+   assert.deepEqual(app.errors,[]);
+  }finally{app.close()}
+ }
 });

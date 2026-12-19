@@ -35,6 +35,7 @@ function setup(t,route='analysis'){
    const available=body.repositories.map(repo=>repo==='AssistantService'?'网元查询':'报告导出');
    if(mock.preview)await mock.preview;
    return {moduleName:'故障助手',version:'27B',available,services:body.materials?.services??available.slice(0,1),
+    environmentLink:mock.environmentLink,
     repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:mock.canFetch??true,canCollect:mock.canCollect,logStatus:'未获取'};
   }
   if(path===api+'/logs'){
@@ -189,9 +190,11 @@ test('分析快照只读展示仓库版本、文档片段和日志，所有外�
 
 const collect=api+'/osmu';
 const serviceNames=['网元查询','报告导出'];
-async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=true}={}){
+const linked=id=>({state:'matched',type:'CONTAINER',id,name:id===1?'容器一':'容器二',match:'名称'});
+async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=true,link=linked(1)}={}){
  const ctx=setup(t),{mock,root,$,rows,calls,analysis}=ctx;
- Object.assign(rows[0],{occurredAt:occurrence,detail});
+ Object.assign(rows[0],{occurredAt:occurrence,detail,environmentLink:linked(1)});
+ mock.environmentLink=link;
  mock.canCollect=true;mock.canFetch=gateway;
  const polls=[];
  root.ownerDocument.defaultView.setTimeout=fn=>polls.push(fn);
@@ -208,7 +211,7 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
  mock.job=async(path,body)=>{
   if(path==='/api/osmu/environments')return {items:mock.environments};
   if(path===collect){
-   mock.task={...body.selection,id:logId,environment:'容器一',status:'queued',
+   mock.task={...body.selection,id:logId,environment:mock.environments.find(e=>e.id===body.selection.environmentId).name,status:'queued',
     items:body.materials.services.map(service=>({service,state:'queued',message:'等待采集'}))};
    await mock.start;
    return {job:structuredClone(mock.task)};
@@ -233,6 +236,59 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
  await open();
  return {...ctx,open,start,poll,finish,choice,requested};
 }
+
+test('OSMU 按最新预览的容器 ID 预选，允许手选，重新预览后清除已失效的选择',async t=>{
+ const {mock,$,change,start,requested,open,finish,choice}=await osmuCase(t,{link:linked(2)});
+ const env=()=>$('[data-evidence=osmuEnv]');
+ assert.equal(env().value,'2');
+ assert.match($('.ia-osmu').textContent,/关联环境 · 容器二/);
+ await start();assert.equal(requested(collect)[0].body.selection.environmentId,2);
+ await finish();assert.equal(choice().logId,logId);
+ await change('[data-evidence=osmuEnv]','1');
+ assert.equal(choice().logId,undefined);assert.equal($('[data-summary]').textContent,'');
+ $('[data-service][value=报告导出]').click();await tick();
+ assert.equal(env().value,'1');
+ mock.environmentLink={state:'ambiguous'};
+ $('[data-service][value=报告导出]').click();await tick();
+ assert.equal(env().value,'');assert.ok($('[data-osmu-collect]').disabled);
+ mock.environments[1].name='容器二 <img src=x>';
+ mock.environmentLink=linked(2);
+ await open();assert.equal(env().value,'2');
+ assert.match($('.ia-osmu').textContent,/关联环境 · 容器二 <img src=x>/);assert.equal($('img'),null);
+ mock.environments.pop();
+ $('[data-service][value=报告导出]').click();await tick();
+ assert.equal(env().value,'');assert.ok($('[data-osmu-collect]').disabled);
+});
+
+test('OSMU 未匹配、待核实、非容器或关联容器不可用时不默认选首项，手选后才能发起采集',async t=>{
+ const {mock,$,rows,change,start,requested,open}=await osmuCase(t);
+ for(const link of [{state:'missing'},{state:'ambiguous'},{state:'unknown'},undefined,
+  {...linked(1),type:'VM'},{...linked(1),type:'BUILD'},linked(99)]){
+  mock.environmentLink=link;
+  if(!link)delete rows[0].environmentLink;
+  await open();
+  const env=$('[data-evidence=osmuEnv]');
+  assert.equal(env.value,'');assert.equal(env.selectedOptions[0].textContent,'请选择环境');
+  assert.match($('.ia-osmu').textContent,/请选择本次采集使用的容器环境/);
+  assert.ok($('[data-osmu-collect]').disabled);await start();
+  assert.equal(requested(collect).length,0);
+ }
+ await change('[data-evidence=osmuEnv]','2');await start();
+ assert.equal(requested(collect)[0].body.selection.environmentId,2);
+});
+
+test('关联环境改变后重新打开抽屉，不恢复旧采集缓存，不接收迟到的旧摘要',async t=>{
+ const {mock,$,start,finish,open,requested,choice}=await osmuCase(t);
+ const wait=Promise.withResolvers();mock.summary=wait.promise;
+ await start();await finish();assert.ok($('[data-log-pending]'));
+ mock.environmentLink=linked(2);
+ await open();wait.resolve();await tick();
+ assert.equal($('[data-evidence=osmuEnv]').value,'2');
+ assert.equal($('[data-log-pending]'),null);assert.equal($('[data-osmu-collect]').disabled,false);
+ assert.deepEqual(choice(),{services:serviceNames});assert.equal($('[data-summary]').textContent,'');
+ assert.equal(requested(collect).length,1);
+ assert.equal(requested(collect+'/summary').length,1);
+});
 
 test('OSMU 默认勾选全部可用服务，仅在用户发起后采集，成功时只提交服务选择和摘要凭据',async t=>{
  const {analysis,$,calls,requested,choice,start,finish,mock,poll,click,change}=await osmuCase(t);

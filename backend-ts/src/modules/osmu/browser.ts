@@ -10,6 +10,8 @@ export type Collector=(input:{
  update:(index:number,state:'running'|'authorization'|'skipped'|'failed'|'downloaded',message:string)=>void;
 })=>Promise<void>;
 type Input=Parameters<Collector>[0];
+type Login=Pick<Input,'url'|'username'|'password'|'signal'>;
+export type WebLogin=Login&{channel:'management'|'business'};
 
 class CollectionError extends Error {
  constructor(message:string,readonly skip=false){super(message);}
@@ -40,7 +42,7 @@ function onOrigin(url:string,origin:string){
  const parsed=new URL(url);
  return parsed.origin===origin&&!parsed.username&&!parsed.password;
 }
-async function launch(signal:AbortSignal){
+async function launch(signal:AbortSignal,headless=false){
  const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
  if(pin&&(!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
   throw new CollectionError('OSMU 公钥指纹配置无效。');
@@ -48,7 +50,7 @@ async function launch(signal:AbortSignal){
  for(const channel of ['msedge','chrome']){
   signal.throwIfAborted();
   try{
-   return await chromium.launch({channel,chromiumSandbox:true,headless:false,timeout:15000,
+   return await chromium.launch({channel,chromiumSandbox:true,headless,timeout:15000,
     args:pin?['--ignore-certificate-errors-spki-list='+pin]:[]});
   }catch{/* Do not surface browser diagnostics, URLs or launch arguments. */}
  }
@@ -68,23 +70,28 @@ async function restrict(page:Page,origin:string){
  await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
  return cdp;
 }
-async function openCollector(page:Page,origin:string,input:Input,session:{submitted:boolean}){
+async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},probe?:WebLogin['channel']){
+ const business=probe==='business';
  try{
-  await page.goto(origin+'/adminhomeui/index.html#/data-collection',{waitUntil:'domcontentloaded',timeout:30000});
+  const path=business?new URL(input.url).pathname:'/adminhomeui/index.html#/data-collection';
+  await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:30000});
  }catch(error){
   if(error instanceof Error&&/ERR_CERT|SSL_ERROR|ERR_SSL/.test(error.message))
    throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。');
   throw new AccessError('无法连接 OSMU 管理面，本批已停止。');
  }
- const tab=page.locator('#run-log-tab');
- await page.locator('#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
+ const tab=probe?page.locator('#run-log-tab:visible').or(
+  page.locator('button:visible,a:visible,[role=button]:visible,[role=menuitem]:visible')
+   .filter({hasText:/^\s*(?:退出登录|退出系统|注销|注销登录|log\s*out|sign\s*out)\s*$/i})
+ ).first():page.locator('#run-log-tab');
+ await page.locator(probe?'#username:visible':'#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
   .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。');});
  const check=()=>{
   input.signal.throwIfAborted();
   if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。');
  };
  check();
- const needsLogin=!await tab.isVisible();
+ const needsLogin=!!probe||!await tab.isVisible();
  if(needsLogin&&session.submitted){
   // A new page can briefly render the sign-in form while checking its session.
   await tab.waitFor({timeout:10000}).catch(()=>{throw new AccessError('OSMU 会话已失效，本批已停止，未重复登录。');});
@@ -96,11 +103,11 @@ async function openCollector(page:Page,origin:string,input:Input,session:{submit
    await page.locator('#value').fill(input.password);
    check();
    await page.locator('div.loginformbutton').click();
+   if(probe)await page.locator('#username').waitFor({state:'hidden',timeout:30000});
    await tab.waitFor({timeout:30000});
   }catch{throw new AccessError('OSMU 登录未成功，请核实管理面账号和登录状态，本批已停止。');}
  }
  check();
- await runLogTab(page,input.signal);
 }
 async function dismissReminder(page:Page){
  const reminder=page.locator(dialogSelector+',[class*="drawer"]:visible').filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission})
@@ -419,7 +426,8 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  page.setDefaultTimeout(15000);
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
  input.update(index,'running','正在打开管理面并核实服务。');
- await openCollector(page,origin,input,session);
+ await signIn(page,origin,input,session);
+ await runLogTab(page,input.signal);
  const {names,prior}=await configure(page,service,input);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
@@ -431,6 +439,42 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  await downloadRow(page,cdp,row,target,input,index,origin);
  signal.throwIfAborted();
  input.update(index,'downloaded','日志包已保存。');
+}
+
+async function isolatedContext(browser:Browser,origin:string,acceptDownloads:boolean){
+ const context=await browser.newContext({acceptDownloads,serviceWorkers:'block',viewport:null});
+ await context.route('**/*',route=>onOrigin(route.request().url(),origin)?route.continue():route.abort('blockedbyclient'));
+ await context.routeWebSocket('**/*',socket=>{
+  if(onOrigin(socket.url().replace(/^wss:/,'https:'),origin))socket.connectToServer();
+  else void socket.close();
+ });
+ return context;
+}
+
+// A probe must verify the configured credentials in its own session. Never
+// enter collection mode, dismiss a prompt, or reuse an interactive session.
+export async function probeWebLogin(input:WebLogin):Promise<boolean>{
+ const {signal}=input;
+ let browser:Browser|undefined;
+ const close=()=>{void browser?.close().catch(()=>{});};
+ try{
+  const origin=originOf(input.url);
+  signal.throwIfAborted();
+  browser=await launch(signal,true);
+  signal.addEventListener('abort',close,{once:true});
+  signal.throwIfAborted();
+  const context=await isolatedContext(browser,origin,false);
+  const page=await context.newPage();
+  await restrict(page,origin);
+  page.setDefaultTimeout(15000);
+  page.on('popup',popup=>{void popup.close().catch(()=>{});});
+  await signIn(page,origin,input,{submitted:false},input.channel);
+  return true;
+ }catch{return false;}
+ finally{
+  signal.removeEventListener('abort',close);
+  await browser?.close().catch(()=>{});
+ }
 }
 
 export const collect:Collector=async input=>{
@@ -448,12 +492,7 @@ export const collect:Collector=async input=>{
  signal.addEventListener('abort',close,{once:true});
  try{
   signal.throwIfAborted();
-  const context=await browser.newContext({acceptDownloads:true,serviceWorkers:'block',viewport:null});
-  await context.route('**/*',route=>onOrigin(route.request().url(),origin)?route.continue():route.abort('blockedbyclient'));
-  await context.routeWebSocket('**/*',socket=>{
-   if(onOrigin(socket.url().replace(/^wss:/,'https:'),origin))socket.connectToServer();
-   else void socket.close();
-  });
+  const context=await isolatedContext(browser,origin,true);
   for(const [index,service] of input.services.entries()){
    signal.throwIfAborted();
    const page=await context.newPage();

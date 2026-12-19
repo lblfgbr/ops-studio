@@ -168,12 +168,20 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     return '<div class="environment-table">' + head + rows + '</div>'
   }
 
-  async function loadResources() {
+  async function loadResources(initial = false) {
     try {
       const result = await Promise.all([request('/api/release-versions'), request('/api/environments')])
       releaseVersions.splice(0, releaseVersions.length, ...result[0].map(item => ({id: 'dbv-' + item.id, _apiId: item.id, code: item.code, name: item.name, locked: false})))
       environments.splice(0, environments.length, ...result[1].map(mapEnvironment))
       if (releaseVersions.length && !releaseVersions.some(item => item.id === state.resourceVersion)) state.resourceVersion = releaseVersions[0].id
+      if (initial && releaseVersions.length && state.platformDomain === 'environments' && state.resourceType !== 'build') {
+        const url = new URL(location.href)
+        if (url.searchParams.get('addEnvironment') === '1') {
+          url.searchParams.delete('addEnvironment')
+          history.replaceState(history.state, '', url)
+          state.resourceDrawer = {mode: 'create', type: state.resourceType}
+        }
+      }
       render(false)
       if (state.platformDomain === 'container' && state.page === 'build') loadBuildStorage()
     } catch (error) {
@@ -241,28 +249,48 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     showToast('测试完成：' + results.filter(Boolean).length + ' 个成功，' + results.filter(item => !item).length + ' 个失败')
   }
 
-  function validateOptionalGroup(form, names, message) {
-    const fields = names.map(name => form.elements[name])
-    fields.forEach(field => field.setCustomValidity(''))
-    const filled = fields.filter(field => field.value.trim())
-    if (filled.length === 0 || filled.length === fields.length) return true
-    const missing = fields.find(field => !field.value.trim())
-    missing.setCustomValidity(message)
-    missing.reportValidity()
-    return false
+  function sameOrigin(address, previous) {
+    try {
+      return new URL(address).origin === new URL(previous).origin
+    } catch {
+      return false
+    }
+  }
+
+  function readPlane(form, existing, prefix, label) {
+    const url = prefix + 'Url', user = prefix + 'User', password = prefix + 'Password'
+    const names = [url, user, password]
+    if (form.dataset.environmentType === 'build') return {[url]: '', [user]: '', [password]: ''}
+    const values = Object.fromEntries(names.map(name => [name, form.elements[name].value.trim()]))
+    names.forEach(name => form.elements[name].setCustomValidity(''))
+    if (form.dataset.environmentType === 'vm' && existing?.[password] && values[url] && values[user] && !values[password]) {
+      if (values[user] !== existing[user] || !sameOrigin(values[url], existing[url])) {
+        form.elements[password].setCustomValidity(label + '地址或账号已变更，请重新输入密码')
+        return values
+      }
+      values[password] = existing[password]
+    }
+    const missing = names.find(name => !values[name])
+    if (missing && names.some(name => values[name])) {
+      form.elements[missing].setCustomValidity(label + '地址、账号和密码需要同时填写')
+    } else if (values[url] && !/^https?:\/\//i.test(values[url])) {
+      form.elements[url].setCustomValidity(label + '地址需使用 HTTP 或 HTTPS')
+    }
+    return values
   }
 
   saveEnvironment = async function () {
     const form = document.querySelector('#environment-form')
-    if (!form || !form.reportValidity()) return
-    if (form.dataset.environmentType === 'container') {
-      if (!validateOptionalGroup(form, ['businessPlaneUrl', 'businessPlaneUser', 'businessPlanePassword'], '业务面地址、账号和密码需要同时填写')) return
-      if (!validateOptionalGroup(form, ['managementPlaneUrl', 'managementPlaneUser', 'managementPlanePassword'], '管理面地址、账号和密码需要同时填写')) return
-    }
-    const values = Object.fromEntries(new FormData(form))
+    if (!form) return
     const existing = environments.find(item => item.id === form.dataset.environmentId)
-    const selectedVersion = releaseVersions.find(item => item.id === values.version)
     const type = form.dataset.environmentType
+    const planes = {
+      ...readPlane(form, existing, 'businessPlane', '业务面'),
+      ...readPlane(form, existing, 'managementPlane', '管理面')
+    }
+    if (!form.reportValidity()) return
+    const values = Object.fromEntries(new FormData(form))
+    const selectedVersion = releaseVersions.find(item => item.id === values.version)
     if (!selectedVersion || selectedVersion._apiId == null) {
       showToast('发布版本数据尚未从后端加载')
       return
@@ -278,12 +306,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       rootPassword: type === 'container' ? values.rootPassword || existing?.rootPassword || '' : null,
       workDirectory: values.workdir || '',
       architecture: form.dataset.detectedConnection === JSON.stringify([values.ip, Number(values.port), values.sshUser]) ? form.dataset.detectedArchitecture || null : null,
-      businessPlaneUrl: values.businessPlaneUrl || '',
-      businessPlaneUser: values.businessPlaneUser || '',
-      businessPlanePassword: values.businessPlanePassword || existing?.businessPlanePassword || '',
-      managementPlaneUrl: values.managementPlaneUrl || '',
-      managementPlaneUser: values.managementPlaneUser || '',
-      managementPlanePassword: values.managementPlanePassword || existing?.managementPlanePassword || '',
+      ...planes,
       version: existing ? existing._version : null
     }
     try {
@@ -356,7 +379,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     const architectureField = form.elements.architecture?.closest('.field')
     if (architectureField) architectureField.innerHTML = '<label>系统架构</label><div class="readonly-value" data-detected-architecture>测试连接时自动识别</div>'
     const existing = environments.find(item => item.id === form.dataset.environmentId)
-    const containerFields = [
+    form.addEventListener('input', event => event.target.setCustomValidity?.(''))
+    const planeFields = [
       ['mae', 'businessPlaneUrl', '业务面地址', 'https://141.71.43.65:31943'],
       ['maeUser', 'businessPlaneUser', '业务面账号', '请输入账号'],
       ['maePassword', 'businessPlanePassword', '业务面密码', '请输入密码'],
@@ -364,25 +388,24 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       ['osmuUser', 'managementPlaneUser', '管理面账号', '请输入账号'],
       ['osmuPassword', 'managementPlanePassword', '管理面密码', '请输入密码']
     ]
-    for (const [legacyName, name, label, placeholder] of containerFields) {
+    for (const [legacyName, name, label, placeholder] of planeFields) {
       const input = form.elements[legacyName]
       if (!input) continue
       input.name = name
       input.placeholder = placeholder
       input.closest('.field').querySelector('label').textContent = label
       if (name.endsWith('Url')) input.type = 'url'
-      if (existing) input.value = existing[name] || ''
+      if (existing && !name.endsWith('Password')) input.value = existing[name] || ''
     }
     for (const name of ['password', 'businessPlanePassword', 'managementPlanePassword']) {
       const input = form.elements[name]
-      if (input) {
-        if (form.dataset.environmentType === 'vm') continue
+      if (!input) continue
+      if (form.dataset.environmentType === 'vm') {
+        if (existing?.[name]) input.placeholder = '已配置；留空表示不修改'
+      } else {
         input.type = 'text'
-        if (existing && !input.value) input.value = existing[name] || ''
+        if (existing) input.value = existing[name] || ''
       }
-    }
-    for (const name of ['businessPlaneUrl', 'businessPlaneUser', 'businessPlanePassword', 'managementPlaneUrl', 'managementPlaneUser', 'managementPlanePassword']) {
-      form.elements[name]?.removeAttribute('required')
     }
     if (form.dataset.environmentType !== 'container') return
     const passwordField = form.elements.password.closest('.field')
@@ -394,7 +417,6 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     rootPasswordField.innerHTML = '<label>密码</label><input name="rootPassword" type="text" required placeholder="请输入 root 密码">'
     passwordField.after(rootUserField, rootPasswordField)
     form.elements.rootPassword.value = existing?.rootPassword || ''
-    form.addEventListener('input', event => event.target.setCustomValidity?.(''))
     const selector = document.createElement('select')
     selector.name = 'sshTestUser'
     selector.className = 'environment-filter'
@@ -1337,7 +1359,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
 
   new MutationObserver(patchEnvironmentForm).observe(document.querySelector('#app'), {childList: true, subtree: true})
   render(false)
-  loadResources()
+  loadResources(true)
   loadBuildConfiguration()
   loadBuildHistory()
   loadDeploymentArtifacts().then(restoreActiveDeploymentTask)

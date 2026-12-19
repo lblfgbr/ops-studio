@@ -11,6 +11,15 @@
 .ix .iv-collection .ixbar{padding-top:13px}
 .ix .iv-collection .iv-muted{font-size:13px;color:var(--kc-muted)}
 .ix .iv-collection .iv-by-id{color:var(--kc-green);font-weight:500}
+.ix .iv-dts-state{display:inline-flex;align-items:center;gap:5px;border-radius:5px;background:var(--kc-pale);color:var(--kc-green);font-size:12px;line-height:1.6;font-weight:550;padding:1px 7px;overflow-wrap:anywhere}
+.ix .iv-dts-state::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
+.ix .iv-dts-state.other{color:var(--kc-muted);background:var(--kc-bg)}
+.ix .iv-environment{white-space:normal;font-size:13px;line-height:1.65;margin-top:6px}
+.ix .iv-environment strong{color:var(--kc-green);margin-right:9px}
+.ix .iv-environment .iv-link-actions{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:5px}
+.ix .iv-environment select{max-width:100%;width:auto;min-width:0}
+.ix .iv-environment .kc-btn{font-size:12px;padding:4px 7px;min-height:28px}
+.ix .iv-environment [role=alert]{color:#a33429}
 .ix .iv-collection .ixbar select{padding-inline:10px}
 .ix .iv-collection #ixquery{width:min(290px,32%)}
 .ix .iv-collection #ixbatch{flex-wrap:wrap}

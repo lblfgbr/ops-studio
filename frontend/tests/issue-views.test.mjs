@@ -5,8 +5,8 @@ import {issueHead,issueScopes,issueClosedCells,issueStates,issueFilters,issueSta
 
 const fragment=html=>JSDOM.fragment(html);
 
-test('仅展示待处理和已处理两个入口，待处理保留列表、看板，已处理仅展示列表',()=>{
- const initial=fragment(issueHead({sync:'DTS <img src=x>'})+issueScopes({scope:'mine',mine:2,closed:0}));
+test('待处理保留列表和看板，已处理与已忽略分别计数且仅展示列表',()=>{
+ const initial=fragment(issueHead({sync:'DTS <img src=x>'})+issueScopes({scope:'mine',mine:2,closed:0,ignored:1}));
  assert.equal(initial.querySelector('.iv-scope-title').textContent,'待处理');
  assert.equal(initial.querySelector('[data-ix]:not([data-mode])[aria-pressed=true]').dataset.ix,'mine');
  assert.equal(initial.querySelector('.iv-views [aria-pressed=true]').dataset.mode,'list');
@@ -14,13 +14,15 @@ test('仅展示待处理和已处理两个入口，待处理保留列表、看�
  assert.equal(initial.querySelector('[data-ix=closed] span').textContent,'0');
  assert.equal(initial.querySelector('[role=status]').textContent,'DTS <img src=x>');
  assert.equal(fragment(issueHead({mode:'board'})).querySelector('.iv-views [aria-pressed=true]').dataset.mode,'board');
- const closed=fragment(issueHead({scope:'closed',mode:'board'})+issueScopes({scope:'closed',mine:2,closed:3}));
- assert.equal(closed.querySelector('.iv-scope-title').textContent,'已处理');
- assert.equal(closed.querySelector('[aria-pressed=true]').dataset.ix,'closed');
- assert.equal(closed.querySelector('.iv-views'),null);
- assert.equal(closed.querySelector('.iv-back').dataset.ix,'mine');
- assert.deepEqual([...closed.querySelectorAll('button:has(span)')].map(b=>[b.dataset.ix,b.textContent]),
-  [['mine','待处理2'],['closed','已处理3']]);
+ for(const [scope,label] of [['closed','已处理'],['ignored','已忽略']]){
+  const archived=fragment(issueHead({scope,mode:'board'})+issueScopes({scope,mine:2,closed:3,ignored:1}));
+  assert.equal(archived.querySelector('.iv-scope-title').textContent,label);
+  assert.equal(archived.querySelector('[aria-pressed=true]').dataset.ix,scope);
+  assert.equal(archived.querySelector('.iv-views'),null);
+  assert.equal(archived.querySelector('.iv-back').dataset.ix,'mine');
+  assert.deepEqual([...archived.querySelectorAll('button:has(span)')].map(b=>[b.dataset.ix,b.textContent]),
+   [['mine','待处理2'],['closed','已处理3'],['ignored','已忽略1']]);
+ }
  assert.equal(fragment(issueHead({scope:'all'})).querySelector('.iv-scope-title').textContent,'受影响的问题单');
 });
 
@@ -36,7 +38,7 @@ test('已处理单展示经验与解决记录，缺少经验时仅展示记录�
   assert.equal(link.getAttribute('href'),'/knowledge.html#experience?id='+id);
   assert.equal(row.querySelector('[data-ix=records]').dataset.id,id);
   assert.equal(row.querySelector('[data-ix=records]').getAttribute('aria-label'),'查看解决记录');
-  assert.equal(row.querySelector('button:not([data-ix=records]),input,[data-fx]'),null);
+  assert.equal(row.querySelector('[data-ix=edit],[data-ix=remove],[data-ix=target],[data-ix=again],input,[data-fx]'),null);
  }
  const missing=fragment(issueClosedCells({id}));
  assert.equal(missing.querySelector('a'),null);
@@ -113,7 +115,7 @@ test('四栏看板不重复显示单据，保留勾选、真实仓库与分支�
  const runs=[undefined,{state:'失败',review:true,step:1},{state:'失败',plan:{version:1},diagnostic:{code:'ANALYSIS_FAILED'}},
   {state:'待确认'},{state:'已暂缓'},{state:'执行中',step:2,repo:'真实仓库'},
   {state:'UT 失败',step:2},{state:'待核对'},{state:'已创建 MR'}];
- const rows=runs.map((run,i)=>({id:'DTS'+i,title:'<img src=x>',module:{name:'网络维护'},version:{code:'27B'},run}));
+ const rows=runs.map((run,i)=>({id:'DTS'+i,title:'<img src=x>',status:i?'开发人员实施修改':'<img src=x>',module:{name:'网络维护'},version:{code:'27B'},run}));
  const options={latest:t=>t.run,blocked:()=>'',target:()=>'<button data-ix="target">master</button>',
   action:()=>'<button data-fx="detail">查看详情</button>',repo:()=>'<script>',picked:new Set(['DTS3'])};
  const board=fragment(issueBoard(rows,options));
@@ -124,6 +126,8 @@ test('四栏看板不重复显示单据，保留勾选、真实仓库与分支�
  assert.equal(board.querySelectorAll('[data-pick]').length,rows.length);
  assert.equal(board.querySelector('.ixselected input:checked').dataset.pick,'DTS3');
  assert.equal(board.querySelector('[data-row=DTS5] .iv-card-foot span').textContent,'真实仓库');
+ assert.equal(board.querySelector('[data-row=DTS5] .iv-dts-state').textContent,'DTS · 开发人员实施修改');
+ assert.equal(board.querySelector('[data-row=DTS0] .iv-dts-state').textContent,'DTS · <img src=x>');
  assert.equal(board.querySelector('[data-row=DTS5] .iv-tag').textContent,'验证中');
  assert.equal(board.querySelector('[data-row=DTS6] .iv-tag').textContent,'验证失败');
  assert.equal(board.querySelector('img,script'),null);
