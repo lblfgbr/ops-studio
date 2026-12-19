@@ -45,6 +45,41 @@ test('多仓只读分析由模型从给定仓中定位单仓，审阅后仅选�
  await assert.rejects(readFile(join(root,'ExampleClient',ut)),{code:'ENOENT'});
 });
 
+test('跨仓分析节选超长说明时保留完整字符和修改，仍校验仓库及路径',async t=>{
+ const root=await fixture(t);
+ for(const length of [4000,4001]){
+  const reply={...plan,solution:'😀'.repeat(length)};
+  let calls=0;
+  const {repo,summary,draft,automatic}=await reviewRepositories(root,async()=>{
+   calls++;
+   return JSON.stringify({message:{role:'assistant',content:JSON.stringify(reply)}});
+  },'',repositories);
+  assert.equal(calls,length===4000?1:2);
+  assert.equal(repo,plan.repository);
+  if(length===4000)assert.equal(summary.solution,reply.solution);
+  else{
+   assert.equal(automatic,false);
+   assert.ok(summary.solution.startsWith('😀'));
+   assert.match(summary.solution,/方案说明过长，已节选/);
+  }
+  assert.equal(Array.from(summary.solution).length,4000);
+  assert.doesNotMatch(summary.solution,/[\uD800-\uDFFF]/u);
+  assert.equal(summary.solution,draft.proposal.solution);
+  assert.deepEqual(draft.proposal.edits,plan.edits);
+ }
+ for(const [extra,reason] of [
+  [{repository:'ExampleClient'},/不能单独指定仓库/],
+  [{path:'../ExampleClient/'+src},/不安全/]
+ ] as const){
+  const reply={...plan,solution:'改'.repeat(4001),edits:[{...plan.edits[0],...extra},plan.edits[1]]};
+  await assert.rejects(reviewRepositories(root,async()=>JSON.stringify(reply),'',repositories),reason);
+ }
+ for(const name of repositories){
+  assert.match(await readFile(join(root,name,src),'utf8'),/n=1/);
+  await assert.rejects(readFile(join(root,name,ut)),{code:'ENOENT'});
+ }
+});
+
 test('多仓分析遇到无效仓、跨仓需求、证据不足或带仓名前缀时停止，不猜仓或改写路径',async t=>{
  const root=await fixture(t);
  const prefix=(name:string)=>({...plan,edits:[{...plan.edits[0],path:name+src},plan.edits[1]]});

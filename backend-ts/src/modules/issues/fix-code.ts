@@ -61,7 +61,12 @@ async function emptyPlan(dir:string,plan:z.infer<typeof candidate>,repositories?
   'Pi 未定位到可应用的修改（edits 为空），未提供具体原因';
  return new AnalysisError(message,candidates);
 }
-async function parsePlan(dir:string,output:string,repositories?:string[]){
+function solutionExcerpt(text:string){
+ const suffix='…（方案说明过长，已节选，请核对后再确认）';
+ // Match the schema's Unicode code point limit, including the marker.
+ return Array.from(text.trim()).slice(0,solutionLimit-Array.from(suffix).length).join('').trimEnd()+suffix;
+}
+async function parsePlan(dir:string,output:string,repositories?:string[],allowExcerpt=false){
  // Prefer the final assistant message over JSON from diagnostics or tool output.
  const values=jsonValues(output);
  const last=values.map(v=>envelope.safeParse(v)).filter(v=>v.success).at(-1);
@@ -77,16 +82,25 @@ async function parsePlan(dir:string,output:string,repositories?:string[]){
  const plan=candidates.at(-1)?.data;
  if(plan&&(Array.isArray(plan.edits)&&!plan.edits.length||typeof plan.reason==='string'&&['insufficient_evidence','multiple_repositories','not_found','ambiguous_match','already_fixed'].includes(plan.reason)))throw await emptyPlan(dir,plan,repositories);
  const repo=repositories&&plan?selectRepository(plan,repositories):'';
- const parsed=patch.safeParse(plan);
+ let parsed=patch.safeParse(plan);
+ let excerpted=false;
+ if(allowExcerpt&&!parsed.success&&parsed.error.issues.length===1&&typeof plan?.solution==='string'){
+  const [issue]=parsed.error.issues;
+  if(issue?.code==='too_big'&&issue.path.length===1&&issue.path[0]==='solution'){
+   parsed=patch.safeParse({...plan,solution:solutionExcerpt(plan.solution)});
+   excerpted=true;
+  }
+ }
  if(parsed.success){
   // Reject per-edit repository selectors before the shared patch schema can strip them.
   if(repositories&&!scopedEdits.safeParse(plan?.edits).success)throw new FixError('每项修改只能提供相对路径和替换内容，不能单独指定仓库');
-  return {proposal:parsed.data,repo};
+  return {proposal:parsed.data,repo,excerpted};
  }
  if(!output.trim())throw new FixError('Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型');
  if(!plan)return plans.length?'缺少 edits 字段':'未返回完整的 JSON 对象';
- const issue=parsed.error.issues[0]!;
- return '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过 '+issue.maximum+(issue.origin==='array'?' 项':' 字')+'上限':'缺失或格式错误');
+ return parsed.error.issues.slice(0,2).map(issue=>
+  '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过 '+issue.maximum+(issue.origin==='array'?' 项':' 字')+'上限':'缺失或格式错误')
+ ).join('，');
 }
 // Literal search hints also work for Java bundles that store no Chinese characters.
 function searchHints(context:string){
@@ -123,8 +137,8 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
   '--tools',knowledge?'read,grep,find,ls,experience_search':'read,grep,find,ls'];
  const first=await parsePlan(dir,await run(args,'Pi 定位并生成修改',dir,prompt(),knowledge),repositories);
  if(typeof first!=='string')return first;
- const retry=await run(args,'Pi 修正返回格式 · '+first,dir,prompt()+'\n上次输出'+first+'。请重新分析，逐项检查字段后仅返回完整 JSON。',knowledge);
- const corrected=await parsePlan(dir,retry,repositories);
+ const retry=await run(args,'Pi 修正返回格式 · '+first,dir,prompt()+'\n上次输出'+first+'。请重新分析，solution 只概括修改和目的，尽量控制在 600 字内，代码放入 edits 并保留完整替换内容。逐项检查字段后仅返回完整 JSON。',knowledge);
+ const corrected=await parsePlan(dir,retry,repositories,review);
  if(typeof corrected==='string')throw new FixError('Pi 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
  return corrected;
 }
@@ -261,19 +275,19 @@ export async function editCode(dir:string,run:Execute,context:string){
  return apply(await prepare(dir,proposal));
 }
 export async function reviewCode(dir:string,run:Execute,context:ReviewContext,knowledge?:PiKnowledgeEnv){
- const {proposal}=await requestPlan(dir,run,context,true,undefined,knowledge);
- return preview(dir,proposal);
+ const {proposal,excerpted}=await requestPlan(dir,run,context,true,undefined,knowledge);
+ return preview(dir,proposal,excerpted);
 }
 export async function reviewRepositories(parent:string,run:Execute,context:ReviewContext,repositories:string[],knowledge?:PiKnowledgeEnv){
  if(!repositories.length||repositories.some(name=>!/^[A-Za-z0-9][\w.-]{0,119}$/.test(name)||name.includes('..')||name.endsWith('.')))
   throw new FixError('请先核对模块中的仓库名称');
- const {repo,proposal}=await requestPlan(parent,run,context,true,repositories,knowledge);
- return {repo,...await preview(join(parent,repo),proposal,repositories)};
+ const {repo,proposal,excerpted}=await requestPlan(parent,run,context,true,repositories,knowledge);
+ return {repo,...await preview(join(parent,repo),proposal,excerpted,repositories)};
 }
-async function preview(dir:string,proposal:z.infer<typeof patch>,repositories?:string[]){
+async function preview(dir:string,proposal:z.infer<typeof patch>,excerpted:boolean,repositories?:string[]){
  const {change,locations,signature,files}=await prepare(dir,proposal,repositories);
  return {
-  automatic:proposal.edits.every(e=>e.after.length>0)&&legacyAutomatic(files,change.suites),
+  automatic:!excerpted&&proposal.edits.every(e=>e.after.length>0)&&legacyAutomatic(files,change.suites),
   summary:{
    cause:proposal.cause,solution:proposal.solution,files:change.paths,
    evidence:[...locations,...(proposal.evidence??[])],
