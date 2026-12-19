@@ -849,6 +849,91 @@ test('自动核对沿用原任务，刷新进度不丢脱敏稿，已合入后�
  assert.ok(methods.every(method=>method==='GET'));
 });
 
+function drawerGesture(d,start=900,end=900,cancel=false){
+ const dialog=d.querySelector('#ixdialog[open]');
+ dialog.getBoundingClientRect=()=>({left:0,right:666,top:0,bottom:800});
+ const fire=(type,x)=>dialog.dispatchEvent(new d.defaultView.MouseEvent(type,{bubbles:true,clientX:x,clientY:50}));
+ fire('pointerdown',start);
+ if(cancel)fire('pointercancel',start);
+ fire('click',end);
+}
+
+test('查看进度仅在遮罩上完整点击时收起，任务仍刷新且完成时不重开',async t=>{
+ const {d,action,data,poll,writes}=await runList(t,['分析中','失败']);
+ action('detail');
+ drawerGesture(d,8,8);
+ drawerGesture(d,11,900);
+ drawerGesture(d,900,11);
+ drawerGesture(d,900,900,true);
+ assert.ok(d.querySelector('#ixdialog[open] [data-fix-detail]'));
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ const [run]=data.runs;
+ run.state='待确认';
+ run.plan={version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['website/demo.ts'],evidence:[]};
+ await poll();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ action('plan');
+ assert.ok(d.querySelector('#ixdialog[open] .ip-review'));
+ drawerGesture(d);await pause();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ d.querySelector('[data-fx=remove]:enabled').click();
+ drawerGesture(d);
+ assert.ok(d.querySelector('#ixdialog[open] [data-fx=confirmRemove]'));
+ assert.deepEqual(writes,[]);
+});
+
+test('问题识别进度可点遮罩收起，手动修正时保留输入',async t=>{
+ const {d,click,ticket}=await page(t,true,{stage:'queued',batch:'sample',module:true,category:true});
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ click('result');
+ assert.ok(d.querySelector('#ixdialog[open] [data-ticket-view]'));
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ click('edit');d.querySelector('#ixmodule').value='保留输入';
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open] #ixmodule').value,'保留输入');
+});
+
+test('开始分析可点遮罩取消，提交中锁定，提交后收起进度不重复发起任务',async t=>{
+ const {w,d,ticket,runs,submitted,refresh}=await moduleTickets(t);
+ await refresh();
+ const start=()=>d.querySelector('#ixrows [data-fx=start]').click();
+ start();await pause();
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ assert.equal(submitted.length,0);
+ start();await pause();
+ runs.push({id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'Demo',branch:'master',state:'分析中',step:1,review:true});
+ const fetch=w.fetch;
+ let finish;
+ w.fetch=(url,options)=>options.method==='POST'&&url==='/api/issues/runs'
+  ?new Promise(resolve=>{finish=()=>resolve(fetch(url,options))}):fetch(url,options);
+ d.querySelector('#fixForm .primary').click();
+ drawerGesture(d);
+ assert.ok(d.querySelector('#ixdialog[open] #fixForm .primary:disabled'));
+ finish();await pause();
+ assert.ok(d.querySelector('#ixdialog[open] [data-fix-detail]'));
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ assert.equal(submitted.length,1);
+});
+
+test('审阅方案时可点遮罩返回，调整方案时保留输入',async t=>{
+ const {d,ticket,runs,refresh}=await moduleTickets(t);
+ runs.push({id:ticket.id,title:ticket.title,seq:'abcdef123456',repo:'IncidentRCA',branch:'master',state:'待确认',step:1,
+  plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['Demo.java'],evidence:[]}});
+ await refresh();
+ d.querySelector('#ixrows [data-fx=plan]').click();
+ d.querySelector('[data-fx=adjust]').click();
+ d.querySelector('#ip-note').value='保留输入';
+ drawerGesture(d);
+ assert.equal(d.querySelector('#ixdialog[open] #ip-note').value,'保留输入');
+ d.querySelector('[data-fx=cancel-adjust]').click();
+ drawerGesture(d);await pause();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+});
+
 test('仅在当前任务结束只读分析时自动打开方案，其他任务刷新不打断详情',async t=>{
  const {d,data,action,poll,click}=await runList(t,['分析中','执行中']);
  action('detail');
@@ -1207,6 +1292,45 @@ test('排查信息按任务加载，切换任务后忽略迟到响应，轮询�
  assert.equal(editor.value,full);
  assert.deepEqual(reads,[first,second].map(r=>'/api/issues/runs/'+r.seq+'/input'));
  assert.deepEqual(writes,[]);
+});
+
+test('问题详情查看当前截图，原图切换尺寸和加载失败均保留抽屉，任务使用独立快照',async t=>{
+ const {w,d,ticket,click}=await page(t,true);
+ const previewId='941bfbdc-c31a-417b-b62a-80e3eb7841f1';
+ ticket.ai={images:{status:'识别失败 1 张',notes:[],items:[{state:'failed',previewId,reason:'模型超时'}]}};
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ click('view');
+ const drawer=d.querySelector('#ixdialog[open]'),thumb=drawer.querySelector('[data-shot] img');
+ assert.equal(drawer.querySelector('.ix-shot-text').textContent,'模型超时');
+ assert.equal(thumb.getAttribute('src'),'/api/issues/'+ticket.id+'/screenshots/'+previewId);
+ thumb.click();
+ const viewer=d.querySelector('dialog.ix-viewer[open]'),image=viewer.querySelector('img');
+ const [zoom,close]=viewer.querySelectorAll('button');
+ assert.equal(image.src,thumb.src);
+ assert.equal(zoom.textContent,'实际大小');
+ zoom.click();assert.ok(viewer.querySelector('.ix-frame.full'));assert.equal(zoom.textContent,'适应窗口');
+ image.click();assert.equal(zoom.getAttribute('aria-pressed'),'false');
+ image.dispatchEvent(new w.Event('error'));
+ assert.equal(viewer.querySelector('[role=alert]').textContent,'原图加载失败');
+ assert.ok(zoom.disabled);
+ close.click();assert.equal(viewer.open,false);assert.equal(drawer.open,true);
+ thumb.dispatchEvent(new w.Event('error'));
+ assert.equal(drawer.querySelector('[data-shot]'),null);
+ assert.match(drawer.querySelector('.ix-shot').textContent,/模型超时.*原图加载失败/);
+ click('close');
+ const previous=w.fetch,seq='bc1122334455',historic='61465a27-5054-4560-915c-ef4643667a92';
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs')return {ok:true,json:async()=>({runs:[{id:ticket.id,seq,state:'失败',step:1,repo:'Demo',branch:'master',files:[]}]})};
+  if(url.endsWith(seq+'/input'))return {ok:true,json:async()=>({input:{title:'分析时的标题',
+   images:{status:'已识别 1 张',notes:['历史截图'],items:[{state:'recognized',previewId:historic}]}}})};
+  return previous(url,options);
+ };
+ d.querySelector('[data-fx=runs]').click();await pause();
+ d.querySelector('#fxrows [data-fx=detail]').click();await pause();
+ const box=d.querySelector('.issue-inputs');
+ assert.equal(box.querySelector('.ix-shot-text').textContent,'历史截图');
+ assert.equal(box.querySelector('[data-shot] img').getAttribute('src'),'/api/issues/'+ticket.id+'/screenshots/'+historic);
+ assert.doesNotMatch(box.textContent,/模型超时/);
 });
 
 test('读取失败允许手动重试，旧任务只回填当前单据的描述和截图并注明来源',async t=>{

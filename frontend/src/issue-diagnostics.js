@@ -201,6 +201,48 @@ function card(diagnostic){
   </div>
  </section>`;
 }
+const shotLabels={recognized:'已识别',failed:'识别失败',skipped:'已跳过'};
+const previewId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function screenshots(id,images){
+ const notes=Array.isArray(images?.notes)?images.notes:[];
+ const items=images?.items;
+ if(!Array.isArray(items)||!items.length||!items.every(s=>typeof s?.state==='string'&&Object.hasOwn(shotLabels,s.state))){
+  return {html:'',text:notes.map((s,i)=>'摘要 '+(i+1)+'　'+s).join('\n')};
+ }
+ // Only recognized screenshots consume an entry in the ordered summary list.
+ let i=0;
+ const rows=items.map((s,n)=>{
+  const note=s.state==='recognized'?notes[i++]:s.reason;
+  const src=typeof id==='string'&&/^DTS\d{5,24}$/.test(id)&&typeof s.previewId==='string'&&previewId.test(s.previewId)
+   ?'/api/issues/'+id+'/screenshots/'+s.previewId:'';
+  return {title:'截图 '+(n+1),state:s.state,label:shotLabels[s.state],text:note||'',src};
+ });
+ const html='<div class="ix-shots"><div class="ix-shot-total">'+escapeText(images.status||'')+'</div>'+rows.map(s=>{
+  const preview=s.src?`<button type="button" data-shot aria-label="查看${s.title}原图"><img src="${s.src}" alt="">查看原图</button>`:'';
+  return `<div class="ix-shot"><div><b>${s.title}</b><span class="${s.state}">${s.label}</span><div class="ix-shot-text">${escapeText(s.text)}</div></div>${preview}</div>`;
+ }).join('')+'</div>';
+ return {html,text:rows.map(s=>s.title+' · '+s.label+'　'+s.text).join('\n')};
+}
+function viewScreenshot(button){
+ const viewer=button.ownerDocument.createElement('dialog');
+ viewer.className='ix-viewer';viewer.setAttribute('aria-label','原图预览');
+ viewer.innerHTML='<header><b></b><button type="button" class="kc-btn" aria-pressed="false">实际大小</button><button type="button" class="kc-btn">关闭</button></header><div class="ix-frame"><img alt="截图原图"></div>';
+ viewer.querySelector('b').textContent=button.closest('.ix-shot').querySelector('b').textContent+' · 原图';
+ const [zoom,exit]=viewer.querySelectorAll('button'),frame=viewer.querySelector('.ix-frame'),image=frame.querySelector('img');
+ image.onerror=()=>{
+  frame.innerHTML='<p role="alert">原图加载失败</p>';
+  zoom.disabled=true;
+ };
+ image.src=button.querySelector('img').getAttribute('src');
+ image.onclick=zoom.onclick=()=>{
+  const full=frame.classList.toggle('full');
+  zoom.textContent=full?'适应窗口':'实际大小';zoom.setAttribute('aria-pressed',String(full));
+ };
+ exit.onclick=()=>viewer.close();
+ viewer.onclose=()=>viewer.remove();
+ button.closest('.ix').append(viewer);
+ viewer.showModal();
+}
 function inputs(r,input,legacy=false){
  const diagnostic=runDiagnostic(r);
  const ref=diagnostic?diagnosticText(diagnostic):[appTitle,references(r),...runContext(r)].filter(Boolean).join('\n');
@@ -211,10 +253,10 @@ function inputs(r,input,legacy=false){
   (input?'描述和截图摘要来自当前单据，可能与分析时不同。':'当前单据不可用，无法读取描述和截图摘要。'):'';
  const {title,note}=legacy?r:input;
  const images=input?.images;
- const notes=Array.isArray(images?.notes)?images.notes.map((s,i)=>'摘要 '+(i+1)+'　'+s).join('\n'):'';
+ const {text:notes,html}=screenshots(r.id,images);
  const imageStatus=images?.status||(notes?'':input?'未提供截图摘要':'当前单据不可用');
  const fields=[['问题标题',title||'未记录'],['问题描述',input?input.detail||'未填写':'当前单据不可用'],
-  ['截图摘要',notes,imageStatus],['补充要求',note||'未填写']];
+  ['截图摘要',notes,imageStatus,html],['补充要求',note||'未填写']];
  const text=[ref,scope.length?'分析范围　'+scope.join('、'):'',candidates.length?'候选文件　'+candidates.join('、'):'',
   '【'+heading+'】',source,...fields.map(([key,value,status])=>
   [key+(status?' · '+status:''),value].filter(Boolean).join('\n'))].filter(Boolean).join('\n\n');
@@ -229,7 +271,7 @@ function inputs(r,input,legacy=false){
    <div class="issue-input-actions"><button type="button" class="kc-btn quiet" data-issue-report-reset>恢复原文</button>
     <button type="button" class="kc-btn" data-issue-report-copy>${copyIcon}复制当前内容</button></div>
   </details>
-  <dl>${fields.map(([key,value,status])=>`<dt>${key}</dt><dd>${status?'<small>'+escapeText(status)+'</small>':''}${escapeText(value)}</dd>`).join('')}</dl>
+  <dl>${fields.map(([key,value,status,content])=>`<dt>${key}</dt><dd>${content||(status?'<small>'+escapeText(status)+'</small>':'')+escapeText(value)}</dd>`).join('')}</dl>
  </section>`;
 }
 function editReport(field){
@@ -261,4 +303,4 @@ async function copyText(box){
 
 const copy=button=>copyText(button.closest('.issue-copy'));
 const copyReport=button=>copyText(button.closest('.issue-inputs'));
-export const issueDiagnostics={run,http,error,validation,copy,inputs,copyReport,resetReport,editReport,mrSetupFailed,mrOperation};
+export const issueDiagnostics={run,http,error,validation,copy,inputs,screenshots,viewScreenshot,copyReport,resetReport,editReport,mrSetupFailed,mrOperation};

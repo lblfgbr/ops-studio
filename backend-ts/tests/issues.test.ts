@@ -451,3 +451,83 @@ test('手动确认问题类型独立于模型结果，兼容只提交模块和�
   assert.ok((await read()).fixBlocked);
  }finally{await app.close();store.close()}
 });
+
+test('内嵌截图只交给视觉模型，按单号读取原图并保留识别失败的原图，重抓后释放旧图',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS12345';
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'text'};
+ new Models(store).save({text,vision:{...text,url:'https://vision.example/v1/chat/completions',images:true,docs:false}});
+ const first='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ const second='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL+MwoAAAAASUVORK5CYII=';
+ const tag=(data:string)=>'<img src="data:image/png;base64,'+data+'">';
+ // A wrapped data URI can exceed both of the old input cutoffs.
+ let detailDesc='<p>图前</p>'+tag(first.slice(0,12)+' '.repeat(1000100)+first.slice(12))+tag('bad!')+tag(second)+'<p>图后</p>';
+ let detailUnavailable=false;
+ issueRoutes(app,store,async()=>async(_,params)=>{
+  const row={dtsBizNo:id,briefDesc:'停止探测'};
+  if(detailUnavailable&&params.name==='batchQueryTicket')throw Error('详情暂不可用');
+  const datas=params.name==='listByVersionAndHead'?[row]:[{...row,detailDesc}];
+  return {content:[{text:JSON.stringify({status:'success',result:{datas}})}]};
+ });
+ const vision:string[]=[],prompts:string[]=[];
+ t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+  const body=String(options.body);
+  if(url==='https://vision.example/v1/chat/completions'){
+   vision.push(JSON.parse(body).messages[0].content[1].image_url.url);
+   if(vision.length===2)return new Response('private-model-error',{status:500});
+   return Response.json({choices:[{message:{content:'可见刷新按钮'}}]});
+  }
+  assert.equal(url,text.url);
+  prompts.push(body);
+  const content=JSON.stringify({分类:'功能单',置信度:'高',理由:'缺少操作',分析依据:['标题中要求停止探测'],方案:'增加停止按钮'});
+  return Response.json({choices:[{message:{content}}]});
+ });
+ const get=(key:string,ticket=id)=>app.inject('/api/issues/'+ticket+'/screenshots/'+key);
+ const post=(path:string,body:object)=>app.inject({method:'POST',url:'/api/issues/'+path,payload:body});
+ try{
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{text:true,vision:true,mrs:false}});
+  assert.equal((await post('fetch',{ids:[id]})).statusCode,200);
+  const [result]=await settled(app);
+  assert.match(result.detail,/图前.*图后/);
+  assert.deepEqual(vision,[first,second].map(s=>'data:image/png;base64,'+s));
+  assert.equal(prompts.length,1);assert.match(prompts[0]!,/可见刷新按钮/);
+  assert.doesNotMatch(prompts[0]!,/previewId|data:image|iVBOR/);
+  assert.doesNotMatch(JSON.stringify(result),/data:image|iVBOR|private-model-error|bad!/);
+  const {items,status,notes}=result.ai.images;
+  assert.equal(status,'已识别 1 张 · 识别失败 1 张 · 已跳过 1 张');
+  assert.deepEqual(notes,['可见刷新按钮']);
+  assert.equal(items[0].state,'recognized');
+  assert.equal(items[1].state,'skipped');assert.match(items[1].reason,/Base64/);assert.equal(items[1].previewId,undefined);
+  assert.equal(items[2].state,'failed');assert.match(items[2].reason,/视觉模型/);
+  const key=items[0].previewId;
+  const img=await get(key);
+  assert.equal(img.statusCode,200);
+  assert.equal(img.headers['content-type'],'image/png');
+  assert.equal(img.headers['x-content-type-options'],'nosniff');
+  assert.equal(img.headers['cross-origin-resource-policy'],'same-origin');
+  assert.match(String(img.headers['cache-control']),/no-store/);
+  assert.deepEqual(img.rawPayload,Buffer.from(first,'base64'));
+  assert.deepEqual((await get(items[2].previewId)).rawPayload,Buffer.from(second,'base64'));
+  assert.equal((await get(key,'DTS98765')).statusCode,404);
+  assert.equal((await get('untrusted')).statusCode,404);
+  await post('infer',{ids:[id],version:false,module:false,category:true});
+  const [cached]=await settled(app);
+  assert.deepEqual(cached.ai.images,result.ai.images);
+  assert.equal(vision.length,2);assert.equal((await get(key)).statusCode,200);
+  detailUnavailable=true;
+  assert.equal((await post('sync',{})).json().partial,1);
+  const [partial]=await settled(app);
+  assert.equal(partial.detail,result.detail);
+  assert.deepEqual(partial.ai.images,result.ai.images);
+  assert.equal((await get(key)).statusCode,200);
+  detailUnavailable=false;
+  detailDesc=tag(second);
+  await post('fetch',{ids:[id]});
+  const [fresh]=await settled(app);
+  assert.equal((await get(key)).statusCode,404);
+  assert.equal((await get(items[2].previewId)).statusCode,404);
+  const next=fresh.ai.images.items[0].previewId;
+  assert.equal((await get(next)).statusCode,200);
+  assert.equal((await app.inject({method:'DELETE',url:'/api/issues/'+id})).statusCode,200);
+  assert.equal((await get(next)).statusCode,404);
+ }finally{await app.close();store.close();}
+});

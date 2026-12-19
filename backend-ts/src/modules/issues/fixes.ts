@@ -17,6 +17,7 @@ import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
+import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
 
 const target=z.object({
  id:z.string().regex(/^DTS\d{5,24}$/),repo,branch:branchName
@@ -65,7 +66,7 @@ const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-in
 // Evidence is stored with the review input, never in the polled run list or command logs.
 const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
- images:z.object({status:z.string(),notes:z.array(z.string())}).optional()
+ images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
 export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
@@ -76,7 +77,7 @@ function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
  const url=r.repositories?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,...(info.materials?[info.materials]:[])])).digest('hex');
 }
-export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings){
+export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store)){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
  const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal);
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
@@ -154,9 +155,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(r.source!==repairBranch(r))throw fail('工号或修复分支规则已变化，请删除旧方案后重新分析');
  }
  function reviewInput(r:Run){
-  const snapshot=store.getRecord<{materials?:Materials}>(inputDomain,r.seq)?.materials;
-  const info:WorkInput=read(r.id,{...r,hasMaterials:!!snapshot});
-  if(snapshot)info.materials=snapshot;
+  const snapshot=store.getRecord<{materials?:Materials;images?:FixInput['images']}>(inputDomain,r.seq);
+  const info:WorkInput=read(r.id,{...r,hasMaterials:!!snapshot?.materials});
+  if(snapshot?.materials)info.materials=snapshot.materials;
+  // A revision keeps its original preview IDs, even if the ticket was fetched again.
+  if(snapshot)info.images=snapshot.images;
   if(r.recognitionStamp&&info.recognitionStamp&&r.recognitionStamp!==info.recognitionStamp)
    throw fail('识别配置已变更，请核对问题单后重新分析');
   return info;
@@ -198,7 +201,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     save(previous);
     store.deleteRecord(draftDomain,previous.seq);
    }
-   for(const {r,info} of jobs){save(r);saveInput(r,info);}
+   for(const {r,info} of jobs){
+    save(r);saveInput(r,info);
+    screenshots.capture(r.id,r.seq,info.images?.items?.flatMap(item=>item.previewId?[item.previewId]:[])??[]);
+   }
    store.db.exec('COMMIT');
   }
   catch(error){store.db.exec('ROLLBACK');throw error;}

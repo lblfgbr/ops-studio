@@ -58,3 +58,30 @@
  .ix .issue-inputs dl{gap:8px 12px}
  .ix .issue-inputs .kc-btn{padding:6px 9px}
 }
+
+.ix .ix-shots{font-size:13px;line-height:1.55;color:var(--kc-text);white-space:normal;overflow-wrap:anywhere;min-width:0}
+.ix .ix-shots .ix-shot-total{font-size:12px;color:#526d63}
+.ix .ix-shot{display:flex;align-items:flex-start;gap:13px;border-top:1px solid var(--kc-line);margin-top:10px;padding-top:10px}
+.ix .ix-shot>div{min-width:0;flex:1}
+.ix .ix-shot b{display:inline-block;margin-right:9px;font-size:13px;font-weight:600}
+.ix .ix-shot span{font-size:12px;color:var(--kc-green)}
+.ix .ix-shot span.skipped{color:#8c5c13}
+.ix .ix-shot span.failed{color:#ad453b}
+.ix .ix-shot .ix-shot-text{margin-top:3px;color:#405c51}
+.ix .ix-shot button{padding:0;color:var(--kc-green);background:none;border:none;font-size:12px;cursor:zoom-in;flex:none}
+.ix .ix-shot button:hover{text-decoration:underline}
+.ix .ix-shot img{box-sizing:border-box;display:block;width:104px;height:62px;object-fit:contain;background:#f3f7f5;border:1px solid var(--kc-line);border-radius:6px;margin-bottom:4px}
+.ix dialog.ix-viewer{border:0;border-radius:12px;padding:0;margin:auto;width:min(1080px,94vw);max-width:94vw;max-height:92dvh;color:var(--kc-text);background:white}
+.ix dialog.ix-viewer::backdrop{background:rgba(9,28,23,.60)}
+.ix .ix-viewer header{padding:12px 16px;display:flex;gap:8px;align-items:center}
+.ix .ix-viewer header b{margin-right:auto;font-size:14px}
+.ix .ix-viewer .kc-btn{padding:6px 12px;font-size:13px}
+.ix .ix-viewer .ix-frame{max-height:calc(92dvh - 68px);overflow:auto;overscroll-behavior:contain;background:#edf2ef}
+.ix .ix-frame [role=alert]{padding:24px;text-align:center;color:#ad453b}
+.ix .ix-frame img{display:block;margin:auto;max-width:100%;max-height:calc(92dvh - 68px);object-fit:contain;cursor:zoom-in}
+.ix .ix-frame.full img{max-width:none;max-height:none;cursor:zoom-out}
+@media(max-width:540px){
+ .ix .ix-shot{gap:8px;flex-wrap:wrap}
+ .ix .ix-shot img{width:80px;height:52px}
+ .ix .ix-viewer header{padding:10px}
+}

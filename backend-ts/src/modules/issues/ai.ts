@@ -1,7 +1,8 @@
 import type {TaskStore} from '../../platform/store.js';
 import {confirmedLessons,rankLessons} from './experience-recall.js';
-import {createHash} from 'node:crypto';
-import sanitize from 'sanitize-html';
+import {createHash,randomUUID} from 'node:crypto';
+import {readScreenshot,screenshotSources} from './screenshot-source.js';
+import type {ScreenshotBlob,ScreenshotItem} from './screenshot-store.js';
 import {z} from 'zod';
 import {issueCategories as labels} from '../../../../shared/issue-categories.js';
 import {runProcess} from '../../infrastructure/process.js';
@@ -25,7 +26,7 @@ type Business=z.infer<typeof business>;
 type Category=z.infer<typeof category>;
 type Trace={model:string;at:string;signature:string;sources:string[];error:string};
 export type Prediction={
- images?:{model:string;notes:string[];status:string;failed?:number};
+ images?:{model:string;notes:string[];status:string;failed?:number;items?:ScreenshotItem[]};
  business?:Trace&{result:Business|null;review:boolean};
  category?:Trace&{result:Category|null};
 };
@@ -91,47 +92,38 @@ function reason(error:unknown){
  return '模型调用失败，请检查模型设置或服务状态';
 }
 
-async function download(url:URL,signal:AbortSignal){
- const response=await fetch(url,{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
- if(!response.ok||!response.body){await response.body?.cancel();throw Error();}
- const chunks:Uint8Array[]=[];
- let size=0;
- for await(const chunk of response.body){
-  size+=chunk.length;
-  if(size>5*1024*1024)throw Error();
-  chunks.push(chunk);
- }
- return Buffer.concat(chunks);
-}
-async function screenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal){
- const notes:string[]=[];
+async function screenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal,previews?:ScreenshotBlob[]){
+ const notes:string[]=[],items:ScreenshotItem[]=[];
  const model=provider.active&&provider.images?provider.model:'';
- const urls=new Set<string>();
- const hosts=new Set(['dts-szv.clouddragon.huawei.com',...(process.env.OPS_DTS_IMAGE_HOSTS||'').split(',').map(s=>s.trim().toLowerCase())]);
- let skipped=0,failed=0;
- if(typeof html==='string')sanitize(html.slice(0,1000000),{allowedTags:[],allowedAttributes:{},onOpenTag(tag,attrs){
-  if(tag!=='img')return;
-  const src=attrs.src?.trim();
-  const href=src&&!/^data:/i.test(src)?src:attrs['data-src']?.trim()||attrs['data-original']?.trim()||src;
-  if(!href)return;
-  try{
-   const url=new URL(href,'https://dts-szv.clouddragon.huawei.com/');
-   url.hash='';
-   if(urls.has(url.href))return;
-   if(url.protocol!=='https:'||url.port||url.username||url.password||!hosts.has(url.hostname)||urls.size>=5){skipped++;return;}
-   urls.add(url.href);
-  }catch{skipped++;}
- }});
- if(!model)return {model,notes,failed:urls.size,status:'视觉模型未启用'};
- for(const href of urls){
+ const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
+ for(const source of screenshotSources(html)){
   signal.throwIfAborted();
+  if(!model&&source.kind==='url'){
+   items.push({state:'skipped',reason:'视觉模型未启用，未下载截图'});
+   continue;
+  }
+  const image=await readScreenshot(source,signal);
+  if('reason' in image){items.push(image);continue;}
+  // Keep binary data separate from prompt inputs, responses and diagnostics.
+  const previewId=previews?randomUUID():undefined;
+  if(previewId)previews?.push({id:previewId,...image});
+  if(!model){
+   items.push({state:'skipped',reason:'视觉模型未启用，未生成摘要',previewId});
+   continue;
+  }
   try{
-   const buffer=await download(new URL(href),signal);
-   const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
-   notes.push((await complete(provider,prompt,signal,buffer)).slice(0,1600));
-  }catch{signal.throwIfAborted();failed++;}
+   notes.push((await complete(provider,prompt,signal,image.data)).slice(0,1600));
+   items.push({state:'recognized',previewId});
+  }catch(error){
+   signal.throwIfAborted();
+   const reason=error instanceof Error&&error.message.includes('上下文窗口不足')?
+    '视觉模型上下文窗口不足，请调整模型配置':'视觉模型未返回有效摘要，请检查模型配置及服务状态';
+   items.push({state:'failed',reason,previewId});
+  }
  }
- return {model,notes,failed,status:[notes.length?'已识别 '+notes.length+' 张':'',failed?'识别失败 '+failed+' 张':'',skipped?'已跳过 '+skipped+' 张':''].filter(Boolean).join(' · ')||'无截图'};
+ const failed=items.filter(s=>s.state==='failed').length,skipped=items.length-notes.length-failed;
+ const status=[notes.length?'已识别 '+notes.length+' 张':'',failed?'识别失败 '+failed+' 张':'',skipped?'已跳过 '+skipped+' 张':''].filter(Boolean).join(' · ');
+ return {model,notes,items,failed:model?failed:items.length,status:model?status||'无截图':'视觉模型未启用'};
 }
 
 export function ruleScan(t:Input,cfg:Options,kb:Knowledge|undefined){
@@ -140,12 +132,12 @@ export function ruleScan(t:Input,cfg:Options,kb:Knowledge|undefined){
 }
 
 export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,providers:Providers,stamp:string,signal:AbortSignal,
- selection:{module:boolean;category:boolean},previous:Prediction={},html?:unknown,store?:TaskStore){
+ selection:{module:boolean;category:boolean;previews?:ScreenshotBlob[]},previous:Prediction={},html?:unknown,store?:TaskStore){
  const ai={...previous};
  const module=selection.module&&cfg.enabled;
  const classify=selection.category&&cfg.category;
  if(!cfg.text||(!module&&!classify))return ai;
- if(cfg.vision&&html!==undefined)ai.images=await screenshots(html,t,providers.vision,signal);
+ if(cfg.vision&&html!==undefined)ai.images=await screenshots(html,t,providers.vision,signal,selection.previews);
  const images=cfg.vision&&providers.vision.active&&providers.vision.images?ai.images?.notes.map(withoutAddresses).filter(Boolean):undefined;
  const data={单号:t.id,标题:withoutAddresses(t.title),状态:withoutAddresses(t.status),严重程度:withoutAddresses(t.severity),特性:withoutAddresses(t.feature),
   发送版本:version(withoutAddresses(t.manual?.raw||t.b),withoutAddresses(t.c),cfg.active),

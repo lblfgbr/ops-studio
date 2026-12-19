@@ -207,6 +207,43 @@ test('排查信息包含同一份失败诊断和四项输入，单据正文只�
  assert.doesNotMatch(text,/原始标题|修复要求|复现步骤\n问题描述|第一张的文字|onerror/);
 });
 
+test('逐图匹配摘要和失败原因，复制稿仅保留文字，不包含预览地址或标识',async t=>{
+ const previewId='d8baa82e-89ee-40ac-bb8a-717627423941';
+ const images={status:'已识别 2 张 · 识别失败 1 张 · 已跳过 1 张',notes:['缺少停止按钮','当前任务在运行'],
+  items:[{state:'recognized',previewId},{state:'failed',reason:'模型无响应',previewId:'f4632711-cc7b-4e34-a525-d082b523c988'},
+   {state:'skipped',reason:'无法解码 <img src=x>'},{state:'recognized'}]};
+ const {doc,text}=render(t,diagnostics.run(run)+diagnostics.inputs(run,{title:'标题',images}));
+ const box=doc.querySelector('.issue-inputs');
+ assert.equal(box.querySelector('.ix-shot-total').textContent,images.status);
+ assert.deepEqual([...box.querySelectorAll('.ix-shot-text')].map(el=>el.textContent),
+  ['缺少停止按钮','模型无响应','无法解码 <img src=x>','当前任务在运行']);
+ assert.deepEqual([...box.querySelectorAll('img')].map(el=>el.getAttribute('src')),
+  images.items.slice(0,2).map(item=>'/api/issues/'+run.id+'/screenshots/'+item.previewId));
+ let copied;
+ doc.defaultView.navigator.clipboard={writeText:value=>{copied=value}};
+ await diagnostics.copyReport(box.querySelector('[data-issue-report-copy]'));
+ assert.equal(copied,box.querySelector('textarea').value);
+ assert.match(copied,/截图 1 · 已识别　缺少停止按钮\n截图 2 · 识别失败　模型无响应\n截图 3 · 已跳过　无法解码 <img src=x>\n截图 4 · 已识别　当前任务在运行/);
+ assert.doesNotMatch(copied,/d8baa82e|f4632711|\/screenshots\/|查看原图/);
+ assert.doesNotMatch(text,/模型无响应|缺少停止按钮|d8baa82e/);
+});
+
+test('预览只接收合法单号与 UUID v4，旧数据及非法预览标识仍可阅读摘要',()=>{
+ const previewId='d8baa82e-89ee-40ac-bb8a-717627423941';
+ const images={notes:['旧图'],items:[{state:'recognized',previewId}]};
+ for(const id of ['DTS1234','DTS'+'1'.repeat(25),'DTS12345/../','DTS12345" onerror="x']){
+  assert.doesNotMatch(diagnostics.screenshots(id,images).html,/img|data-shot/);
+ }
+ for(const bad of ['https://example.invalid/img',previewId+'/../',previewId.replace('40ac','10ac'),previewId.replace('bb8a','0b8a'),[previewId]]){
+  const shot=diagnostics.screenshots(run.id,{...images,items:[{state:'recognized',previewId:bad}]});
+  assert.doesNotMatch(shot.html,/img|data-shot/);
+  assert.match(shot.text,/旧图/);
+ }
+ for(const items of [undefined,[],[{state:'" onerror="x'}]]){
+  assert.deepEqual(diagnostics.screenshots(run.id,{...images,items}),{html:'',text:'摘要 1　旧图'});
+ }
+});
+
 test('预览编辑仅影响当前任务的排查信息，恢复原文和拒绝访问剪贴板时使用当前文本',async t=>{
  const active={...run,state:'待确认'},input={title:'标题',note:'补充要求内容',detail:'描述'};
  const other={...active,seq:'aaaaaaaaaaaa'};

@@ -4,6 +4,8 @@ import {read} from './issue-dts.js';
 import {isDtsCancelled,isDtsClosed} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes} from './fixes.js';
+import {maxScreenshotHtml} from './screenshot-source.js';
+import {ScreenshotStore,type ScreenshotBlob} from './screenshot-store.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
@@ -40,7 +42,7 @@ const batch=selection.extend({ids:selection.shape.ids.max(20),selectedOnly:z.boo
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
-const plain=(value:unknown,max=8000)=>sanitize(typeof value==='string'?value.slice(0,100000).replace(/<\/?(?:p|div|br|td|tr|li|h[1-6])\b[^>]*>/gi,' '):'',{allowedTags:[],allowedAttributes:{}}).replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim().slice(0,max);
+const plain=(value:unknown,max=8000,limit=100000)=>sanitize(typeof value==='string'?value.slice(0,limit).replace(/<\/?(?:p|div|br|td|tr|li|h[1-6])\b[^>]*>/gi,' '):'',{allowedTags:[],allowedAttributes:{}}).replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim().slice(0,max);
 type Call=Awaited<ReturnType<typeof client>>;
 
 function knowledge(store:TaskStore,cfg:Settings){
@@ -84,7 +86,7 @@ function ticketFromRow(id:string,t:Record<string,unknown>){
  return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
-  detail:plain(t.detailDesc),solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
+  detail:plain(t.detailDesc,8000,maxScreenshotHtml),solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
@@ -142,7 +144,7 @@ type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
-function issueQueue(store:TaskStore,appLog:FastifyInstance['log'],observe:(id:string)=>void){
+function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
@@ -173,12 +175,13 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log'],observe:(id:st
   const batch=randomUUID();
   store.db.exec('BEGIN IMMEDIATE');
   try{
-   for(const {ticket,call} of work){
+   for(const {ticket,call,html} of work){
     const mod=cfg.enabled&&selection.module,category=cfg.text&&cfg.category&&selection.category;
     if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category){
      ticket.job={batch,stage:'queued',module:mod,category};
     }else delete ticket.job;
     store.putRecord('issue-data',ticket.id,ticket);
+    if(html!==undefined)screenshots.replace(ticket.id,[]);
    }
    if(snapshot)store.putRecord('issue-todos','current',snapshot);
    store.db.exec('COMMIT');
@@ -191,13 +194,21 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log'],observe:(id:st
    if(!job)continue;
    waiting.set(id,async signal=>{
     // Only patch the current generation. Manual corrections may change during any await.
-    function patch(stage:Stage,update?:(t:Ticket,j:Job)=>void){
+    function patch(stage:Stage,update?:(t:Ticket,j:Job)=>void,previews?:ScreenshotBlob[]){
      if(signal.aborted||closed)return;
      const t=store.getRecord<Ticket>('issue-data',id);
      if(t?.job?.batch!==batch)return;
      t.job.stage=stage;
      update?.(t,t.job);
-     store.putRecord('issue-data',id,t);
+     if(previews?.length){
+      // Publish originals together with the matching, still-current batch only.
+      store.db.exec('BEGIN IMMEDIATE');
+      try{
+       screenshots.replace(id,previews);
+       store.putRecord('issue-data',id,t);
+       store.db.exec('COMMIT');
+      }catch(error){store.db.exec('ROLLBACK');throw error;}
+     }else store.putRecord('issue-data',id,t);
      changed();
      return t;
     }
@@ -215,23 +226,25 @@ function issueQueue(store:TaskStore,appLog:FastifyInstance['log'],observe:(id:st
      if(job.module){
       t=patch('module');
       if(!t)return;
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false},t.ai,html,store);
+      const previews:ScreenshotBlob[]=[];
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false,previews},t.ai,html,store);
       failed=!!ai.business?.error;
       t=patch(job.category?'category':'module',(row,j)=>{
        row.ai=ai;j.module=false;
        if(selection.overwrite&&row.manual&&row.revision===revision&&!failed)row.manual.module='';
-      });
+      },previews);
       if(!t)return;
      }
      if(job.category){
       t=patch('category');
       if(!t)return;
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,job.module?undefined:html,store);
+      const previews:ScreenshotBlob[]=[];
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true,previews},t.ai,job.module?undefined:html,store);
       failed||=!!ai.category?.error;
       patch('category',(row,j)=>{
        row.ai=ai;j.category=false;
        if(selection.overwrite&&row.manual&&row.revision===revision&&ai.category?.result)delete row.manual.category;
-      });
+      },previews);
      }
      patch(failed?'failed':'done');
     }catch{patch('failed');}
@@ -293,14 +306,20 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    if(previous?.manual)ticket.manual=previous.manual;
    if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
    if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
+   let html:unknown=detail?.detailDesc??row.detailDesc??'';
    if(!detail){
     ticket.warnings.push('详情未更新');
-    ticket.detail||=previous?.detail||'';
+    if(previous&&!html){
+     // A partial sync did not replace the description or the images it contains.
+     html=undefined;
+     ticket.detail=previous.detail;
+     if(previous.ai?.images)ticket.ai={images:previous.ai.images};
+    }
     ticket.solution||=previous?.solution||'';
    }
    if(ticket.warnings.length)partial++;
    ticket.syncKey=key;
-   pending.push({ticket,call,html:detail?.detailDesc??row.detailDesc??''});
+   pending.push({ticket,call,html});
   }
  }
  const snapshot:TodoSnapshot={ids,account,at:new Date().toISOString(),added,updated:pending.length-added,partial};
@@ -337,7 +356,8 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
 }
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
- const models=new Models(store),queue=issueQueue(store,app.log,id=>experiences.local(id));
+ const screenshots=new ScreenshotStore(store);
+ const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id));
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
@@ -401,9 +421,12 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     throw fail('在研版本已变更，请核对目标分支并重新分析',409);
   }
   const {repositories:_,...module}=view.module;
+  // Local preview handles and failure reasons are not model evidence or plan inputs.
+  const images=view.ai.images&&{...view.ai.images};
+  if(images)delete images.items;
   const data={id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
-   manualCategory:view.manual.category||undefined,ai:view.ai};
+   manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
   return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,recognitionStamp,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
@@ -421,8 +444,16 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     experiences.local(id);queue.changed();
    }
   };
- });
+ },screenshots);
  const base='/api/issues';
+ app.get(base+'/:id/screenshots/:previewId',async(req,reply)=>{
+  reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff')
+   .header('Cross-Origin-Resource-Policy','same-origin').header('Content-Security-Policy',"default-src 'none'; sandbox");
+  const params=z.object({id:ticketId,previewId:z.uuidv4()}).safeParse(req.params);
+  const image=params.success&&screenshots.read(params.data.id,params.data.previewId);
+  if(!image)return reply.code(404).send({message:'截图不存在或已清除'});
+  return reply.type(image.mime).send(image.data);
+ });
  let busy=false;
  const versionPath='/api/automation/development-version';
  app.get(versionPath,async()=>({active:developmentVersion(store).active}));

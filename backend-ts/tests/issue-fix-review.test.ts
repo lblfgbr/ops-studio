@@ -1,5 +1,6 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {link,mkdtemp,mkdir,readFile,symlink,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,6 +11,7 @@ import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
+import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
 import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
 import type {Materials} from '../src/modules/issues/analysis.js';
 
@@ -57,10 +59,11 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
  const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',recognitionStamp:'stamp-1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
-  emptyEdits:false,images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
+  emptyEdits:false,imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
- fixRoutes(app,store,()=>({title,detail:state.context,images:state.images,
+ const screenshots=new ScreenshotStore(store);
+ fixRoutes(app,store,()=>({title,detail:state.context,images:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
   ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
@@ -137,7 +140,7 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
   return ok({iid,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+iid,state:'opened',
    source_branch:source,target_branch:'main',sha:mr.sha,title,e2e_issues:[{id:item.id,title}],
    merge_request_assignee_list:view,...mr.override});
- },{task:(_category,_id,event)=>mr.events.push(event)},id=>({suggestion:'main',save:targetBranch=>store.putRecord('issue-data',id,{id,targetBranch})}));
+ },{task:(_category,_id,event)=>mr.events.push(event)},id=>({suggestion:'main',save:targetBranch=>store.putRecord('issue-data',id,{id,targetBranch})}),screenshots);
  const post=(suffix:string,payload:object)=>app.inject({method:'POST',url:base+suffix,payload});
  async function wait(seq:string){
   for(let i=0;i<500;i++){
@@ -164,7 +167,7 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
   assert.equal(await readFile(join(run.dir,src),'utf8'),original);
   return run;
  }
- return {app,state,begin,wait,post,store,configure,mr};
+ return {app,state,begin,wait,post,store,configure,mr,screenshots};
 }
 
 const assignees=['x00000123','y00000456'];
@@ -425,6 +428,41 @@ test('空 edits 失败后按任务读取当时的四项分析输入，重新分�
  assert.equal((await input(first.seq)).statusCode,404);
  assert.equal((await input('not-a-seq')).statusCode,400);
  assert.equal((await input(second.seq)).json().input.note,'新要求');
+});
+
+test('重抓后调整方案仍显示原任务的截图，新任务独立快照，删除按引用清理',async t=>{
+ const prompts:string[]=[];
+ const {app,post,state,begin,wait,store,mr,screenshots}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const input=async(seq:string)=>(await app.inject(base+'/'+seq+'/input')).json().input;
+ const old:ScreenshotBlob={id:randomUUID(),mime:'image/png',data:Buffer.from('original-image')};
+ const fresh:ScreenshotBlob={...old,id:randomUUID(),data:Buffer.from('new-image')};
+ store.putRecord('issue-data',item.id,{id:item.id});
+ screenshots.replace(item.id,[old]);
+ state.images.notes=['截图摘要'];state.images.status='已识别 1 张 · 识别失败 1 张 · 已跳过 1 张';
+ state.imageItems=[{state:'failed',reason:'下载失败'},{state:'recognized',previewId:old.id},{state:'skipped',reason:'不支持的地址'}];
+ const first=await begin(),path='/'+first.seq;
+ const snapshot=await input(first.seq);
+ assert.deepEqual(snapshot.images,{status:state.images.status,notes:state.images.notes,items:state.imageItems});
+ screenshots.replace(item.id,[fresh]);
+ state.imageItems[1]={state:'recognized',previewId:fresh.id};
+ assert.equal((await post(path+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ const revised=await wait(first.seq);
+ assert.equal(revised.plan?.version,2,revised.message);
+ assert.deepEqual((await input(first.seq)).images,snapshot.images);
+ const result=await post(path+'/reanalyze',{item,version:2,note:'重新核对'});
+ assert.equal(result.statusCode,200,result.body);
+ const second=await wait(result.json().ids[0]);
+ assert.equal(second.state,'待确认',second.message);
+ assert.deepEqual((await input(second.seq)).images.items,state.imageItems);
+ assert.doesNotMatch((await app.inject(base)).body+JSON.stringify([mr.events,prompts]),/previewId|original-image|new-image/);
+ store.deleteRecord('issue-data',item.id);
+ assert.deepEqual(screenshots.read(item.id,old.id)?.data,old.data);
+ assert.deepEqual(screenshots.read(item.id,fresh.id)?.data,fresh.data);
+ assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ assert.equal(screenshots.read(item.id,old.id),undefined);
+ assert.deepEqual(screenshots.read(item.id,fresh.id)?.data,fresh.data);
+ assert.equal((await post('/remove',{seqs:[second.seq]})).statusCode,200);
+ assert.equal(screenshots.read(item.id,fresh.id),undefined);
 });
 
 test('分析资料按启动时的提交采集，调整复用原始快照，审批核验快照且随任务删除',async t=>{
