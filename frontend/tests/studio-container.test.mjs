@@ -149,9 +149,16 @@ test('环境管理保留账号测试、详情和删除确认，失败不自动�
  const app=await scene('container/resources');
  try{
   const {find,d,click,input,repaint}=app;
-  await click('[data-resource-type=container]');assert.match(find('.environment-kind-icon').textContent,/容/);
+  await click('[data-resource-type=container]');
+  assert.equal(find('#extra-db-2').hidden,true);
+  await click('[data-env-expand="db-2"]');
+  assert.equal(find('#extra-db-2').hidden,false);
+  assert.match(find('#extra-db-2 .environment-kind-icon').textContent,/容/);
   await input('[data-test-user="db-2"]','ROOT','change');await click('[data-test-environment="db-2"]');assert.deepEqual(count(app,'/api/environments/2/connection-test','POST')[0].body,{user:'ROOT'});
   await click('[data-toggle-container-details="db-2"]');assert.ok(find('.container-detail-grid'));
+  await click('[data-env-expand="db-2"]');
+  assert.equal(find('#extra-db-2').hidden,true);assert.equal(d.querySelector('.container-detail-grid'),null);
+  await click('[data-env-expand="db-2"]');
   await input('[data-more-environment="db-2"]','delete','change');assert.equal(count(app,'/api/environments/2','DELETE').length,0);await click('[data-studio-cancel]');
   await input('[data-more-environment="db-2"]','delete','change');await click('[data-studio-confirm]');await repaint();assert.equal(count(app,'/api/environments/2','DELETE').length,1);assert.match(d.body.textContent,/模拟删除失败/);assert.ok(find('[data-edit-environment="db-2"]'));
   assert.deepEqual(app.errors,[]);
@@ -184,6 +191,7 @@ test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()
   assert.equal(find('.cc-tabs [aria-current]').textContent,'环境配置');
   await click('[data-resource-type=vm]');
   assert.equal(w.location.hash,'#/environments/vm');
+  await click('[data-env-expand="db-3"]');
   assert.match(find('.environment-table').textContent,/ossuser/);
   assert.doesNotMatch(find('.environment-table').textContent,/验证集群|验证构建机/);
   await click('[data-test-all]');

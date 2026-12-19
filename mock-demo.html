@@ -16821,11 +16821,10 @@ const experienceFlow=(()=>{
     }
 
     function versionOverview() {
-      const current = selectedReleaseVersion();
       const items = versionEnvironments(state.resourceType);
       const online = items.filter(item => item.status === 'online').length;
       const failed = items.filter(item => item.status === 'error').length;
-      return `<section class="environment-summary"><div class="environment-version-card"><label for="release-version">版本</label><select id="release-version" aria-label="版本" ${state.batch || testTokens.size ? 'disabled' : ''}>${releaseVersions.map(item => `<option value="${item.id}" ${item.id === current.id ? 'selected' : ''}>${item.code} · ${escapeHtml(item.name)}</option>`).join('')}</select></div><div class="environment-summary-stat"><span>环境总数</span><strong>${items.length}</strong><small>当前类型</small></div><div class="environment-summary-stat success"><span>可连接</span><strong>${online}</strong><small>最近测试成功</small></div><div class="environment-summary-stat ${failed ? 'danger' : ''}"><span>连接失败</span><strong>${failed}</strong><small>${failed ? '需要检查' : '当前无异常'}</small></div></section>`;
+      return `<span>共 ${items.length} 个环境 · SSH 测试成功 ${online} 个，失败 ${failed} 个</span>`;
     }
 
     function environmentTable() {
@@ -16900,7 +16899,16 @@ const experienceFlow=(()=>{
       const batch = state.batch ? `<div class="batch-progress"><strong>正在测试 ${state.batch.completed}/${state.batch.total}</strong><div class="batch-progress-track"><span style="width:${state.batch.total ? state.batch.completed / state.batch.total * 100 : 0}%"></span></div><span>${state.batch.passed} 成功 · ${state.batch.failed} 失败</span></div>` : '';
       const locked = selectedReleaseVersion().locked;
       const testing = Boolean(state.batch) || Boolean(testTokens.size);
-      return `<div class="resource-workspace">${versionOverview()}<section class="panel resource-panel"><div class="environment-toolbar"><input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}><select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select><span class="environment-toolbar-spacer"></span><button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部</button><button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'vm' ? '虚机环境' : state.resourceType === 'build' ? '构建环境' : '容器环境'}</button></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
+      const showTools = state.sshToolsOpen || state.resourceStatus !== 'all' || testing;
+      const current = selectedReleaseVersion();
+      return `<div class="resource-workspace"><section class="panel resource-panel"><div class="environment-toolbar env-top">
+        <select class="environment-filter" id="release-version" aria-label="版本" ${testing ? 'disabled' : ''}>${releaseVersions.map(item => `<option value="${item.id}" ${item.id === current.id ? 'selected' : ''}>${escapeHtml(item.code)}${item.name && item.name!==item.code?' · '+escapeHtml(item.name):''}</option>`).join('')}</select>
+        <input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}>
+        <span class="environment-toolbar-spacer"></span><button type="button" data-env-tools class="button" aria-controls="env-ssh-tools" aria-expanded="${showTools}">SSH 测试</button>
+        <button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'vm' ? '虚机环境' : state.resourceType === 'build' ? '构建环境' : '容器环境'}</button>
+        <div class="env-utilities" id="env-ssh-tools" ${showTools ? '' : 'hidden'}>${versionOverview()}
+        <select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部 SSH 状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select>
+        <button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部 SSH</button></div></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
     }
 
 function osmuDemoPage(){
@@ -19454,7 +19462,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.281 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -19487,7 +19495,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.281 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -19520,7 +19528,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.281 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -19539,7 +19547,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.281 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.282 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -20424,7 +20432,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.281 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.282 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -20877,7 +20885,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.281</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.281</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.282</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.282</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -23221,7 +23229,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.281 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.282 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -25544,23 +25552,20 @@ html.desk{--ds-rail:222px;--ds-bg:#fff;--ds-soft:#f7f8f8;--ds-ink:#202424;--ds-s
 				return "";
 			}
 		}
-		function sshCell(environment) {
-			const rootLine = environment.type === "container" ? "<span class=\"credential-line\"><span>root / " + escapeHtml(environment.rootPassword || "未配置") + "</span></span>" : "";
-			return "<div data-label=\"SSH 地址\"><strong class=\"mono\">" + escapeHtml(environment.ip) + ":" + escapeHtml(environment.port) + "</strong><span class=\"credential-line\"><span>" + escapeHtml(environment.user) + (environment.type === "vm" ? "" : " / " + escapeHtml(environment.password)) + "</span></span>" + rootLine + "</div>";
-		}
-		const expandedContainerEnvironments = /* @__PURE__ */ new Set();
-		function compactServiceEntry(environment, prefix, label) {
-			const address = environment[prefix + "Url"];
-			if (!address) return "<span><b>" + label + "</b><em>未配置</em></span>";
-			const url = normalizeAddress(address);
-			let displayAddress = address;
-			if (url) {
-				const parsed = new URL(url);
-				if (parsed.hostname === environment.ip) displayAddress = (parsed.port ? ":" + parsed.port : "同 SSH 主机") + (parsed.pathname === "/" ? "" : parsed.pathname);
-			}
-			const content = url ? "<a href=\"" + escapeHtml(url) + "\" title=\"" + escapeHtml(address) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + escapeHtml(displayAddress) + "</a>" : "<em class=\"mono\">" + escapeHtml(address) + "</em>";
-			return "<span><b>" + label + "</b>" + content + "</span>";
-		}
+  function compactServiceEntry(environment, prefix, label) {
+    const address = environment[prefix + 'Url']
+    if (!address) return '<span><b>' + label + '</b><em>未配置</em></span>'
+    const url = normalizeAddress(address)
+    const parsed = url && new URL(url)
+    if (!parsed || parsed.username || parsed.password) return '<span><b>' + label + '</b><em>请检查地址</em></span>'
+    // The summary must not expose login parameters from a saved URL.
+    const path = parsed.pathname === '/' ? '' : parsed.pathname
+    const safeAddress = parsed.origin + path
+    const displayAddress = parsed.hostname === environment.ip ? (parsed.port ? ':' + parsed.port : '同 SSH 主机') + path : safeAddress
+    const content = '<a href="' + escapeHtml(safeAddress) + '" title="' + escapeHtml(safeAddress) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(displayAddress) + '</a>'
+    return '<span><b>' + label + '</b>' + content + '</span>'
+  }
+
 		function credentialDetail(environment, label, value, property) {
 			return "<div class=\"container-detail-item\"><span>" + label + "</span><strong class=\"mono\">" + escapeHtml(value || "未配置") + "</strong>" + (value ? "<button type=\"button\" data-copy-credential=\"" + property + "\" data-environment-id=\"" + environment.id + "\">复制</button>" : "") + "</div>";
 		}
@@ -25575,30 +25580,63 @@ html.desk{--ds-rail:222px;--ds-bg:#fff;--ds-soft:#f7f8f8;--ds-ink:#202424;--ds-s
 			if (state.resourceDrawer?.mode === "history") state.resourceDrawer = null;
 			return originalEnvironmentEditor();
 		};
-		environmentTable = function() {
-			const items = visibleEnvironments();
-			const locked = selectedReleaseVersion().locked;
-			if (!items.length) return "<div class=\"environment-empty\"><h2>没有匹配的环境</h2><p style=\"margin-top:5px\">" + (locked ? "历史版本为只读，可调整筛选条件查看已有环境。" : "调整筛选条件，或在当前发布版本下新增环境。") + "</p></div>";
-			const container = state.resourceType === "container";
-			const head = container ? "<div class=\"environment-row container-compact-row head\"><span>环境</span><span>SSH 地址</span><span>业务面 / 管理面</span><span>连接状态</span><span>最近测试</span><span style=\"text-align:right\">操作</span></div>" : "<div class=\"environment-row head\"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style=\"text-align:right\">操作</span></div>";
-			const rows = items.map((item) => {
-				const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size);
-				const name = "<div class=\"environment-row-name\"><span class=\"environment-kind-icon\">" + (item.type === "vm" ? "虚" : item.type === "build" ? "构" : "容") + "</span><div><strong>" + escapeHtml(item.name) + "</strong>" + (item.type !== "container" ? "<span class=\"mono\">" + escapeHtml(item.workdir) + "</span>" : "<span class=\"badge environment-architecture " + (item.architecture === "aarch64" ? "violet" : item.architecture === "x86_64" ? "brand" : "") + "\" data-label=\"系统架构\">" + architectureLabel(item.architecture) + "</span>") + "</div></div>";
-				const architecture = "<div data-label=\"系统架构\"><span class=\"badge " + (item.architecture === "aarch64" ? "violet" : "brand") + "\">" + architectureLabel(item.architecture) + "</span></div>";
-				const connectionStatus = "<div data-label=\"连接状态\">" + environmentStatus(item) + "</div>";
-				const lastTest = "<div data-label=\"最近测试\"><strong>" + escapeHtml(item.lastTest) + "</strong><span class=\"environment-cell-copy\">" + escapeHtml(item.latency) + "</span></div>";
-				const userSelector = item.type === "container" ? "<select class=\"environment-filter compact\" data-test-user=\"" + item.id + "\" aria-label=\"测试账号\"><option value=\"SOPUSER\">sopuser</option><option value=\"ROOT\" " + (item.rootPasswordConfigured ? "" : "disabled") + ">root" + (item.rootPasswordConfigured ? "" : "（未配置）") + "</option></select>" : "";
-				const detailButton = container ? "<button class=\"button small ghost\" data-toggle-container-details=\"" + item.id + "\">" + (expandedContainerEnvironments.has(item.id) ? "收起" : "详情") + "</button>" : "";
-				const actions = "<div class=\"environment-actions\">" + userSelector + "<button class=\"button small\" data-test-environment=\"" + item.id + "\" " + (unavailable ? "disabled" : "") + ">测试连接</button>" + detailButton + "<button class=\"button small ghost\" data-edit-environment=\"" + item.id + "\" " + (unavailable ? "disabled" : "") + ">编辑</button><select class=\"environment-filter\" data-more-environment=\"" + item.id + "\" aria-label=\"更多操作\" " + (unavailable ? "disabled" : "") + "><option value=\"\">更多</option><option value=\"copy\">复制 SSH 命令</option><option value=\"delete\">删除环境</option></select></div>";
-				if (container) {
-					const ssh = "<div data-label=\"SSH 地址\"><strong class=\"mono\">" + escapeHtml(item.ip) + ":" + escapeHtml(item.port) + "</strong><span class=\"environment-cell-copy\">sopuser · root</span></div>";
-					const entries = "<div class=\"container-entry-list\" data-label=\"业务面 / 管理面\">" + compactServiceEntry(item, "businessPlane", "业务面") + compactServiceEntry(item, "managementPlane", "管理面") + "</div>";
-					return "<div class=\"environment-row container-compact-row\">" + name + ssh + entries + connectionStatus + lastTest + actions + "</div>" + (expandedContainerEnvironments.has(item.id) ? containerDetails(item) : "");
-				}
-				return "<div class=\"environment-row\">" + name + sshCell(item) + architecture + connectionStatus + lastTest + actions + "</div>";
-			}).join("");
-			return "<div class=\"environment-table\">" + head + rows + "</div>";
-		};
+  const openEnvironmentRows = new Set()
+  environmentTable = function () {
+    const items = visibleEnvironments()
+    const locked = selectedReleaseVersion().locked
+    if (!items.length) {
+      return '<div class="environment-empty"><h2>没有匹配的环境</h2><p style="margin-top:5px">' + (locked ? '历史版本为只读，可调整筛选条件查看已有环境。' : '调整筛选条件，或在当前发布版本下新增环境。') + '</p></div>'
+    }
+    const container = state.resourceType === 'container'
+    const build = state.resourceType === 'build'
+    const rowClass = 'environment-row env-compact' + (build ? ' only-ssh' : '')
+    const disabled = locked || state.batch || testTokens.size ? ' disabled' : ''
+    const head = '<div class="' + rowClass + ' head"><span>环境</span><span>后台 SSH</span>'
+      + (build ? '' : '<span>业务面</span><span>管理面</span>') + '<span style="text-align:right">操作</span></div>'
+    const rows = items.map(item => {
+      const open = openEnvironmentRows.has(item.id)
+      const name = '<div class="environment-row-name"><strong title="' + escapeHtml(item.name) + '">' + escapeHtml(item.name)
+        + '</strong><span class="mono">' + escapeHtml(item.ip) + ':' + escapeHtml(item.port) + '</span></div>'
+      const probes = '<div class="env-probes" data-env-probes="' + item._apiId + '" data-kind="' + item.type + '"></div>'
+      const actions = '<div class="env-quick"><button type="button" data-edit-environment="' + item.id + '"' + disabled + '>编辑</button>'
+        + '<button type="button" data-env-expand="' + item.id + '" aria-controls="extra-' + item.id + '" aria-expanded="' + open + '">'
+        + (open ? '收起' : '详情') + '</button></div>'
+      const meta = '<div class="env-meta"><span class="environment-kind-icon">' + (container ? '容' : build ? '构' : '虚')
+        + '</span><div><strong>' + architectureLabel(item.architecture) + ' · ' + escapeHtml(item.user)
+        + '</strong><span class="environment-cell-copy mono">' + escapeHtml(item.workdir) + '</span></div></div>'
+      const entries = build ? '' : '<div class="container-entry-list">' + compactServiceEntry(item, 'businessPlane', '业务面')
+        + compactServiceEntry(item, 'managementPlane', '管理面') + '</div>'
+      const manual = '<div><span>SSH 测试　</span>' + environmentStatus(item)
+        + '<span class="environment-cell-copy">' + escapeHtml(item.lastTest) + ' · ' + escapeHtml(item.latency) + '</span></div>'
+      const userSelector = container
+        ? '<select class="environment-filter compact" data-test-user="' + item.id + '" aria-label="测试账号"><option value="SOPUSER">sopuser</option><option value="ROOT" ' + (item.rootPasswordConfigured ? '' : 'disabled') + '>root' + (item.rootPasswordConfigured ? '' : '（未配置）') + '</option></select>'
+        : ''
+      const credentials = container || build ? '<button class="button small ghost" data-toggle-container-details="' + item.id + '" aria-expanded="false">查看账号</button>' : ''
+      const tools = '<div class="environment-actions">' + userSelector
+        + '<button class="button small" data-test-environment="' + item.id + '"' + disabled + '>测试连接</button>' + credentials
+        + '<select class="environment-filter" data-more-environment="' + item.id + '" aria-label="更多操作"' + disabled + '>'
+        + '<option value="">更多</option><option value="copy">复制 SSH 命令</option><option value="delete">删除环境</option></select></div>'
+      const extra = '<div class="env-extra" id="extra-' + item.id + '"' + (open ? '' : ' hidden') + '>' + meta + entries + manual + tools + '</div>'
+      return '<div class="' + rowClass + '">' + name + probes + actions + extra + '</div>'
+    }).join('')
+    return '<div class="environment-table">' + head + rows + '</div>'
+  }
+
+  function toggleCredentials(button, show) {
+    const panel = button.closest('.env-extra')
+    const item = environments.find(env => env.id === button.dataset.toggleContainerDetails)
+    if (!item) return
+    panel.querySelector('.container-detail-row')?.remove()
+    if (show) {
+      const details = item.type === 'build'
+        ? '<div class="container-detail-row"><div class="container-detail-grid">' + credentialDetail(item, 'huawei 密码', item.password, 'password') + '</div></div>'
+        : containerDetails(item)
+      panel.insertAdjacentHTML('beforeend', details)
+    }
+    button.setAttribute('aria-expanded', String(show))
+    button.textContent = show ? '隐藏账号' : '查看账号'
+  }
+
 		async function loadResources() {
 			try {
 				const result = await Promise.all([request("/api/release-versions"), request("/api/environments")]);
@@ -26758,14 +26796,27 @@ html.desk{--ds-rail:222px;--ds-bg:#fff;--ds-soft:#f7f8f8;--ds-ink:#202424;--ds-s
 				updateDeploymentPickerSelection();
 				return;
 			}
-			const containerDetailsButton = event.target.closest?.("[data-toggle-container-details]");
-			if (containerDetailsButton) {
-				const id = containerDetailsButton.dataset.toggleContainerDetails;
-				if (expandedContainerEnvironments.has(id)) expandedContainerEnvironments.delete(id);
-				else expandedContainerEnvironments.add(id);
-				render(false);
-				return;
-			}
+    const toggle = event.target.closest?.('[data-env-expand]')
+    if (toggle) {
+      const id = toggle.dataset.envExpand
+      const panel = document.getElementById('extra-' + id)
+      const open = panel.hidden
+      if (open) openEnvironmentRows.add(id)
+      else {
+        openEnvironmentRows.delete(id)
+        const credentials = panel.querySelector('[data-toggle-container-details]')
+        if (credentials) toggleCredentials(credentials, false)
+      }
+      panel.hidden = !open
+      toggle.textContent = open ? '收起' : '详情'
+      toggle.setAttribute('aria-expanded', String(open))
+      return
+    }
+    const containerDetailsButton = event.target.closest?.('[data-toggle-container-details]')
+    if (containerDetailsButton) {
+      toggleCredentials(containerDetailsButton, containerDetailsButton.getAttribute('aria-expanded') !== 'true')
+      return
+    }
 			if (event.target.closest?.("[data-deployment-candidates]")) return loadDeploymentCandidates();
 			const service = event.target.closest?.("[data-deployment-service]");
 			if (service) {
@@ -29568,6 +29619,168 @@ document.addEventListener('click',event=>{
   if(button&&!e.target.closest('.ep-alerts'))button.click();
  });
  document.addEventListener('studio-render-layout',mount);mount();
+})();
+</script>
+<style id="env-probes-css">
+.cc-env .resource-workspace{--brand:#087f77;--brand-soft:#e8f5f2}
+.resource-workspace .env-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.env-top #release-version{max-width:185px;min-width:110px}
+.env-top .environment-search{min-width:0;flex:0 1 275px}
+.env-top .env-utilities{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-basis:100%;font-size:13px;color:var(--muted)}
+.env-top .env-utilities[hidden],.env-compact .env-extra[hidden]{display:none}
+.resource-panel .environment-table .environment-row.env-compact{min-width:0;grid-template-columns:minmax(155px,1.55fr) repeat(3,minmax(100px,1fr)) 94px;gap:10px;min-height:66px;padding:10px 22px}
+.resource-panel .environment-table .environment-row.env-compact.only-ssh{grid-template-columns:1fr 1fr 94px}
+.resource-panel .environment-table .environment-row.env-compact.head{min-height:39px;color:#61746e;font-size:13px}
+.env-compact .environment-row-name{display:block;overflow-wrap:anywhere;line-height:1.5}
+.env-compact .environment-row-name strong{font-size:14px;font-weight:600}
+.env-compact .environment-row-name span{font-variant-numeric:tabular-nums}
+.env-compact .env-probes{display:contents}
+.env-compact .env-quick{display:flex;align-items:center;justify-content:flex-end;gap:14px}
+.env-compact .env-quick button,.env-compact .env-probes button{border:0;background:none;padding:7px 0;font-size:13px;cursor:pointer;color:var(--brand);border-radius:6px;line-height:1.5}
+.env-compact .env-quick button:hover{text-decoration:underline}
+.env-compact .env-quick button:disabled{opacity:.55;cursor:default}
+.env-compact .env-probes button{justify-self:start;display:flex;align-items:center;gap:8px;padding-inline:8px;margin-left:-8px;flex-wrap:wrap;max-width:100%;color:#67776f;text-align:left}
+.env-compact .env-probes button:hover,.env-compact .env-probes button[aria-expanded=true]{background:var(--brand-soft,#eaf5f1)}
+.env-compact .env-probes button:disabled{cursor:default;background:none}
+.env-probe-state{display:inline-flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap}
+.env-probe-state:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+:is(.env-probes,.env-probe-pop) [data-state=healthy] .env-probe-state{color:#087859}
+:is(.env-probes,.env-probe-pop) [data-state=paused] .env-probe-state{color:#bc3825}
+.env-probes time{color:#657972;font-variant-numeric:tabular-nums;font-size:12px}
+.env-compact .env-extra{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;grid-column:1/-1;padding:14px 0 7px;border-top:1px dashed var(--line);font-size:13px;overflow-wrap:anywhere}
+.env-compact .env-extra>*{min-width:0;max-width:100%}
+.env-extra .env-meta{display:flex;gap:9px;align-items:center}
+.env-extra .environment-actions{flex-wrap:wrap;justify-content:flex-start;min-width:0}
+.env-extra .container-detail-row{flex-basis:100%}
+.env-extra .container-detail-grid{grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
+.env-probe-pop{position:fixed;z-index:1500;width:min(316px,calc(100vw - 24px));background:white;padding:17px;border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 32px #193a3024;font-size:13px;line-height:1.55;color:#253831;overflow-wrap:anywhere;max-height:calc(100vh - 24px);overflow:auto}
+.env-probe-pop header,.env-probe-pop footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.env-probe-pop header strong{font-size:14px;font-weight:600}
+.env-probe-pop header button{font-size:20px;line-height:1;color:var(--muted);background:none;border:0;cursor:pointer;padding:2px}
+.env-probe-pop .env-probe-time{margin:7px 0 11px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.env-probe-pop .env-probe-error,.env-probe-pop [role=status]:not(:empty){margin:8px 0 14px;color:#9d3929}
+@media(max-width:850px){
+ .resource-workspace .env-top{gap:8px;padding:12px 14px}
+ .env-top .environment-search{flex:1 1 152px}
+ .env-top .environment-toolbar-spacer{display:none}
+ .resource-panel .environment-table .environment-row.env-compact{padding:12px 14px;gap:6px}
+}
+@media(max-width:740px){
+ .resource-panel .environment-table .environment-row.env-compact.head{display:none}
+ .resource-panel .environment-table .environment-row.env-compact,.resource-panel .environment-table .environment-row.env-compact.only-ssh{grid-template-columns:minmax(0,1fr) auto;row-gap:10px}
+ .environment-table .environment-row.env-compact>:first-child{grid-column:1}
+ .environment-table .environment-row.env-compact>:nth-child(n)::before{content:none}
+ .env-compact .env-quick{grid-column:2;grid-row:1}
+ .env-compact .env-probes{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .env-compact.only-ssh .env-probes{grid-template-columns:1fr}
+ .env-compact .env-probes button{margin:0;padding:3px 0;gap:2px 6px;justify-self:stretch;font-size:13px}
+ .env-compact .env-probes button:before{content:attr(data-label);display:block;flex-basis:100%;font-size:12px;color:#657972}
+ .env-compact .env-probes time{font-size:12px}
+ .resource-workspace .env-top #release-version{max-width:42%;min-width:0}
+ .env-top .environment-search{width:auto;flex:1 1 45%}
+ .env-top [data-env-tools]{margin-left:auto}
+ .env-top .button{padding:7px 10px;font-size:13px}
+ .env-extra .container-detail-row{padding:0}
+}
+.env-probe-pop .button.primary{background:#087e73;color:white;border-color:#087e73}
+.env-probe-pop .button.primary:enabled:hover{background:#086657}
+.env-probes button:not(:disabled):hover .env-probe-state{text-decoration:underline;text-underline-offset:3px}
+</style>
+<script>
+(()=>{
+ const channels={ssh:'后台 SSH',business:'业务面',management:'管理面'};
+ const failures={'2/management':'管理面证书验证失败，请检查证书信任链或预置公钥指纹。','4/business':'未找到登录表单，请检查业务面入口。','3/ssh':'SSH 端口拒绝连接，请检查端口和服务状态。','8/ssh':'SSH 连接超时，请检查网络和端口。'};
+ const records=new Map();
+ const labels={healthy:'正常',paused:'失败',pending:'待探测',running:'探测中',unconfigured:'未配置'};
+ const format=d=>new Date(d).toLocaleString('zh-CN',{hour12:false});
+ const short=d=>new Date(d).toTimeString().slice(0,5);
+ let anchor,pop;
+ function close(restore=false){
+  if(!pop)return;
+  anchor.setAttribute('aria-expanded','false');
+  pop.remove();pop=null;
+  if(restore)anchor.focus({preventScroll:true});
+  anchor=null;
+ }
+ function position(){
+  if(!pop)return;
+  if(!anchor.isConnected)return close();
+  const a=anchor.getBoundingClientRect(),h=pop.offsetHeight;
+  pop.style.left=Math.max(12,Math.min(innerWidth-pop.offsetWidth-12,a.left+a.width/2-pop.offsetWidth/2))+'px';
+  pop.style.top=Math.max(12,Math.min(innerHeight-h-12,a.bottom+8+h>innerHeight-12?a.top-h-8:a.bottom+8))+'px';
+ }
+ function update(button){
+  const {state,at}=records.get(button.dataset.probeOpen),label=button.dataset.label;
+  button.dataset.state=state;
+  button.title=label+' · '+labels[state]+(at?' · '+format(at):'')+(state==='unconfigured'?'':'，点击查看详情或重新探测');
+  button.setAttribute('aria-label',button.title);
+  button.innerHTML='<span class="env-probe-state">'+labels[state]+'</span>'+(at?'<time datetime="'+new Date(at).toISOString()+'">'+short(at)+'</time>':'');
+  button.disabled=state==='unconfigured';
+ }
+ function details(){
+  const key=anchor.dataset.probeOpen,{state,at}=records.get(key);
+  pop.querySelector('.env-probe-time').textContent='上次探测　'+(at?format(at):'—');
+  const reason=pop.querySelector('.env-probe-error');
+  reason.hidden=state!=='paused';reason.textContent=reason.hidden?'':failures[key];
+  const footer=pop.querySelector('footer');
+  footer.dataset.state=state;
+  footer.querySelector('.env-probe-state').textContent=state==='paused'?'失败 · 已暂停':labels[state];
+  const btn=pop.querySelector('[data-env-probe]');
+  btn.textContent=state==='running'?'探测中…':'重新探测';
+  btn.disabled=state==='running';
+  position();
+ }
+ function show(button){
+  if(anchor===button)return close(true);
+  close();anchor=button;
+  anchor.setAttribute('aria-expanded','true');
+  pop=document.createElement('div');
+  pop.className='env-probe-pop';pop.setAttribute('role','dialog');pop.setAttribute('aria-labelledby','env-probe-label');
+  pop.innerHTML='<header><strong id="env-probe-label"></strong><button type="button" aria-label="关闭" data-probe-close>×</button></header><div class="env-probe-time"></div><div class="env-probe-error"></div><footer><span class="env-probe-state" aria-live="polite"></span><button type="button" class="button primary small" data-env-probe></button></footer>';
+  pop.querySelector('strong').textContent=anchor.closest('.environment-row').querySelector('strong').textContent+' · '+anchor.dataset.label;
+  pop.querySelector('[data-env-probe]').dataset.envProbe=anchor.dataset.probeOpen;
+  document.body.append(pop);details();pop.querySelector('[data-probe-close]').focus({preventScroll:true});
+ }
+ function mount(){
+  if(anchor&&!anchor.isConnected)close();
+  document.querySelectorAll('[data-env-probes]').forEach(slot=>{
+   const id=slot.dataset.envProbes,kind=slot.dataset.kind;
+   Object.entries(channels).filter(([channel])=>kind!=='build'||channel==='ssh').forEach(([channel,label],i)=>{
+    const key=id+'/'+channel;
+    if(!records.has(key)){
+     const configured=channel==='ssh'||kind!=='vm'||(id==='7'&&channel==='business');
+     const state=!configured?'unconfigured':failures[key]?'paused':id==='7'&&channel==='business'?'pending':'healthy';
+     records.set(key,{state,at:state==='pending'||!configured?null:Date.now()-(id*4+i)*60000});
+    }
+    if(!slot.querySelector('[data-channel="'+channel+'"]'))slot.insertAdjacentHTML('beforeend','<button type="button" data-label="'+label+'" data-probe-open="'+key+'" data-channel="'+channel+'" aria-haspopup="dialog" aria-expanded="false"></button>');
+    update(slot.querySelector('[data-channel="'+channel+'"]'));
+   });
+  });
+  if(pop)details();
+ }
+ window.addEventListener('resize',position);
+ window.addEventListener('scroll',position,true);
+ document.addEventListener('studio-render-layout',mount);
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&pop){e.preventDefault();close(true)}});
+ document.addEventListener('focusin',e=>{if(pop&&!pop.contains(e.target)&&e.target!==anchor)close()});
+ document.addEventListener('click',e=>{
+  const toggle=e.target.closest('[data-env-tools]');
+  if(toggle){
+    const tools=document.getElementById('env-ssh-tools');state.sshToolsOpen=tools.hidden;tools.hidden=!tools.hidden;
+    toggle.setAttribute('aria-expanded',String(!tools.hidden));
+  }
+  const button=e.target.closest('[data-probe-open]');
+  if(button&&!button.disabled)return show(button);
+  if(!pop)return;
+  if(!pop.contains(e.target))return close();
+  if(e.target.closest('[data-probe-close]'))return close(true);
+  const btn=e.target.closest('button[data-env-probe]');if(!btn)return;
+  const key=btn.dataset.envProbe,record=records.get(key);
+  if(record.state==='running'||record.state==='unconfigured')return;
+  record.state='running';mount();
+  setTimeout(()=>{record.state=key==='4/business'?'paused':'healthy';record.at=Date.now();mount()},800);
+ });
+ mount();
 })();
 </script>
 </body>

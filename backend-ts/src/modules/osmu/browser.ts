@@ -12,11 +12,16 @@ export type Collector=(input:{
 type Input=Parameters<Collector>[0];
 type Login=Pick<Input,'url'|'username'|'password'|'signal'>;
 export type WebLogin=Login&{channel:'management'|'business'};
+export type WebProbeFailure='web_origin'|'web_pin'|'web_browser'|'web_certificate'|'web_tls'|'web_timeout'|
+ 'web_http_auth'|'web_http_denied'|'web_http_missing'|'web_http_limit'|'web_http_server'|'web_http_client'|
+ 'web_dns'|'web_refused'|'web_connection'|'web_form'|'web_auth'|'web_unverified'|'web_login';
 
 class CollectionError extends Error {
  constructor(message:string,readonly skip=false){super(message);}
 }
-class AccessError extends CollectionError {}
+class AccessError extends CollectionError {
+ constructor(message:string,readonly reason:WebProbeFailure='web_login'){super(message);}
+}
 const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
 const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。');
 const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。');
@@ -45,7 +50,7 @@ function onOrigin(url:string,origin:string){
 async function launch(signal:AbortSignal,headless=false){
  const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
  if(pin&&(!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
-  throw new CollectionError('OSMU 公钥指纹配置无效。');
+  throw new AccessError('OSMU 公钥指纹配置无效。','web_pin');
  const {chromium}=await import('playwright-core');
  for(const channel of ['msedge','chrome']){
   signal.throwIfAborted();
@@ -70,25 +75,61 @@ async function restrict(page:Page,origin:string){
  await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
  return cdp;
 }
+function navigationFailure(error:unknown):WebProbeFailure{
+ if(!(error instanceof Error))return 'web_connection';
+ // Inspect Chromium's error identifier only. URL, call log and other raw
+ // diagnostics must never become a stored reason or appear in a response.
+ const message=error.message.replace(/^page\.goto:\s*/,'');
+ const code=/^(?:net::)?((?:ERR_|SSL_ERROR_)[A-Z0-9_]+)\b/.exec(message)?.[1];
+ if(code?.startsWith('ERR_CERT_')||code?.startsWith('ERR_CERTIFICATE_'))return 'web_certificate';
+ if(code?.startsWith('ERR_SSL_')||code?.startsWith('SSL_ERROR_'))return 'web_tls';
+ if(error.name==='TimeoutError'||/^Timeout \d+ms exceeded\b/.test(message)||
+  code==='ERR_CONNECTION_TIMED_OUT'||code==='ERR_TIMED_OUT')return 'web_timeout';
+ if(code==='ERR_NAME_NOT_RESOLVED'||code==='ERR_NAME_RESOLUTION_FAILED')return 'web_dns';
+ if(code==='ERR_CONNECTION_REFUSED')return 'web_refused';
+ if(code==='ERR_BLOCKED_BY_CLIENT')return 'web_origin';
+ return 'web_connection';
+}
+
+async function verifyLogin(page:Page,tab:Locator){
+ // Only a visible, explicit rejection is evidence of failed authentication.
+ // A lingering form, a redirect or a missing success marker is inconclusive.
+ const rejected=page.getByText(/^\s*(?:认证失败|身份验证失败|(?:(?:用户名|账号|帐号|账户)(?:或|或者|和))?密码(?:错误|不正确)|invalid (?:credentials|username or password)|incorrect username or password|authentication failed)[。.!！]?\s*$/i).first();
+ const success=page.locator('#username').waitFor({state:'hidden',timeout:30000})
+  .then(()=>tab.waitFor({timeout:30000})).then(()=>true);
+ const denied=rejected.waitFor({state:'visible',timeout:30000}).then(()=>false,()=>success);
+ if(!await Promise.race([success,denied]))throw new AccessError('网页认证失败。','web_auth');
+}
+
 async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},probe?:WebLogin['channel']){
  const business=probe==='business';
+ let status=0;
  try{
   const path=business?new URL(input.url).pathname:'/adminhomeui/index.html#/data-collection';
-  await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:30000});
+  const response=await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:30000});
+  if(probe&&response)status=response.status();
  }catch(error){
-  if(error instanceof Error&&/ERR_CERT|SSL_ERROR|ERR_SSL/.test(error.message))
-   throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。');
-  throw new AccessError('无法连接 OSMU 管理面，本批已停止。');
+  const reason=navigationFailure(error);
+  if(reason==='web_certificate'||reason==='web_tls')
+   throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。',reason);
+  throw new AccessError('无法连接 OSMU 管理面，本批已停止。',reason);
+ }
+ // Playwright resolves HTTP errors normally. Do not enter credentials on
+ // an error page or classify a failed navigation as a bad password.
+ if(status>=400){
+  const reason=status===401?'web_http_auth':status===403?'web_http_denied':status===404?'web_http_missing':
+   status===429?'web_http_limit':status>=500?'web_http_server':'web_http_client';
+  throw new AccessError('无法访问登录入口。',reason);
  }
  const tab=probe?page.locator('#run-log-tab:visible').or(
   page.locator('button:visible,a:visible,[role=button]:visible,[role=menuitem]:visible')
    .filter({hasText:/^\s*(?:退出登录|退出系统|注销|注销登录|log\s*out|sign\s*out)\s*$/i})
  ).first():page.locator('#run-log-tab');
  await page.locator(probe?'#username:visible':'#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
-  .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。');});
+  .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');});
  const check=()=>{
   input.signal.throwIfAborted();
-  if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。');
+  if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。','web_origin');
  };
  check();
  const needsLogin=!!probe||!await tab.isVisible();
@@ -97,15 +138,20 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   await tab.waitFor({timeout:10000}).catch(()=>{throw new AccessError('OSMU 会话已失效，本批已停止，未重复登录。');});
  }else if(needsLogin){
   session.submitted=true;
+  let submitted=false;
   try{
    await page.locator('#username').fill(input.username);
    check();
    await page.locator('#value').fill(input.password);
    check();
    await page.locator('div.loginformbutton').click();
-   if(probe)await page.locator('#username').waitFor({state:'hidden',timeout:30000});
-   await tab.waitFor({timeout:30000});
-  }catch{throw new AccessError('OSMU 登录未成功，请核实管理面账号和登录状态，本批已停止。');}
+   submitted=true;
+   if(probe)await verifyLogin(page,tab);
+   else await tab.waitFor({timeout:30000});
+  }catch(error){
+   if(error instanceof AccessError)throw error;
+   throw new AccessError('OSMU 登录未成功，请核实管理面账号和登录状态，本批已停止。',submitted?'web_unverified':'web_form');
+  }
  }
  check();
 }
@@ -453,13 +499,15 @@ async function isolatedContext(browser:Browser,origin:string,acceptDownloads:boo
 
 // A probe must verify the configured credentials in its own session. Never
 // enter collection mode, dismiss a prompt, or reuse an interactive session.
-export async function probeWebLogin(input:WebLogin):Promise<boolean>{
+export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailure)=>void):Promise<boolean>{
  const {signal}=input;
  let browser:Browser|undefined;
+ let stage:WebProbeFailure='web_origin';
  const close=()=>{void browser?.close().catch(()=>{});};
  try{
   const origin=originOf(input.url);
   signal.throwIfAborted();
+  stage='web_browser';
   browser=await launch(signal,true);
   signal.addEventListener('abort',close,{once:true});
   signal.throwIfAborted();
@@ -468,9 +516,13 @@ export async function probeWebLogin(input:WebLogin):Promise<boolean>{
   await restrict(page,origin);
   page.setDefaultTimeout(15000);
   page.on('popup',popup=>{void popup.close().catch(()=>{});});
+  stage='web_login';
   await signIn(page,origin,input,{submitted:false},input.channel);
   return true;
- }catch{return false;}
+ }catch(error){
+  report?.(error instanceof AccessError?error.reason:stage);
+  return false;
+ }
  finally{
   signal.removeEventListener('abort',close);
   await browser?.close().catch(()=>{});

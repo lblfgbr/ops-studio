@@ -16,7 +16,7 @@ const hour=3_600_000,base='/api/environment-probes',secrets=/secret|private-|\.i
 const host={releaseVersionId:1,type:'VM',name:'虚机',host:'vm.invalid',sshPort:2222,sshUser:'private-vm',password:'ssh-secret'};
 const management={managementPlaneUrl:'https://admin.invalid:31945',managementPlaneUser:'private-admin',managementPlanePassword:'admin-secret'};
 const business={businessPlaneUrl:'https://portal.invalid/app',businessPlaneUser:'private-portal',businessPlanePassword:'portal-secret'};
-type Item={environmentId:number;channel:string;state:string;configured:boolean;requiresHttps:boolean;lastCheckedAt:string|null;nextCheckAt:string|null};
+type Item={environmentId:number;channel:string;state:string;message:string;configured:boolean;requiresHttps:boolean;lastCheckedAt:string|null;nextCheckAt:string|null};
 
 async function fixture(t:TestContext){
  t.mock.timers.enable({apis:['Date','setInterval'],now:Date.parse('2026-12-10T10:15:00Z')});
@@ -35,8 +35,12 @@ async function fixture(t:TestContext){
    assert.doesNotMatch(JSON.stringify(store.db.prepare('SELECT * FROM environment_probes').all()),secrets);
    return res.json<{items:Item[]}>().items;
   };
-  const retry=(id:number,channel:string,payload={})=>app.inject({method:'POST',url:base+'/'+id+'/'+channel+'/retry',payload});
-  return {app,env,store,items,retry,tick,close:async()=>{await app.close();store.close();}};
+  const post=(action:'retry'|'probe')=>async(id:number,channel:string,payload={})=>{
+   const res=await app.inject({method:'POST',url:base+'/'+id+'/'+channel+'/'+action,payload});
+   assert.doesNotMatch(res.body,secrets);
+   return res;
+  };
+  return {app,env,store,items,retry:post('retry'),probe:post('probe'),tick,close:async()=>{await app.close();store.close();}};
  }
  let current=open();
  t.after(async()=>{await current.close();await rm(root,{force:true,recursive:true});});
@@ -101,18 +105,88 @@ test('失败只暂停对应通道，重启或更新密码后仍需主动复测�
  assert.equal(login.mock.callCount(),1);assert.equal(web.mock.callCount(),7);
 });
 
-test('前台凭据缺失或地址不安全时不登录，复测接口拒绝指定目标、重复探测和未知环境',async t=>{
- const {env,items,tick,web,login,retry}=await fixture(t);
+test('手动探测只登录所选通道，支持首次检查、主动刷新和解除暂停，从成功时重新计算下次探测时间',async t=>{
+ const {env,items,probe,retry,login,web}=await fixture(t);
+ const vm=env.create(environmentInput.parse({...host,...management,...business}));
+ const run=async(state:'healthy'|'paused')=>{
+  t.mock.timers.tick(10_000);
+  const response=await probe(vm.id,'ssh');
+  assert.equal(response.statusCode,200);
+  const row=response.json<Item>();
+  assert.equal(row.environmentId,vm.id);assert.equal(row.channel,'ssh');assert.equal(row.state,state);
+  assert.equal(row.lastCheckedAt,new Date().toISOString());
+  assert.equal(row.nextCheckAt,state==='paused'?null:new Date(Date.now()+hour).toISOString());
+  const list=await items();
+  assert.deepEqual(list.find(item=>item.channel==='ssh'),row);
+  assert.equal(list.filter(item=>item.state==='pending'&&item.lastCheckedAt===null).length,2);
+ };
+ assert.equal((await retry(vm.id,'ssh')).statusCode,409);
+ await run('healthy');
+ assert.equal((await retry(vm.id,'ssh')).statusCode,409);
+ await run('healthy');
+ login.mock.mockImplementationOnce(async()=>({status:'FAILED',latencyMs:5,error:'连接超时'}));
+ await run('paused');
+ await run('healthy');
+ assert.equal(web.mock.callCount(),0);assert.equal(login.mock.callCount(),4);
+ assert.deepEqual(env.get(vm.id),vm);
+});
+
+test('SSH 和前台失败仅反馈可识别的原因，暂停状态与原因重启后仍保留，兼容旧告警',async t=>{
+ const {env,items,probe,web,login,store,restart}=await fixture(t);
+ const vm=env.create(environmentInput.parse({...host,...management,...business}));
+ const verify=async(channel:string,expected:RegExp)=>{
+  const response=await probe(vm.id,channel);
+  assert.equal(response.statusCode,200);
+  const item=response.json<Item>();
+  assert.equal(item.state,'paused');assert.equal(item.nextCheckAt,null);assert.match(item.message,expected);
+  assert.deepEqual((await items()).find(row=>row.channel===channel),item);
+ };
+ for(const [error,expected] of [
+  ['地址无法解析',/地址无法解析/],['端口拒绝连接',/端口拒绝连接/],['连接超时',/连接超时/],
+  ['SSH 主机校验失败',/主机校验失败/],['private-diagnostic ssh-secret',/连接失败/],['账号或密码错误',/认证失败/]
+ ] as const){
+  login.mock.mockImplementationOnce(async()=>({status:'FAILED',latencyMs:1,error}));
+  await verify('ssh',expected);
+ }
+ for(const [reason,expected] of [
+  ['web_dns',/地址无法解析/],['web_refused',/拒绝连接/],['web_timeout',/超时/],['web_connection',/连接失败/],
+  ['web_browser',/浏览器/],['web_origin',/登录页面地址/],['web_form',/登录表单/],['web_auth',/认证失败/],
+  ['web_unverified',/未检测到登录成功标志/],['web_pin',/公钥指纹/],['web_tls',/TLS/],['web_certificate',/证书/]
+ ] as const){
+  web.mock.mockImplementationOnce(async(_input,report)=>{report?.(reason);return false;});
+  await verify('management',expected);
+ }
+ web.mock.mockImplementationOnce(async input=>{throw Error('private-diagnostic '+input.url+input.password);});
+ await verify('business',/网页登录/);
+ store.db.prepare("UPDATE environment_probes SET reason='failed' WHERE channel='business'").run();
+ const before=await items();
+ assert.match(before.find(r=>r.channel==='business')!.message,/登录未通过/);
+ const next=await restart();
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.deepEqual(await next.items(),before);
+ assert.equal((await next.retry(vm.id,'business')).json<Item>().state,'healthy');
+ assert.equal((await next.items()).filter(r=>r.state==='paused').length,2);
+});
+
+test('前台凭据缺失或地址不安全时不登录，手动探测与复测拒绝指定目标和未知环境',async t=>{
+ const {app,env,items,tick,web,login,retry,probe}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management,managementPlaneUrl:'http://admin.invalid'}));
  await tick();
  assert.equal(web.mock.callCount(),0);
  const rows=await items();
  assert.ok(rows.some(r=>r.channel==='management'&&r.state==='unconfigured'&&!r.configured&&r.requiresHttps));
  assert.ok(rows.some(r=>r.channel==='business'&&r.state==='unconfigured'&&!r.configured&&!r.requiresHttps));
- assert.equal((await retry(vm.id,'management')).statusCode,400);
- assert.equal((await retry(vm.id,'unknown')).statusCode,400);
- assert.equal((await retry(999,'ssh')).statusCode,404);
- assert.equal((await retry(vm.id,'ssh',{host:'other.invalid'})).statusCode,400);
+ const build=env.create(environmentInput.parse({...host,...management,type:'BUILD'}));
+ for(const run of [probe,retry]){
+  assert.equal((await run(vm.id,'management')).statusCode,400);
+  assert.equal((await run(vm.id,'business')).statusCode,400);
+  assert.equal((await run(build.id,'management')).statusCode,400);
+  assert.equal((await run(vm.id,'unknown')).statusCode,400);
+  assert.equal((await run(999,'ssh')).statusCode,404);
+  assert.equal((await run(vm.id,'ssh',{host:'other.invalid',password:'private-password'})).statusCode,400);
+ }
+ const query=await app.inject({method:'POST',url:base+'/'+vm.id+'/ssh/probe?host=other.invalid'});
+ assert.equal(query.statusCode,400);assert.doesNotMatch(query.body,secrets);
  assert.equal((await retry(vm.id,'ssh')).statusCode,409);
  assert.equal(login.mock.callCount(),1);
  assert.equal(web.mock.callCount(),0);
@@ -134,21 +208,23 @@ test('只有登录配置变更的通道撤销原有成功状态，改名不触�
 });
 
 test('探测中不得重复提交，配置变更后不采纳过期成功结果，删除环境同时清理告警',async t=>{
- const {env,items,web,login,tick,retry,store}=await fixture(t);
+ const {env,items,web,login,tick,retry,probe,store}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management}));
  login.mock.mockImplementationOnce(async()=>({status:'FAILED',latencyMs:0,error:'private-diagnostic'}));
  let finish!:(result:boolean)=>void;
  web.mock.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{finish=resolve;}));
  const running=tick();await setImmediate();
  try{
-  assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='running'));
+  assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='running'&&r.lastCheckedAt===null));
   assert.equal((await retry(vm.id,'management')).statusCode,409);
+  assert.equal((await probe(vm.id,'management')).statusCode,409);
   const independent=await retry(vm.id,'ssh');
   assert.equal(independent.statusCode,200);assert.equal(independent.json<Item>().state,'healthy');
   t.mock.timers.tick(hour);await setImmediate();assert.equal(web.mock.callCount(),1);
   env.update(vm.id,environmentInput.parse({...host,...management,version:vm.version,managementPlaneUrl:'https://new.invalid'}));
+  assert.equal((await probe(vm.id,'management')).statusCode,409);
  }finally{finish(true);await running;}
- assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='paused'));
+ assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='paused'&&/配置已变更/.test(r.message)));
  env.delete(vm.id);
  assert.deepEqual(await items(),[]);
  assert.deepEqual(store.db.prepare('SELECT * FROM environment_probes').all(),[]);
@@ -169,16 +245,34 @@ test('同一前台账号失败后，不自动使用其他环境保存的凭据�
  assert.equal((await next.items()).filter(r=>r.state==='paused').length,2);
 });
 
-test('相同账号的通道有一次登录失败时，其他通道已成功的排期也应立即暂停',async t=>{
- const {env,web,items,tick}=await fixture(t);
- env.create(environmentInput.parse({...host,...management,...business,
+test('同账号通道失败会联动暂停，手动探测互斥，恢复后仅成功的通道按时探测',async t=>{
+ const {env,web,items,tick,probe,retry}=await fixture(t);
+ const vm=env.create(environmentInput.parse({...host,...management,...business,
   businessPlaneUrl:management.managementPlaneUrl,businessPlaneUser:management.managementPlaneUser}));
  web.mock.mockImplementation(async input=>input.channel==='management');
+ const first=new Date().toISOString();
  await tick();
  assert.equal(web.mock.callCount(),2);
  assert.deepEqual((await items()).filter(r=>r.state==='paused').map(r=>r.channel).sort(),['business','management']);
  t.mock.timers.tick(hour);await setImmediate();
  assert.equal(web.mock.callCount(),2);
+ let finish!:(ok:boolean)=>void,entered!:()=>void;
+ const gate=new Promise<boolean>(resolve=>{finish=resolve;});
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ web.mock.mockImplementationOnce(()=>{entered();return gate;});
+ const running=probe(vm.id,'management');
+ await Promise.race([started,running]);
+ try{
+  assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='running'&&r.lastCheckedAt===first));
+  assert.equal((await probe(vm.id,'business')).statusCode,409);
+  assert.equal((await retry(vm.id,'business')).statusCode,409);
+  assert.equal(web.mock.callCount(),3);
+ }finally{finish(true);}
+ assert.equal((await running).json<Item>().state,'healthy');
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(web.mock.callCount(),4);
+ assert.equal(web.mock.calls.at(-1)?.arguments[0].channel,'management');
+ assert.deepEqual((await items()).filter(r=>r.state==='paused').map(r=>r.channel),['business']);
 });
 
 test('进程中断留下的探测任务重启后标记待人工处理，不自动重放',async t=>{
@@ -213,15 +307,16 @@ test('应用关闭时中止登录，迟到的成功结果不得解除暂停，�
 test('前台使用独立无头登录，核实成功标志且不进入采集，明文、跨源与登录未成功均停止',async t=>{
  const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256;
  delete process.env.OPS_OSMU_TLS_SPKI_SHA256;
- t.after(()=>{if(pin!==undefined)process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;});
- const submitted:string[]=[],filled:string[]=[],visited:string[]=[],checks:string[]=[];
- let foreign=false,rejected=false,closed=0,marker='';
+ t.after(()=>{if(pin===undefined)delete process.env.OPS_OSMU_TLS_SPKI_SHA256;else process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;});
+ const submitted:string[]=[],filled:string[]=[],visited:string[]=[],checks:string[]=[],reasons:string[]=[];
+ let foreign=false,rejected=false,closed=0,marker='',notice='',navigationError='',missingForm=false,httpStatus=200;
  const locator=(selector:string)=>{
   const control={
    selector,or:(alt:{selector:string})=>locator(selector===marker?selector:alt.selector),
    first:()=>control,filter:({hasText}:{hasText:RegExp})=>locator(hasText.test('退出登录')?'logout':'other'),
    fill:async(value:string)=>{filled.push(selector+':'+value);},click:async()=>{submitted.push(selector);},
    waitFor:async({state}:{state?:string})=>{
+    if(missingForm&&selector.startsWith('#username'))throw Error('private-diagnostic');
     if(!selector.startsWith('#username')){
      if(marker!==selector)throw Error('unavailable');
      checks.push(selector);
@@ -233,7 +328,12 @@ test('前台使用独立无头登录，核实成功标志且不进入采集，�
  };
  const page={
   context:()=>context,locator,on:()=>{},setDefaultTimeout:()=>{},
-  goto:async(url:string)=>{visited.push(url);},url:()=>foreign?'https://other.invalid':visited.at(-1)
+  getByText:(pattern:RegExp)=>({first:()=>({waitFor:async()=>{if(!pattern.test(notice))throw Error('unavailable');}})}),
+  goto:async(url:string)=>{
+   if(navigationError)throw Error('net::'+navigationError+' private-diagnostic');
+   visited.push(url);
+   return {status:()=>httpStatus};
+  },url:()=>foreign?'https://other.invalid':visited.at(-1)
  };
  const context={newPage:async()=>page,route:async()=>{},routeWebSocket:async()=>{},
   newCDPSession:async()=>({on:()=>{},send:async()=>{}})};
@@ -244,10 +344,11 @@ test('前台使用独立无头登录，核实成功标志且不进入采集，�
   },close:async()=>{closed++;}};
  });
  const input={url:'https://test.invalid/app?token=secret#hash',username:'test-user',password:'secret',signal:new AbortController().signal};
- const probe=(channel:'business'|'management',url=input.url)=>probeWebLogin({...input,channel,url});
+ const probe=(channel:'business'|'management',url=input.url)=>probeWebLogin({...input,channel,url},reason=>reasons.push(reason));
  assert.equal(await probe('business','http://test.invalid'),false);
  assert.equal(await probe('management','https://user:secret@test.invalid'),false);
  assert.equal(launch.mock.callCount(),0);
+ reasons.length=0;
  for(marker of ['#run-log-tab:visible','logout']){
   assert.equal(await probe('management'),true);assert.equal(await probe('business'),true);
   assert.deepEqual(visited.splice(0),['https://test.invalid/adminhomeui/index.html#/data-collection','https://test.invalid/app']);
@@ -255,7 +356,32 @@ test('前台使用独立无头登录，核实成功标志且不进入采集，�
   assert.deepEqual(submitted.splice(0),['div.loginformbutton','div.loginformbutton']);
   assert.deepEqual(filled.splice(0),['#username:test-user','#value:secret','#username:test-user','#value:secret']);
  }
- foreign=true;assert.equal(await probe('business'),false);assert.equal(filled.length,0);
- foreign=false;rejected=true;assert.equal(await probe('management'),false);
- assert.equal(submitted.length,1);assert.equal(launch.mock.callCount(),6);assert.equal(closed,6);
+ assert.deepEqual(reasons,[]);
+ const failure=async(expected:string)=>{
+  assert.equal(await probe('business'),false);
+  assert.deepEqual(reasons.splice(0),[expected]);
+ };
+ foreign=true;await failure('web_origin');
+ foreign=false;missingForm=true;await failure('web_form');
+ missingForm=false;
+ for(const [status,reason] of [[401,'web_http_auth'],[403,'web_http_denied'],[404,'web_http_missing'],
+  [429,'web_http_limit'],[503,'web_http_server'],[400,'web_http_client']] as const){
+  httpStatus=status;await failure(reason);
+ }
+ httpStatus=200;
+ for(const [error,reason] of [
+  ['ERR_CERT_AUTHORITY_INVALID','web_certificate'],['ERR_NAME_NOT_RESOLVED','web_dns'],['ERR_SSL_PROTOCOL_ERROR','web_tls'],
+  ['ERR_CONNECTION_REFUSED','web_refused'],['ERR_CONNECTION_TIMED_OUT','web_timeout'],
+  ['ERR_FAILED at https://test.invalid/ERR_CERT_AUTHORITY_INVALID','web_connection']
+ ] as const){
+  navigationError=error;await failure(reason);
+ }
+ assert.equal(filled.length,0);
+ navigationError='';rejected=true;notice='用户名或密码错误时请重试';await failure('web_unverified');
+ marker='';notice='用户名或密码错误';await failure('web_auth');
+ assert.equal(submitted.length,2);assert.equal(closed,launch.mock.callCount());
+ launch.mock.mockImplementation(async()=>{throw Error('private-diagnostic');});
+ await failure('web_browser');
+ process.env.OPS_OSMU_TLS_SPKI_SHA256='private-invalid-pin';
+ await failure('web_pin');
 });

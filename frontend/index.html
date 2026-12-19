@@ -552,11 +552,10 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     }
 
     function versionOverview() {
-      const current = selectedReleaseVersion();
       const items = versionEnvironments(state.resourceType);
       const online = items.filter(item => item.status === 'online').length;
       const failed = items.filter(item => item.status === 'error').length;
-      return `<section class="environment-summary"><div class="environment-version-card"><label for="release-version">版本</label><select id="release-version" aria-label="版本" ${state.batch || testTokens.size ? 'disabled' : ''}>${releaseVersions.map(item => `<option value="${item.id}" ${item.id === current.id ? 'selected' : ''}>${item.code} · ${escapeHtml(item.name)}</option>`).join('')}</select></div><div class="environment-summary-stat"><span>环境总数</span><strong>${items.length}</strong><small>当前类型</small></div><div class="environment-summary-stat success"><span>可连接</span><strong>${online}</strong><small>最近测试成功</small></div><div class="environment-summary-stat ${failed ? 'danger' : ''}"><span>连接失败</span><strong>${failed}</strong><small>${failed ? '需要检查' : '当前无异常'}</small></div></section>`;
+      return `<span>共 ${items.length} 个环境 · SSH 测试成功 ${online} 个，失败 ${failed} 个</span>`;
     }
 
     function environmentTable() {
@@ -631,7 +630,16 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const batch = state.batch ? `<div class="batch-progress"><strong>正在测试 ${state.batch.completed}/${state.batch.total}</strong><div class="batch-progress-track"><span style="width:${state.batch.total ? state.batch.completed / state.batch.total * 100 : 0}%"></span></div><span>${state.batch.passed} 成功 · ${state.batch.failed} 失败</span></div>` : '';
       const locked = selectedReleaseVersion().locked;
       const testing = Boolean(state.batch) || Boolean(testTokens.size);
-      return `<div class="resource-workspace">${versionOverview()}<section class="panel resource-panel"><div class="environment-toolbar"><input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}><select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select><span class="environment-toolbar-spacer"></span><button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部</button><button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'vm' ? '虚机环境' : state.resourceType === 'build' ? '构建环境' : '容器环境'}</button></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
+      const showTools = state.sshToolsOpen || state.resourceStatus !== 'all' || testing;
+      const current = selectedReleaseVersion();
+      return `<div class="resource-workspace"><section class="panel resource-panel"><div class="environment-toolbar env-top">
+        <select class="environment-filter" id="release-version" aria-label="版本" ${testing ? 'disabled' : ''}>${releaseVersions.map(item => `<option value="${item.id}" ${item.id === current.id ? 'selected' : ''}>${escapeHtml(item.code)}${item.name && item.name!==item.code?' · '+escapeHtml(item.name):''}</option>`).join('')}</select>
+        <input id="environment-search" class="environment-search" value="${escapeHtml(state.resourceQuery)}" placeholder="搜索名称、IP 或工作目录" ${testing ? 'disabled' : ''}>
+        <span class="environment-toolbar-spacer"></span><button type="button" data-env-tools class="button" aria-controls="env-ssh-tools" aria-expanded="${showTools}">SSH 测试</button>
+        <button class="button primary" data-new-environment ${testing || locked ? 'disabled' : ''}>新增${state.resourceType === 'vm' ? '虚机环境' : state.resourceType === 'build' ? '构建环境' : '容器环境'}</button>
+        <div class="env-utilities" id="env-ssh-tools" ${showTools ? '' : 'hidden'}>${versionOverview()}
+        <select id="environment-status" class="environment-filter" ${testing ? 'disabled' : ''}><option value="all">全部 SSH 状态</option>${Object.entries(statusPresentation).map(([value,item]) => `<option value="${value}" ${state.resourceStatus === value ? 'selected' : ''}>${item.label}</option>`).join('')}</select>
+        <button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部 SSH</button></div></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
     }
 
     function commonPage(page) {
@@ -1055,7 +1063,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}${navItem('logs','日志采集','tasks')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.281</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.281</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.282</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.282</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -1196,6 +1204,12 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
           search?.focus();
           search?.setSelectionRange(search.value.length, search.value.length);
         }, 160);
+      });
+      document.querySelector('[data-env-tools]')?.addEventListener('click', event => {
+        const tools = document.querySelector('#env-ssh-tools');
+        state.sshToolsOpen = tools.hidden;
+        tools.hidden = !state.sshToolsOpen;
+        event.currentTarget.setAttribute('aria-expanded', String(state.sshToolsOpen));
       });
       document.querySelector('#environment-status')?.addEventListener('change', event => { state.resourceStatus = event.target.value; render(); });
       document.querySelectorAll('[data-test-environment]').forEach(item => item.addEventListener('click', () => testEnvironment(item.dataset.testEnvironment)));

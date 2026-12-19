@@ -11,6 +11,8 @@ import './studio/workspace-navigation.css';
 import './studio/workspace-experience.js';
 import './environment-alerts.css';
 import {mountEnvironmentAlerts} from './environment-alerts.js';
+import './environment-probes.css';
+import {mountEnvironmentProbes} from './environment-probes.js';
 import './osmu-logs.css';
 import {mountOsmuLogs} from './osmu-logs.js';
 import './studio/review-rules.css';
@@ -41,6 +43,8 @@ async function refreshModelStatus(){
 }
 document.addEventListener('studio-render-layout',mountEnvironmentAlerts);
 mountEnvironmentAlerts();
+document.addEventListener('studio-render-layout',mountEnvironmentProbes);
+mountEnvironmentProbes();
 document.addEventListener('studio-render-layout',mountOsmuLogs);
 mountOsmuLogs();
 document.addEventListener('studio-render-layout',refreshModelStatus);
