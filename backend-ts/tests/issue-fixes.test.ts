@@ -281,6 +281,7 @@ test('Pi 输出格式异常仅重新生成一次，解析最终助手消息，�
   assert.equal(calls,2);assert.equal(result.paths.length,2);
   for(const [reply,message,count] of [
    ['',/未输出/,1],['{"edits":[]}',/未定位/,1],['secret',/完整的 JSON/,2],
+   [JSON.stringify({cause:'说明',solution:'改'.repeat(4001),edits}),/字段 solution 超过 4000 字/,2],
    ['{"cause":"secret","solution":"x","edits":[{}]}',/edits.0.path/,2]
   ] as const){
    calls=0;

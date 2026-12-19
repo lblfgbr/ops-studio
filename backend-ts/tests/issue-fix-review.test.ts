@@ -39,7 +39,7 @@ async function git(cwd:string,...args:string[]){
 }
 
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>};
-async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},materials?:AnalysisFixture){
+async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -108,7 +108,7 @@ async function fixture(t:TestContext,customPlan?:object,people:MrPeople={},mater
     assert.equal(extension,-1);
     assert.equal(tools,'read,grep,find,ls');
    }
-   if(customPlan)return ok(customPlan);
+   if(customPlan)return ok(typeof customPlan==='function'?customPlan(state.analyses):customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
    return ok({cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'新增默认值测试',edits:[
@@ -625,11 +625,69 @@ test('Pi 的长方案在 4000 字以内无需重试，审阅和应用都保留�
  }
 });
 
-test('Pi 方案超限只重试一次并指出具体上限，根因和修改数量仍受限',async()=>{
+test('Pi 首次方案说明过长时提示具体上限，重试成功后完整采用新方案',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-retry-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const solution='新方案'+'改'.repeat(3996)+'完';
+ let calls=0;
+ const {summary,draft}=await reviewCode(root,async(_args,label,_cwd,input)=>{
+  if(++calls===2){
+   assert.match(label,/字段 solution 超过 4000 字/);
+   assert.match(input?.split('上次输出').at(1)??'',/字段 solution 超过 4000 字/);
+  }
+  return JSON.stringify({cause:'说明缺失',solution:calls===1?'改'.repeat(4001):solution,
+   edits:[{path:'README.md',before:'',after:'说明'+calls}]});
+ },'');
+ assert.equal(calls,2);
+ assert.equal(summary.solution,solution);
+ assert.equal((await applyReview(root,draft)).solution,solution);
+ assert.equal(await readFile(join(root,'README.md'),'utf8'),'说明2');
+});
+
+test('连续两次仅方案说明过长时，旧接口也须确认节选后才能应用第二次的 Java 修改和测试',async t=>{
+ const {post,wait,store,state,mr}=await fixture(t,attempt=>{
+  const value=attempt+1;
+  return {cause:'默认值错误',solution:'使用 '+value+'。'+'更新说明'.repeat(1000)+'private-tail',edits:[
+   {path:src,before:'a=1',after:'a='+value},
+   {path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
+  ]};
+ });
+ const response=await post('',{items:[item],review:false});
+ assert.equal(response.statusCode,200,response.body);
+ const run=await wait(response.json().ids[0]);
+ assert.equal(run.state,'待确认',run.message);
+ assert.equal(run.review,true);
+ assert.ok(run.plan);
+ assert.match(run.plan.solution,/使用 3/);
+ assert.match(run.plan.solution,/方案说明过长，已节选/);
+ assert.ok(run.plan.solution.length<=4000);
+ assert.deepEqual(run.plan.files,[src,ut]);
+ const draft=store.getRecord<Awaited<ReturnType<typeof reviewCode>>['draft']>('issue-fix-draft',run.seq);
+ assert.ok(draft);
+ assert.equal(draft.proposal.solution,run.plan.solution);
+ assert.doesNotMatch(JSON.stringify([run,draft,mr.events]),/private-tail/);
+ assert.doesNotMatch(JSON.stringify(mr.events),/更新说明/);
+ const normal=await reviewCode(run.dir,async()=>JSON.stringify({...draft.proposal,solution:'使用 3'}),'');
+ assert.equal(normal.automatic,true);
+ await assert.rejects(applyReview(run.dir,{...draft,proposal:{...draft.proposal,solution:'被替换的说明'}}),/待修改文件已变化/);
+ assert.equal(await git(run.dir,'branch','--show-current'),'main');
+ assert.equal(await git(run.dir,'status','--porcelain'),'');
+ assert.equal(await readFile(join(run.dir,src),'utf8'),original);
+ assert.deepEqual([state.analyses,state.branchChecks,state.tests,state.uploads],[2,0,0,0]);
+ assert.equal((await post('/'+run.seq+'/approve',{version:run.plan.version})).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(await git(done.dir,'show','HEAD:'+src),'class Demo {int a=3;}');
+ assert.match(await git(done.dir,'show','HEAD:'+ut),/assertEquals\(3,/);
+ assert.deepEqual([state.analyses,state.tests,state.uploads],[2,2,1]);
+});
+
+test('Pi 其他字段或多项超限只重试一次并指出具体上限，不接受节选方案',async()=>{
  const edit={path:'README.md',before:'',after:'说明'};
  const plan={cause:'说明缺失',solution:'补充说明',edits:[edit]};
  for(const [fields,reason] of [
-  [{solution:'改'.repeat(4001)},/字段 solution 超过 4000 字/],
+  [{solution:'改'.repeat(4001),validation:'验'.repeat(601)},/字段 solution 超过 4000 字上限，字段 validation 超过 600 字/],
+  [{solution:'改'.repeat(4001),edits:[{path:'x',before:''}]},/字段 solution 超过 4000 字上限，字段 edits\.0\.after 缺失或格式错误/],
   [{cause:'因'.repeat(601)},/字段 cause 超过 600 字/],
   [{edits:Array.from({length:41},()=>edit)},/字段 edits 超过 40 项/]
  ] as const){
