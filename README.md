@@ -162,15 +162,21 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 
 问题单抓取和 UT 建单共用「配置中心 → 通用配置 → DTS」里的 Token。
 
+**登录 SSO 并开启自动刷新**
+
+在运行 Ops Studio 后端的电脑上，通过 `127.0.0.1` 或 `localhost` 打开 DTS 设置。未配置授权文件时，点击「登录 SSO 并开启自动刷新」，在独立的 Edge 或 Chrome 窗口中完成内网登录。使用本机已安装的浏览器，后端需要能在当前桌面打开窗口。无需复制 Token 或准备授权文件。
+
+- 在 5 分钟内完成登录。登录窗口关闭后，系统会用同一会话再次请求固定的 SSO 地址。确认可以在后台获取 Token 后，才会加密保存并开启每小时刷新。如果 SSO 要求再次跳转登录或不允许后台获取 Token，可改用手动保存。
+- 关闭 Ops Studio 网页后，后端继续使用本次独立会话。系统不读取日常浏览器的登录数据，也不导出登录会话。后端重启或会话到期后，点击「重新登录 SSO」恢复。启动服务、打开设置和定时任务都不会自行弹出登录窗口。
+- 已开启刷新后，网络故障会保留原 Token 并按小时重试。授权失效时刷新暂停，可从问题单列表进入 DTS 设置。点击「取消登录」或「关闭自动刷新」可结束会话，已保存的 Token 会保留。
+
 **手动保存 Token**
 
 点击「打开 SSO 获取 Token」，在新标签页登录内网 SSO。复制 Token 值，回到 DTS 设置粘贴并保存，无需设置环境变量。不要粘贴整段 JSON 或 Cookie。手动保存或清除 Token 会关闭定时刷新。
 
-如果手动 Token 能正常使用，但问题单列表仍提示自动刷新已暂停，点击「打开 DTS 设置」，取消勾选「每 1 小时刷新 DTS Token」。关闭开关会保留已保存的 Token。回到问题单页面，点击「刷新列表」即可更新提示，不会重新请求 DTS。
+**已有服务授权文件的环境**
 
-**每小时自动刷新**
-
-后端需要独立的服务授权。浏览器登录不会生成后台授权文件，Ops Studio 也不会读取浏览器的登录数据。只有手动 Token 时请保持自动刷新关闭。
+配置了 `OPS_DTS_SSO_COOKIE_FILE` 的环境仍可使用原有方式。使用独立登录窗口的用户可跳过以下步骤。
 
 1. 由本机授权流程在仓库外提供一个仅服务账号可读的 UTF-8 文件，内容为供该 SSO 服务使用的单行 Cookie 请求头值（不带头名，最多 16 KiB）。请勿保存完整浏览器会话或 PowerShell 脚本。Linux 文件权限设为 600，Windows 使用文件访问权限限制读取。
 2. 启动后端前将环境变量 `OPS_DTS_SSO_COOKIE_FILE` 设为该文件的绝对路径。Windows 示例假设已取得授权文件，请在项目根目录的同一个 PowerShell 窗口执行以下命令。单独双击 `start.bat` 无法继承窗口里的临时变量。
@@ -184,7 +190,7 @@ npm run dev --prefix frontend -- --host 0.0.0.0 --port 5173 --strictPort
 
 SSO 返回 `status: "ok"` 时，后端优先使用 `result.newToken`，缺省或为空时使用 `result.token`。两者相同也能正常解析。`result.ticket` 不参与刷新。请勿将返回的 JSON、Token 或票据写入授权文件。
 
-若问题单列表提示自动刷新已暂停，可查看本机 `GET /api/auto-ut/dts-settings/refresh` 的 `authorizationIssue`。`unconfigured` 或 `invalid-path` 表示后端缺少有效的绝对路径，`file-*` 表示文件不存在、不可读、权限过宽或格式不符，`rejected` 表示 SSO 拒绝请求或重定向，`invalid-response` 表示未收到有效的 Token 响应。该接口不返回文件路径、Cookie 或 Token。
+本机 `GET /api/auto-ut/dts-settings/refresh` 返回刷新方式 `mode`、登录进度 `loginPending` 和故障原因 `authorizationIssue`，不返回文件路径、Cookie 或 Token。`browser` 模式下，`login-required` 表示需重新登录，`browser-unavailable` 表示无法启动浏览器。`file` 模式下，`invalid-path` 表示路径无效，`file-*` 表示文件不存在、不可读、权限过宽或格式不符。`unconfigured` 仅说明没有配置文件，不影响浏览器登录。`rejected` 表示 SSO 拒绝后台请求或要求跳转，`invalid-response` 表示未收到有效的 Token 响应。
 
 「问题单自动化」左侧采用手风琴导航。点击「问题单列表」「解决任务」或「识别配置」展开对应菜单，再次点击可收起。
 

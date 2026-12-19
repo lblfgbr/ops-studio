@@ -1054,7 +1054,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.270</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.270</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.271</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.271</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -1316,7 +1316,10 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
         element.dataset.autoUtStream,
         { top: element.scrollTop, follow: element.scrollHeight - element.clientHeight - element.scrollTop < 32 }
       ]));
+      // Keep an unsaved token in its password field only, even on a background redraw.
+      const dtsInput=!resetScroll&&workspaceUi.drawer?.type==='dts'&&document.getElementById('dts-token');
       document.querySelector('#app').innerHTML = variantA();
+      if(dtsInput?.value)document.getElementById('dts-token')?.replaceWith(dtsInput);
       const nextApplicationFrame=document.querySelector('#ac-frame');
       if(nextApplicationFrame)nextApplicationFrame.dataset.route=appRoute();
       bindInteractions();
@@ -2456,24 +2459,40 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       return `<div class="qw-backdrop" data-qw-backdrop><section class="qw-drawer ${d.type==='history'?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="qw-drawer-title"><header class="qw-drawer-head"><div><h2 id="qw-drawer-title">${escapeHtml(title)}</h2><p>${escapeHtml(sub)}</p></div><button class="button ghost" data-qw-close aria-label="关闭" ${workspaceUi.drawerBusy?'disabled':''}>✕</button></header><form id="qw-drawer-form" class="qw-drawer-body" onsubmit="return false">${workspaceUi.drawerError?`<div class="qw-notice" role="alert">${escapeHtml(workspaceUi.drawerError)}</div>`:''}${body}</form><footer class="qw-drawer-foot"><button class="button" data-qw-close ${workspaceUi.drawerBusy?'disabled':''}>${save?'取消':'关闭'}</button>${save?`<button class="button primary" data-qw-save ${workspaceUi.drawerBusy?'disabled':''}>${workspaceUi.drawerBusy?'提交中…':d.type==='compile-command'?'保存并重试':d.type==='connection'?'保存 Grafana 配置':d.type==='mr-settings'?(d.tracking?'保存跟踪与通知':'保存 MR 规则'):d.type==='java-settings'?'保存 Java 配置':d.type==='shared-version'?'保存在研版本':d.type==='shared-execution'?'保存公共参数':d.type==='execution'?'保存治理参数':d.type==='versions'?'保存版本映射':'保存设置'}</button>`:''}</footer></section></div>`;
     }
     function qwOpen(drawer){
+      if(drawer.type==='dts'){stopDtsPolling();dtsRefresh=undefined;dtsConfigured=null;}
       if(drawer.type==='ut-tracking'){drawer.type='mr-settings';drawer.tracking=true;}
       if(drawer.type==='shared-execution'){
         const current=sharedExecution();
         Object.assign(drawer,current,{originalUsername:current.username,originalWorkspace:current.workspaceRoot});
       }
       if(drawer.type==='connection'){workspaceUi.connectionLoading=true;workspaceUi.connectionLoaded=false;}if(drawer.type==='java-settings'){javaSettingsUi.draft=null;}if(drawer.type==='mr-settings'){mrUi.draft=null;void loadMrSettings();}captureAutoUtInputs();workspaceUi.snapshot={config:JSON.parse(JSON.stringify(reportUi.config)),connection:JSON.parse(JSON.stringify(qualityUi.connection)),username:state.autoUtUsername,ticket:state.autoUtTicket,workspace:state.autoUtWorkspace,reportDirty:workspaceUi.reportDirty,connectionDirty:workspaceUi.connectionDirty};if(drawer.type==='ut-errors'&&workspaceUi.drawerError)utError(workspaceUi.drawerError);workspaceUi.drawer=drawer;workspaceUi.drawerError='';render(false);if(drawer.type==='connection')void loadGrafanaConnection(drawer);if(drawer.type==='dts'){void loadDtsSettings();void readDtsRefresh();}if(drawer.type==='codehub')void loadCodehubSettings();if(drawer.type==='welink')void loadWelinkSettings();if(drawer.type==='shared-version')void loadDevelopmentVersion(drawer);if(drawer.type==='java-settings')void loadJavaSettings();(document.querySelector('.qw-drawer-body input,.qw-drawer-body select,.qw-drawer-body textarea')||document.querySelector('[data-qw-close]'))?.focus();}
-    function qwClose(saved=false){if(workspaceUi.drawerBusy)return;connectionOverview.loaded=false;if(!saved&&workspaceUi.snapshot){const s=workspaceUi.snapshot;reportUi.config=s.config;qualityUi.connection=s.connection;state.autoUtUsername=s.username;state.autoUtTicket=s.ticket;state.autoUtWorkspace=s.workspace;workspaceUi.reportDirty=s.reportDirty;workspaceUi.connectionDirty=s.connectionDirty;}workspaceUi.drawer=null;workspaceUi.snapshot=null;syncVersionTicket();render(false);document.querySelector('[data-qw-drawer]')?.focus();}
+    function qwClose(saved=false){
+      if(workspaceUi.drawerBusy)return;
+      if(workspaceUi.drawer?.type==='dts')stopDtsPolling();
+      connectionOverview.loaded=false;if(!saved&&workspaceUi.snapshot){const s=workspaceUi.snapshot;reportUi.config=s.config;qualityUi.connection=s.connection;state.autoUtUsername=s.username;state.autoUtTicket=s.ticket;state.autoUtWorkspace=s.workspace;workspaceUi.reportDirty=s.reportDirty;workspaceUi.connectionDirty=s.connectionDirty;}workspaceUi.drawer=null;workspaceUi.snapshot=null;syncVersionTicket();render(false);document.querySelector('[data-qw-drawer]')?.focus();}
     async function loadGrafanaConnection(drawer){
       try{const value=await autoUtCall('/api/quality/settings');if(workspaceUi.drawer!==drawer)return;if(typeof value?.url!=='string'||!value.url)throw Error('Grafana 配置读取失败，请重新打开');qualityUi.connection=value;workspaceUi.snapshot.connection=JSON.parse(JSON.stringify(value));workspaceUi.connectionDirty=false;workspaceUi.snapshot.connectionDirty=false;workspaceUi.connectionLoaded=true;}
       catch(error){if(workspaceUi.drawer===drawer)workspaceUi.drawerError=error.message;}
       finally{if(workspaceUi.drawer===drawer){workspaceUi.connectionLoading=false;render(false);}}
     }
-    let dtsConfigured=null,dtsRefresh=null;
+    let dtsConfigured=null,dtsRefresh,dtsPoll,dtsReadId=0;
     const refreshPath='/api/auto-ut/dts-settings/refresh';
+    const dtsLoginMessage='请在本机弹出的独立窗口完成登录，5 分钟内有效。';
     function dtsNeedsSetup(r){
-      return r?.authorizationIssue==='unconfigured'||r?.authorizationIssue==='invalid-path';
+      return r?.mode!=='browser'&&(r?.authorizationIssue==='unconfigured'||r?.authorizationIssue==='invalid-path');
     }
     function dtsRefreshProblem(r){
+      if(r?.mode==='browser'&&(r.problem==='authorization'||r.authorizationIssue==='login-cancelled')){
+        if(r.authorizationIssue==='login-cancelled')return '已取消登录，未更改当前 Token。';
+        const reason={
+          'browser-unavailable':'无法打开登录窗口，请安装 Edge 或 Chrome，并在本机桌面运行 Ops Studio。',
+          'login-timeout':'登录超时，请重新登录 SSO。',
+          'invalid-response':'SSO 未返回有效的 DTS Token，请重新登录。'
+        }[r.authorizationIssue];
+        if(reason)return reason;
+        if(r.enabled)return 'SSO 会话已结束，自动刷新已暂停。';
+        return r.authorizationIssue==='rejected'?'SSO 拒绝了当前会话，请重新登录。':'请登录 SSO。';
+      }
       const reasons={
         unconfigured:'后端未配置 SSO 授权文件。',
         'invalid-path':'OPS_DTS_SSO_COOKIE_FILE 必须是绝对路径，请修改后重启后端。',
@@ -2489,9 +2508,31 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       if(r?.problem==='storage')return '保存失败，请检查本机密钥目录权限。';
       return '';
     }
+    function dtsBrowserPanel(r,time){
+      const waiting=r.loginPending,active=r.enabled&&r.next>0;
+      const disabled=workspaceUi.drawerBusy||r.busy&&!waiting?'disabled':'';
+      const problem=dtsRefreshProblem(r);
+      const message=waiting?dtsLoginMessage
+        :r.busy?'正在刷新…'
+        :problem?problem+(r.configured&&r.authorizationIssue!=='login-cancelled'?'已保留原 Token。':'')
+        :active?'已登录，每小时自动刷新一次。'
+        :r.enabled?'SSO 会话已结束，自动刷新已暂停。已保留原 Token。':'未开启自动刷新。';
+      return `<h3>SSO 自动刷新</h3>
+        <p role="status">${escapeHtml(message)}</p>
+        <p class="qw-muted">登录成功后，独立窗口会自动关闭。关闭 Ops Studio 页面后，后台仍会刷新。重启服务或会话到期后需要重新登录。</p>
+        ${r.last?`<p>最近成功　${time(r.last)}<br>下次刷新　${time(r.next)}</p>`:''}
+        <div class="head-actions">
+          ${waiting?`<button class="button" type="button" data-renew="cancel" ${disabled}>取消登录</button>`
+            :active?`<button class="button" type="button" data-renew="now" ${disabled}>立即刷新</button>`
+            :`<button class="button primary" type="button" data-renew="login" ${disabled}>${r.enabled?'重新登录 SSO':'登录 SSO 并开启自动刷新'}</button>`}
+          ${r.enabled&&!waiting?`<button class="button" type="button" data-renew="off" ${disabled}>关闭自动刷新</button>`:''}
+        </div><hr>`;
+    }
     function dtsRefreshPanel(){
       const r=dtsRefresh;
+      if(r===undefined)return '<p role="status">正在读取刷新状态…</p>';
       const time=ms=>ms?new Date(ms).toLocaleString('zh-CN'):'—';
+      if(r?.mode==='browser')return dtsBrowserPanel(r,time);
       const problem=dtsRefreshProblem(r),check=!r||dtsNeedsSetup(r);
       const busy=r?.busy||workspaceUi.drawerBusy;
       const message=!r?'刷新状态不可用':r.busy?'正在刷新…':problem
@@ -2504,48 +2545,92 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
         ${r?.last||r?.next?`<p>最近成功　${time(r.last)}<br>下次刷新　${time(r.next)}</p>`:''}
         <div class="head-actions"><button type="button" class="button" id="dts-now" ${busy?'disabled':''}>${check?'重新检查配置':'读取授权文件并刷新'}</button></div>`;
     }
-    async function updateDtsRefresh(enabled){
+    function stopDtsPolling(){
+      clearTimeout(dtsPoll);
+      ++dtsReadId;
+    }
+    function pollDtsRefresh(){
+      const drawer=workspaceUi.drawer;
+      if(drawer?.type!=='dts'||!dtsRefresh?.busy&&!dtsRefresh?.loginPending)return;
+      clearTimeout(dtsPoll);
+      dtsPoll=setTimeout(()=>{
+        if(drawer===workspaceUi.drawer&&!workspaceUi.drawerBusy)void readDtsRefresh();
+      },1000);
+    }
+    async function updateDtsRefresh(action){
       if(workspaceUi.drawerBusy)return;
-      if(enabled===undefined&&(!dtsRefresh||dtsNeedsSetup(dtsRefresh)))return readDtsRefresh(true);
+      if(action==='now'&&(!dtsRefresh||dtsNeedsSetup(dtsRefresh)))return readDtsRefresh(true);
+      let reload=false;
+      stopDtsPolling();
       workspaceUi.drawerBusy=true;render(false);
       try{
-        dtsRefresh=await autoUtCall(refreshPath,enabled===undefined?jsonOptions('POST',{}):jsonOptions('PUT',{enabled}));
+        const path=action==='login'?refreshPath+'/login':refreshPath;
+        const options=action==='login'||action==='now'?jsonOptions('POST',{}):jsonOptions('PUT',{enabled:action==='on'});
+        dtsRefresh=await autoUtCall(path,options);
+        if(action==='cancel'&&!dtsRefresh.enabled&&!dtsRefresh.problem)dtsRefresh={...dtsRefresh,authorizationIssue:'login-cancelled'};
         dtsConfigured=dtsRefresh.configured;connectionOverview.loaded=false;
-        showToast(enabled===false?'自动刷新已关闭':dtsRefreshProblem(dtsRefresh)||'DTS Token 已刷新');
-      }catch(error){showToast(error.message);}
-      finally{workspaceUi.drawerBusy=false;render(false);}
-    }
-    async function readDtsRefresh(report=false){
-      const drawer=workspaceUi.drawer,previous=dtsRefresh;
-      const status=await autoUtCall(refreshPath).catch(()=>null);
-      const section=document.getElementById('ixrenew');
-      if(drawer===workspaceUi.drawer&&section&&!workspaceUi.drawerBusy&&previous===dtsRefresh){
-        dtsRefresh=status;section.innerHTML=dtsRefreshPanel();
-        if(status?.busy)setTimeout(()=>{
-          if(drawer===workspaceUi.drawer&&status===dtsRefresh&&!workspaceUi.drawerBusy)void readDtsRefresh();
-        },1000);
-        else if(typeof status?.configured==='boolean')showDtsConfigured(status.configured);
-        if(report)showToast(!status?'刷新状态读取失败，请检查后端。':dtsNeedsSetup(status)?dtsRefreshProblem(status):'已配置授权文件路径，可以读取文件并刷新。');
+        if(!dtsRefresh.loginPending)showToast(action==='off'?'自动刷新已关闭':dtsRefreshProblem(dtsRefresh)||'DTS Token 已刷新');
+      }catch(error){
+        showToast(error.message);
+        reload=dtsRefresh?.mode==='browser';
+      }finally{
+        workspaceUi.drawerBusy=false;render(false);
+        if(reload)void readDtsRefresh();
+        else pollDtsRefresh();
       }
     }
-    document.addEventListener('change',event=>{if(event.target.id==='ixhour')void updateDtsRefresh(event.target.checked);});
-    document.addEventListener('click',event=>{if(event.target.closest?.('#dts-now'))void updateDtsRefresh();});
+    async function readDtsRefresh(report=false){
+      stopDtsPolling();
+      const drawer=workspaceUi.drawer,previous=dtsRefresh,id=dtsReadId;
+      const status=await autoUtCall(refreshPath).catch(()=>null);
+      const section=document.getElementById('ixrenew');
+      if(drawer!==workspaceUi.drawer||!section||workspaceUi.drawerBusy||id!==dtsReadId)return;
+      if(!status&&previous?.mode==='browser'){
+        section.querySelector('[role=status]').textContent=previous.busy?'无法读取刷新状态，正在重试…':'刷新状态读取失败，请重新打开设置。';
+        pollDtsRefresh();return;
+      }
+      dtsRefresh=status;
+      if((previous?.mode==='browser')!==(status?.mode==='browser'))render(false);
+      else if(previous?.loginPending&&status?.loginPending){
+        // Preserve keyboard focus on the cancel button while the user is signing in.
+        const message=section.querySelector('[role=status]');
+        if(message.textContent!==dtsLoginMessage)message.textContent=dtsLoginMessage;
+      }
+      else section.innerHTML=dtsRefreshPanel();
+      if(typeof status?.configured==='boolean')showDtsConfigured(status.configured);
+      if(previous?.loginPending&&!status?.loginPending&&status?.enabled&&status.next&&!status.problem){
+        connectionOverview.loaded=false;showToast('DTS Token 已刷新');
+      }
+      pollDtsRefresh();
+      if(report&&status?.mode!=='browser')showToast(!status?'刷新状态读取失败，请检查后端。':dtsNeedsSetup(status)?dtsRefreshProblem(status):'已配置授权文件路径，可以读取文件并刷新。');
+    }
+    document.addEventListener('change',event=>{if(event.target.id==='ixhour')void updateDtsRefresh(event.target.checked?'on':'off');});
+    document.addEventListener('click',event=>{
+      const button=event.target.closest?.('#dts-now,#ixrenew [data-renew]');
+      if(button)void updateDtsRefresh(button.dataset.renew||'now');
+    });
 
-    function dtsConnectionPanel(){return `<h3>DTS Token</h3>
+    function dtsConnectionPanel(){
+      const browser=dtsRefresh?.mode==='browser';
+      const refresh=`<div id="ixrenew">${dtsRefreshPanel()}</div>`;
+      const manual=`<h3>${browser?'手动配置 Token':'DTS Token'}</h3>
       <p class="qw-muted" id="dts-status">${dtsConfigured===null?'正在读取配置状态…':dtsConfigured?'Token 已配置':'Token 未配置'}</p>
       <a class="qw-link" data-dts-sso href="https://ssoproxysvr.cd-cloud-ssoproxysvr.szv.dragon.tools.huawei.com/ssoproxysvr/v2/tokens" target="_blank" rel="noopener noreferrer">打开 SSO 获取 Token ↗</a>
       <p class="qw-muted">在新标签页登录，复制页面显示的 Token，回到这里粘贴并保存。手动保存或清除 Token 会关闭自动刷新。</p>
-      <label class="qw-field"><span>DTS Token</span><input id="dts-token" type="password" autocomplete="new-password" placeholder="${dtsConfigured?'输入新 Token 以替换':'粘贴 DTS Token'}"></label><div class="head-actions"><button type="button" class="button" id="dts-save" ${workspaceUi.drawerBusy?'disabled':''}>保存 Token</button><button type="button" class="button" id="dts-clear" ${!dtsConfigured||workspaceUi.drawerBusy?'disabled':''}>清除 Token</button></div><div id="ixrenew">${dtsRefreshPanel()}</div>`;}
+      <label class="qw-field"><span>DTS Token</span><input id="dts-token" type="password" autocomplete="new-password" placeholder="${dtsConfigured?'输入新 Token 以替换':'粘贴 DTS Token'}"></label><div class="head-actions"><button type="button" class="button" id="dts-save" ${workspaceUi.drawerBusy?'disabled':''}>保存 Token</button><button type="button" class="button" id="dts-clear" ${!dtsConfigured||workspaceUi.drawerBusy?'disabled':''}>清除 Token</button></div>`;
+      return browser?refresh+manual:manual+refresh;
+    }
     function showDtsConfigured(configured){
       dtsConfigured=configured;
-      const status=document.getElementById('dts-status'),clear=document.getElementById('dts-clear');
+      const status=document.getElementById('dts-status'),clear=document.getElementById('dts-clear'),input=document.getElementById('dts-token');
       if(status)status.textContent=configured?'Token 已配置':'Token 未配置';
       if(clear)clear.disabled=!configured||workspaceUi.drawerBusy;
+      if(input)input.placeholder=configured?'输入新 Token 以替换':'粘贴 DTS Token';
     }
     async function loadDtsSettings(){
-      const drawer=workspaceUi.drawer,previous=dtsRefresh;
+      const drawer=workspaceUi.drawer;
       const value=await autoUtCall('/api/auto-ut/dts-settings').catch(()=>null);
-      if(drawer!==workspaceUi.drawer||workspaceUi.drawerBusy||previous!==dtsRefresh&&typeof dtsRefresh?.configured==='boolean')return;
+      if(drawer!==workspaceUi.drawer||workspaceUi.drawerBusy||dtsConfigured!==null)return;
       if(value)showDtsConfigured(!!value.configured);
       else{
         const status=document.getElementById('dts-status');
@@ -2556,12 +2641,24 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       if(workspaceUi.drawerBusy)return;
       let token=document.getElementById('dts-token')?.value.trim()||'';
       if(!clear&&!token){showToast('请填写 DTS Token');return;}
+      let reload=!dtsRefresh;
+      stopDtsPolling();
       workspaceUi.drawerBusy=true;
       const input=document.getElementById('dts-token');if(input)input.value='';
       render(false);
-      try{const value=await autoUtCall('/api/auto-ut/dts-settings',clear?{method:'DELETE'}:jsonOptions('PUT',{token}));dtsConfigured=value.configured;dtsRefresh={...dtsRefresh,configured:dtsConfigured,enabled:false,problem:'',authorizationIssue:dtsNeedsSetup(dtsRefresh)?dtsRefresh.authorizationIssue:'',busy:false,next:0};connectionOverview.loaded=false;showToast(clear?'DTS Token 已清除':'DTS Token 已保存');}
-      catch(e){showToast(e.message);}
-      finally{token='';workspaceUi.drawerBusy=false;render(false);}
+      try{
+        const value=await autoUtCall('/api/auto-ut/dts-settings',clear?{method:'DELETE'}:jsonOptions('PUT',{token}));
+        dtsConfigured=value.configured;
+        if(dtsRefresh)dtsRefresh={...dtsRefresh,configured:dtsConfigured,enabled:false,problem:'',authorizationIssue:dtsNeedsSetup(dtsRefresh)?dtsRefresh.authorizationIssue:'',busy:false,loginPending:false,next:0};
+        connectionOverview.loaded=false;showToast(clear?'DTS Token 已清除':'DTS Token 已保存');
+      }catch(e){
+        showToast(e.message);
+        if(dtsRefresh?.mode==='browser')reload=true;
+      }finally{
+        token='';workspaceUi.drawerBusy=false;render(false);
+        if(reload)void readDtsRefresh();
+        else pollDtsRefresh();
+      }
     }
     const welinkTest={receiver:'',busy:false,message:''};
     function welinkTestPanel(){return `<label class="qw-field"><span>测试接收人工号</span><input id="welink-test-receiver" value="${escapeHtml(welinkTest.receiver)}" placeholder="填写要接收测试消息的完整工号" ${welinkTest.busy?'disabled':''}></label><p class="qw-muted">使用已保存的 Token 和 MCP 配置，发送一条固定的连接测试消息；修改配置后请先保存。</p><button type="button" class="button" id="welink-test-send" ${welinkTest.busy?'disabled':''}>${welinkTest.busy?'正在发送…':'发送测试消息'}</button><p class="qw-muted" id="welink-test-result" role="status" aria-live="polite">${escapeHtml(welinkTest.message)}</p>`;}

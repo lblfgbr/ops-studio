@@ -1,6 +1,6 @@
 {
   "name": "ops-studio",
-  "version": "0.2.270",
+  "version": "0.2.271",
   "private": true,
   "type": "module",
   "engines": {
@@ -33,6 +33,7 @@
     "marked": "18.4.1",
     "onnxruntime-node": "1.22.0",
     "pdfjs-dist": "^6.5.438",
+    "playwright-core": "1.62.1",
     "sanitize-html": "2.18.2",
     "ssh2": "^1.17.0",
     "word-extractor": "1.0.4",

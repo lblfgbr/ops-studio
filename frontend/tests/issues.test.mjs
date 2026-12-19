@@ -84,6 +84,29 @@ test('未配置 SSO 文件只提示一次，手动保存 Token 后刷新本地�
  click('sync');await pause();
  assert.equal(syncs(),1);
 });
+test('SSO 会话过期提示重新登录，保留的 Token 可继续同步，登录中和恢复后不提示文件',async t=>{
+ const renew={mode:'browser',enabled:true,configured:true,next:0,problem:'authorization',authorizationIssue:'login-required'};
+ const {d,click,syncs}=await page(t,true,undefined,renew);
+ const notice=()=>d.querySelector('main .ixnote[role=alert]');
+ assert.match(notice().textContent,/SSO 会话已结束，DTS 自动刷新已暂停。已保留原 Token。/);
+ assert.equal(notice().querySelector('a').textContent,'重新登录 SSO');
+ assert.equal(notice().querySelector('a').getAttribute('href'),'/index.html#/home/settings?dts');
+ assert.equal(syncs(),1);
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,false);
+ for(const state of [
+  {loginPending:true,busy:true},
+  {loginPending:false,busy:false,problem:'',authorizationIssue:'unconfigured',next:Date.now()+3600000}
+ ]){
+  Object.assign(renew,state);click('refresh');await pause();
+  assert.equal(notice(),null);
+ }
+ for(const [problem,expected] of [['network',/内网/],['storage',/保存失败/]]){
+  renew.problem=problem;click('refresh');await pause();
+  assert.match(notice().textContent,expected);
+  assert.doesNotMatch(notice().textContent,/重新登录|授权文件/);
+ }
+ assert.equal(syncs(),1);
+});
 test('已保存的 Token 可独立同步，自动刷新按授权、网络和存储问题显示原因',async t=>{
  const renew={enabled:true,problem:'authorization'};
  const {d,click,syncs}=await page(t,true,undefined,renew);

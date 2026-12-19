@@ -1,19 +1,13 @@
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {isAbsolute,normalize} from 'node:path';
-import {z} from 'zod';
+import {DtsBrowser,type DtsBrowserSession} from './dts-browser.js';
+import {AuthorizationRequired,endpoint,readDtsToken,rejectSsoResponse,type AuthorizationIssue} from './dts-sso.js';
 import type {TaskStore} from '../../platform/store.js';
 import type {DtsSettings} from './dts-settings.js';
 
-const endpoint='https://ssoproxysvr.cd-cloud-ssoproxysvr.szv.dragon.tools.huawei.com/ssoproxysvr/v2/tokens';
 const hour=3600000;
-const token=z.string().trim().max(16384).regex(/^[!-~]*$/).nullish();
-const response=z.object({status:z.literal('ok'),result:z.object({newToken:token,token})});
-type AuthorizationIssue='unconfigured'|'invalid-path'|'file-missing'|'file-unreadable'|'file-permissions'|'file-format'|'rejected'|'invalid-response';
-type Status={enabled:boolean;last:number;next:number;problem:''|'authorization'|'network'|'storage';authorizationIssue?:AuthorizationIssue|''};
-class AuthorizationRequired extends Error {
- constructor(readonly issue:AuthorizationIssue){super();}
-}
+type Status={enabled:boolean;last:number;next:number;problem:''|'authorization'|'network'|'storage';authorizationIssue?:AuthorizationIssue|'';mode?:'browser'|'file'};
 function pathIssue(path=process.env.OPS_DTS_SSO_COOKIE_FILE??''){
  return !path.trim()?'unconfigured':isAbsolute(path)?'':'invalid-path';
 }
@@ -46,36 +40,48 @@ export async function obtainDtsToken(signal:AbortSignal,authorization=authorize,
  const res=await request(endpoint,{method:'GET',headers:{cookie,accept:'application/json'},redirect:'manual',signal,cache:'no-store'});
  if(!res.ok){
   await res.body?.cancel();
-  if(res.status>=500||res.status===429)throw Error();
-  throw new AuthorizationRequired('rejected');
+  rejectSsoResponse(res.status);
  }
- const parsed=response.safeParse(await res.json().catch((error:unknown)=>{
-  if(error instanceof SyntaxError)throw new AuthorizationRequired('invalid-response');
-  throw error;
- }));
- const value=parsed.success&&(parsed.data.result.newToken||parsed.data.result.token);
- if(!value)throw new AuthorizationRequired('invalid-response');
- return value;
+ return readDtsToken(res);
 }
 
 export class DtsRefresh {
  private timer:NodeJS.Timeout|undefined;
- private running:AbortController|undefined;
+ private running:{controller:AbortController;login:boolean}|undefined;
+ private browser:DtsBrowserSession|undefined;
  private state:Status;
- constructor(private readonly store:TaskStore,private readonly settings:DtsSettings,private readonly obtain=obtainDtsToken){
+ constructor(private readonly store:TaskStore,private readonly settings:DtsSettings,private readonly obtain=obtainDtsToken,
+  private readonly openBrowser:()=>DtsBrowserSession=()=>new DtsBrowser()){
   this.state=store.getRecord<Status>('dts-settings','refresh')??{enabled:false,last:0,next:0,problem:''};
+  // Browser sessions are deliberately not restored or started in the background.
+  if(this.state.mode==='browser'&&this.state.enabled){
+   this.state={...this.state,next:0,problem:'authorization',authorizationIssue:'login-required'};
+  }
   this.schedule();
  }
+ private mode(){
+  if(this.browser||this.state.mode==='browser'&&this.state.enabled)return 'browser';
+  return this.obtain===obtainDtsToken&&pathIssue()==='unconfigured'?'browser':'file';
+ }
  status(){
+  const mode=this.mode();
   let authorizationIssue=this.state.authorizationIssue??'';
-  // The process may have restarted with different settings while a job was paused.
-  if(this.obtain===obtainDtsToken)authorizationIssue=pathIssue()||(isPathIssue(authorizationIssue)?'':authorizationIssue);
-  return {...this.state,...this.settings.status(),busy:!!this.running,authorizationIssue};
+  // Keep the original file diagnostics available to older clients.
+  if(this.obtain===obtainDtsToken&&(mode==='file'||this.state.mode!=='browser')){
+   authorizationIssue=pathIssue()||(isPathIssue(authorizationIssue)?'':authorizationIssue);
+  }
+  return {...this.state,...this.settings.status(),mode,busy:!!this.running,loginPending:!!this.running?.login,authorizationIssue};
+ }
+ private releaseBrowser(){
+  const browser=this.browser;
+  this.browser=undefined;
+  return browser?.close().catch(()=>{});
  }
  stop(){
   clearTimeout(this.timer);
-  this.running?.abort();
+  this.running?.controller.abort();
   this.running=undefined;
+  return this.releaseBrowser();
  }
  private schedule(){
   clearTimeout(this.timer);
@@ -83,38 +89,83 @@ export class DtsRefresh {
   this.timer=setTimeout(()=>{void this.refresh().catch(()=>{});},Math.max(0,this.state.next-Date.now()));
   this.timer.unref();
  }
- private save(state:Status){
-  this.store.putRecord('dts-settings','refresh',state);
+ private save(state:Status,value?:string){
+  // The Token and its successful refresh time must change together.
+  const {db}=this.store;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   if(value!==undefined)this.settings.save(value);
+   this.store.putRecord('dts-settings','refresh',state);
+   db.exec('COMMIT');
+  }catch(error){
+   if(db.isTransaction)db.exec('ROLLBACK');
+   throw error;
+  }
   this.state=state;
   this.schedule();
  }
  disable(){
-  this.stop();
+  void this.stop();
   this.save({...this.state,enabled:false,next:0,problem:'',authorizationIssue:''});
   return this.status();
  }
- async refresh(enabled=this.state.enabled){
+ private checkIdle(){
   if(this.running)throw Object.assign(Error('DTS 正在刷新'),{statusCode:409});
+ }
+ login(){
+  this.checkIdle();
+  if(this.mode()!=='browser'||this.browser)throw Object.assign(Error('请先关闭当前自动刷新'),{statusCode:409});
+  this.browser=this.openBrowser();
+  void this.run(true,true).catch(()=>{});
+  return this.status();
+ }
+ async refresh(enabled=this.state.enabled){
+  this.checkIdle();
+  return this.run(enabled,false);
+ }
+ private async run(enabled:boolean,login:boolean){
   clearTimeout(this.timer);
   const controller=new AbortController();
-  this.running=controller;
+  this.running={controller,login};
+  const {signal}=controller;
+  const mode=this.browser||this.state.mode==='browser'&&this.state.enabled?'browser':'file';
+  let value:string|undefined;
   let problem:Status['problem']='';
   let authorizationIssue:AuthorizationIssue|''='';
+  const timeout=setTimeout(()=>controller.abort(),login?300000:15000);
   try{
-   const value=await this.obtain(AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]));
-   if(!controller.signal.aborted)this.settings.save(value);
+   if(mode==='browser'&&!this.browser)throw new AuthorizationRequired('login-required');
+   const request=this.browser?(login?this.browser.login(signal):this.browser.refresh(signal)):this.obtain(signal);
+   value=await Promise.race([request,new Promise<never>((_,reject)=>{
+    signal.addEventListener('abort',()=>reject(Error()),{once:true});
+   })]);
+   signal.throwIfAborted();
   }catch(error){
-   if(error instanceof AuthorizationRequired){
+   if(signal.aborted&&login){
+    problem='authorization';
+    authorizationIssue='login-timeout';
+   }else if(error instanceof AuthorizationRequired){
     problem='authorization';
     authorizationIssue=error.issue;
-    if(isPathIssue(authorizationIssue))enabled=this.state.enabled;
-   }else problem=error instanceof Error&&'statusCode' in error?'storage':'network';
+   }else problem='network';
+   if(login||isPathIssue(authorizationIssue))enabled=this.state.enabled;
   }finally{
-   if(this.running===controller)this.running=undefined;
+   clearTimeout(timeout);
   }
-  if(!controller.signal.aborted){
-   const now=Date.now();
-   this.save({enabled,problem,authorizationIssue,last:problem?this.state.last:now,next:enabled&&problem!=='authorization'?now+hour:0});
+  // A cancelled request can still finish after a manual save or a new login.
+  if(this.running?.controller!==controller)return this.status();
+  this.running=undefined;
+  if(problem&&(login||problem==='authorization'))void this.releaseBrowser();
+  const now=Date.now();
+  const schedule=enabled&&problem!=='authorization'&&(mode==='file'||!!this.browser);
+  const next=schedule?now+hour:0;
+  try{
+   this.save({mode,enabled,problem,authorizationIssue,last:problem?this.state.last:now,next},problem?undefined:value);
+  }catch{
+   // Even when SQLite cannot record the failure, keep the job recoverable.
+   if(login)void this.releaseBrowser();
+   this.state={mode,enabled:login?this.state.enabled:enabled,problem:'storage',last:this.state.last,next:login?0:next};
+   this.schedule();
   }
   return this.status();
  }

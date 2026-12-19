@@ -139,6 +139,12 @@ export function dtsRoutes(app:FastifyInstance,store:TaskStore,reports:AutoUtRepo
  const path='/api/auto-ut/dts-settings/refresh';
  app.addHook('onClose',async()=>refresh.stop());
  app.get(path,async()=>refresh.status());
+ app.post(path+'/login',async(req,reply)=>{
+  localSettings(req,'DTS 刷新');
+  z.object({}).strict().parse(req.body);
+  const status=refresh.login();
+  return reply.code(202).send(status);
+ });
  app.put(path,async req=>{
   localSettings(req,'DTS 刷新');
   const {enabled}=z.object({enabled:z.boolean()}).strict().parse(req.body);

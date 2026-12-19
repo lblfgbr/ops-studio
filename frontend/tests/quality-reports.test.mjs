@@ -162,7 +162,7 @@ test('DTS 手动刷新区分文件缺失与 SSO 拒绝，恢复后手动保存 T
   if(path!=='/api/auto-ut/dts-settings/refresh')return;
   methods.push(o?.method??'GET');
   const issue=o?.method==='POST'?issues.shift():'';
-  return{configured:true,enabled:true,authorizationIssue:issue,problem:issue?'authorization':'',next:issue?0:Date.now()+3600000};
+  return{mode:'file',configured:true,enabled:true,authorizationIssue:issue,problem:issue?'authorization':'',next:issue?0:Date.now()+3600000};
  },'http://localhost/#/home/settings?dts');
  try{
   await pause();const d=dom.window.document,status=()=>d.querySelector('#ixrenew [role=status]').textContent;
@@ -175,6 +175,126 @@ test('DTS 手动刷新区分文件缺失与 SSO 拒绝，恢复后手动保存 T
   assert.equal(saved,'manual-test');assert.equal(d.querySelector('#ixhour').checked,false);
   assert.deepEqual(methods,['GET','POST','POST','POST']);
  }finally{await pause();dom.window.close();}
+});
+
+const dtsOff={mode:'browser',configured:false,busy:false,loginPending:false,enabled:false,last:0,next:0,problem:'',authorizationIssue:'unconfigured'};
+const dtsLogin={...dtsOff,busy:true,loginPending:true};
+const dtsReady={...dtsOff,configured:true,enabled:true,last:Date.now(),next:Date.now()+3600000,authorizationIssue:''};
+async function browserDts(t){
+ const dom=page(undefined,'http://localhost/#/home/settings');
+ t.after(()=>dom.window.close());
+ const w=dom.window,d=w.document,fetch=w.fetch,timers=new Map(),writes=[];
+ const timeout=w.setTimeout.bind(w),clear=w.clearTimeout.bind(w);
+ const api={status:dtsOff};
+ let sequence=10000;
+ w.setTimeout=(fn,ms,...args)=>{
+  if(!(ms>=1000&&ms<=2000))return timeout(fn,ms,...args);
+  const id=++sequence;timers.set(id,()=>fn(...args));return id;
+ };
+ w.clearTimeout=id=>{if(!timers.delete(id))clear(id);};
+ w.fetch=async(path,o)=>{
+  const prefix='/api/auto-ut/dts-settings';
+  if(!path.startsWith(prefix))return fetch(path,o);
+  const suffix=path.slice(prefix.length);
+  if(o?.method)writes.push([o.method,suffix,o.body&&JSON.parse(o.body)]);
+  if(suffix==='/refresh/login')api.status=dtsLogin;
+  if(suffix==='/refresh'&&o?.method==='PUT')api.status={...dtsOff,configured:api.status.configured};
+  if(!suffix&&o?.method)api.status={...dtsOff,configured:o.method==='PUT'};
+  const result=suffix?api.status:{configured:api.status.configured};
+  return {ok:true,status:suffix==='/refresh/login'?202:200,json:async()=>result};
+ };
+ const tick=async()=>{
+  assert.equal(timers.size,1);
+  const [[id,run]]=timers;timers.delete(id);run();await pause();
+ };
+ const open=async()=>{d.querySelector('[data-qw-drawer="dts"]').click();await pause();};
+ await pause();await open();
+ return {d,api,writes,timers,tick,open,status:()=>d.querySelector('#ixrenew [role=status]').textContent,
+  action:key=>d.querySelector(`#ixrenew [data-renew="${key}"]`)};
+}
+
+test('DTS 浏览器模式在手动配置上方登录，轮询成功后可立即刷新、重新登录和关闭',async t=>{
+ const {d,api,writes,timers,tick,status,action}=await browserDts(t);
+ assert.deepEqual([...d.querySelectorAll('#qw-drawer-form h3')].map(el=>el.textContent),['SSO 自动刷新','手动配置 Token']);
+ assert.doesNotMatch(d.querySelector('#qw-drawer-form').textContent,/授权文件|OPS_DTS|模拟|离线演示/);
+ assert.equal(status(),'未开启自动刷新。');
+ assert.equal(action('login').textContent,'登录 SSO 并开启自动刷新');
+ const input=d.querySelector('#dts-token');input.value='draft-token';
+ action('login').click();action('login').click();await pause();
+ assert.deepEqual(writes,[['POST','/refresh/login',{}]]);
+ assert.match(status(),/独立窗口.*5 分钟/);
+ assert.equal(action('cancel').disabled,false);
+ assert.equal(action('off'),null);
+ action('cancel').focus();
+ api.status=Promise.reject(Error('offline'));await tick();
+ assert.match(status(),/正在重试/);
+ api.status=dtsLogin;
+ await tick();
+ assert.equal(d.activeElement,action('cancel'));
+ assert.match(status(),/独立窗口.*5 分钟/);
+ api.status=dtsReady;await tick();
+ assert.equal(timers.size,0);
+ assert.match(status(),/已登录，每小时自动刷新一次/);
+ assert.match(d.querySelector('#ixrenew').textContent,/最近成功.*下次刷新/);
+ assert.equal(d.querySelector('#dts-status').textContent,'Token 已配置');
+ assert.equal(d.querySelector('#dts-clear').disabled,false);
+ assert.equal(d.querySelector('#dts-token').value,'draft-token');
+ assert.doesNotMatch(d.documentElement.outerHTML,/draft-token/);
+ api.status={...dtsReady,problem:'authorization',authorizationIssue:'rejected',next:0};
+ action('now').click();await pause();
+ assert.match(status(),/会话已结束，自动刷新已暂停。已保留原 Token。/);
+ assert.equal(action('login').textContent,'重新登录 SSO');
+ action('login').click();await pause();api.status=dtsReady;await tick();
+ action('off').click();await pause();
+ assert.equal(status(),'未开启自动刷新。');
+ assert.equal(d.querySelector('#dts-status').textContent,'Token 已配置');
+ assert.deepEqual(writes.slice(1),[['POST','/refresh',{}],['POST','/refresh/login',{}],['PUT','/refresh',{enabled:false}]]);
+});
+
+test('DTS 关闭抽屉停止轮询，取消登录和手动保存均丢弃迟到的登录结果',async t=>{
+ const {d,api,writes,timers,tick,open,status,action}=await browserDts(t);
+ action('login').click();await pause();
+ d.querySelector('[data-qw-close]').click();await pause();
+ assert.equal(timers.size,0);assert.equal(writes.length,1);
+ await open();
+ for(const cancel of [true,false]){
+  const delayed=Promise.withResolvers();api.status=delayed.promise;await tick();
+  api.status=dtsLogin;
+  if(cancel)action('cancel').click();
+  else{d.querySelector('#dts-token').value='manual-token';d.querySelector('#dts-save').click();}
+  await pause();delayed.resolve(dtsReady);await pause();
+  assert.equal(timers.size,0);assert.ok(action('login'));
+  assert.equal(d.querySelector('#dts-token').value,'');
+  if(cancel){
+   assert.match(status(),/已取消登录，未更改当前 Token/);
+   assert.equal(d.querySelector('#dts-status').textContent,'Token 未配置');
+   action('login').click();await pause();
+  }else{
+   assert.equal(status(),'未开启自动刷新。');
+   assert.equal(d.querySelector('#dts-status').textContent,'Token 已配置');
+   assert.equal(d.querySelector('#dts-token').placeholder,'输入新 Token 以替换');
+   d.querySelector('#dts-clear').click();await pause();
+   assert.equal(d.querySelector('#dts-status').textContent,'Token 未配置');
+   assert.equal(d.querySelector('#dts-token').placeholder,'粘贴 DTS Token');
+  }
+ }
+ assert.deepEqual(writes,[['POST','/refresh/login',{}],['PUT','/refresh',{enabled:false}],['POST','/refresh/login',{}],['PUT','',{token:'manual-token'}],['DELETE','',undefined]]);
+});
+
+test('DTS 首次登录失败提示原因，保留已有 Token 并允许再次登录',async t=>{
+ const {api,tick,status,action,timers}=await browserDts(t);
+ for(const [issue,expected] of [
+  ['browser-unavailable',/Edge 或 Chrome.*本机桌面/],['login-timeout',/登录超时/],
+  ['login-cancelled',/取消登录/],['invalid-response',/未返回有效/],['rejected',/拒绝/],
+  ['network',/内网/],['storage',/密钥目录权限/]
+ ]){
+  action('login').click();await pause();
+  const problem=['network','storage'].includes(issue)?issue:'authorization';
+  api.status={...dtsOff,configured:true,problem,authorizationIssue:problem==='authorization'?issue:''};
+  await tick();
+  assert.match(status(),expected);assert.match(status(),/保留原 Token|未更改当前 Token/);
+  assert.equal(action('login').disabled,false);assert.equal(action('off'),null);assert.equal(timers.size,0);
+ }
 });
 
 test('UT 原仓库列表按版本分支匹配进度和详情，无任务不显示虚假进度',async()=>{
