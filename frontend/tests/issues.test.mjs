@@ -199,14 +199,14 @@ test('侧栏一次展开一组，草稿试识别只发送预览请求，保存�
  assert.equal(d.querySelector('[data-ix=mine]').getAttribute('aria-pressed'),'true');
 });
 
-test('单号与标题合并首列，删除需确认，重新推断保留手动修正',async t=>{
+test('首列保留 DTS 外链，标题单列，删除需确认，重新推断保留手动修正',async t=>{
  const {d,click,writes}=await page(t,true);
  click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
- assert.equal(d.querySelector('#ixrows td a').textContent,'DTS2026121500011');
- const link=d.querySelector('#ixrows td a');
+ const cells=d.querySelector('#ixrows tr').cells,link=cells[0].querySelector('.iv-code a.ixticket');
+ assert.equal(link.textContent,'DTS2026121500011');
  assert.equal(link.href,'https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/DTS2026121500011');
  assert.equal(link.target,'_blank');
- assert.equal(d.querySelector('#ixrows td .iv-ticket-title').textContent,'OTDR <img src=x>');
+ assert.equal(cells[1].querySelector('.iv-ticket-title').textContent,'OTDR <img src=x>');
  click('remove');click('close');assert.equal(writes.length,1);
  click('again');
  assert.equal(d.querySelector('#ixoverride').checked,false);
@@ -217,7 +217,38 @@ test('单号与标题合并首列，删除需确认，重新推断保留手动�
  click('remove');click('delete');await pause();
  assert.equal(writes.length,3);
  assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
- assert.equal(d.querySelector('#ixrows td').colSpan,6);
+ for(const [scope,count] of [['mine',7],['closed',8],['ignored',7]]){
+  click(scope);
+  assert.equal(d.querySelector('#ixrows td').colSpan,count);
+  assert.equal(d.querySelectorAll('.iv-triage th').length,count);
+ }
+});
+
+test('复制仅写入当前行单号，剪贴板不可用时尝试兼容复制，失败后选中单号',async t=>{
+ const {w,d,click,ticket,assigned,writes}=await page(t,true);
+ const id='DTS88888',copied=[],commands=[];
+ assigned.push(ticket,{...ticket,id});
+ click('refresh');await pause();
+ const button=d.querySelector('#ixrows td:first-child .iv-code button.iv-copy-id[data-copy-ticket="'+id+'"]');
+ const feedback=()=>d.querySelector('#iv-copy-feedback[role=status]').textContent;
+ let fallback=true;
+ d.execCommand=command=>{commands.push(command);return fallback;};
+ w.navigator.clipboard={writeText:async text=>copied.push(text)};
+ button.click();await pause();
+ assert.deepEqual(copied,[id]);
+ assert.deepEqual(commands,[]);
+ assert.equal(feedback(),'已复制问题单编码');
+ w.navigator.clipboard.writeText=async()=>{throw Error('denied')};
+ button.click();await pause();
+ assert.deepEqual(commands,['copy']);
+ assert.equal(feedback(),'已复制问题单编码');
+ fallback=false;
+ button.click();await pause();
+ assert.deepEqual(commands,['copy','copy']);
+ assert.equal(feedback(),'复制失败，请手动复制单号');
+ assert.equal(w.getSelection().toString(),id);
+ assert.equal(d.querySelector('[data-pick]:checked,dialog[open]'),null);
+ assert.deepEqual(writes,[]);
 });
 
 test('按号抓取并入待处理，保留已有待办，刷新与同步不丢失也不重复',async t=>{
@@ -272,14 +303,23 @@ test('待处理取开发修改节点与待办编号交集，已忽略优先于�
  const row=id=>d.querySelector('#ixrows [data-row='+id+']');
  click('refresh');await pause();
  assert.deepEqual(ids(),['DTS11111',ticket.id]);
- assert.equal(row(ticket.id).querySelector('.iv-dts-state').textContent,'DTS · 开发人员实施修改');
- assert.equal(row('DTS11111').querySelector('.iv-dts-state').textContent,'DTS · 开发人员修改');
+ assert.equal(row(ticket.id).cells.length,7);
+ assert.equal(d.querySelector('#ixrows .iv-dts-cell,#ixrows .iv-dts-state'),null);
  assert.deepEqual(['mine','closed','ignored'].map(k=>d.querySelector('#iq-links-list [data-ix='+k+'] span').textContent),['2','1','3']);
  assert.equal(d.querySelector('[data-state=""] b').textContent,'2');
  click('closed');assert.deepEqual(ids(),['DTS33333']);
- assert.equal(row('DTS33333').querySelector('.iv-dts-state').textContent,'DTS · 已关闭');
+ const done=row('DTS33333');
+ assert.equal(d.querySelector('.iv-triage th:nth-child(3)').textContent,'DTS 状态');
+ assert.equal(done.cells.length,8);
+ assert.equal(done.cells[0].querySelector('[data-copy-ticket]').dataset.copyTicket,'DTS33333');
+ assert.ok(done.cells[2].matches('.iv-dts-cell'));
+ assert.equal(done.cells[2].querySelector('.iv-dts-state .iv-prefix').textContent,'DTS');
+ assert.equal(done.cells[2].querySelector('.iv-dts-state').textContent,'DTS 已关闭');
  click('ignored');assert.deepEqual(ids(),['DTS44444','DTS55555','DTS66666']);
  assert.equal(w.location.hash,'#/list?scope=ignored');
+ assert.equal(row('DTS55555').cells.length,7);
+ assert.equal(row('DTS55555').cells[0].querySelector('[data-copy-ticket]').dataset.copyTicket,'DTS55555');
+ assert.equal(d.querySelector('#ixrows .iv-dts-cell,#ixrows .iv-dts-state'),null);
  assert.match(row('DTS44444').textContent,/待处理/);
  assert.match(row('DTS55555').textContent,/已处理/);
  assert.match(row('DTS66666').textContent,/暂不列入/);
@@ -1232,7 +1272,8 @@ test('列表和看板低频读取 MR 自动核对进度，暂停后停止，旧�
 test('默认使用原始列表，切换看板保留筛选、选中项和问题版本',async t=>{
  const {w,d,click,syncs}=await readyTicket(t);
  assert.equal(d.querySelector('[data-mode=list]').getAttribute('aria-pressed'),'true');
- assert.equal(d.querySelectorAll('.iv-wide th').length,6);
+ assert.deepEqual([...d.querySelectorAll('.iv-wide th')].map(el=>el.textContent),
+  ['问题单编码','问题标题','版本 / 目标分支','业务模块','问题类型','自动化状态','下一步']);
  assert.equal(d.querySelector('#iq-links-list').hidden,false);
  input(w,d.querySelector('#ixquery'),'OTDR');
  input(w,d.querySelector('#ixfilter'),'27B');
