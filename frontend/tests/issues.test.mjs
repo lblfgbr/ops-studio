@@ -325,7 +325,18 @@ test('待处理取开发修改节点与待办编号交集，已忽略优先于�
  assert.match(row('DTS66666').textContent,/暂不列入/);
  assert.equal(d.querySelector('#ixcheckall,[data-pick],#ixbatch,[data-ix=target],[data-fx=start],[data-mode=board]'),null);
  d.querySelector('[data-fx=runs]').click();await pause();
- assert.match(d.querySelector('#fxrows').textContent,/DTS44444/);
+ const cells=d.querySelector('#fxrows tr').cells;
+ assert.deepEqual([...d.querySelectorAll('.ir-table th')].map(el=>el.textContent),
+  ['问题单编码','问题标题','DTS 状态','代码仓 / 分支','执行记录','任务状态','下一步']);
+ assert.equal(cells[0].querySelector('[data-ix=view]').textContent,'DTS44444');
+ assert.equal(cells[1].querySelector('[data-fx=detail]').textContent,run.title);
+ assert.match(cells[2].textContent,/开发人员实施修改/);
+ assert.match(cells[5].textContent,/分析中/);
+ const copied=[];
+ w.navigator.clipboard={writeText:async id=>copied.push(id)};
+ cells[0].querySelector('[data-copy-ticket]').click();await pause();
+ assert.deepEqual(copied,['DTS44444']);
+ assert.equal(d.querySelector('dialog[open],[data-fxpick]:checked'),null);
 });
 
 test('手工待办按 DTS 节点归类，MR 合入不影响归属，验证通过移出待处理，关闭后只读，重新进入开发节点恢复',async t=>{
@@ -1016,6 +1027,24 @@ function drawerGesture(d,start=900,end=900,cancel=false){
  fire('click',end);
 }
 
+test('任务详情等待退出动画结束，重复收起不重绘菜单或表格，缺少本地单据可打开 DTS',async t=>{
+ const {d,w,action}=await runList(t,['失败']);
+ const menu=d.querySelector('#iq-sections'),row=d.querySelector('#fxrows tr');
+ assert.match(row.querySelector('a.ixticket').href,/ticket\/DTS10000$/);
+ assert.match(row.cells[2].textContent,/状态未知/);
+ action('detail');
+ const dialog=d.querySelector('#ixdialog');
+ let finish;
+ const finished=new Promise(resolve=>{finish=resolve});
+ dialog.getAnimations=()=>[{transitionProperty:'transform',finished}];
+ drawerGesture(d);
+ dialog.dispatchEvent(new w.Event('cancel',{cancelable:true}));
+ assert.ok(dialog.open);
+ finish();await pause();
+ assert.equal(dialog.open,false);
+ assert.ok(menu.isConnected&&row.isConnected);
+});
+
 test('查看进度仅在遮罩上完整点击时收起，任务仍刷新且完成时不重开',async t=>{
  const {d,action,data,poll,writes}=await runList(t,['分析中','失败']);
  action('detail');
@@ -1041,12 +1070,34 @@ test('查看进度仅在遮罩上完整点击时收起，任务仍刷新且完�
  assert.deepEqual(writes,[]);
 });
 
+test('同步在查看详情期间完成，收起后保留菜单且更新列表',async t=>{
+ const {d,w,click,ticket,assigned}=await readyTicket(t);
+ const original=w.fetch;
+ let finish;
+ w.fetch=(url,options)=>url==='/api/issues/sync'?new Promise(resolve=>{
+  finish=()=>resolve({ok:true,json:async()=>({})});
+ }):original(url,options);
+ click('sync');
+ const menu=d.querySelector('#iq-sections'),dialog=d.querySelector('#ixdialog');
+ click('view');
+ assigned.push({...ticket,id:'DTS98765'});
+ finish();await pause();
+ assert.ok(dialog.open);
+ drawerGesture(d);
+ dialog.dispatchEvent(new w.Event('close'));
+ assert.ok(menu.isConnected);
+ assert.ok(d.querySelector('#ixrows tr[data-row=DTS98765]'));
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,false);
+});
+
 test('问题识别进度可点遮罩收起，手动修正时保留输入',async t=>{
  const {d,click,ticket}=await page(t,true,{stage:'queued',batch:'sample',module:true,category:true});
  click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ const menu=d.querySelector('#iq-sections');
  click('result');
  assert.ok(d.querySelector('#ixdialog[open] [data-ticket-view]'));
  drawerGesture(d);
+ assert.ok(menu.isConnected);
  assert.equal(d.querySelector('#ixdialog[open]'),null);
  click('edit');d.querySelector('#ixmodule').value='保留输入';
  drawerGesture(d);

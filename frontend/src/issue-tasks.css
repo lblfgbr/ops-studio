@@ -14,19 +14,24 @@
 .ix .ir-selection{margin-bottom:12px;min-height:54px}
 .ix .ir-selection label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .ix .ir-panel .ixpick{margin:0;accent-color:var(--kc-green);cursor:pointer}
-.ix .ir-panel .ir-table{overflow:auto}
+.ix .ir-panel .ir-table{overflow:auto;container-type:inline-size}
+.ix .ir-table table{table-layout:fixed}
 .ix .ir-table :is(th,td){padding:16px 13px;white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:var(--kc-text);border-color:var(--kc-line)}
 .ix .ir-table th{background:#f6f9f7;color:#5b7267;white-space:nowrap;font-weight:600;padding-block:12px}
 .ix .ir-table :is(th,td):first-child{padding-left:20px}
 .ix .ir-table :is(th,td):last-child{padding-right:20px;white-space:nowrap}
-.ix .ir-table td:first-child{width:37%}
-.ix .ir-panel .ir-table td:nth-child(2){width:23%;max-width:none}
-.ix .ir-table td:nth-child(3){width:20%}
-.ix .ir-table td:nth-child(4){width:12%}
+.ix .ir-table th:first-child{width:202px}
+.ix .ir-table th:nth-child(3){width:148px}
+.ix .ir-table th:nth-child(4){width:15%}
+.ix .ir-table th:nth-child(5){width:14%}
+.ix .ir-table th:nth-child(6){width:112px}
+.ix .ir-table th:last-child{width:154px}
+.ix .ir-table .iv-code .ixticket{color:var(--kc-green);text-align:left}
+.ix .ir-table .iv-code .ixpick{flex:none}
+.ix .ir-table td button.ir-title{min-width:0;max-width:100%;overflow-wrap:anywhere;color:var(--kc-text);line-height:1.55;font-weight:600;font-size:14px}
 .ix .ir-table tr:last-child td{border-bottom:0}
 .ix .ir-table tr:hover td{background:#f7faf8}
 .ix .ir-table tr.ixselected td{background:#eef8f4}
-.ix .ir-table .ir-ticket button{white-space:normal;text-align:left;overflow-wrap:anywhere;line-height:1.55;font-size:14px}
 .ix .ir-table small{color:#62776e;margin-top:6px}
 .ix .ir-table small :is(button,a){font-size:12px;color:var(--kc-green);font-weight:500}
 .ix .ir-table .ixops a{margin-right:0;color:var(--kc-green)}
@@ -36,36 +41,39 @@
 .ix #ixdialog .ip-review .ip-decision{margin-top:18px}
 .ix #ixdialog .ip-review .ip-buttons{flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .ix #ixdialog .ip-buttons .kc-btn{padding:7px 11px;min-height:37px}
-@media(max-width:1180px){
- .ix .ir-table :is(th,td){padding-inline:9px}
- .ix .ir-panel .ir-table td:first-child{width:32%}
- .ix .ir-table td:nth-child(3){min-width:128px}
-}
 @media(max-width:945px){
  .ix .ir-panel #ir-query{flex:1 1 200px;width:auto}
  .ix .ir-panel .ixbar{gap:9px}
 }
 @media(max-width:760px){
  .ix .ir-panel #ir-group-name{flex:1 1 100%}
- .ix .ir-panel .ir-table table,.ix .ir-panel .ir-table tbody{display:block}
- .ix .ir-panel .ir-table thead{display:none}
- .ix .ir-panel .ir-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:14px;align-items:center;border-bottom:1px solid var(--kc-line)}
- .ix .ir-panel .ir-table tr:last-child{border-bottom:0}
- .ix .ir-panel .ir-table tr:hover{background:#f7faf8}
- .ix .ir-panel .ir-table tr.ixselected{background:#eef8f4}
- .ix .ir-panel .ir-table tr td{background:transparent}
- .ix .ir-ticket>div{min-width:0}
- .ix .ir-panel .ir-table tr td:nth-child(n){width:auto;min-width:0;padding:0;border:0}
- .ix .ir-panel .ir-table td:first-child{grid-column:1;grid-row:1}
- .ix .ir-panel .ir-table td:nth-child(2){grid-column:1;grid-row:2;font-size:12px}
- .ix .ir-panel .ir-table td:nth-child(3){grid-column:1/-1;grid-row:3;font-size:12px;color:#63786f}
- .ix .ir-panel .ir-table td:nth-child(4){grid-column:2;grid-row:1;justify-self:end}
- .ix .ir-panel .ir-table td.ixops{grid-column:2;grid-row:2;justify-self:end;display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin:0}
+}
+@container (max-width:1010px){
+ .ix .ir-table table,.ix .ir-table tbody{display:block}
+ .ix .ir-table thead{display:none}
+ .ix .ir-table tr{display:grid;grid-template-columns:172px minmax(0,1fr) 148px 128px;gap:6px 12px;padding:14px;align-items:center;border-bottom:1px solid var(--kc-line);
+  grid-template-areas:"code title title actions" "dts repo run actions" "status repo run actions"}
+ .ix .ir-table tr:last-child{border-bottom:0}
+ .ix .ir-table tr:hover{background:#f7faf8}
+ .ix .ir-table tr.ixselected{background:#eef8f4}
+ .ix .ir-panel .ir-table tr td:nth-child(n){min-width:0;padding:0;border:0;background:transparent}
+ .ix .ir-table tr[data-run] td:first-child{grid-area:code}
+ .ix .ir-table td:nth-child(2){grid-area:title}
+ .ix .ir-table td:nth-child(3){grid-area:dts}
+ .ix .ir-table td:nth-child(4){grid-area:repo}
+ .ix .ir-table td:nth-child(5){grid-area:run}
+ .ix .ir-table td:nth-child(6){grid-area:status}
+ .ix .ir-table td.ixops{grid-area:actions;justify-self:end}
+ .ix .ir-table .iv-prefix{display:inline}
+ .ix .ir-table tr .ir-empty{grid-column:1/-1}
+}
+@container (max-width:650px){
+ .ix .ir-table tr{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px;
+  grid-template-areas:"code status" "title title" "dts dts" "repo actions" "run actions"}
+ .ix .ir-table td:nth-child(6){justify-self:end}
+ .ix .ir-table td.ixops{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
  .ix .ir-panel .ir-table td.ixops button{margin:0;min-height:32px}
- .ix .ir-panel .ir-table td:nth-child(3) small{display:inline;margin-left:8px}
- .ix .ir-panel .ir-table td.ir-empty{grid-column:1/-1;padding:24px 0}
- .ix .ir-panel .ir-table .ir-ticket button{min-width:0}
- .ix .ir-panel .ir-table .ir-ticket small button{font-size:12px}
+ .ix .ir-table .iv-code .iv-copy-id{width:30px;height:32px}
 }
 @media(max-width:560px){
  .ix .ir-panel #ir-query{flex-basis:100%;max-width:100%}

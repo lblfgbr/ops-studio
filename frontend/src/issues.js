@@ -84,6 +84,31 @@ function switchScope(next){
 }
 // The native backdrop targets the dialog itself, as does a click on its padding.
 let backdropStart=null;
+function isDetailDrawer(dialog){
+ return dialog.matches('#ixdialog[open]')&&dialog.querySelector('[data-fix-detail],[data-ticket-view],.ip-review');
+}
+async function dismissDetail(dialog){
+ if(dialog.classList.contains('is-closing'))return;
+ dialog.classList.add('is-closing');
+ const slide=dialog.getAnimations?.().find(a=>a.transitionProperty==='transform');
+ if(slide)await slide.finished.catch(()=>{});
+ dialog.classList.remove('is-closing');
+ if(!dialog.isConnected||!dialog.open)return;
+ const review=!!planReview;
+ planReview=null;
+ dialog.close();
+ dialog.replaceChildren();
+ if(review)void loadFixes();
+}
+root.addEventListener('cancel',event=>{
+ if(!isDetailDrawer(event.target))return;
+ event.preventDefault();
+ event.stopPropagation();
+ if(!busy)void dismissDetail(event.target);
+},true);
+root.addEventListener('click',event=>{
+ if(event.target.closest('#ixdialog.is-closing')){event.preventDefault();event.stopImmediatePropagation()}
+},true);
 function drawerBackdrop(event){
  const dialog=event.target;
  if(busy||event.button!==0||!dialog.matches?.('#ixdialog[open]'))return null;
@@ -395,15 +420,16 @@ function fixRows(visible){
   const proof=r.step>2?'验证通过':r.state==='UT 失败'?'验证未通过':!r.plan?r.step+' / 5 步完成':'';
   const record=[r.plan?'方案 V'+r.plan.version:'',proof].filter(Boolean).join(' · ');
   const history=past&&ticket?` · <button data-ix="records" data-id="${id}">历史 ${past} 次</button>`:'';
-  return `<tr data-run="${seq}"><td><div class="ir-ticket"><input type="checkbox" class="ixpick" data-fxpick="${seq}" aria-label="选择任务 #${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>
-  <div><button data-fx="detail" data-seq="${seq}">${esc(r.title||r.id)}</button>
-  <small>${ticket?`<button data-ix="view" data-id="${id}">${id}</button>　${esc(ticket.status)}`:`<a class="ixticket" target="_blank" rel="noopener noreferrer" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(r.id)}">${id}</a>`}</small></div></div></td>
+  const pick=`<input type="checkbox" class="ixpick" data-fxpick="${seq}" aria-label="选择任务 #${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>`;
+  return `<tr data-run="${seq}"><td>${ticketCode(r.id,pick,!!ticket)}</td>
+  <td><button class="ir-title" data-fx="detail" data-seq="${seq}">${esc(r.title||'无标题')}</button></td>
+  <td>${issueDtsBadge(ticket||{})}</td>
   <td title="${esc(r.repositories?.join('、')||r.repo)}">${esc(runRepo(r))}<small>${esc(r.branch)}</small></td>
   <td>#${seq}<small>${esc(record)}${history}</small></td>
   <td><span class="iv-tag iv-${failure==='verify'?'warm':runTones[group]||'plain'}">${esc(label)}</span></td>
   <td class="ixops">${runAction(r)}
   <button data-fx="remove" data-seq="${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`;
- }).join('')||'<tr><td class="ir-empty" colspan="5">没有符合条件的解决任务 <button data-group="reset">清除筛选</button></td></tr>';
+ }).join('')||'<tr><td class="ir-empty" colspan="7">没有符合条件的解决任务 <button data-group="reset">清除筛选</button></td></tr>';
 }
 function analysisBar(){
  if(!lastAnalysis.size)return '';
@@ -423,7 +449,7 @@ function fixPanel(){
  <select id="ir-range" aria-label="任务范围"><option value="all">全部记录</option><option value="mine" ${runMine?'selected':''}>我的待处理</option></select>
  <button class="kc-btn" data-fx="batch" aria-pressed="${runPicking}">${runPicking?'退出批量':'批量操作'}</button></div>
  ${fixRuns.length?`<div class="ixline ir-selection"><label><input type="checkbox" id="fxall" class="ixpick" aria-label="全选可删除的任务"> <span></span></label><button hidden class="kc-btn" data-fx="removeMany"></button></div>
- <div class="ir-table kc-panel"><table aria-label="解决任务"><thead><tr><th>问题单 / 单号</th><th>代码仓 / 分支</th><th>执行记录</th><th>当前状态</th><th>下一步</th></tr></thead><tbody id="fxrows">${fixRows(visible)}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始分析」。</p>'}</section>`;
+ <div class="ir-table kc-panel"><table aria-label="解决任务"><thead><tr><th>问题单编码</th><th>问题标题</th><th>DTS 状态</th><th>代码仓 / 分支</th><th>执行记录</th><th>任务状态</th><th>下一步</th></tr></thead><tbody id="fxrows">${fixRows(visible)}</tbody></table></div>`:'<p class="ixfoot">暂无解决任务。回到问题单列表，勾选一张或多张单据后点击「开始分析」。</p>'}</section>`;
 }
 function refreshRuns(){
  const panel=root.querySelector('.ir-panel');
@@ -814,7 +840,7 @@ async function loadFixes(){
    }
   }else if(changed&&root.querySelector('#ixrows')&&!busy)repaint();
   const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
-  if(panel&&!busy&&changed){
+  if(panel&&!busy&&changed&&!panel.closest('.is-closing')){
    const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
    const prior=previous.find(t=>t.seq===panel.dataset.fixDetail);
    if(!run)panel.closest('dialog').close();
@@ -942,7 +968,7 @@ root.addEventListener('click',async e=>{
   openTarget(t);root.querySelector('#iv-target-form [data-ix=restore-target]')?.click();return;
  }
  if(action==='runs'){location.hash='#/runs';return;}
- if(action==='leave-plan'){planReview=null;root.querySelector('#ixdialog').close();void loadFixes();return;}
+ if(action==='leave-plan')return dismissDetail(root.querySelector('#ixdialog'));
  if(action==='adjust'||action==='cancel-adjust'){
   planReview.editing=action==='adjust';
   const input=root.querySelector('[data-plan-input]');
@@ -1087,6 +1113,14 @@ function experienceLink(t,detail=false){
  const label=t.experience==='待确认'?'经验待确认':'经验 · '+esc(t.experience);
  return `<small><a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${label}${detail?' · 去知识中心':''}</a></small>`;
 }
+function ticketCode(value,pick,local=false){
+ const id=esc(value);
+ const link=local?`<button type="button" class="ixticket" data-ix="view" data-id="${id}" title="查看本地问题详情">${id}</button>`:
+  `<a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(value)}" target="_blank" rel="noopener noreferrer">${id}</a>`;
+ return `<div class="iv-code">${pick}${link}
+  <button type="button" class="iv-copy-id" data-copy-ticket="${id}" title="复制问题单编码" aria-label="复制问题单编码 ${id}">${kcIcon('copy')}</button>
+ </div>`;
+}
 let copyFeedbackTimer;
 async function copyTicketId(button){
  const id=button.dataset.copyTicket,feedback=root.querySelector('#iv-copy-feedback');
@@ -1121,10 +1155,7 @@ function list(){
  return items.map(t=>{
   const {m,title}=result(t),id=esc(t.id),run=latestFor(t);
   const pick=t.closed||t.ignored?'':`<input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>`;
-  const ticket=`<td><div class="iv-code">${pick}
-    <a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${id}</a>
-    <button type="button" class="iv-copy-id" data-copy-ticket="${id}" title="复制问题单编码" aria-label="复制问题单编码 ${id}">${kcIcon('copy')}</button>
-   </div></td>
+  const ticket=`<td>${ticketCode(t.id,pick)}</td>
    <td><div class="iv-ticket-cell"><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
     ${!t.closed&&!t.ignored&&t.manualTodoAt?'<small><span class="iv-by-id">按号抓取</span></small>':''}
    </div></td>
@@ -1187,7 +1218,6 @@ function collection(){
  <div id="ix-refresh-status" role="status"></div>
  ${fetchProblems}
  ${board?'':`<div class="iv-wide iv-triage"><table aria-label="问题单列表"><thead><tr><th>${archived?'':all}问题单编码</th><th>问题标题</th>${scope==='closed'?'<th class="iv-dts-cell">DTS 状态</th>':''}${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
- <div id="iv-copy-feedback" role="status"></div>
  <div class="ixfoot" role="status">${esc(summary())}</div></section>
  ${board?`<div id="ixrows" class="iv-board">${boardContent()}</div>`:''}`;
 }
@@ -1306,22 +1336,26 @@ root.addEventListener('click',e=>{
 },true);
 
 function page(){
- const settings=currentPage()==='settings',runs=currentPage()==='runs';
- const refreshProblem=dtsRefreshMessage(refreshStatus);
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.283 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.284 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
-<main class="kc-content"><div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
+<main class="kc-content">${pageContent()}</main></div></div>`;
+}
+function pageContent(){
+ const settings=currentPage()==='settings',runs=currentPage()==='runs';
+ const refreshProblem=dtsRefreshMessage(refreshStatus);
+ return `<div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
 ${runs?`<div class="ixline">${analysis.active()?'<button class="kc-btn" data-fx="runs">返回解决任务</button>':'<button class="kc-btn" data-ia="settings">分析能力</button>'}<button class="kc-btn" data-ix="back">返回问题单列表</button></div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
  ${refreshProblem?`<div class="ixnote" role="alert">${esc(refreshProblem)} <a href="/index.html#/home/settings?dts">${needsDtsLogin(refreshStatus)?'重新登录 SSO':'打开 DTS 设置'}</a></div>`:''}
  ${!settings?`<div id="ix-sync-error">${syncError}</div><div id="ix-fix-error">${fixError}</div>`:''}
  ${warning?'<div class="ixnote">'+esc(warning)+'</div>':''}
  ${!settings&&!dtsConfigured&&!refreshProblem?'<div class="ixnote">请先在 <a href="/index.html#/home/settings">配置中心</a> 中保存 DTS Token。</div>':''}
  ${analysis.active()?analysis.page():runs?fixPanel():settings?recognition.render():collection()}
+ <div id="iv-copy-feedback" role="status"></div>
  <dialog id="ixdialog" aria-labelledby="ixhead"></dialog>
- <dialog id="iv-target-dialog" aria-label="修改目标分支"></dialog></main></div></div>`;
+ <dialog id="iv-target-dialog" aria-label="修改目标分支"></dialog>`;
 }
 document.addEventListener('input',e=>{
  const el=e.target;
@@ -1345,12 +1379,16 @@ async function request(path,method='GET',body){
  if(!response.ok||!data)throw issueDiagnostics.http(data?.message,method,path,response.status);
  return data;
 }
-function render(){
+function render(keepSidebar=false){
  closeRowMenu();
  const wide=root.querySelector('.iv-wide');
  if(wide)scrollLeft=wide.scrollLeft;
  if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
- trimSelection();root.innerHTML=page();
+ trimSelection();
+ if(keepSidebar){
+  root.querySelector('main.kc-content').innerHTML=pageContent();
+  syncLinks();
+ }else root.innerHTML=page();
  if(analysis.active())void analysis.show();
  if(keepMenu&&compactMenu?.matches){
   const side=root.querySelector('#iq-side');side.showPopover();side.querySelector('.active .iq-toggle')?.focus();
@@ -1399,7 +1437,7 @@ function repaint(){
  root.querySelector('#ixprogress').innerHTML=progress();
  const dialog=root.querySelector('#ixdialog[open]');
  const view=dialog?.querySelector('[data-ticket-view]');
- if(!view)return;
+ if(!view||dialog.classList.contains('is-closing'))return;
  const ticket=rows.find(t=>t.id===view.dataset.id);
  if(!ticket)return dialog.close();
  const top=dialog.scrollTop,expanded=dialog.querySelector('details')?.open;
@@ -1460,7 +1498,7 @@ async function sync(){
   if(!planReview&&currentPage()==='list'){
    const modal=root.querySelector('dialog[open]');
    if(modal){
-    modal.addEventListener('close',()=>{if(modal.isConnected&&!busy)render();},{once:true});
+    modal.addEventListener('close',()=>{if(modal.isConnected&&!busy)render(true);},{once:true});
     return;
    }
    const input=document.activeElement,search=input?.id==='ixquery';
@@ -1879,7 +1917,10 @@ root.addEventListener('click',e=>{
   }
   return;
  }
- if(key==='close'){d.close();if(!syncing)render();return;}
+ if(key==='close'){
+  if(isDetailDrawer(d))return void dismissDetail(d);
+  d.close();if(!syncing)render();return;
+ }
  if(syncing&&!['view','result','records','log','version'].includes(key))return;
  if(key==='refresh')return void refreshList();
  if(key==='dismiss-refresh'){refreshFeedback='';showRefreshState();return;}

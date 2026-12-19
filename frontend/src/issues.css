@@ -227,11 +227,7 @@
 .ix .ip-review button:disabled{opacity:.55;cursor:not-allowed}
 
 /* 解决任务和问题单共用侧栏，保留底层列表的筛选、勾选与滚动位置。 */
-.ix .ir-nav,.ix .ir-ticket{display:flex;align-items:center}
-.ix .ir-ticket{gap:8px}
-.ix .ir-ticket .ixpick{flex:none}
-.ix .ir-panel .ir-ticket button{color:#203c31;line-height:1.55;font-weight:600}
-.ix .ir-panel td:nth-child(2){white-space:normal;min-width:130px;max-width:220px;overflow-wrap:anywhere}
+.ix .ir-nav{display:flex;align-items:center}
 .ix .ir-panel .ixops a{margin-right:12px}
 .ix .ir-panel .ixops button{color:var(--kc-green)}
 .ix .ir-panel .ixops [data-fx=remove]{color:#b75547}
@@ -242,8 +238,14 @@
  border:0;border-radius:0 14px 14px 0;box-shadow:12px 0 48px #142b2426;overscroll-behavior:contain
 }
 @media(prefers-reduced-motion:no-preference){
- .ix #ixdialog[open]:has(.ip-review,.it-view,#fixForm,[data-ticket-view],.ixedit){animation:ix-drawer .17s ease-out}
- @keyframes ix-drawer{from{transform:translateX(-100%)}}
+ .ix #ixdialog[open]:has(.ip-review,.it-view,:where(#fixForm),[data-ticket-view],.ixedit){transform:translateX(0);transition:transform 180ms cubic-bezier(.2,.7,.25,1)}
+ .ix #ixdialog[open]:has(.ip-review,.it-view,[data-ticket-view])::backdrop{opacity:1;transition:opacity 150ms ease-out}
+ @starting-style{
+  .ix #ixdialog[open]:has(.ip-review,.it-view,:where(#fixForm),[data-ticket-view],.ixedit){transform:translateX(-100%)}
+  .ix #ixdialog[open]:has(.ip-review,.it-view,[data-ticket-view])::backdrop{opacity:0}
+ }
+ .ix #ixdialog[open].is-closing{transform:translateX(-100%);transition:transform 155ms cubic-bezier(.4,0,.65,.5)}
+ .ix #ixdialog[open].is-closing::backdrop{opacity:0;transition-duration:155ms}
 }
 .ix #ixdialog:has(.ip-review){background:#f6f9f7;padding:24px}
 .ix .ir-nav{gap:7px;flex:none;margin-inline-start:auto;font-size:12px;color:#667e73;white-space:nowrap}
