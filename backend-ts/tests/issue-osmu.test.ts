@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {strToU8,zipSync} from 'fflate';
+import Fastify from 'fastify';
+import {ZodError} from 'zod';
+import {SshOperations} from '../src/infrastructure/ssh.js';
+import {EnvironmentService,environmentInput} from '../src/modules/environment/environment.js';
+import {osmuRoutes} from '../src/modules/osmu/jobs.js';
+import {TaskStore} from '../src/platform/store.js';
+import {analysisRoutes} from '../src/modules/issues/analysis.js';
+
+test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内实际生成的统计摘要',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'analysis-osmu-'));
+ const app=Fastify(),store=new TaskStore(':memory:'),environments=new EnvironmentService(store,new SshOperations());
+ t.after(async()=>{await app.close();store.close();await rm(directory,{recursive:true,force:true});});
+ app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
+ const calls:string[][]=[];
+ const osmu=osmuRoutes(app,store,environments,directory,async({services,update,path})=>{
+  calls.push(services);
+  for(const [index,name] of services.entries()){
+   if(name==='portal-js')update(index,'skipped','没有匹配的日志');
+   else if(name==='missing')update(index,'failed','查询失败');
+   else{
+    await writeFile(path(index),zipSync({'app.log':strToU8('ERROR timeout PRIVATE_LOG_LINE\n')}));
+    update(index,'downloaded','已采集');
+   }
+  }
+ });
+ app.decorate('osmu',osmu);
+ const moduleName='示例模块',ticket={moduleName,occurredAt:'2026-01-02 03:40:00',versionCode:'27B',title:'异常',dependencies:[{name:'Probe'},{name:'Portal'}]};
+ const {prepare,collect}=analysisRoutes(app,store,()=>ticket,new AbortController().signal,{logs:undefined});
+ const api='/api/issues/analysis';
+ const post=(url:string,body:object)=>app.inject({url:api+url,method:'POST',payload:body});
+ const put=(url:string,body:object)=>app.inject({url:api+url,method:'PUT',payload:body});
+ const services=['portal-js','service-js','missing'];
+ const item={id:'DTS123456',branch:'master',repositories:['Probe','Portal'],materials:{services}};
+ const scopes=services.map((service,i)=>({service,repositories:[i===0?'Portal':'Probe'],documents:[],folders:[]}));
+ assert.equal((await put('/bindings',{moduleName,scopes})).statusCode,200);
+ assert.equal((await post('/preview',item)).json().canCollect,false);
+ const env=environments.create(environmentInput.parse({releaseVersionId:1,type:'CONTAINER',name:'容器环境',host:'host.test',sshPort:22,
+  password:'fixture',rootPassword:'fixture',managementPlaneUrl:'https://osmu.example.test',managementPlaneUser:'local-user',managementPlanePassword:'local-pwd'}));
+ const preview=(await post('/preview',item)).json();
+ assert.equal(preview.canCollect,true);
+ assert.equal(preview.canFetch,false);
+ assert.deepEqual(preview.available,services);
+ const selection={environmentId:env.id,start:'2026-01-02 03:10:00',end:'2026-01-02 04:10:00'};
+ const request={...item,selection};
+ assert.equal((await post('/osmu',{...request,selection:{...selection,services:['unsupported']}})).statusCode,400);
+ assert.equal((await post('/osmu',{...request,materials:{services:['unsupported']}})).statusCode,409);
+ assert.equal((await post('/osmu',{...request,repositories:['Probe']})).statusCode,409);
+ assert.equal((await post('/osmu',{...request,materials:{services:[]}})).statusCode,409);
+ assert.deepEqual(calls,[]);
+ async function start(body:object){
+  const res=await post('/osmu',body);
+  assert.equal(res.statusCode,202,res.body);
+  const id:string=res.json().job.id;
+  for(let i=0;i<200&&osmu.read(id).status!=='finished';i++)await delay(10);
+  assert.equal(osmu.read(id).status,'finished');
+  return id;
+ }
+ const jobId=await start(request);
+ assert.deepEqual(calls,[services]);
+ const summary={...item,jobId};
+ for(const change of [{id:'DTS99999'},{branch:'other'},{materials:{services:['service-js']}}]){
+  assert.equal((await post('/osmu/summary',{...summary,...change})).statusCode,404);
+ }
+ assert.equal((await post('/osmu/summary',{...summary,summary:'tampered'})).statusCode,400);
+ const result=await post('/osmu/summary',summary);
+ assert.equal(result.statusCode,200,result.body);
+ assert.doesNotMatch(result.body,/portal-js|missing|PRIVATE_LOG_LINE|local-user|local-pwd/);
+ const {logId,log}=result.json();
+ assert.equal(log.source,'osmu');
+ assert.equal(log.service,'service-js');
+ assert.match(log.summary,/ERROR/);
+ const choice={...item,materials:{services,logId}};
+ assert.deepEqual((await collect(prepare(ticket,choice))).log,log);
+ assert.throws(()=>prepare(ticket,{...choice,branch:'other'}),/分析范围/);
+ assert.throws(()=>prepare({...ticket,occurredAt:'2026-01-02 14:10:00'},choice),/分析范围/);
+ const none={...item,materials:{services:['portal-js']}};
+ const empty=await start({...none,selection});
+ assert.equal((await post('/osmu/summary',{...none,jobId:empty})).statusCode,409);
+ assert.equal((await collect(prepare(ticket,none))).log,undefined);
+ await put('',{repository:true,knowledge:true,logs:false});
+ assert.equal((await post('/osmu',request)).statusCode,409);
+ assert.equal((await post('/osmu/summary',summary)).statusCode,409);
+ assert.throws(()=>prepare(ticket,choice),/分析范围/);
+});

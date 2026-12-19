@@ -149,7 +149,7 @@ test('DTS 客户端通过 JSON 和 SSE 读取单据，认证失败不泄露响�
   const rpc=z.object({id:z.number(),method:z.string(),params:z.object({name:z.string().optional(),arguments:z.unknown().optional()})}).parse(JSON.parse(String(options?.body)));
   methods.push(rpc.params.name||rpc.method);
   if(rpc.method==='initialize')return Response.json({id:rpc.id,result:{}});
-  assert.deepEqual(rpc.params.arguments,{arg0:[id],arg1:['sSolutionDesign'],arg2:true});
+  assert.deepEqual(rpc.params.arguments,{arg0:[id],arg1:['sSolutionDesign','dDefectOccurTime'],arg2:true});
   const ticket={dtsBizNo:id,sProdBNoName:'MAE-MIE V100R027C10B041',briefDesc:'测试'};
   const text=JSON.stringify({status:'success',result:{datas:[ticket]}});
   const envelope={id:rpc.id,result:{content:[{type:'text',text}]}};

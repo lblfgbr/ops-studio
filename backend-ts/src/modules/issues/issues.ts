@@ -84,7 +84,28 @@ async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  }catch{warnings.push('关联 MR 抓取失败');}
  return {comments,projects:[...projects],warnings};
 }
-function ticketFromRow(id:string,t:Record<string,unknown>){
+// DTS local times are already Beijing wall time. Always give Date.parse an explicit zone.
+const isoTime=z.iso.datetime({offset:true});
+function occurrenceTime(value:unknown){
+ const raw=typeof value==='string'?value.trim():typeof value==='number'?String(value):'';
+ let at:number;
+ if(/^\d{10}(?:\d{3})?$/.test(raw))at=Number(raw)*(raw.length===10?1000:1);
+ else{
+  const local=/^(\d{4})([-/])(\d{1,2})\2(\d{1,2})[ T](\d{1,2}):(\d\d)(:\d\d)?$/.exec(raw);
+  let iso=raw;
+  if(local){
+   const [,year,,month='',day='',hour='',minute,seconds=':00']=local;
+   iso=year+'-'+month.padStart(2,'0')+'-'+day.padStart(2,'0')+'T'+hour.padStart(2,'0')+':'+minute+seconds+'+08:00';
+  }else iso=raw.replace(/([+-]\d\d)(\d\d)$/,'$1:$2').replace(/T(\d\d:\d\d)(?=Z|[+-])/,'T$1:00');
+  if(!isoTime.safeParse(iso).success||iso.startsWith('0000-'))return;
+  at=Date.parse(iso);
+ }
+ if(!Number.isFinite(at))return;
+ const beijing=new Date(at+8*3600000).toISOString();
+ if(beijing.length===24)return beijing.slice(0,19).replace('T',' ');
+}
+function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
+ const occurredAt=t.dDefectOccurTime===undefined?previousTime:occurrenceTime(t.dDefectOccurTime);
  let hasScreenshots=false;
  // Detect replaced screenshots even when the visible text is unchanged. Keep no source URLs.
  const sources=createHash('sha256');
@@ -92,7 +113,7 @@ function ticketFromRow(id:string,t:Record<string,unknown>){
   hasScreenshots=true;
   for(const key of ['src','data-src','data-original'])sources.update(attrs[key]??'').update('\0');
  });
- return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
+ return {id,...(occurredAt?{occurredAt}:{}),title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
   detail,...typeof t.detailDesc==='string'?{hasScreenshots}:{},...hasScreenshots?{imageSourceKey:sources.digest('hex')}:{},
@@ -278,7 +299,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
 }
 
 async function batchDetails(call:Call,ids:string[]){
- const data=await read(call,'batchQueryTicket',{arg0:ids,arg1:['sSolutionDesign'],arg2:true});
+ const data=await read(call,'batchQueryTicket',{arg0:ids,arg1:['sSolutionDesign','dDefectOccurTime'],arg2:true});
  return new Map(rows.parse(data.datas).map(row=>[String(row.dtsBizNo),row]));
 }
 async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<typeof issueQueue>){
@@ -300,7 +321,8 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
    if(!previous)added++;
    const syncKey=(signature:string)=>createHash('sha256').update(JSON.stringify([row.updateAt||row,row.dtsStatus,row.currentHandler,signature])).digest('hex');
    const key=syncKey(stamp);
-   if(previous?.syncKey&&(!row.dtsStatusName||previous.status===plain(row.dtsStatusName,100))&&
+   if(previous?.syncKey&&(row.dDefectOccurTime===undefined||previous.occurredAt===occurrenceTime(row.dDefectOccurTime))&&
+     (!row.dtsStatusName||previous.status===plain(row.dtsStatusName,100))&&
      (previous.syncKey===key||previous.syncKey===syncKey(legacyStamp))&&
      (active(previous.job)||previous.job?.stage==='interrupted'||!previous.warnings.includes('详情未更新')))return;
    return {id,row,previous,key};
@@ -312,7 +334,7 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
   }catch{/* 单据详情不可用时保留列表信息和已有详情。 */}
   for(const {id,row,previous,key} of work){
    const detail=details.get(id);
-   const ticket:Ticket=ticketFromRow(id,{...row,...detail});
+   const ticket:Ticket=ticketFromRow(id,{...row,...detail},previous?.occurredAt);
    if(previous?.manual)ticket.manual=previous.manual;
    if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
    if(previous?.manualTodoAt)ticket.manualTodoAt=previous.manualTodoAt;
@@ -400,6 +422,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    const recovered=fresh.hasScreenshots!==undefined&&t.warnings?.includes('详情未更新');
    // Preserve the account snapshot and manual source while updating DTS status.
    t.status=fresh.status;t.statusCode=fresh.statusCode;
+   if(row.dDefectOccurTime!==undefined){
+    if(fresh.occurredAt)t.occurredAt=fresh.occurredAt;
+    else delete t.occurredAt;
+   }
    if(row.currentHandler!==undefined)t.handler=fresh.handler;
    if(row.briefDesc!==undefined)t.title=fresh.title;
    if(fresh.hasScreenshots!==undefined){
@@ -464,7 +490,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
    manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
-  return {title:t.title,detail:t.detail,images:view.ai.images,dependencies,recognitionStamp,
+  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,images:view.ai.images,dependencies,recognitionStamp,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
    context:JSON.stringify(data),
    ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};
@@ -677,8 +703,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    for(const id of ids){
     const row=details.get(id);
     if(!row){errors.push({id,message:'未查到对应单号'});continue;}
-    const ticket:Ticket=ticketFromRow(id,row);
     const previous=store.getRecord<Ticket>('issue-data',id);
+    const ticket:Ticket=ticketFromRow(id,row,previous?.occurredAt);
     if(previous?.manual)ticket.manual=previous.manual;
     if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
     if(!input.selectedOnly)ticket.manualTodoAt=ticket.updated;

@@ -635,6 +635,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     }
 
     function commonPage(page) {
+      if (page === 'logs') return pageTitle('日志采集', '通过 OSMU 采集容器服务的运行日志。','<a class="button" href="#/environments/container">配置容器环境</a>')+'<div class="os-logs"></div>';
       if (page === 'build') return `${pageTitle('构建', '选择构建环境，配置仓库与分支，然后生成可部署产物。','<button class="button" data-page="resources">查看环境</button>')}${buildContent()}`;
       if (page === 'resources') return `${pageTitle(state.resourceType==='vm'?'虚机环境':state.resourceType==='build'?'构建环境':'容器环境', '按发布版本维护环境信息，检查 SSH 连接状态。')}${resourceContent()}`;
       if (page === 'deploy') return `${pageTitle('部署', '选择成功产物和容器环境，完成校验后部署。')}${containerEnvironmentBar()}<section class="panel empty"><div><div class="empty-symbol">⇧</div><h2>选择待部署产物</h2><p>部署只使用当前容器环境；当前可部署产物 2 个。</p><button class="button primary" style="margin-top:18px" data-create-deploy-task>选择产物</button></div></section>`;
@@ -1051,10 +1052,10 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
 
     function variantA() {
       const navItem=(id,title,icon)=>`<button data-page="${id}" class="${state.page===id&&!state.applicationId?'active':''}" ${state.page===id&&!state.applicationId?'aria-current="page"':''}>${navIcon(icon)}<span>${title}</span></button>`;
-      const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}</nav>`;
+      const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}${navItem('logs','日志采集','tasks')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.279</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.279</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.280</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.280</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -2877,7 +2878,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const embed=hash.match(/^#\/(automation|container|virtualization|applications)\/(app\/[a-f0-9-]{36})$/i);if(embed)return{domain:embed[1],page:embed[2]};
       if(hash==='#/applications')return{domain:'applications',page:''};
       const m=hash.match(/^#\/automation(?:\/(quality|auto-ut|group-mr|schedules|tools|tasks|settings|knowledge))?$/);if(m)return{domain:'automation',page:m[1]||'catalog'};
-      const c=hash.match(/^#\/container\/(dashboard|build|deploy|operations|resources)$/);if(c)return{domain:'container',page:c[1]};
+      const c=hash.match(/^#\/container\/(dashboard|build|deploy|operations|logs|resources)$/);if(c)return{domain:'container',page:c[1]};
       if(hash==='#/virtualization')return{domain:'virtualization',page:''};return{domain:'portal',page:'tools'};
     }
     function loadNavigationPage(){
@@ -2984,7 +2985,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     const platformSpaces=[
       {id:'automation',name:'自动化空间',icon:'tools',tag:'研发自动化',desc:'从质量检查到问题修复、MR 检视与合入，让重复工作持续自动完成。',links:[['auto-ut','UT 治理'],['group-mr','群组 MR 检视与合入'],['quality','质量检查']]},
       {id:'environments',name:'环境配置',icon:'resources',tag:'基础设施',desc:'按发布版本管理构建、容器和虚机环境，检查 SSH 连接状态。',links:[['build','构建环境'],['container','容器环境'],['vm','虚机环境']]},
-      {id:'container',name:'容器运维',icon:'operations',tag:'构建与部署',desc:'从代码仓构建产物，部署到目标环境，查看和维护容器服务。',links:[['build','构建'],['deploy','部署'],['operations','容器资源']]},
+      {id:'container',name:'容器运维',icon:'operations',tag:'构建与部署',desc:'从代码仓构建产物，部署到目标环境，查看和维护容器服务。',links:[['build','构建'],['deploy','部署'],['operations','容器资源'],['logs','日志采集']]},
       {id:'virtualization',name:'虚机运维',icon:'resources',tag:'基础设施',desc:'保留独立的虚机运维空间，随实际能力建设逐步扩展。',links:[]},
       {id:'tools',name:'常用工具',icon:'tools',tag:'日常效率',desc:'Binlog 报文解析与 JSON 处理，支持配置扩展与批量解析。',links:[['binlog','Binlog 解析'],['json','JSON 解析']]},
       {id:'applications',name:'应用中心',icon:'settings',tag:'可配置接入',desc:'通过地址接入日志检索、监控看板与团队工具，支持站内和外部打开。',links:[]}

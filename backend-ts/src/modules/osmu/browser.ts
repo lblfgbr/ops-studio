@@ -1,0 +1,477 @@
+import {constants} from 'node:fs';
+import {copyFile,stat,unlink} from 'node:fs/promises';
+import timers from 'node:timers/promises';
+import type {Browser,CDPSession,Download,Locator,Page} from 'playwright-core';
+
+export const maxArchiveBytes=512*1024*1024;
+export type Collector=(input:{
+ url:string;username:string;password:string;services:string[];start:string;end:string;
+ signal:AbortSignal;path:(index:number)=>string;
+ update:(index:number,state:'running'|'authorization'|'skipped'|'failed'|'downloaded',message:string)=>void;
+})=>Promise<void>;
+type Input=Parameters<Collector>[0];
+
+class CollectionError extends Error {
+ constructor(message:string,readonly skip=false){super(message);}
+}
+class AccessError extends CollectionError {}
+const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
+const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。');
+const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。');
+const digits=(s:string)=>s.replace(/\D/g,'');
+const pause=(ms:number,signal:AbortSignal)=>timers.setTimeout(ms,undefined,{signal});
+const emptyLogs=/(?:无|没有|未找到|不存在|未查询到|未采集到|未收集到)(?:可采集的?|相关|匹配的|任何|对应的)?日志|\bno (?:matching |available |corresponding )?logs?\b/i;
+const emptyList=/(?:暂无|没有|未查询到|未找到|无)(?:匹配的?|对应的?)?(?:记录|数据|结果|服务|对象|Pod)|\bno (?:matching )?(?:records?|data|results?|services?|pods?|objects?)\b/i;
+const dialogSelector='.eui-message-dialog-pro:visible,.eui-dialog:visible,[role=dialog]:visible,[class*="message-dialog"]:visible,[class*="modal"]:visible';
+const permission=/授权|书面|同意|许可|下载|authori[sz]|consent|permission|approval|download|agree/i;
+const collectionTimes='input.eui-datepicker-input:visible';
+const success=/^(?:采集成功|任务成功|成功|已完成|采集完成|完成|success(?:ful)?|succeed(?:ed)?|completed|finish(?:ed)?)$/i;
+const failed=/失败|异常|取消|中止|终止|fail|error|exception|cancel|abort|unsuccessful/i;
+const serviceName=/^[a-z0-9\u3400-\u9fff][a-z0-9\u3400-\u9fff._-]{0,127}$/i;
+
+function originOf(url:string){
+ if(!URL.canParse(url))throw new CollectionError('请检查 OSMU 管理面地址。');
+ const parsed=new URL(url);
+ if(parsed.protocol!=='https:'||parsed.username||parsed.password)throw new CollectionError('请使用 HTTPS 管理面地址。');
+ return parsed.origin;
+}
+function onOrigin(url:string,origin:string){
+ if(!URL.canParse(url))return false;
+ const parsed=new URL(url);
+ return parsed.origin===origin&&!parsed.username&&!parsed.password;
+}
+async function launch(signal:AbortSignal){
+ const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
+ if(pin&&(!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
+  throw new CollectionError('OSMU 公钥指纹配置无效。');
+ const {chromium}=await import('playwright-core');
+ for(const channel of ['msedge','chrome']){
+  signal.throwIfAborted();
+  try{
+   return await chromium.launch({channel,chromiumSandbox:true,headless:false,timeout:15000,
+    args:pin?['--ignore-certificate-errors-spki-list='+pin]:[]});
+  }catch{/* Do not surface browser diagnostics, URLs or launch arguments. */}
+ }
+ throw new CollectionError('无法打开 OSMU 窗口，请检查本机 Edge 或 Chrome。');
+}
+
+// Chromium's request interception also sees every hop of a redirect chain,
+// including a redirect that resends a login POST. Never send it off-origin.
+async function restrict(page:Page,origin:string){
+ const cdp=await page.context().newCDPSession(page);
+ cdp.on('Fetch.requestPaused',({requestId,request})=>{
+  const action=onOrigin(request.url,origin)?cdp.send('Fetch.continueRequest',{requestId}):
+   cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+  void action.catch(()=>page.close().catch(()=>{}));
+ });
+ await cdp.send('Page.enable');
+ await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
+ return cdp;
+}
+async function openCollector(page:Page,origin:string,input:Input,session:{submitted:boolean}){
+ try{
+  await page.goto(origin+'/adminhomeui/index.html#/data-collection',{waitUntil:'domcontentloaded',timeout:30000});
+ }catch(error){
+  if(error instanceof Error&&/ERR_CERT|SSL_ERROR|ERR_SSL/.test(error.message))
+   throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。');
+  throw new AccessError('无法连接 OSMU 管理面，本批已停止。');
+ }
+ const tab=page.locator('#run-log-tab');
+ await page.locator('#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
+  .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。');});
+ const check=()=>{
+  input.signal.throwIfAborted();
+  if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。');
+ };
+ check();
+ const needsLogin=!await tab.isVisible();
+ if(needsLogin&&session.submitted){
+  // A new page can briefly render the sign-in form while checking its session.
+  await tab.waitFor({timeout:10000}).catch(()=>{throw new AccessError('OSMU 会话已失效，本批已停止，未重复登录。');});
+ }else if(needsLogin){
+  session.submitted=true;
+  try{
+   await page.locator('#username').fill(input.username);
+   check();
+   await page.locator('#value').fill(input.password);
+   check();
+   await page.locator('div.loginformbutton').click();
+   await tab.waitFor({timeout:30000});
+  }catch{throw new AccessError('OSMU 登录未成功，请核实管理面账号和登录状态，本批已停止。');}
+ }
+ check();
+ await runLogTab(page,input.signal);
+}
+async function dismissReminder(page:Page){
+ const reminder=page.locator(dialogSelector+',[class*="drawer"]:visible').filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission})
+  .getByRole('button',{name:/^(确定|OK)$/i});
+ if(await reminder.count()===1)await reminder.click();
+}
+async function runLogTab(page:Page,signal:AbortSignal){
+ await dismissReminder(page);
+ await page.locator('#run-log-tab').click();
+ await page.locator('#log-type_radio_1').click();
+ // The optional Pod mode is rendered asynchronously after choosing service logs.
+ const pods=page.locator('#show-type_radio_1');
+ await pause(1000,signal);
+ if(await pods.isVisible()){
+  await pods.click();
+  await pause(500,signal);
+ }
+}
+
+type Selection={summary:string;names:string[]};
+export function selection(state:Selection,service:string,expected?:number){
+ const count=(pattern:RegExp)=>Number(state.summary.match(pattern)?.[1]);
+ const total=count(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*(\d+)/i);
+ const picked=count(/(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*(\d+)/i);
+ if(!serviceName.test(service))throw wrongSelection();
+ if(expected===undefined&&(picked===0||Number.isNaN(picked))&&(total===0||Number.isNaN(total)&&emptyList.test(state.summary)))
+  throw new CollectionError('没有对应服务，已跳过。',true);
+ if(!Number.isSafeInteger(total)||picked!==(expected??0))throw wrongSelection();
+ // The user supplies a Pod keyword. Verify the actual names on the page
+ // against it and the exact count, including custom deployment suffixes.
+ const names=new Set(state.names.filter(name=>name.toLowerCase().includes(service.toLowerCase())));
+ if(!names.size||names.size!==(expected??total))throw wrongSelection();
+ return names;
+}
+async function selected(control:Locator){
+ return control.evaluate((button,emptyPattern)=>{
+  const empty=new RegExp(emptyPattern,'i');
+  let root=button.parentElement;
+  while(root&&root!==document.body){
+   const text=root.innerText;
+   // Look only inside the transfer list. An empty history table elsewhere
+   // on the page is not evidence that a service does not exist.
+   const inList=!root.querySelector('#run-log-tab, input.eui-datepicker-input');
+   const counters=/总计|Total/i.test(text)&&/已选|Selected/i.test(text);
+   if(counters||inList&&(empty.test(text)||/(?:总计|Total(?: records)?)\s*[:：]?\s*0\b/i.test(text))){
+    const names=text.replace(/(?:总计|total(?:\s+records)?|已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+/ig,' ').match(/[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]*/g)??[];
+    return {summary:text,names};
+   }
+   root=root.parentElement;
+  }
+  return {summary:'',names:[]};
+ },emptyList.source);
+}
+async function configure(page:Page,service:string,input:Input){
+ const prior=await baseline(page,input.signal);
+ await dismissReminder(page);
+ let search=page.locator('input.eui_searchInput:visible').first();
+ if(!await search.count())search=page.locator(
+  'input[placeholder*="名称"]:visible,input[placeholder*="name" i]:visible,input[placeholder*="pod" i]:visible,input[type=search]:visible').first();
+ await search.fill(service);
+ await search.press('Enter');
+ await pause(3000,input.signal);
+ let move=page.locator('.eui_doubleSelect_button_all2R:visible');
+ if(!await move.count())move=page.locator('button:visible').filter({hasText:/^\s*>>\s*$/});
+ if(!await move.count())move=page.locator('[class*="doubleSelect"] >> text=">>"');
+ if(await search.inputValue()!==service)throw wrongSelection();
+ const count=await move.count();
+ const names=selection(await selected(count===1?move:search),service);
+ if(!prior)throw new CollectionError('无法核实历史任务列表，未开始采集。');
+ if(count!==1||!await move.isEnabled())throw wrongSelection();
+ await move.click();
+ await pause(1000,input.signal);
+ const times=page.locator(collectionTimes);
+ if(await times.count()!==2)throw new CollectionError('无法定位采集时间范围，已停止。');
+ await times.evaluateAll((elements,values)=>{
+  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
+  for(const [i,el] of elements.entries()){
+   setter?.call(el,values[i]);
+   el.dispatchEvent(new Event('input',{bubbles:true}));
+   el.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+ },[input.start,input.end]);
+ await pause(1000,input.signal);
+ await dismissReminder(page);
+ // Include tasks submitted by others while this form was being configured.
+ for(const row of await readHistory(page)??[])prior.add(row.key);
+ await checkTime(page,input);
+ const picked=selection(await selected(move),service,names.size);
+ if([...names].some(n=>!picked.has(n)))throw wrongSelection();
+ return {names,prior};
+}
+async function checkTime(page:Page,input:Input){
+ const times=page.locator(collectionTimes);
+ const actual=await times.evaluateAll(els=>els.map(el=>[el instanceof HTMLInputElement?el.value:'',el.getAttribute('value')]));
+ if(actual.length!==2||actual.some((values,i)=>values.some(v=>v!==null&&digits(v)!==digits(i===0?input.start:input.end))))
+  throw new CollectionError('时间范围回读不一致，未开始采集。');
+}
+
+type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string};
+const statusColumn=/^(?:(?:任务|采集)?状态|(?:(?:collection|task) )?status)$/i;
+const fileColumn=/^(?:日志包名称|(?:日志)?文件(?:名|名称)?|(?:log )?file(?:\s*name)?)$/i;
+const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v));
+export function history(tables:string[][][]){
+ const records:HistoryRow[]=[];
+ let found=false;
+ for(const [index,table] of tables.entries()){
+  const header=table.findIndex(isHeader);
+  if(header<0)continue;
+  const head=table[header]!;
+  const col=(rx:RegExp)=>head.findIndex(h=>rx.test(h));
+  const status=col(statusColumn),file=col(fileColumn);
+  const created=col(/创建时间|创建于|^created(?: at| on| time)?$|create time|creation time/i);
+  const objects=col(/对象|服务名称|object|service name|pod name/i);
+  const range=col(/时间范围|时间段|采集时间|time range|time period|collection time/i);
+  const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
+  const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
+  if([created,objects,range].includes(-1))continue;
+  found=true;
+  // EUI can put column labels and data in separate, adjacent tables.
+  // A title row, a header for another table or an arbitrary 11-column
+  // table is not sufficient evidence of a task's identity.
+  let data=table.slice(header+1);
+  const adjacent=tables[index+1]??[];
+  if(!data.length&&adjacent[0]?.length===head.length&&!adjacent.some(isHeader))data=adjacent;
+  for(const cells of data){
+   if(cells.length!==head.length||isHeader(cells)||user>=0&&!cells[user])continue;
+   const identity=[cells[id]??'',cells[user]??'',cells[objects]!,cells[range]!,cells[created]!];
+   records.push({key:JSON.stringify(identity),id:cells[id]??'',user:cells[user]??'',objects:cells[objects]!,range:cells[range]!,
+    created:cells[created]!,status:cells[status]!,file:cells[file]!});
+  }
+ }
+ return found?records:undefined;
+}
+async function readHistory(page:Page){
+ return history(await page.locator('table:visible').evaluateAll(tables=>tables.map(table=>{
+  if(table.closest('[aria-busy=true]'))return [];
+  return Array.from(table.querySelectorAll('tr'),row=>Array.from(row.querySelectorAll(':scope > th,:scope > td'),cell=>
+   (cell.textContent??'').trim().replace(/\s+/g,' ')));
+ })));
+}
+const historyButton=/^(?:历史任务列表|历史任务|Historical Tasks|Historical Task List|History Task List)$/i;
+async function baseline(page:Page,signal:AbortSignal){
+ let rows=await readHistory(page);
+ const toggle=page.getByRole('button',{name:historyButton});
+ const opened=!rows&&await toggle.count()===1;
+ if(opened)await toggle.click();
+ // Rendering the header can precede listing existing tasks. Do not accept
+ // the first transient empty frame as proof that all later rows are new.
+ let prior:Set<string>|undefined;
+ for(let attempt=0;attempt<10;attempt++){
+  const previous=rows;
+  await pause(400,signal);
+  rows=await readHistory(page);
+  if(rows&&previous&&(rows.length||attempt>=3)&&rows.length===previous.length&&
+   rows.every((row,i)=>row.key===previous[i]?.key)){
+   prior=new Set(rows.map(r=>r.key));
+   break;
+  }
+  if(!opened&&!rows&&attempt>=2)break;
+ }
+ if(opened){
+  const modal=page.locator(dialogSelector).filter({has:page.locator('table:visible')});
+  const close=modal.getByRole('button',{name:/^(关闭|返回|Close|Back)$/i});
+  if(await close.count()===1)await close.click();
+  if(!await page.locator(collectionTimes).first().isVisible())await runLogTab(page,signal);
+ }
+ return prior;
+}
+
+type Target=Pick<Input,'username'|'start'|'end'>&{names:Set<string>;prior:Set<string>;taskId:string};
+export function matchTask(rows:HistoryRow[],target:Target){
+ const matches=rows.filter(row=>{
+  if(target.prior.has(row.key)||!row.created||row.user&&row.user!==target.username)return false;
+  if(target.taskId&&row.id!==target.taskId)return false;
+  if(digits(row.range)!==digits(target.start+target.end))return false;
+  const objects=row.objects.split(/[\s,，、;；]+/).filter(Boolean);
+  return objects.length===target.names.size&&objects.every(name=>target.names.has(name))&&new Set(objects).size===objects.length;
+ });
+ if(matches.length>1)throw mismatch();
+ const row=matches[0];
+ if(!row)return;
+ if(emptyLogs.test(row.status)||emptyLogs.test(row.file))throw noLogs();
+ if(failed.test(row.status))throw new CollectionError('OSMU 采集失败，未下载文件。');
+ return row;
+}
+const confirmation='#testid-create-task-2nd-confirm-dialog-ok-btn';
+async function start(page:Page,input:Input,index:number){
+ await page.getByRole('button',{name:/^(开始采集|Start Collection)$/i}).click();
+ const dialogs=page.locator(dialogSelector);
+ const confirm=page.locator(confirmation);
+ const receipt=dialogs.filter({hasText:/任务创建成功|成功创建任务|task (?:has been )?created successfully|successfully created (?:the )?task/i});
+ let confirmed=false;
+ for(let attempt=0;attempt<16;attempt++){
+  await pause(250,input.signal);
+  const message=(await dialogs.allTextContents()).join(' ');
+  if(emptyLogs.test(message))throw noLogs();
+  if(await confirm.isVisible()){
+   if(confirmed)continue;
+   const prompt=dialogs.filter({has:confirm});
+   const text=(await prompt.allTextContents()).join(' ');
+   const changesRange=/修改|改选|更改|调整|切换|扩[大展]|默认|所有日志|全部日志|change|adjust|switch|expand|extend|default|all logs/i;
+   const timeNotice=/日志|logs?/i.test(text)&&/时间范围|时间段|time (?:range|period|window)/i.test(text)&&
+    /不在|超出|范围外|outside|out of|not within|exceed/i.test(text);
+   const interactive=await prompt.locator('input,[role=checkbox],.eui_checkbox,.warn-information-download-dialog-check-box,.ah-download-confirm-dialog-checkbox').count();
+   confirmed=true;
+   if(timeNotice&&!interactive&&!permission.test(text)&&!changesRange.test(text)){
+    await checkTime(page,input);
+    input.signal.throwIfAborted();
+    await confirm.click();
+   }else{
+    await page.bringToFront();
+    input.update(index,'authorization','请在 OSMU 窗口核对采集提示并自行处理，勿更改时间范围。');
+    await confirm.waitFor({state:'hidden',timeout:120000})
+     .catch(()=>{throw new CollectionError('等待采集确认超时，未下载文件。');});
+    input.update(index,'running','正在核对本次采集任务。');
+   }
+   attempt=0;
+   continue;
+  }
+  if(!await receipt.count())continue;
+  const text=await receipt.first().innerText();
+  if(permission.test(text))throw mismatch();
+  const taskId=text.match(/(?:任务(?:编号|ID|号)|task (?:id|number|no\.?))\s*[:：#]\s*([a-z0-9_-]+)/i)?.[1]??'';
+  const ok=receipt.getByRole('button',{name:/^(确定|OK)$/i});
+  if(await ok.count()===1)await ok.click();
+  return taskId;
+ }
+ return '';
+}
+async function waitForTask(page:Page,target:Target,signal:AbortSignal){
+ const until=Date.now()+300000;
+ let key='';
+ for(let pass=0;Date.now()<until;pass++){
+  signal.throwIfAborted();
+  const rows=await readHistory(page);
+  const row=matchTask(rows??[],target);
+  if(row){
+   if(key&&key!==row.key)throw mismatch();
+   key=row.key;
+   if(success.test(row.status)){
+    if(!row.file||!/^.+\.zip$/i.test(row.file))throw mismatch();
+    return row;
+   }
+  }
+  if(pass%3===0){
+   const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
+   const history=page.getByRole('button',{name:historyButton});
+   if(!rows&&await history.count()===1)await history.click();
+   else if(await refresh.count()===1)await refresh.click();
+  }
+  await pause(5000,signal);
+ }
+ throw new CollectionError('等待本次采集完成超时，未下载文件。');
+}
+async function save(download:Download,path:string,signal:AbortSignal){
+ const cancel=()=>{void download.cancel().catch(()=>{});};
+ signal.addEventListener('abort',cancel,{once:true});
+ let copied=false;
+ try{
+  signal.throwIfAborted();
+  const file=await download.path();
+  signal.throwIfAborted();
+  const size=(await stat(file)).size;
+  if(!size)throw noLogs();
+  if(size>maxArchiveBytes)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
+  await copyFile(file,path,constants.COPYFILE_EXCL);
+  copied=true;
+  signal.throwIfAborted();
+ }catch(error){
+  if(copied)await unlink(path).catch(()=>{});
+  throw error;
+ }finally{
+  signal.removeEventListener('abort',cancel);
+  await download.delete().catch(()=>{});
+ }
+}
+async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target,input:Input,index:number,origin:string){
+ // The history table can reorder or be replaced between polling and clicking.
+ // Check for concurrent matches again and keep the locator bound to every field.
+ await page.bringToFront();
+ await dismissReminder(page);
+ const fresh=matchTask(await readHistory(page)??[],target);
+ if(fresh?.key!==row.key||fresh.file!==row.file||!success.test(fresh.status))throw mismatch();
+ let rows=page.locator('table:visible tr:visible');
+ for(const name of [row.file,row.created,row.range,row.objects,row.user,row.id,fresh.status]){
+  if(name)rows=rows.filter({has:page.getByRole('cell',{name,exact:true})});
+ }
+ const link=rows.locator('a:visible,button:visible').filter({hasText:/^\s*(下载|Download)\s*$/i});
+ if(await rows.count()!==1||await link.count()!==1||!onOrigin(page.url(),origin))throw mismatch();
+ const timeout=AbortSignal.timeout(120000),limit=new AbortController();
+ const signal=AbortSignal.any([input.signal,timeout,limit.signal]);
+ cdp.on('Page.downloadProgress',event=>{
+  if(event.receivedBytes>maxArchiveBytes||event.totalBytes>maxArchiveBytes)limit.abort();
+ });
+ input.signal.throwIfAborted();
+ input.update(index,'authorization','如 OSMU 显示授权提示，请在原窗口核实并亲自确认下载。');
+ try{
+  const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),link.click()]);
+  if(!onOrigin(file.url(),origin)||file.suggestedFilename()!==row.file){
+   await file.cancel();
+   throw mismatch();
+  }
+  input.update(index,'running','正在保存本次采集的日志包。');
+  await save(file,input.path(index),signal);
+ }catch(error){
+  if(limit.signal.aborted)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
+  if(timeout.aborted||error instanceof Error&&error.name==='TimeoutError')
+   throw new CollectionError('等待授权或下载超时，未保存文件。');
+  throw error;
+ }
+}
+
+async function collectService(page:Page,input:Input,index:number,service:string,origin:string,session:{submitted:boolean}){
+ const {signal}=input;
+ const cdp=await restrict(page,origin);
+ page.setDefaultTimeout(15000);
+ page.on('popup',popup=>{void popup.close().catch(()=>{});});
+ input.update(index,'running','正在打开管理面并核实服务。');
+ await openCollector(page,origin,input,session);
+ const {names,prior}=await configure(page,service,input);
+ signal.throwIfAborted();
+ if(!onOrigin(page.url(),origin))throw mismatch();
+ input.update(index,'running','正在采集，等待本次任务完成。');
+ const taskId=await start(page,input,index);
+ const target={username:input.username,start:input.start,end:input.end,names,prior,taskId};
+ const row=await waitForTask(page,target,signal);
+ signal.throwIfAborted();
+ await downloadRow(page,cdp,row,target,input,index,origin);
+ signal.throwIfAborted();
+ input.update(index,'downloaded','日志包已保存。');
+}
+
+export const collect:Collector=async input=>{
+ const {signal}=input,origin=originOf(input.url);
+ let browser:Browser;
+ try{browser=await launch(signal);}
+ catch(error){
+  signal.throwIfAborted();
+  const reason=error instanceof CollectionError?error.message:'无法启动浏览器，本批已停止。';
+  input.services.forEach((_,i)=>input.update(i,'failed',reason));
+  return;
+ }
+ const session={submitted:false};
+ const close=()=>{void browser.close().catch(()=>{});};
+ signal.addEventListener('abort',close,{once:true});
+ try{
+  signal.throwIfAborted();
+  const context=await browser.newContext({acceptDownloads:true,serviceWorkers:'block',viewport:null});
+  await context.route('**/*',route=>onOrigin(route.request().url(),origin)?route.continue():route.abort('blockedbyclient'));
+  await context.routeWebSocket('**/*',socket=>{
+   if(onOrigin(socket.url().replace(/^wss:/,'https:'),origin))socket.connectToServer();
+   else void socket.close();
+  });
+  for(const [index,service] of input.services.entries()){
+   signal.throwIfAborted();
+   const page=await context.newPage();
+   try{
+    if(!serviceName.test(service))throw wrongSelection();
+    await collectService(page,input,index,service,origin,session);
+   }catch(error){
+    signal.throwIfAborted();
+    if(error instanceof AccessError){
+     for(let i=index;i<input.services.length;i++)input.update(i,'failed',error.message);
+     return;
+    }
+    const known=error instanceof CollectionError;
+    input.update(index,known&&error.skip?'skipped':'failed',known?error.message:'请检查管理面连接、证书、登录状态及页面控件。');
+   }finally{await page.close().catch(()=>{});}
+  }
+ }finally{
+  signal.removeEventListener('abort',close);
+  await browser.close().catch(()=>{});
+ }
+};

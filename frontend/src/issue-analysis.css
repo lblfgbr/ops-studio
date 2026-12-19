@@ -55,3 +55,20 @@
  .ix .ia-actions .kc-btn{padding:8px;font-size:13px}
  .ix .ia-scope summary small{display:block;margin:4px 0}
 }
+
+.ix .ia-osmu .ia-log label{display:block}
+.ix .ia-osmu .ia-log select,.ix .ia-osmu .ia-log input{display:block;width:100%;margin-top:5px;min-width:0}
+.ix .ia-osmu .ia-times label{flex-basis:190px}
+.ix .ia-osmu .ia-times input{font-size:13px;padding:7px 6px;height:36px}
+.ix .ia-osmu .ia-step{border-top:1px solid var(--kc-line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;padding:10px 0}
+.ix .ia-osmu .ia-step b{font-size:13px}
+.ix .ia-osmu .ia-step small{grid-column:1/-1}
+.ix .ia-osmu [data-state=queued] span{color:var(--kc-muted)}
+.ix .ia-osmu [data-state=downloaded] span{color:var(--kc-green)}
+.ix .ia-osmu [data-state=failed] span,.ix .ia-osmu [role=alert]{color:#a54133}
+.ix .ia-osmu :is([data-state=skipped],[data-state=authorization]) span{color:#905714}
+.ix .ia-osmu [data-state=running] span{color:#1767a2}
+.ix #ixdialog .ia [data-summary] p{white-space:pre-line}
+@media(max-width:520px){
+ .ix .ia-osmu .ia-log button{flex:1 1 100%}
+}

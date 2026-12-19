@@ -1,3 +1,5 @@
+import {createIssueOsmu} from './issue-osmu.js';
+
 const api='/api/issues/analysis';
 const capabilities=[
  ['repository','仓内知识','逐仓读取','核对目标分支后','从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。'],
@@ -18,6 +20,7 @@ export function createAnalysis({root,context,esc,request}){
  let settings,ticketId='',moduleName='';
  const page=()=>'<div class="kc-panel ia" id="ia-panel" role="region" aria-label="分析能力">正在读取分析设置…</div>';
  const select=(values,current,attrs)=>`<select ${attrs}>${choices(values,current)}</select>`;
+ const osmuFor=createIssueOsmu({api,request,esc,select});
  async function show(){
   const panel=root.querySelector('#ia-panel');
   if(!panel)return;
@@ -105,7 +108,7 @@ export function createAnalysis({root,context,esc,request}){
    last.open=true;last.querySelector('[data-name]').focus();save.disabled=false;
   });
  }
- function markup(data,branch,availableRepos=[],scope='',snapshot=false){
+ function markup(data,branch,availableRepos=[],scope='',snapshot=false,collect=false){
   const {services=[],knowledge=[],log,available=[]}=data;
   const rows=snapshot?data.repositories:!data.repositoryEnabled?[]:availableRepos.filter(r=>!scope||scope===r).map(repository=>{
    const prior=data.previous?.find(r=>r.repository===repository);
@@ -128,25 +131,29 @@ export function createAnalysis({root,context,esc,request}){
     <div class="ia-line ia-services">${available.map(s=>`<label><input type="checkbox" data-service value="${esc(s)}" ${checked(services.includes(s))}>${esc(s)}</label>`).join('')||'未关联服务，仅检索模块通用资料。'}</div>`}
    <div class="ia-line"><b>知识中心</b><span>${esc(data.knowledgeStatus)}</span></div>
    ${knowledge.map(d=>`<details><summary>${esc(d.name)} · ${esc(d.location)} <small>${esc(d.service)}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}
-   <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${esc(data.logStatus)}</span></div>
-   ${!snapshot&&data.canFetch&&services.length?`<div class="ia-line ia-log">
+   <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${esc(data.logStatus)}</span>
+    ${collect&&data.canFetch?`<label>日志来源${select([['osmu','OSMU'],['gateway','日志网关']],'osmu','data-evidence="logSource"')}</label>`:''}</div>
+   ${collect?'<div class="ia-osmu"></div>':''}
+   ${!snapshot&&data.canFetch&&(services.length||collect)?`<div class="ia-line ia-log" data-gateway>
      <label>环境${select([['集成环境','集成环境'],['测试环境','测试环境']],log?.environment,'data-env')}</label>
      <label>服务${select(services.map(s=>[s,s]),log?.service,'data-log-service')}</label>
      <label>时间范围${select([5,15].map(v=>[v,'故障前后 '+v+' 分钟']),log?.minutes,'data-window')}</label>
-     ${button('fetch',log?'重新获取':'获取日志')}</div>`:''}
+     ${button('fetch',log?'重新获取':'获取日志','',services.length?'':'disabled')}</div>`:''}
    <div data-summary>${log?logMarkup(log,snapshot):''}</div>`;
  }
  function logMarkup(log,snapshot){
-  return `<p>${esc(log.service)} · ${esc(log.environment)} · 故障前后 ${esc(log.minutes)} 分钟<br>${esc(log.summary)}</p>${snapshot?'':button('clear','移除摘要','quiet')}`;
+  const time=log.source==='osmu'?'OSMU · '+log.start+' 至 '+log.end:'故障前后 '+log.minutes+' 分钟';
+  return `<p>${esc(log.service)} · ${esc(log.environment)} · ${esc(time)}<br>${esc(log.summary)}</p>${snapshot?'':button('clear','移除摘要','quiet')}`;
  }
  const snapshot=(data,branch)=>data?`<details class="ia ia-snapshot"><summary>本次分析资料 · ${data.repositories.length} 个仓 · ${data.knowledge.length} 条补充资料${data.log?' · 含日志摘要':''}</summary>${markup(data,branch,[],'',true)}</details>`:'';
- function mount(node,t,preview=false){
+ function mount(node,t,preview=false,environments){
   const form=node.closest('.fxitem');
   const repos=context().moduleRepos(t).map(r=>r.name);
   let version=0,scope='',timer;
-  const state={};
+  const state={},osmu=form&&!preview?osmuFor(t,node):null;
   controls.set(node,state);
   const reset=()=>{
+   if(state.body)osmu?.forget();
    delete node.dataset.logPending;node.removeAttribute('aria-busy');
    const single=form?.querySelector('[name=repo]');
    const branch=form?form.querySelector('[name=branch]').value.trim():context().targetFor(t).branch;
@@ -159,15 +166,34 @@ export function createAnalysis({root,context,esc,request}){
    delete node.dataset.logPending;
    if(!t.module?.name||t.module.name==='无法确定'){node.textContent='业务模块待复核，暂不检索知识或获取日志。';return;}
    const {body}=state;
+   if(osmu?.pending())node.dataset.logPending='';
    node.setAttribute('aria-busy','true');
    node.innerHTML='正在预览分析资料…';
    try{
-    const data=await request(api+'/preview','POST',body);
+    let data=await request(api+'/preview','POST',body);
     if(!current(i))return;
-    node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope);
+    if(osmu&&data.canCollect&&!body.materials){
+     const services=osmu.defaults(body,data);
+     body.materials={services};
+     // Knowledge preview and collection must use the same selected services.
+     if(JSON.stringify(data.services)!==JSON.stringify(services)){
+      data=await request(api+'/preview','POST',body);
+      if(!current(i))return;
+     }
+    }
+    const collect=!!(osmu&&data.canCollect);
+    const items=collect?await environments():[];
+    if(!current(i))return;
+    delete node.dataset.logPending;
+    node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect);
+    if(collect)osmu.attach(body,items,clear,logMarkup);
     if(!preview)node.querySelector('[data-scope]')?.remove();
     if(focus)node.querySelectorAll('[data-service]').forEach(el=>{if(el.value===focus)el.focus({preventScroll:true});});
-   }catch(e){if(current(i))node.innerHTML=esc(e.message)+' '+button('retry','重试');}
+   }catch(e){
+    if(!current(i))return;
+    delete node.dataset.logPending;
+    node.innerHTML=esc(e.message)+' '+button('retry','重试');
+   }
    finally{if(current(i))node.removeAttribute('aria-busy');}
   }
   state.reset=()=>{
@@ -181,15 +207,17 @@ export function createAnalysis({root,context,esc,request}){
    if(state.body.materials)delete state.body.materials.logId;
    node.querySelector('[data-summary]').replaceChildren();
    const fetch=node.querySelector('[data-ia=fetch]');
-   if(fetch){fetch.disabled=false;fetch.textContent='获取日志';}
+   if(fetch){fetch.disabled=!selected(node,'[data-service]').length;fetch.textContent='获取日志';}
    node.querySelector('[data-log-status]').textContent='未获取';
+   osmu?.forget();
   }
   node.onchange=e=>{
    if(e.target.matches('[data-scope]')){scope=e.target.value;reset();void reload();}
    else if(e.target.matches('[data-service]')){
+    osmu?.forget();
     state.body.materials={services:selected(node,'[data-service]')};
     void reload(e.target.value);
-   }else if(e.target.closest('.ia-log'))clear();
+   }else if(e.target.closest('[data-gateway]'))clear();
   };
   node.onclick=async e=>{
    const btn=e.target.closest('[data-ia]');
@@ -219,10 +247,12 @@ export function createAnalysis({root,context,esc,request}){
  function choice(section){return controls.get(section.querySelector('[data-material]'))?.body.materials;}
  async function prepare(form,targets){
   const items=[...form.querySelectorAll('.fxitem')];
+  let environments;
+  const list=()=>environments??=request('/api/osmu/environments').then(result=>result.items).catch(()=>[]);
   async function next(){
    while(form.isConnected&&items.length){
     const section=items.shift(),ticket=targets.find(t=>t.id===section.dataset.id);
-    await mount(section.querySelector('[data-material]'),ticket);
+    await mount(section.querySelector('[data-material]'),ticket,false,list);
    }
   }
   await Promise.all([next(),next()]);

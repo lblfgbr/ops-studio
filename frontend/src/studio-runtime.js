@@ -9,6 +9,8 @@ import './studio/record-layout.css';
 import './studio/portal-refinements.css';
 import './studio/workspace-navigation.css';
 import './studio/workspace-experience.js';
+import './osmu-logs.css';
+import {mountOsmuLogs} from './osmu-logs.js';
 import './studio/review-rules.css';
 import {mountReviewRules} from './studio/review-rules.js';
 window.mountReviewRules=mountReviewRules;
@@ -35,6 +37,8 @@ async function refreshModelStatus(){
   for(const row of rows)row.textContent='读取失败';
  }
 }
+document.addEventListener('studio-render-layout',mountOsmuLogs);
+mountOsmuLogs();
 document.addEventListener('studio-render-layout',refreshModelStatus);
 refreshModelStatus();
 document.addEventListener('click',async event=>{

@@ -1,3 +1,4 @@
+import type {osmuRoutes} from '../osmu/jobs.js';
 import {confirmedLessons,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
@@ -24,9 +25,11 @@ const options=z.object({repository:z.boolean(),knowledge:z.boolean(),logs:z.bool
 export const materialChoice=z.object({services:names.optional(),logId:z.uuid().optional()}).strict();
 type Scope=z.infer<typeof scope>;
 type Settings=z.infer<typeof options>;
-type Ticket={title:string;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
+type Ticket={title:string;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
 type Target={id:string;branch:string;repositories:string[];materials?:z.infer<typeof materialChoice>|undefined};
-type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>;
+type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|{
+ source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
+};
 type Receipt={key:string;expires:number;log:LogSummary};
 type Prepared={lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
  options:Settings;log?:LogSummary;key:string};
@@ -109,8 +112,10 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   repository:repositoryKnowledge,knowledge:(plan,stop)=>searchKnowledge(store,retrieval,plan,stop),
   logs:configuredLogSource(),...overrides
  };
+ const osmu=app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined;
+ const hasOsmu=()=>!!osmu?.available().length;
  const path='/api/issues/analysis';
- const settings=()=>({options:enabled(store),bindings:store.records<z.infer<typeof binding>>(links),logConfigured:!!providers.logs});
+ const settings=()=>({options:enabled(store),bindings:store.records<z.infer<typeof binding>>(links),logConfigured:!!providers.logs||hasOsmu()});
  app.get(path,async()=>settings());
  app.put(path,async req=>{
   store.putRecord(domain,'settings',options.parse(req.body));
@@ -135,7 +140,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   if(services.some(s=>!available.includes(s)))throw conflict('服务与分析仓库不匹配，请重新选择分析资料');
   const scopes=scoped.filter(s=>!s.service||services.includes(s.service));
   const account=store.getRecord<{config?:{username?:string}}>('auto-ut-report-config','main')?.config?.username;
-  const key=createHash('sha256').update(JSON.stringify([account,item.id,item.branch,[...item.repositories].sort(),moduleName,version,query,services,scopes])).digest('hex');
+  const key=createHash('sha256').update(JSON.stringify([account,item.id,item.branch,[...item.repositories].sort(),moduleName,version,query,services,scopes,ticket.occurredAt,ticket.detail])).digest('hex');
   // Pin document identities at selection time. Live scope can shrink while the
   // task queues or the model works, but cannot acquire a new folder or service.
   const pinned=new Map((options.knowledge?documentsFor(store,scopes,version):[]).map(d=>[d.id,{service:d.service,updatedAt:d.updatedAt}]));
@@ -163,7 +168,8 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const result:Prepared={moduleName,version,query,services,available,documents,lessons,options,key};
   if(item.materials?.logId){
    const receipt=store.getRecord<Receipt>(receipts,item.materials.logId);
-   if(!options.logs||!providers.logs||!receipt||receipt.expires<Date.now()||receipt.key!==key)throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
+   const allowed=receipt&&('source' in receipt.log?osmu:providers.logs);
+   if(!options.logs||!allowed||!receipt||receipt.expires<Date.now()||receipt.key!==key)throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
    result.log=receipt.log;
   }
   return result;
@@ -192,7 +198,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    knowledgeStatus='命中 '+knowledge.length+' 条，含已确认经验 '+hits.length+' 条';
   }
   return {moduleName,version,services,repositoryEnabled:options.repository,repositories,knowledgeStatus,knowledge,
-   logStatus:!options.logs?'已停用':log?'已获取脱敏摘要':providers.logs?'未获取':'未配置日志源',log};
+   logStatus:!options.logs?'已停用':log?'已获取脱敏摘要':providers.logs||hasOsmu()?'未获取':'未配置日志源',log};
  }
  // Follow-up calls share a budget even if Pi needs to correct its output format.
  function followUp(plan:Prepared,snapshot:Materials,save:()=>void):KnowledgeSearch|undefined{
@@ -250,7 +256,8 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  app.post(path+'/preview',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
-  return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.options.logs&&!!providers.logs};
+  return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.options.logs&&!!providers.logs,
+   canCollect:plan.options.logs&&hasOsmu()};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());
  purge();
@@ -266,8 +273,44 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   store.putRecord(receipts,logId,{log,key:plan.key,expires:Date.now()+15*60_000});
   return {logId,log};
  });
- // A revision sends evidence to the model again. A withdrawn document must not be sent.
- function checkExperience(snapshot?:Materials){
+ // Services come exclusively from this ticket's current, repository-scoped bindings.
+ // Only the job service can supply the aggregate. The browser never uploads log text.
+ if(osmu){
+  const material=z.object({services:names}).strict();
+  const source=target.extend({branch:branchName,materials:material});
+  function checked(item:z.infer<typeof source>){
+   const plan=prepare(read(item.id),item);
+   if(!plan.options.logs)throw conflict('服务日志能力已停用');
+   if(!plan.services.length)throw conflict('请先选择要采集的关联服务');
+   return plan;
+  }
+  const selection=z.object({environmentId:z.number().int().positive(),start:z.string(),end:z.string()}).strict();
+  app.post(path+'/osmu',async(req,reply)=>{
+   const {selection:range,...item}=source.extend({selection}).parse(req.body);
+   const plan=checked(item);
+   const job=osmu.start({...range,services:plan.services},plan.key);
+   return reply.code(202).header('Cache-Control','no-store').send({job});
+  });
+  app.post(path+'/osmu/summary',async(req,reply)=>{
+   const {jobId,...item}=source.extend({jobId:z.uuid()}).parse(req.body);
+   const plan=checked(item);
+   const job=osmu.read(jobId,plan.key);
+   if(job.status!=='finished')throw conflict('采集任务尚未完成，请查看采集进度');
+   const results=job.items.filter(i=>i.state==='downloaded'&&i.summary&&plan.services.includes(i.service));
+   if(!results.length)throw conflict('没有可用的日志摘要，可跳过日志继续分析');
+   const log:LogSummary={source:'osmu',environment:job.environment,start:job.start,end:job.end,
+    service:results.map(i=>i.service).join('、'),summary:results.map(i=>i.service+' · '+i.summary).join('\n')};
+   // Re-opening the same result does not create unbounded receipts.
+   const logId=job.id;
+   purge();
+   store.putRecord(receipts,logId,{log,key:plan.key,expires:Date.now()+15*60_000});
+   return reply.header('Cache-Control','no-store').send({logId,log});
+  });
+ }
+ // A revision sends evidence to the model again. Check withdrawals even for log-only plans.
+ function checkEvidence(snapshot?:Materials){
+  if(snapshot?.log&&!enabled(store).logs)
+   throw Object.assign(new FixError('服务日志能力已停用，请移除日志摘要后重新分析'),{statusCode:409});
   if(!snapshot?.knowledge.some(k=>k.documentId.startsWith('DTS')))return;
   const lessons=confirmedLessons(store,{id:'',modules:[snapshot.moduleName],version:snapshot.version,stage:'问题解决'});
   if(!enabled(store).knowledge||snapshot.knowledge.some(k=>k.documentId.startsWith('DTS')&&
@@ -275,15 +318,15 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    throw Object.assign(new FixError('原方案使用的问题单经验已撤回或待核实，请重新分析'),{statusCode:409});
  }
  function checkRevision(snapshot:Materials,repositories:string[]){
+  checkEvidence(snapshot);
   if(!snapshot.knowledge.length)return;
   const scopes=store.getRecord<z.infer<typeof binding>>(links,snapshot.moduleName)?.scopes??[];
   const selected=scopes.filter(s=>!s.service||snapshot.services.includes(s.service)&&s.repositories.some(r=>repositories.includes(r)));
   const available=documentsFor(store,selected,snapshot.version);
-  checkExperience(snapshot);
   if(!enabled(store).knowledge||snapshot.knowledge.some(k=>!k.documentId.startsWith('DTS')&&
    !available.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt)))
    throw Object.assign(new FixError('原方案使用的知识中心资料已撤回，请重新分析'),{statusCode:409});
  }
- return {prepare,collect,checkRevision,checkExperience,followUp};
+ return {prepare,collect,checkRevision,checkEvidence,followUp};
 }
 export type Materials=Awaited<ReturnType<ReturnType<typeof analysisRoutes>['collect']>>;

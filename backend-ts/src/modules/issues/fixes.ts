@@ -68,14 +68,19 @@ const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
  images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
-export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;occurredAt?:string|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
+function hasOsmuLog(info:WorkInput){
+ const log=info.materials?.log;
+ return log&&'source' in log&&log.source==='osmu';
+}
 function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
- // Preserve the signature format of existing single-repository plans.
+ // Only OSMU evidence depends on the ticket's occurrence time. Keep existing bindings intact.
  const url=r.repositories?[sources,bases]:sources[0]!.url;
- return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,...(info.materials?[info.materials]:[])])).digest('hex');
+ return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,
+  ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt]:[])])).digest('hex');
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store)){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
@@ -269,7 +274,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     checkSource(r);
     const info=reviewInput(r),sources=resolveSources(store,info.dependencies,r);
     if(action==='revise'&&info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
-    if(action==='approve')materials.checkExperience(info.materials);
+    if(action==='approve')materials.checkEvidence(info.materials);
     // Claim this version synchronously before waiting for a worker.
     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
     enqueue(r,sources,info,body.data.type==='revise'?body.data:{type:'approve'});
@@ -394,6 +399,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     return;
    }
    if(!info)throw new FixError('缺少问题单信息');
+   const checkEvidence=(repositories?:string[])=>{
+    if(!info.materials)return;
+    if(hasOsmuLog(info)&&read(r.id,undefined,true).occurredAt!==info.occurredAt)
+     throw new FixError('问题单发生时间已变更，请重新获取日志或移除摘要后重新分析');
+    if(repositories)materials.checkRevision(info.materials,repositories);
+    else materials.checkEvidence(info.materials);
+   };
    const git=(...args:string[])=>run(['git',...args],'Git '+args[0]);
    const checkRemoteBranch=async()=>{
     checkSource(r);
@@ -428,19 +440,19 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    if(action.type!=='approve'){
     if(action.type==='revise'){
-     if(info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
+     checkEvidence(sources.map(s=>s.name));
      r.note=action.note;saveInput(r,info);
     }
     const names=sources.map(s=>s.name);
     const context=()=>{
-     if(info.materials)materials.checkRevision(info.materials,names);
+     checkEvidence(names);
      return JSON.stringify({单据:info.context,分析资料:info.materials,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
     };
     const search=action.type==='start'&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;
     const analysis=await withKnowledgeChannel(search,signal,async env=>sources.length>1?
      reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo});
-    if(info.materials)materials.checkRevision(info.materials,names);
+    checkEvidence(names);
     const after=await inspectSources(parent,sources,r.branch,run,false);
     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
     const selected=bases.find(base=>base.name===analysis.repo);
@@ -462,7 +474,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    const url=sources.find(s=>s.name===r.repo)!.url;
    await checkRemoteBranch();
-   materials.checkExperience(info.materials);
+   checkEvidence();
    await git('switch','-c',r.source);
    const changes=await applyReview(r.dir,draft);
    r.files=changes.paths;r.summary=clean(changes.cause+'。'+changes.solution);r.step=2;save(r);
@@ -480,12 +492,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(!description)throw new FixError('缺少有效的修改内容，无法提交');
    const title='['+r.id+'][fix]'+description;
    await checkRemoteBranch();
-   materials.checkExperience(info.materials);
+   checkEvidence();
    await git('commit','-m',title);
    if(await git('rev-parse','HEAD^{tree}')!==tree||await git('rev-parse','HEAD^')!==head)throw new FixError('提交与验证快照不一致');
    if(await git('show','-s','--format=%s','HEAD')!==title)throw new FixError('提交信息与修复内容不一致，已停止上传');
    r.sha=await git('rev-parse','HEAD');r.step=4;save(r);log('stage',{sha:checkedSha(r.sha)});
-   materials.checkExperience(info.materials);
+   checkEvidence();
    await publish(r,run,url,{type:'upload',title},config,store,save,log);
   }catch(error){
    reason=failureReason(error,signal.aborted);

@@ -12,6 +12,7 @@ import { enhancePortalRefinements } from './portal-refinements.js';
     ['container/build','构建','容器运维','单分支、双分支对比、产物、日志'],
     ['container/deploy','部署','容器运维','快速部署、审阅 Values、服务进度'],
     ['container/operations','服务资源','容器运维','命名空间、资源、YAML 和变更预览'],
+    ['container/logs','日志采集','容器运维','自定义服务、采集时段与日志包下载'],
     ['environments/build','构建环境','配置中心','版本、工作目录与 SSH 连接测试'],
     ['environments/container','容器环境','配置中心','版本、业务面、管理面与 SSH 连接测试'],
     ['environments/vm','虚机环境','配置中心','虚拟机、SSH 账号、工作目录与连接测试'],

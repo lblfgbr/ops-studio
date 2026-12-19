@@ -14,6 +14,7 @@ import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
 import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
 import type {Materials} from '../src/modules/issues/analysis.js';
+import type {osmuRoutes} from '../src/modules/osmu/jobs.js';
 
 const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
 const source='main_w00000001_DTS10001';
@@ -38,7 +39,8 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>};
+type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
+ occurredAt?:string;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
 async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
@@ -63,8 +65,9 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  const screenshots=new ScreenshotStore(store);
+ if(materials?.osmu)app.decorate('osmu',materials.osmu);
  fixRoutes(app,store,()=>({title,detail:state.context,images:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
-  ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode}:{}),
+  ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode,occurredAt:materials.occurredAt}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
@@ -516,6 +519,43 @@ test('分析资料按启动时的提交采集，调整复用原始快照，审�
  assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
  assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
 });
+
+for(const action of ['revise','approve']){
+ test('OSMU 日志已停用或发生时间已变更时，不复用旧摘要 '+action,async t=>{
+  const service='demo-js',occurredAt='2026-01-01 12:00:00',summary='ERROR 1 行';
+  const data:AnalysisFixture={moduleName:'故障助手',versionCode:'27B',prompts:[],occurredAt,osmu:{
+   available:()=>[{id:1,name:'测试',url:'https://example.test'}],
+   read:id=>({id,environmentId:1,environment:'测试',start:'2026-01-01 11:30:00',end:'2026-01-01 12:30:00',
+    createdAt:new Date().toISOString(),status:'finished',items:[{service,state:'downloaded',summary,message:'已保存'}]})
+  }};
+  const {app,post,wait,state,store}=await fixture(t,undefined,{},data);
+  const api='/api/issues/analysis',repo='Other',services=[service];
+  store.putRecord('issue-analysis-links',data.moduleName,{moduleName:data.moduleName,scopes:[{service,repositories:[repo],documents:[],folders:[]}]});
+  const response=await app.inject({method:'POST',url:api+'/osmu/summary',payload:{
+   id:item.id,branch:item.branch,repositories:[repo],materials:{services},jobId:randomUUID()
+  }});
+  assert.equal(response.statusCode,200,response.body);
+  const logId=response.json<{logId:string}>().logId;
+  const start=await post('',{items:[{...item,repo,materials:{services,logId}}],review:true});
+  assert.equal(start.statusCode,200,start.body);
+  const seq=start.json<{ids:[string]}>().ids[0],first=await wait(seq);
+  assert.equal(first.state,'待确认',first.message);
+  assert.ok(data.prompts[0]?.includes(summary));
+  const changeLogs=(logs:boolean)=>app.inject({method:'PUT',url:api,payload:{repository:true,knowledge:true,logs}});
+  const submit=()=>post('/'+seq+'/'+action,action==='revise'?{version:1,note:'改为 3'}:{version:1});
+  assert.equal((await changeLogs(false)).statusCode,200);
+  const disabled=await submit();
+  assert.equal(disabled.statusCode,409);
+  assert.match(disabled.body,/日志能力已停用/);
+  assert.equal((await changeLogs(true)).statusCode,200);
+  data.occurredAt='2026-01-02 12:00:00';
+  assert.equal((await submit()).statusCode,200);
+  const stale=await wait(seq);
+  assert.equal(stale.state,'失败');
+  assert.match(stale.message,/已变化/);
+  assert.deepEqual([state.analyses,state.tests,state.uploads],[1,0,0]);
+ });
+}
 
 async function knowledgeFixture(t:TestContext,search:NonNullable<AnalysisFixture['search']>){
  const moduleName='故障助手',prompts:string[]=[];

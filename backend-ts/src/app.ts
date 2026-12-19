@@ -1,3 +1,5 @@
+import {dirname} from 'node:path';
+import {osmuRoutes} from './modules/osmu/jobs.js';
 import {issueRoutes} from './modules/issues/issues.js';
 import {knowledgeCenterRoutes} from './modules/knowledge/knowledge.js';
 import {ToolsService,toolsRoutes} from './modules/tools/tools.js';
@@ -61,6 +63,7 @@ export async function createApp(config: Config) {
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
+  app.decorate('osmu',osmuRoutes(app,store,environments,dirname(config.database)));
   issueRoutes(app,store,undefined,logs);
   return app;
 }
