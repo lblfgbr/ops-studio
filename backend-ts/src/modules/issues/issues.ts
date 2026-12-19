@@ -19,7 +19,7 @@ import {developmentVersion,developmentVersionCode,saveDevelopmentVersion} from '
 import {compile,findCard,version} from './rules.js';
 
 import {Models} from '../models/models.js';
-import {categorySignature,legacySignature,predict,ruleScan,signature,type Prediction} from './ai.js';
+import {categorySignature,initialInformation,legacySignature,predict,ruleScan,signature,type Prediction} from './ai.js';
 
 const settings=z.object({
  active:developmentVersionCode.default(''),
@@ -42,7 +42,9 @@ const batch=selection.extend({ids:selection.shape.ids.max(20),selectedOnly:z.boo
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
-const plain=(value:unknown,max=8000,limit=100000)=>sanitize(typeof value==='string'?value.slice(0,limit).replace(/<\/?(?:p|div|br|td|tr|li|h[1-6])\b[^>]*>/gi,' '):'',{allowedTags:[],allowedAttributes:{}}).replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim().slice(0,max);
+const plain=(value:unknown,max=8000,limit=100000,onImage?:(attrs:Record<string,string>)=>void)=>sanitize(typeof value==='string'?value.slice(0,limit).replace(/<\/?(?:p|div|br|td|tr|li|h[1-6])\b[^>]*>/gi,' '):'',{
+ allowedTags:[],allowedAttributes:{},onOpenTag(tag,attrs){if(tag==='img')onImage?.(attrs);}
+}).replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim().slice(0,max);
 type Call=Awaited<ReturnType<typeof client>>;
 
 function knowledge(store:TaskStore,cfg:Settings){
@@ -83,10 +85,18 @@ async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  return {comments,projects:[...projects],warnings};
 }
 function ticketFromRow(id:string,t:Record<string,unknown>){
+ let hasScreenshots=false;
+ // Detect replaced screenshots even when the visible text is unchanged. Keep no source URLs.
+ const sources=createHash('sha256');
+ const detail=plain(t.detailDesc,8000,maxScreenshotHtml,attrs=>{
+  hasScreenshots=true;
+  for(const key of ['src','data-src','data-original'])sources.update(attrs[key]??'').update('\0');
+ });
  return {id,title:plain(t.briefDesc,500),status:plain(t.dtsStatusName||t.dtsStatus,100),statusCode:plain(t.dtsStatus,60),severity:plain(t.serverityNoName||t.serverityNo,80),
   handler:plain(Array.isArray(t.currentHandler)?t.currentHandler.join(', '):t.currentHandler,200),
   b:plain(t.sProdBNoName,200),c:plain(t.sProdCNoName,200),feature:plain(t.sFeatureNoName,300),
-  detail:plain(t.detailDesc,8000,maxScreenshotHtml),solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
+  detail,...typeof t.detailDesc==='string'?{hasScreenshots}:{},...hasScreenshots?{imageSourceKey:sources.digest('hex')}:{},
+  solution:plain(t.sSolutionDesign,4000),comments:'',projects:new Array<string>(),warnings:new Array<string>(),updated:new Date().toISOString()};
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
@@ -313,6 +323,8 @@ async function syncTodos(call:Call,store:TaskStore,ctx:Context,queue:ReturnType<
      // A partial sync did not replace the description or the images it contains.
      html=undefined;
      ticket.detail=previous.detail;
+     if(previous.hasScreenshots!==undefined)ticket.hasScreenshots=previous.hasScreenshots;
+     if(previous.imageSourceKey)ticket.imageSourceKey=previous.imageSourceKey;
      if(previous.ai?.images)ticket.ai={images:previous.ai.images};
     }
     ticket.solution||=previous?.solution||'';
@@ -349,7 +361,10 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context){
   !name||name==='无法确定'||(!manual.module&&business?.review)?'请先识别或手动确认业务模块':
   !manual.category&&!category?.result?'请先手动确认问题单类型或重新分类':
   review?'识别结果待复核，请重新推断或修正业务模块':'';
- return {...t,closed:closed(t),cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},review,fixBlocked,manual,automatic,
+ // Derive a read-only fallback for older tickets without changing a signed analysis input.
+ const information=pending||category?.result?.信息初判?undefined:initialInformation(t,cfg,images);
+ const {imageSourceKey:_,...ticket}=t;
+ return {...ticket,closed:closed(t),cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},information,review,fixBlocked,manual,automatic,
   version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:{...automatic.module,...(manual.module?{name:manual.module,reason:'手动修正'}:{}),repositories}};
 
@@ -378,17 +393,38 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }
   if(row){
    const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
+   const titleChanged=row.briefDesc!==undefined&&t.title!==fresh.title;
+   const hadImages=t.hasScreenshots??!!(t.ai?.images?.items?.length||t.ai?.images?.notes.length);
+   const detailChanged=fresh.hasScreenshots!==undefined&&(fresh.detail!==t.detail||fresh.hasScreenshots!==hadImages||
+    t.imageSourceKey!==undefined&&fresh.imageSourceKey!==t.imageSourceKey);
+   const recovered=fresh.hasScreenshots!==undefined&&t.warnings?.includes('详情未更新');
    // Preserve the account snapshot and manual source while updating DTS status.
    t.status=fresh.status;t.statusCode=fresh.statusCode;
    if(row.currentHandler!==undefined)t.handler=fresh.handler;
    if(row.briefDesc!==undefined)t.title=fresh.title;
-   if(row.detailDesc!==undefined)t.detail=fresh.detail;
+   if(fresh.hasScreenshots!==undefined){
+    t.detail=fresh.detail;
+    t.hasScreenshots=fresh.hasScreenshots;
+    if(fresh.imageSourceKey!==undefined)t.imageSourceKey=fresh.imageSourceKey;
+    else delete t.imageSourceKey;
+    if(recovered)t.warnings=t.warnings.filter(w=>w!=='详情未更新');
+   }
+   if(titleChanged||detailChanged||recovered)delete t.ai?.category?.result?.信息初判;
+   if(detailChanged)delete t.ai?.images;
    if(row.sSolutionDesign!==undefined)t.solution=fresh.solution;
    if(row.sProdBNoName!==undefined)t.b=fresh.b;
    if(row.sProdCNoName!==undefined)t.c=fresh.c;
    if(JSON.stringify(t)!==before){
     delete t.syncKey;
-    store.putRecord('issue-data',id,t);
+    // Release only the ticket's references. Historical analyses own their previews.
+    if(detailChanged){
+     store.db.exec('BEGIN IMMEDIATE');
+     try{
+      screenshots.replace(id,[]);
+      store.putRecord('issue-data',id,t);
+      store.db.exec('COMMIT');
+     }catch(error){store.db.exec('ROLLBACK');throw error;}
+    }else store.putRecord('issue-data',id,t);
     queue.changed();
    }
   }

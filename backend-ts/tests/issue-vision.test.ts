@@ -15,7 +15,7 @@ const other={...kind,分类:'其它',理由:'初判原因'};
 const run=(html?:string,module=false,previous?:Prediction)=>predict(ticket,cfg,kb,providers,'test',
  new AbortController().signal,{module,category:true},previous,html);
 
-function mockModels(t:TestContext,answers:unknown[]){
+function mockModels(t:TestContext,answers:unknown[],imageAnswer='阶段二处理耗时 3 秒'){
  const downloads:string[]=[],requests:string[]=[],vision:string[]=[];
  const mock:typeof fetch=async(url,options)=>{
   if(!options?.body){
@@ -26,7 +26,7 @@ function mockModels(t:TestContext,answers:unknown[]){
   }
   const body=String(options.body),image=body.includes('image_url');
   (image?vision:requests).push(body);
-  const content=image?'阶段二处理耗时 3 秒':JSON.stringify(answers.shift());
+  const content=image?imageAnswer:JSON.stringify(answers.shift());
   return Response.json({choices:[{message:{content}}]});
  };
  t.mock.method(globalThis,'fetch',mock);
@@ -53,11 +53,67 @@ test('其它复核格式错误或证据无效时保留初判，以低置信度�
  const {requests}=mockModels(t,[other,{},other,{...kind,分析依据:['截图中显示异常']}]);
  for(let i=0;i<2;i++){
   const ai=await run();
-  assert.deepEqual(ai.category?.result,{...other,置信度:'低'});
+  assert.ok(ai.category?.result);
+  const {信息初判,...original}=ai.category.result;
+  assert.deepEqual(original,{...other,置信度:'低'});
+  assert.ok(信息初判);
+  assert.equal(信息初判.发生时间.状态,'未提供');
+  assert.equal(信息初判.详情截图.状态,'未评估');
+  assert.ok(Array.isArray(信息初判.建议补充));
   assert.equal(ai.category?.error,'');
   assert.match(ai.category?.sources.join(' ' )||'',/复核失败/);
  }
  assert.equal(requests.length,4);
+});
+
+test('分类同步核对环境和故障时间，分别评估问题描述、详情文字及截图',async t=>{
+ const 发生环境='测试环境中归档失败',发生时间='2026-04-12 09:15 再次复现';
+ const detail=发生环境+'。'+发生时间+'。日志见图。仅批量归档受影响。单个文件也失败。';
+ const 信息初判={发生环境,发生时间,问题描述:{状态:'清晰',说明:'标题说明归档排障缺少阶段日志'},
+  复现条件:['测试环境中归档失败'],影响范围:['仅批量归档受影响'],
+  资料矛盾:[{涉及:'影响范围',同一场景:true,依据一:'仅批量归档受影响',依据二:'单个文件也失败'}],
+  详情文本:{状态:'部分清晰',说明:'仅说明归档失败，未给出任务标识'},建议补充:['请提供归档任务标识']};
+ const {requests,vision}=mockModels(t,[{...kind,信息初判}],'清晰度：部分清晰\n任务阶段可见，任务标识模糊。');
+ const ai=await predict({...ticket,detail},cfg,kb,providers,'test',new AbortController().signal,
+  {module:false,category:true},{},detail+'<img src=/shot>');
+ assert.equal(requests.length,1);
+ assert.match(requests[0]!,/信息初判/);
+ assert.equal(vision.length,1);
+ for(const status of ['清晰','部分清晰','不清晰','无法判断'])assert.ok(vision[0]!.includes('清晰度：'+status));
+ const info=ai.category?.result?.信息初判;
+ assert.ok(info);
+ assert.equal(info.发生环境.状态,'已提供');
+ assert.equal(info.发生时间.状态,'已提供');
+ assert.match(info.发生环境.说明,/测试环境/);
+ assert.match(info.发生时间.说明,/2026-04-12 09:15/);
+ assert.equal(info.问题描述.状态,'清晰');
+ assert.equal(info.复现条件.状态,'已提供');
+ assert.equal(info.影响范围.状态,'待核实');
+ assert.match(info.资料矛盾[0]!,/仅批量归档受影响.*单个文件也失败/);
+ assert.equal(info.详情文本.状态,'部分清晰');
+ assert.equal(info.详情截图.状态,'部分清晰');
+ assert.ok(info.建议补充.some(line=>line.includes('归档任务标识')));
+});
+
+test('未提供的环境和时间不能成为证据，旧模型缺少初判或截图清晰度仍可分类',async t=>{
+ const 信息初判={发生环境:'生产环境',发生时间:'2026-06-08 10:30',问题描述:{状态:'清晰',说明:'标题已说明排障困难'},
+  详情文本:{状态:'不清晰',说明:'未提供详情文字'},建议补充:[]};
+ const {requests}=mockModels(t,[{...kind,信息初判},kind]);
+ const current=await run('无图');
+ const info=current.category?.result?.信息初判;
+ assert.ok(info);
+ assert.equal(info.发生环境.状态,'未提供');
+ assert.equal(info.发生时间.状态,'未提供');
+ assert.equal(info.详情截图.状态,'未提供');
+ assert.doesNotMatch(JSON.stringify([info.发生环境,info.发生时间]),/生产环境|2026-06-08/);
+ assert.equal(info.问题描述.状态,'清晰');
+ assert.equal(current.category?.result?.置信度,'高');
+ const legacy=await run('<img src=/old>');
+ assert.equal(legacy.category?.result?.分类,'易用性');
+ assert.equal(legacy.category?.result?.置信度,'高');
+ assert.ok(legacy.category?.result?.信息初判);
+ assert.equal(legacy.category.result.信息初判.详情截图.状态,'未评估');
+ assert.equal(requests.length,2);
 });
 
 test('详情图片按 HTML 语义解析并去重，限制主机及数量，两个模型共用摘要，重跑不再下载',async t=>{

@@ -91,6 +91,8 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.equal(res.json().items[0].job.stage,'queued');
   const [finished]=await settled(app);
   assert.equal(finished.module.name,'故障助手');
+  assert.equal(finished.information.详情截图.状态,'未评估');
+  assert.match(finished.information.详情截图.说明,/含有截图/);
   assert.equal(res.json().errors.length,1);
   assert.equal(finished.warnings.length,1);
   assert.equal(calls.filter(n=>n==='getDtsRelMrList').length,2);
@@ -308,6 +310,7 @@ test('截图下载失败时拦截自动解决，重新推断不重复下载，�
   await post('fetch',{ids:[id]});
   const [failed]=await settled(app);
   assert.equal(failed.ai.category.result.置信度,'低');
+  assert.equal(failed.ai.category.result.信息初判.详情截图.状态,'未识别');
   assert.equal(failed.review,true);
   await app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module:'查询服务'}});
   await post('infer',{ids:[id],version:false,module:false,category:true});
@@ -324,6 +327,7 @@ test('截图下载失败时拦截自动解决，重新推断不重复下载，�
   assert.equal(recovered.module.name,'查询服务');
   assert.ok(recovered.ai.category.sources.includes('截图摘要'));
   assert.equal(recovered.ai.category.result.置信度,'高');
+  assert.equal(recovered.ai.category.result.信息初判.详情截图.状态,'未评估');
   assert.equal(recovered.fixBlocked,'');
  }finally{globalThis.fetch=original;await app.close();store.close();}
 });
@@ -518,6 +522,8 @@ test('内嵌截图只交给视觉模型，按单号读取原图并保留识别�
   const [partial]=await settled(app);
   assert.equal(partial.detail,result.detail);
   assert.deepEqual(partial.ai.images,result.ai.images);
+  assert.equal(partial.ai.category.result.信息初判.详情截图.状态,'未评估');
+  assert.match(partial.ai.category.result.信息初判.详情文本.说明,/详情未更新/);
   assert.equal((await get(key)).statusCode,200);
   detailUnavailable=false;
   detailDesc=tag(second);

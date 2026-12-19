@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
 import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import {z} from 'zod';
 import {issueRoutes} from '../src/modules/issues/issues.js';
+import {ScreenshotStore} from '../src/modules/issues/screenshot-store.js';
 import {TaskStore} from '../src/platform/store.js';
 
 const id='DTS2026121600012',base='/api/issues',path=base+'/experience';
@@ -100,6 +102,51 @@ test('转出我的待处理后按单号跟踪，保留人工修正，仅实际�
  assert.equal(list.items[0].experience,'待合入');
  assert.equal(list.items[0].status,'已关闭');
  assert.equal(list.items[0].manual.category,'功能单');
+});
+
+test('经验回查只在资料变化时清除旧初判，详情变化释放单据截图但保留任务快照',async t=>{
+ const {app,store,state,post,absent}=await fixture(t);
+ const screenshots=new ScreenshotStore(store);
+ const previews=[1,2].map(n=>({id:randomUUID(),mime:'image/png' as const,data:Buffer.from([n])}));
+ const images={status:'已识别 2 张',notes:['旧截图一','旧截图二'],items:previews.map(p=>({state:'recognized',previewId:p.id}))};
+ const result={分类:'功能单',信息初判:{问题描述:{状态:'清晰',说明:'旧判断'}}};
+ const detail=state.remote.detailDesc;
+ state.remote.detailDesc=detail+'<img src="/one"><img src="/two">';
+ const cached={...store.getRecord<Record<string,unknown>>('issue-data',id),hasScreenshots:true,ai:{category:{result},images}};
+ store.putRecord('issue-data',id,cached);
+ screenshots.replace(id,previews);
+ const snapshot={detail,images:{items:images.items.slice(0,1)}};
+ store.putRecord('issue-fix-input','history',snapshot);
+ screenshots.capture(id,'history',[previews[0]!.id]);
+ async function refresh(){
+  await post(path+'/refresh',{id});
+  await absent();
+  return store.getRecord<typeof cached>('issue-data',id)!;
+ }
+ Object.assign(state.remote,{dtsStatus:'DTS011',dtsStatusName:'待验证'});
+ assert.deepEqual((await refresh()).ai,cached.ai);
+ state.remote.briefDesc='告警列表展示缺失';
+ const renamed=await refresh();
+ assert.deepEqual(renamed.ai.category.result,{分类:'功能单'});
+ assert.deepEqual(renamed.ai.images,images);
+ assert.deepEqual(screenshots.read(id,previews[1]!.id)?.data,previews[1]!.data);
+ store.putRecord('issue-data',id,{...renamed,ai:cached.ai});
+ state.remote.detailDesc=detail+'<img src="/replacement"><img src="/two">';
+ const changed=await refresh();
+ assert.equal(changed.hasScreenshots,true);
+ assert.equal(changed.ai.images,undefined);
+ assert.equal(changed.ai.category.result.信息初判,undefined);
+ assert.equal(screenshots.read(id,previews[1]!.id),undefined);
+ assert.deepEqual(store.getRecord('issue-fix-input','history'),snapshot);
+ assert.deepEqual(screenshots.read(id,previews[0]!.id)?.data,previews[0]!.data);
+ assert.equal((await app.inject(base)).json().items[0].information.详情截图.状态,'未评估');
+ state.remote.detailDesc=detail;
+ assert.equal((await refresh()).hasScreenshots,false);
+ const current=(await app.inject(base)).json().items[0];
+ assert.equal(current.information.详情截图.状态,'未提供');
+ assert.equal(current.manual.category,'功能单');
+ assert.equal(current.manual.module,'故障助手');
+ assert.equal(current.targetBranch,'patch/27B');
 });
 
 test('开发中和撤销不读取 MR，撤销停止批量回查，删除本地单据同时移除跟踪与纠正记录',async t=>{
