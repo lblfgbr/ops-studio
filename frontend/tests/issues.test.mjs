@@ -1294,6 +1294,60 @@ test('排查信息按任务加载，切换任务后忽略迟到响应，轮询�
  assert.deepEqual(writes,[]);
 });
 
+test('识别结果依次展示信息初判、资料矛盾和补充建议，所有内容只作纯文本',async t=>{
+ const {d,ticket,click}=await page(t,true);
+ const unsafe='<img src=x onerror="alert(1)">';
+ ticket.information={建议补充:['旧记录']};
+ ticket.ai={category:{result:{分类:'功能单',信息初判:{
+  发生环境:{状态:'已提供',说明:'详情 · 深圳实验室'},
+  发生时间:{状态:'未提供',说明:'没有故障时间。'},
+  问题描述:{状态:'清晰',说明:'已说明操作及预期曲线。'},
+  复现条件:{状态:'已提供',说明:'执行探测后刷新结果。'},
+  影响范围:{状态:'待核实',说明:'需确认受影响的端口。'},
+  详情文本:{状态:unsafe,说明:unsafe},
+  详情截图:{状态:'部分清晰',说明:'图 1 错误码模糊，图 2 识别失败。'},
+  资料矛盾:['标题称所有端口，正文只提到端口 1。',unsafe],
+  建议补充:['请确认发生时间。',unsafe]
+ }}}};
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ click('view');
+ assert.equal(d.querySelector('[data-initial]'),null);
+ d.querySelector('#ixdialog .iv-tabs [data-ix=result]').click();
+ const panel=d.querySelector('#ixdialog[open] [data-initial]');
+ assert.match(panel.nextElementSibling.textContent,/业务模块/);
+ assert.match(panel.textContent,/信息初判.*建议补充 2 项/s);
+ assert.deepEqual([...panel.querySelectorAll('dt')].map(el=>el.textContent),['发生环境','发生时间','问题描述','复现条件','影响范围','详情文本','详情截图']);
+ assert.deepEqual([...panel.querySelectorAll('dd b')].map(el=>el.textContent),['已提供','未提供','清晰','已提供','待核实',unsafe,'部分清晰']);
+ assert.match(panel.textContent,/深圳实验室.*执行探测后刷新结果.*需确认受影响的端口.*图 1 错误码模糊.*图 2 识别失败/s);
+ assert.match(panel.textContent,/资料待核实.*标题称所有端口，正文只提到端口 1。.*建议向提单人确认.*1\. 请确认发生时间。/s);
+ assert.equal(panel.textContent.split(unsafe).length-1,4);
+ assert.doesNotMatch(panel.textContent,/旧记录/);
+ assert.equal(panel.querySelector('img,[onerror]'),null);
+});
+
+test('旧单使用后端提供的信息初判，未评估截图不显示为模糊，无建议时不显示补充提示',async t=>{
+ const {d,ticket,click}=await page(t,true);
+ ticket.ai={category:{result:{分类:'性能单'}}};
+ ticket.information={详情截图:{状态:'未评估',说明:'已有摘要未注明清晰度。'},建议补充:[]};
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ click('result');
+ const panel=d.querySelector('#ixdialog[open] [data-initial]');
+ assert.match(panel.textContent,/详情截图.*未评估.*已有摘要未注明清晰度/s);
+ assert.doesNotMatch(panel.textContent,/不清晰|资料待核实|建议补充|建议向提单人确认/);
+});
+
+test('重新推断期间隐藏上次的信息初判和补充建议',async t=>{
+ const {d,ticket,click}=await page(t,true,{stage:'category',batch:'sample',category:true});
+ ticket.information={建议补充:['旧建议']};
+ ticket.ai={category:{result:{分类:'功能单',信息初判:ticket.information}}};
+ click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ click('result');
+ const drawer=d.querySelector('#ixdialog[open]');
+ assert.match(drawer.textContent,/后台推断/);
+ assert.equal(drawer.querySelector('[data-initial]'),null);
+ assert.doesNotMatch(drawer.textContent,/旧建议/);
+});
+
 test('问题详情查看当前截图，原图切换尺寸和加载失败均保留抽屉，任务使用独立快照',async t=>{
  const {w,d,ticket,click}=await page(t,true);
  const previewId='941bfbdc-c31a-417b-b62a-80e3eb7841f1';

@@ -8,12 +8,13 @@ import {issueCategories as labels} from '../../../../shared/issue-categories.js'
 import {runProcess} from '../../infrastructure/process.js';
 import {complete,Models} from '../models/models.js';
 import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
+import {assessInformation,type InformationAssessment} from './issue-information.js';
 import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
 
 type Providers=ReturnType<Models['current']>;
 type Knowledge=ReturnType<typeof compile>;
 type Options={text:boolean;vision:boolean;category:boolean;comments:boolean;mrs:boolean;active:string;enabled:boolean};
-type Input={id:string;title:string;status:string;severity:string;feature:string;detail:string;solution:string;comments:string;projects:string[];b:string;c:string;manual?:{raw:string;module?:string}};
+type Input={id:string;title:string;status:string;severity:string;feature:string;detail:string;solution:string;comments:string;projects:string[];b:string;c:string;manual?:{raw:string;module?:string};hasScreenshots?:boolean;warnings?:string[]};
 const confidence=z.enum(['高','中','低']).catch('低');
 const field=z.string().trim().max(300).catch('');
 const lines=z.union([z.string(),z.array(z.string())]).transform(v=>(typeof v==='string'?[v]:v).map(line=>line.trim()).filter(Boolean).slice(0,8).map(line=>line.slice(0,800)));
@@ -21,15 +22,22 @@ const business=z.object({
  业务:z.string().trim().min(1).max(200),子业务:field,分组:field,建议路由责任人:field,置信度:confidence,
  判断依据:lines,需澄清:z.boolean().catch(false),澄清问题:lines.optional(),命中特征:field,备注:field
 });
-const category=z.object({分类:z.enum(labels),置信度:confidence,理由:z.string().trim().min(1).max(2000),分析依据:lines,方案:z.string().trim().min(1).max(4000)});
+const category=z.object({分类:z.enum(labels),置信度:confidence,理由:z.string().trim().min(1).max(2000),分析依据:lines,方案:z.string().trim().min(1).max(4000),
+ 信息初判:z.unknown().optional()});
 type Business=z.infer<typeof business>;
 type Category=z.infer<typeof category>;
 type Trace={model:string;at:string;signature:string;sources:string[];error:string};
 export type Prediction={
  images?:{model:string;notes:string[];status:string;failed?:number;items?:ScreenshotItem[]};
  business?:Trace&{result:Business|null;review:boolean};
- category?:Trace&{result:Category|null};
+ category?:Trace&{result:(Category&{信息初判?:InformationAssessment})|null};
 };
+export function initialInformation(t:Input,cfg:Options,images?:Prediction['images'],raw?:unknown){
+ return assessInformation({
+  title:withoutAddresses(t.title),detail:withoutAddresses(t.detail),comments:cfg.comments?withoutAddresses(t.comments):'',
+  ...t.hasScreenshots!==undefined?{hasScreenshots:t.hasScreenshots}:{},...t.warnings?{warnings:t.warnings}:{}
+ },cfg.text&&cfg.vision?images:undefined,raw);
+}
 function digest(options:object,{text,vision}:Providers,rules:unknown){
  return createHash('sha256').update(JSON.stringify([options,text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,rules])).digest('hex');
 }
@@ -202,7 +210,8 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
     }
    }
    checkEvidence(info,result);
-   ai.category={...info,result};
+   const assessment=initialInformation(t,cfg,ai.images,result.信息初判);
+   ai.category={...info,result:{...result,信息初判:assessment}};
   }catch(error){ai.category={...info,error:reason(error),result:null};}
  }
  return ai;

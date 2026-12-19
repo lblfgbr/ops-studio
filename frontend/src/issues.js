@@ -1267,7 +1267,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.278 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.279 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content"><div class="kc-heading"><h1>${settings?'识别配置':runs?'解决任务':'问题单列表'}</h1>
 ${runs?`<div class="ixline">${analysis.active()?'<button class="kc-btn" data-fx="runs">返回解决任务</button>':'<button class="kc-btn" data-ia="settings">分析能力</button>'}<button class="kc-btn" data-ix="back">返回问题单列表</button></div>`:settings?`<div class="ixline" id="rc-tools">${recognition.tools()}</div>`:`<div class="ixline"><button class="kc-btn" data-ix="refresh" ${syncing?'disabled':''} title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span><span data-refresh-label>刷新列表</span></button><button class="kc-btn" data-ix="fetch" ${syncing?'disabled':''}>${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing||!dtsConfigured?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -1456,6 +1456,19 @@ root.addEventListener('submit',async e=>{
  if(e.target.id==='iv-target-form')return saveTarget(e.target);
  if(e.target.id==='fixForm')return launchFix(e.target);
 });
+function initialInformation(t){
+ const info=t.ai?.category?.result?.信息初判??t.information;
+ if(working(t)||!info)return '';
+ const fields=['发生环境','发生时间','问题描述','复现条件','影响范围','详情文本','详情截图'];
+ const conflicts=Array.isArray(info.资料矛盾)?info.资料矛盾:[];
+ const questions=Array.isArray(info.建议补充)?info.建议补充:[];
+ return `<section data-initial class="issue-inputs" aria-label="信息初判" style="--it-muted:var(--kc-muted)">
+  <div class="issue-input-head"><h3>${kcIcon('file')}信息初判</h3>${questions.length?'<small class="issue-privacy">建议补充 '+questions.length+' 项</small>':''}</div>
+  <dl>${fields.map(name=>`<dt>${esc(name)}</dt><dd><b>${esc(info[name]?.状态||'未评估')}</b>　${esc(info[name]?.说明)}</dd>`).join('')}</dl>
+  ${conflicts.length?`<p class="ixask"><b>资料待核实</b><br>${conflicts.map(esc).join('<br>')}</p>`:''}
+  ${questions.length?`<div class="issue-input-source"><b>建议向提单人确认</b>${questions.map((q,i)=>`<div>${i+1}. ${esc(q)}</div>`).join('')}</div>`:''}
+ </section>`;
+}
 function analysisPanel(t){
  const {business,category,images}=t.ai||{};
  const mod=working(t)&&t.job.module,kind=working(t)&&t.job.category;
@@ -1521,6 +1534,7 @@ function details(t,tab='view'){
   ${t.warnings?.length?'<p>'+esc(t.warnings.join('、'))+'</p>':''}`;
  const repos=repoList(t,moduleRepos(t));
  if(tab==='result')return header+common+`
+  ${initialInformation(t)}
   <h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||m.reason)}</h3>
   <p>问题类型　${esc(categoryOf(t)||'待确认')}</p>
   ${repos}
