@@ -115,9 +115,13 @@ export function createAnalysis({root,context,esc,request}){
    <div class="ia-line"><b>仓内知识 <small>目标分支 · ${esc(branch||'待填写')}</small></b>
     ${availableRepos.length>1&&!snapshot?select([['','全部关联仓'],...availableRepos.map(r=>[r,'仅 '+r])],scope,'data-scope aria-label="预览范围"'):''}
     <small>${data.repositoryEnabled?rows.length?rows.length+' 个仓':'请先指定代码仓':'已停用'}</small></div>
-   ${rows.map(r=>`<details><summary>${esc(r.repository)} <small title="${esc(r.revision)}">${r.revision?esc(r.revision.slice(0,9))+' · ':''}${esc(r.summary)}</small></summary>
-    ${!snapshot&&r.revision?'<p>仅供参考。新任务会重新校验分支并读取资料。</p>':''}
-    ${r.refs.map(ref=>`<p><b>${esc(ref.location)}</b>　${esc(ref.excerpt)}</p>`).join('')||'<p>'+esc(r.summary)+'</p>'}</details>`).join('')}
+   ${rows.map(r=>{
+    const summary=`${esc(r.repository)} <small title="${esc(r.revision||'')}">${r.revision?esc(r.revision.slice(0,9))+' · ':''}${esc(r.summary)}</small>`;
+    const note=!snapshot&&r.revision?'<p>仅供参考。新任务会重新校验分支并读取资料。</p>':'';
+    if(!r.refs.length)return `<div class="ia-status">${summary}${note}</div>`;
+    return `<details><summary>${summary}</summary>${note}
+     ${r.refs.map(ref=>`<p><b>${esc(ref.location)}</b>　${esc(ref.excerpt)}</p>`).join('')}</details>`;
+   }).join('')}
    ${rows.length>1?'<p>分析范围覆盖上列仓库，修复只改一个仓。涉及多仓联改时需拆分。</p>':''}
    ${snapshot?`<div class="ia-line"><b>关联服务</b>${esc(services.join('、')||'仅模块通用')}</div>`:
    `<div class="ia-line"><b>补充资料</b><small>按服务筛选知识中心和日志</small></div>

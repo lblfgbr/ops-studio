@@ -465,6 +465,20 @@ test('重抓后调整方案仍显示原任务的截图，新任务独立快照�
  assert.equal(screenshots.read(item.id,fresh.id),undefined);
 });
 
+test('仓内读取超时只写入脱敏诊断，继续生成方案且不将日志带入 Pi',async t=>{
+ const prompts:string[]=[];
+ const {begin,mr}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const timeout=AbortSignal.timeout;
+ t.mock.method(AbortSignal,'timeout',(ms:number)=>ms===15000?AbortSignal.abort(Error('private-timeout')):timeout(ms));
+ const run=await begin();
+ const events=mr.events.filter(e=>typeof e==='object'&&e&&'event' in e&&e.event==='repository_knowledge_failed');
+ assert.equal(events.length,1);
+ assert.partialDeepStrictEqual(events[0],{seq:run.seq,repository:item.repo,reason:'REPOSITORY_TIMEOUT',operation:'retrieve'});
+ assert.match(prompts[0]!,/仓内知识读取失败，继续依据代码分析/);
+ assert.doesNotMatch(prompts[0]!,/REPOSITORY_TIMEOUT|private-timeout/);
+ assert.doesNotMatch(JSON.stringify(events),/private-|ticket-v1|issue-review-|默认值/);
+});
+
 test('分析资料按启动时的提交采集，调整复用原始快照，审批核验快照且随任务删除',async t=>{
  const prompts:string[]=[];
  const {app,post,begin,wait,state,mr,store}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
@@ -592,6 +606,43 @@ test('知识中心停用或经验均已撤回时 Pi 不加载检索扩展且无�
  assert.equal((await enable(true)).statusCode,200);
  await begin();
  assert.equal(state.analyses,2);
+});
+
+test('Pi 的长方案在 4000 字以内无需重试，审阅和应用都保留全文',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-solution-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ for(const size of [601,4000]){
+  const solution='改'.repeat(size-1)+'完';
+  let calls=0;
+  const {summary,draft}=await reviewCode(root,async(_args,_label,_cwd,input)=>{
+   calls++;
+   assert.match(input??'',/cause 为 1 至 600 字。solution 为 1 至 4000 字/);
+   return JSON.stringify({cause:'说明缺失',solution,edits:[{path:size+'.md',before:'',after:'说明'}]});
+  },'');
+  assert.equal(calls,1);
+  assert.equal(summary.solution,solution);
+  assert.equal((await applyReview(root,draft)).solution,solution);
+ }
+});
+
+test('Pi 方案超限只重试一次并指出具体上限，根因和修改数量仍受限',async()=>{
+ const edit={path:'README.md',before:'',after:'说明'};
+ const plan={cause:'说明缺失',solution:'补充说明',edits:[edit]};
+ for(const [fields,reason] of [
+  [{solution:'改'.repeat(4001)},/字段 solution 超过 4000 字/],
+  [{cause:'因'.repeat(601)},/字段 cause 超过 600 字/],
+  [{edits:Array.from({length:41},()=>edit)},/字段 edits 超过 40 项/]
+ ] as const){
+  let calls=0;
+  await assert.rejects(reviewCode('.',async(_args,label,_cwd,input)=>{
+   if(++calls===2){
+    assert.match(label,reason);
+    assert.match(input?.split('上次输出').at(1)??'',reason);
+   }
+   return JSON.stringify({...plan,...fields});
+  },''),reason);
+  assert.equal(calls,2);
+ }
 });
 
 test('只读方案越界时指出修改序号和纠正方法，不泄露路径，不重试或修改工作区',async t=>{

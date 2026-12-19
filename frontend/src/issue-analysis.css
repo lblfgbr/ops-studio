@@ -36,7 +36,8 @@
 .ix [data-material],.ix details.ia-snapshot{margin:15px 0;padding:12px 0;border-top:1px solid var(--kc-line)}
 .ix .it-view details.ia-snapshot{padding:12px 20px}
 .ix .ia summary,.ix #ixdialog .ia summary,.ix #ixdialog .ia-snapshot>summary{font-size:13px;margin:6px 0;cursor:pointer;color:var(--kc-green)}
-.ix [data-material] details,.ix .ia-snapshot details{background:var(--kc-card);border:1px solid var(--kc-line);padding:5px 12px;border-radius:7px;margin:7px 0}
+.ix [data-material] details,.ix .ia-snapshot details,.ix .ia .ia-status{background:var(--kc-card);border:1px solid var(--kc-line);padding:5px 12px;border-radius:7px;margin:7px 0}
+.ix .ia .ia-status{padding-block:11px}
 .ix .ia-services{justify-content:flex-start;gap:12px 20px}
 .ix .ia-log{align-items:end}
 .ix .ia-log label{flex:1 1 115px;font-size:12px;color:var(--kc-muted)}
@@ -46,7 +47,7 @@
 .ix .ia summary::before{margin-right:6px}
 @media(max-width:650px){
  .ix [data-material] details summary,.ix .ia-snapshot details summary{display:block}
- .ix [data-material] details summary small,.ix .ia-snapshot details summary small{display:block;margin-top:3px}
+ .ix [data-material] details summary small,.ix .ia-snapshot details summary small,.ix .ia .ia-status small{display:block;margin-top:3px}
  .ix .ia-cap{grid-template-columns:minmax(0,1fr);padding:16px 0}
  .ix .ia-cap label{grid-area:auto;margin-top:6px}
  .ix .ia-cap small{display:block;margin:8px 0 0}

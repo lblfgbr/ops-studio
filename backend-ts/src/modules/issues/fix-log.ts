@@ -4,7 +4,7 @@ import {redactDiagnostic} from '../autout/diagnostics.js';
 
 type LogRun={id:string;iid?:string;seq:string;step:number;state:string;attempt:number};
 const stages=['拉取代码','修改代码','变更验证','提交代码','推送并创建 MR','已完成'];
-type Event='queued'|'started'|'stage'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'mr_heartbeat'|'mr_people_excluded'|'finished'|'interrupted';
+type Event='queued'|'started'|'stage'|'repository_knowledge_failed'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'mr_heartbeat'|'mr_people_excluded'|'finished'|'interrupted';
 export type TestReport={label:string;tests:number;passed:number;failures:number;errors:number;skipped:number;missing:number};
 export type CommandFailure={tool:string;operation:string;exitCode?:number;timedOut?:boolean;hint?:string};
 const setupLabels=new Map([

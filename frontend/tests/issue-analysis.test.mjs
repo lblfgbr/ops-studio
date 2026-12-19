@@ -35,7 +35,7 @@ function setup(t,route='analysis'){
    const available=body.repositories.map(repo=>repo==='AssistantService'?'网元查询':'报告导出');
    if(mock.preview)await mock.preview;
    return {moduleName:'故障助手',version:'27B',available,services:body.materials?.services??available.slice(0,1),
-    repositoryEnabled:true,repositories:[],knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:true,logStatus:'未获取'};
+    repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:true,logStatus:'未获取'};
   }
   if(path===api+'/logs'){
    if(mock.pending)await mock.pending;
@@ -141,6 +141,34 @@ test('创建任务时只传服务选择和摘要凭据，修改分支和单仓�
  assert.equal($('[data-summary]').textContent,'');
  assert.equal($('[data-service]').value,'报告导出');
  assert.equal(calls.filter(c=>c.path===api+'/logs').length,2);
+});
+
+test('预览中历史失败与待检出仓库的提示各展示一次，保留历史资料说明',async t=>{
+ const {analysis,$,mock}=setup(t,'preview');
+ mock.previous=[{repository:'AssistantService',revision:'a'.repeat(40),status:'unavailable',summary:'仓内知识读取失败，继续依据代码分析',refs:[]}];
+ await analysis.show();await tick();
+ const text=$('[data-material]').textContent;
+ assert.equal(text.match(/仓内知识读取失败/g)?.length,1);
+ assert.equal(text.match(/待校验分支后读取 AGENTS\.md/g)?.length,1);
+ assert.match(text,/上次分析 · 仓内知识读取失败/);
+ assert.match(text,/仅供参考。新任务会重新校验分支并读取资料/);
+});
+
+test('分析快照无引用时只显示一次仓库摘要，有引用的仓库仍可展开查看',t=>{
+ const {analysis,$,root}=setup(t);
+ const repositories=[
+  {repository:'AssistantService',revision:'a'.repeat(40),status:'unavailable',summary:'仓内知识读取失败，继续依据代码分析',refs:[]},
+  {repository:'AssistantWeb',revision:'b'.repeat(40),status:'ok',summary:'已读 AGENTS.md，引用 1 条',refs:[{location:'docs/a.md#L3',excerpt:'查询说明'}]}
+ ];
+ root.innerHTML=analysis.snapshot({moduleName:'故障助手',repositoryEnabled:true,repositories,knowledge:[]},'master');
+ assert.equal(root.textContent.match(/仓内知识读取失败/g)?.length,1);
+ assert.match(root.textContent,/AssistantService.*aaaaaaaaa/s);
+ assert.equal(root.querySelectorAll('.ia-snapshot details').length,1);
+ const refs=$('.ia-snapshot details');
+ assert.match(refs.querySelector('summary').textContent,/AssistantWeb/);
+ refs.querySelector('summary').click();
+ assert.ok(refs.open);
+ assert.match(refs.textContent,/docs\/a\.md#L3.*查询说明/s);
 });
 
 test('分析快照只读展示仓库版本、文档片段和日志，所有外部内容以纯文本呈现',t=>{

@@ -8,9 +8,9 @@ import {redactDiagnostic} from '../autout/diagnostics.js';
 import {Retrieval} from '../knowledge/retrieval.js';
 import {FixError} from './fix-log.js';
 import type {KnowledgeSearch} from './knowledge-channel.js';
-import {repositoryKnowledge} from './repository-knowledge.js';
+import {repositoryKnowledge,type RepositoryCheckout} from './repository-knowledge.js';
 import {configuredLogSource,fetchLogSummary,logSelection,type LogSource} from './analysis-logs.js';
-import {branchName,repo,type Baseline} from './fix-repositories.js';
+import {branchName,repo} from './fix-repositories.js';
 
 const label=z.string().trim().max(100).regex(/^[^\x00-\x1f]*$/);
 const unique=(values:string[])=>new Set(values).size===values.length;
@@ -176,7 +176,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const allowed=plan.documents();
   return hits.filter(d=>allowed.some(a=>a.id===d.documentId&&a.updatedAt===d.updatedAt));
  }
- async function collect(plan:Prepared,checkout?:{parent:string;bases:Baseline[]}){
+ async function collect(plan:Prepared,checkout?:RepositoryCheckout){
   const {moduleName,version,services,options,log}=plan;
   const repositories=options.repository&&checkout?await providers.repository({...checkout,query:plan.query,signal}):[];
   let knowledge:Awaited<ReturnType<typeof searchKnowledge>>=[],knowledgeStatus='已停用';

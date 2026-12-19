@@ -417,7 +417,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
     if(info.selection){
      r.message='读取本次分析资料';save(r);
-     info.materials=await materials.collect(info.selection,{parent,bases});
+     info.materials=await materials.collect(info.selection,{parent,bases,onFailure:event=>log('repository_knowledge_failed',event)});
      saveInput(r,info);
     }
    }else{

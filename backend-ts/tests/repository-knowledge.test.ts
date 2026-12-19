@@ -102,6 +102,56 @@ test('入口缺失时补查 README 和相对路径，逐仓降级并尊重任务
  await assert.rejects(search(bases,'在研版本',AbortSignal.abort()),{name:'AbortError'});
 });
 
+test('逐仓独立计时，前仓耗尽预算不影响后仓读取，取消任务仍立即停止',async t=>{
+ const {create,parent}=await fixture(t);
+ const bases=await Promise.all(['Website','Service'].map(name=>create(name,{'AGENTS.md':'检查诊断耗时。'})));
+ const events:unknown[]=[];
+ const input={parent,bases,query:'诊断',signal:new AbortController().signal,onFailure:(e:unknown)=>events.push(e)};
+ const timeout=AbortSignal.timeout;
+ let attempts=0;
+ t.mock.method(AbortSignal,'timeout',(ms:number)=>ms===15000&&++attempts===1?AbortSignal.abort():timeout(ms));
+ const rows=await repositoryKnowledge(input);
+ assert.deepEqual(rows.map(r=>r.status),['unavailable','ok']);
+ assert.equal(rows[1]!.refs[0]?.location,'AGENTS.md#L1');
+ assert.equal(attempts,2);
+ assert.equal(events.length,1);
+ assert.partialDeepStrictEqual(events[0],{repository:'Website',reason:'REPOSITORY_TIMEOUT'});
+ await assert.rejects(repositoryKnowledge({...input,signal:AbortSignal.abort()}),{name:'AbortError'});
+ assert.equal(events.length,1);
+});
+
+test('仓内知识读取隔离用户 Git 配置，仓库配置错误时仅记录受控诊断',async t=>{
+ const {create,parent}=await fixture(t);
+ const base=await create('Demo',{'AGENTS.md':'必须核对网元查询结果。'});
+ const previous=process.env.GIT_CONFIG_GLOBAL;
+ t.after(()=>{if(previous===undefined)delete process.env.GIT_CONFIG_GLOBAL;else process.env.GIT_CONFIG_GLOBAL=previous;});
+ const badConfig=join(parent,'private.gitconfig');
+ await writeFile(badConfig,'[invalid-section');
+ process.env.GIT_CONFIG_GLOBAL=badConfig;
+ const events:unknown[]=[];
+ const run=()=>repositoryKnowledge({parent,bases:[base],query:'网元查询',signal:new AbortController().signal,
+  onFailure:e=>events.push(e)});
+ assert.equal((await run())[0]?.status,'ok');
+ assert.equal(events.length,0);
+ await writeFile(join(parent,base.name,'.git','config'),'[invalid-section');
+ assert.equal((await run())[0]?.status,'unavailable');
+ assert.equal(events.length,1);
+ assert.partialDeepStrictEqual(events[0],{repository:'Demo',operation:'ls-tree',reason:'GIT_CONFIG_ERROR',exitCode:128});
+ assert.doesNotMatch(JSON.stringify(events),/invalid-section|private|网元查询|issue-docs-|fatal/);
+});
+
+test('无效提交产生受控 Git 退出码和阶段，不记录命令、路径、提交号或正文',async t=>{
+ const {create,parent}=await fixture(t);
+ const base=await create('Demo',{'AGENTS.md':'私有资料'});
+ const events:unknown[]=[];
+ const rows=await repositoryKnowledge({parent,bases:[{...base,sha:'1'.repeat(40)}],query:'内部详细描述',
+  signal:new AbortController().signal,onFailure:e=>events.push(e)});
+ assert.equal(rows[0]?.status,'unavailable');
+ assert.equal(events.length,1);
+ assert.partialDeepStrictEqual(events[0],{operation:'ls-tree',reason:'GIT_FAILED',exitCode:128,repository:'Demo'});
+ assert.doesNotMatch(JSON.stringify(events),/1111111111|fatal|issue-docs-|私有资料|内部详细描述|AGENTS\.md|--git-dir/);
+});
+
 test('普通相对路径支持中英文标识并限制每仓、每段与完整资料的长度',async t=>{
  const {create,search}=await fixture(t);
  const base=await create('Docs',{
