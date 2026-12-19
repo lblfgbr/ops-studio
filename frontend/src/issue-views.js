@@ -11,9 +11,9 @@ const icons={
 };
 const icon=name=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
-const scopes={mine:'待处理',closed:'已处理'};
-export function issueScopes({scope,mine,closed}){
- const counts={mine,closed};
+const scopes={mine:'待处理',closed:'已处理',ignored:'已忽略'};
+export function issueScopes({scope,mine,closed,ignored=0}){
+ const counts={mine,closed,ignored};
  return Object.entries(scopes).map(([key,label])=>
   `<button type="button" data-ix="${key}" aria-pressed="${scope===key}">${label}<span>${esc(counts[key])}</span></button>`).join('');
 }
@@ -22,19 +22,24 @@ export function issueHead({scope='mine',mode='list',sync}){
  return `<div class="ixline todo-head">
   <strong class="iv-scope-title">${scopes[scope]||'受影响的问题单'}</strong>
   <span role="status" class="iv-synced">${esc(sync)}</span>
-  ${scope==='closed'?'<button type="button" class="kc-btn quiet iv-back" data-ix="mine">返回待处理</button>':
+  ${scope==='closed'||scope==='ignored'?'<button type="button" class="kc-btn quiet iv-back" data-ix="mine">返回待处理</button>':
    `<div class="iv-views" role="group" aria-label="问题单视图">${[['list','列表'],['board','进度看板']].map(([key,title])=>
     `<button type="button" data-ix="mode" data-mode="${key}" aria-pressed="${mode===key}">${icon(key)}${title}</button>`).join('')}</div>`}
  </div>`;
 }
 
-export function issueClosedCells(t){
+export function issueDtsBadge(t){
+ const status=t.status||t.statusCode||'状态未知';
+ return `<span class="iv-dts-state${t.developerFix?'':' other'}">DTS · ${esc(status)}</span>`;
+}
+
+export function issueClosedCells(t,menu=''){
  const label=t.experience||'待核实',tone=label==='待确认'?'warm':label==='已确认'?'good':'plain';
  const next=label==='待确认'?'确认经验':label==='待合入'?'核对 MR':'查看经验';
  const link=t.experience?`<a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${next}</a>`:'';
  return `<td><span class="iv-tag iv-${tone}">${esc(label)}</span></td>
   <td class="ixops"><div>${link}
-   <button type="button" data-ix="records" data-id="${esc(t.id)}" ${link?'class="iv-records" aria-label="查看解决记录" title="查看解决记录"':''}>${link?icon('clock'):'解决记录'}</button>
+   ${menu&&link?'':`<button type="button" data-ix="records" data-id="${esc(t.id)}" ${link?'class="iv-records" aria-label="查看解决记录" title="查看解决记录"':''}>${link?icon('clock'):'解决记录'}</button>`}${menu}
   </div></td>`;
 }
 
@@ -153,6 +158,7 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
     <button type="button" data-ix="view" data-id="${esc(t.id)}">
      <span class="iv-card-top"><span>${esc(t.id)}</span>${issueBadge(stage,run)}</span>
      <strong>${esc(t.title||'无标题')}</strong>
+     ${issueDtsBadge(t)}
      <span class="iv-meta">${esc(t.module?.name||'归属不明')}<i></i>${esc(shortVersion(t.version))}</span>
     </button>
    </div>

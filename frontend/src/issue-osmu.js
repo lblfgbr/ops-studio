@@ -12,31 +12,44 @@ export function createIssueOsmu({api,request,esc,select}){
   const candidates=incidentWindows(ticket.title,ticket.detail,ticket.occurredAt);
   const initial=candidates.length===1?candidates[0]:null;
   const fields={logSource:'osmu',osmuTime:'自定义',osmuFrom:initial?.from||'',osmuTo:initial?.to||''};
-  let scope,update;
-  function defaults(body,data){
-   scope=JSON.stringify([body.branch,[...body.repositories].sort(),data.moduleName,data.version,data.available,
-    ticket.title,ticket.detail,ticket.occurredAt]);
-   const task=tasks.get(body.id);
-   if(task?.scope===scope){
-    Object.assign(fields,task.fields);
-    return task.services;
+  let scope,linkKey,update;
+  function syncScope(body,data){
+   const link=data.environmentLink??ticket.environmentLink;
+   const key=JSON.stringify([link?.state,link?.type,link?.id,link?.name,link?.match]);
+   if(key!==linkKey){
+    linkKey=key;
+    delete fields.osmuEnv;
    }
-   tasks.delete(body.id);
-   return data.available;
+   scope=JSON.stringify([body.branch,[...body.repositories].sort(),data.moduleName,data.version,data.available,
+    ticket.title,ticket.detail,ticket.occurredAt,linkKey]);
+   if(tasks.get(body.id)?.scope!==scope)tasks.delete(body.id);
+   return link;
+  }
+  function defaults(body,data){
+   syncScope(body,data);
+   const task=tasks.get(body.id);
+   if(!task)return data.available;
+   Object.assign(fields,task.fields);
+   return task.services;
   }
   function forget(){
    tasks.delete(ticket.id);
    update?.();
   }
-  function attach(body,environments,clear,logMarkup){
+  function attach(body,data,environments,clear,logMarkup){
    const box=node.querySelector('.ia-osmu'),status=node.querySelector('[data-log-status]');
    const gateway=node.querySelector('[data-gateway]'),source=node.querySelector('[data-evidence=logSource]');
    const {services}=body.materials;
    const field=(name,label,items)=>`<label>${label}${select(items,fields[name],'data-evidence="'+name+'"')}</label>`;
    if(!gateway)fields.logSource='osmu';
-   if(!environments.some(e=>String(e.id)===fields.osmuEnv))fields.osmuEnv=String(environments[0]?.id||'');
-   box.innerHTML=`<div class="ia-line ia-log">
-    ${field('osmuEnv','容器环境',environments.map(e=>[String(e.id),e.name]))}
+   // The service-specific preview may have a newer association than the ticket list.
+   const link=syncScope(body,data);
+   const linked=link?.state==='matched'&&link.type==='CONTAINER'&&environments.find(e=>e.id===link.id);
+   fields.osmuEnv??=linked?String(linked.id):'';
+   if(!environments.some(e=>String(e.id)===fields.osmuEnv))fields.osmuEnv='';
+   box.innerHTML=`<p>${linked?'关联环境 · '+esc(linked.name):'请选择本次采集使用的容器环境。'}</p>
+   <div class="ia-line ia-log">
+    ${field('osmuEnv','容器环境',[['','请选择环境'],...environments.map(e=>[String(e.id),e.name])])}
     ${field('osmuTime','时间段',ranges.map(v=>[v,v]))}
     <button type="button" class="kc-btn" data-osmu-collect>按服务列表采集</button>
    </div>

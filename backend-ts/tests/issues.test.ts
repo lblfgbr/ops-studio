@@ -170,7 +170,7 @@ test('DTS 客户端通过 JSON 和 SSE 读取单据，认证失败不泄露响�
 
 test('我的待处理按 Token 分页去重，缓存未变单据，失败保持旧快照，转出保留记录和修正',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:');
- const first={dtsBizNo:'DTS10001',briefDesc:'告警',updateAt:'a',sProdBNoName:'MAE-MIE V100R027C10B041'};
+ const first={dtsBizNo:'DTS10001',briefDesc:'告警',dtsStatus:'DTS009',updateAt:'a',sProdBNoName:'MAE-MIE V100R027C10B041'};
  const second={...first,dtsBizNo:'DTS10002'};
  let mode='pages',details=0;
  const pages:number[]=[];

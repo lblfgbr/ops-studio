@@ -22,6 +22,7 @@ import {TaskRunner} from './platform/tasks.js';
 import {taskRoutes} from './platform/routes.js';
 import {SshOperations} from './infrastructure/ssh.js';
 import {EnvironmentService,environmentRoutes} from './modules/environment/environment.js';
+import {environmentProbeRoutes} from './modules/environment/probes.js';
 import {BuildService,buildRoutes} from './modules/build/build.js';
 import {AutoUtService,autoUtRoutes} from './modules/autout/autout.js';
 import {ContainerResourceService,containerResourceRoutes} from './modules/containerresource/containerresource.js';
@@ -64,6 +65,7 @@ export async function createApp(config: Config) {
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
   app.decorate('osmu',osmuRoutes(app,store,environments,dirname(config.database)));
+  environmentProbeRoutes(app,store,environments,ssh);
   issueRoutes(app,store,undefined,logs);
   return app;
 }

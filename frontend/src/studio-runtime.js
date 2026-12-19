@@ -9,6 +9,8 @@ import './studio/record-layout.css';
 import './studio/portal-refinements.css';
 import './studio/workspace-navigation.css';
 import './studio/workspace-experience.js';
+import './environment-alerts.css';
+import {mountEnvironmentAlerts} from './environment-alerts.js';
 import './osmu-logs.css';
 import {mountOsmuLogs} from './osmu-logs.js';
 import './studio/review-rules.css';
@@ -37,6 +39,8 @@ async function refreshModelStatus(){
   for(const row of rows)row.textContent='读取失败';
  }
 }
+document.addEventListener('studio-render-layout',mountEnvironmentAlerts);
+mountEnvironmentAlerts();
 document.addEventListener('studio-render-layout',mountOsmuLogs);
 mountOsmuLogs();
 document.addEventListener('studio-render-layout',refreshModelStatus);

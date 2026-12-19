@@ -11,23 +11,24 @@ import {issueRoutes} from '../src/modules/issues/issues.js';
 
 const manual='DTS10001',assigned='DTS10002',missing='DTS10003',api='/api/issues';
 const response=(result:unknown)=>({content:[{text:JSON.stringify({status:'success',result})}]});
-const ticket=(id:string,status='待验证')=>({dtsBizNo:id,dtsStatusName:status,briefDesc:'故障诊断',updateAt:'same'});
+const ticket=(id:string,status='开发人员实施修改',code='')=>({dtsBizNo:id,...status?{dtsStatusName:status}:{},...code?{dtsStatus:code}:{},briefDesc:'故障诊断',updateAt:'same'});
 const todo=z.object({ids:z.array(z.string()),at:z.string(),account:z.string(),synced:z.boolean().optional()});
-const items=z.array(z.object({id:z.string(),closed:z.boolean(),cancelled:z.boolean(),manualTodoAt:z.string().optional()}));
+const items=z.array(z.object({id:z.string(),status:z.string(),closed:z.boolean(),cancelled:z.boolean(),developerFix:z.boolean(),ignored:z.boolean(),restoreScope:z.enum(['mine','closed','none']).optional(),manualTodoAt:z.string().optional()}));
 const list=z.object({todos:todo.nullable(),items});
 const fetched=z.object({items,errors:z.array(z.object({id:z.string()}))});
 
 async function fixture(t:TestContext){
  const directory=await mkdtemp(join(tmpdir(),'ops-issue-todos-'));
- const source={mine:new Set<string>(),tickets:new Map([manual,assigned].map(id=>[id,ticket(id)])),offline:false};
+ const source={mine:new Set<string>(),listed:new Map<string,ReturnType<typeof ticket>>(),
+  tickets:new Map([manual,assigned].map(id=>[id,ticket(id)])),offline:false,connections:0};
  const start=async()=>{
   const store=new TaskStore(join(directory,'state.sqlite')),app=Fastify();
   issueRoutes(app,store,async()=>async(method,params)=>{
-   if(method==='initialize')return {};
+   if(method==='initialize'){source.connections++;return {};}
    if(source.offline)throw Error();
    if(params.name==='getUserInfo')return response({displayName:'测试账号'});
    if(params.name==='listByVersionAndHead'){
-    const datas=[...source.mine].map(id=>source.tickets.get(id));
+    const datas=[...source.mine].map(id=>source.listed.get(id)??source.tickets.get(id));
     return response({total:datas.length,datas});
    }
    assert.equal(params.name,'batchQueryTicket');
@@ -44,7 +45,14 @@ async function fixture(t:TestContext){
  };
  let current=await start();
  t.after(async()=>{await current.stop();await rm(directory,{recursive:true,force:true});});
- return {source,get service(){return current;},restart:async()=>{await current.stop();current=await start();}};
+ async function ignore(ids:string[],ignored:boolean){
+  const before=source.connections;
+  const result=await current.post('/ignore',{ids,ignored});
+  assert.equal(result.statusCode,200,result.body);
+  assert.deepEqual(result.json(),{ids,ignored});
+  assert.equal(source.connections,before);
+ }
+ return {source,ignore,get service(){return current;},restart:async()=>{await current.stop();current=await start();}};
 }
 
 test('手动抓取先于待办同步，只有成功单按号去重入库；重启、同步覆盖和失败都不丢',async t=>{
@@ -94,26 +102,29 @@ test('重新抓取既不误加历史单，也不清除已手动加入的单；�
  assert.deepEqual((await service.sync()).ids,[]);
 });
 
-test('待验证、验证通过和挂起均不算关闭，关闭与撤销自动退出待办，重新打开后恢复手动单',async t=>{
+test('待处理仅保留开发人员修改节点，其他状态不改变原有关闭和撤销判断',async t=>{
  const {source,service}=await fixture(t);
  source.mine.add(manual);source.mine.add(assigned);
  await service.fetch([manual]);
- for(const status of ['待验证','验证通过','挂起','关闭','已关闭','已撤销','开发人员实施修改']){
+ for(const status of ['待验证','验证通过','挂起','关闭','已关闭','已撤销','开发人员实施修改','开发人员修改']){
   source.tickets.set(manual,ticket(manual,status));
   const closed=status==='关闭'||status==='已关闭';
-  const expected=closed||status==='已撤销'?[assigned]:[manual,assigned];
+  const developerFix=status==='开发人员实施修改'||status==='开发人员修改';
+  const expected=developerFix?[manual,assigned]:[assigned];
   assert.deepEqual((await service.sync()).ids,expected);
   const after=await service.read();
   assert.deepEqual(after.todos?.ids,expected);
+  assert.deepEqual(todo.parse(service.store.getRecord('issue-todos','current')).ids,[manual,assigned]);
+  assert.equal(after.items.find(item=>item.id===manual)?.developerFix,developerFix);
   assert.equal(after.items.find(item=>item.id===manual)?.closed,closed);
   assert.equal(after.items.find(item=>item.id===manual)?.cancelled,status==='已撤销');
  }
  source.mine.clear();await service.sync();
- for(const status of ['已关闭','退回开发']){
+ for(const status of ['已关闭','退回开发','开发人员修改']){
   source.tickets.set(manual,ticket(manual,status));
   const refreshed=await service.fetch([manual],true);
   assert.equal(refreshed.items[0]?.closed,status==='已关闭');
-  assert.deepEqual((await service.read()).todos?.ids,status==='已关闭'?[]:[manual]);
+  assert.deepEqual((await service.read()).todos?.ids,status==='开发人员修改'?[manual]:[]);
  }
 });
 
@@ -128,6 +139,118 @@ test('按号抓取已关闭单直接归档；不在个人待办时，后台回�
   await tick();
   const view=await service.read();
   assert.equal(view.items[0]?.closed,status==='已关闭');
-  assert.deepEqual(view.todos?.ids,status==='已关闭'?[]:[manual]);
+  assert.deepEqual(view.todos?.ids,status==='开发人员实施修改'?[manual]:[]);
+ }
+});
+
+test('仅节点码 DTS009 可认定开发修改，明确的其他节点、相似名称和未知状态均不进入待处理',async t=>{
+ const {source,service}=await fixture(t);
+ source.mine.add(manual);
+ for(const [name,code,developerFix] of [
+  ['','DTS009',true],['待验证','DTS009',false],['已关闭','DTS009',false],
+  ['开发人员修改完成','',false],['','DTS001',false],['','UNKNOWN',false],['','',false]
+ ] as const){
+  source.tickets.set(manual,ticket(manual,name,code));
+  const item=(await service.fetch([manual])).items[0]!;
+  assert.equal(item.developerFix,developerFix,name||code);
+  if(developerFix)assert.equal(item.status,'开发人员实施修改');
+  assert.equal(item.ignored,false);
+  assert.equal(item.closed,false);
+  assert.deepEqual((await service.sync()).ids,developerFix?[manual]:[]);
+  assert.equal((await service.read()).items[0]?.developerFix,developerFix);
+ }
+});
+
+test('同步时节点名称消失不能沿用旧判断，详情状态变更不拼接列表里的旧名称或旧编码',async t=>{
+ const {source,service}=await fixture(t);
+ source.mine.add(manual);
+ assert.deepEqual((await service.sync()).ids,[manual]);
+ source.tickets.set(manual,{...ticket(manual),dtsStatusName:''});
+ assert.deepEqual((await service.sync()).ids,[]);
+ assert.equal((await service.read()).items[0]?.developerFix,false);
+ source.listed.set(manual,ticket(manual,'待验证','DTS010'));
+ source.tickets.set(manual,ticket(manual,'','DTS009'));
+ assert.deepEqual((await service.sync()).ids,[manual]);
+ source.listed.set(manual,ticket(manual,'开发人员实施修改','DTS009'));
+ source.tickets.set(manual,ticket(manual,'已关闭'));
+ assert.deepEqual((await service.sync()).ids,[]);
+ assert.equal((await service.read()).items[0]?.closed,true);
+});
+
+test('批量忽略仅影响本地待处理，重启、同步及按号重抓保留标记，恢复时按最新状态筛选',async t=>{
+ const f=await fixture(t),ids=[assigned,manual];
+ f.source.mine.add(assigned);
+ await f.service.sync();
+ await f.service.fetch([manual]);
+ assert.deepEqual((await f.service.read()).todos?.ids,ids);
+ const snapshot=f.service.store.getRecord('issue-todos','current');
+ const before=(await f.service.app.inject(api)).json<{revision:string}>();
+ await f.ignore(ids,true);
+ assert.equal((await f.service.app.inject(api+'?since='+before.revision)).json().unchanged,undefined);
+ assert.deepEqual(f.service.store.getRecord('issue-todos','current'),snapshot);
+ const hidden=await f.service.read();
+ assert.deepEqual(hidden.todos?.ids,[]);
+ assert.equal(hidden.items.length,2);
+ assert.ok(hidden.items.every(item=>item.developerFix&&item.ignored&&item.restoreScope==='mine'));
+ await f.restart();
+ assert.deepEqual(await f.service.read(),hidden);
+ f.source.tickets.set(assigned,{...ticket(assigned),updateAt:'new'});
+ assert.deepEqual((await f.service.sync()).ids,[]);
+ assert.ok((await f.service.read()).items.every(item=>item.ignored&&item.restoreScope==='mine'));
+ for(const [id,selectedOnly] of [[manual,false],[assigned,true]] as const){
+  const item=(await f.service.fetch([id],selectedOnly)).items[0];
+  assert.ok(item?.ignored);
+  assert.equal(item.restoreScope,'mine');
+ }
+ assert.deepEqual(todo.parse(f.service.store.getRecord('issue-todos','current')).ids,[assigned]);
+ f.source.tickets.set(manual,ticket(manual,'已关闭'));
+ const closed=(await f.service.fetch([manual],true)).items[0]!;
+ assert.ok(closed.closed&&closed.ignored&&!closed.developerFix);
+ assert.equal(closed.restoreScope,'closed');
+ await f.ignore(ids,false);
+ const restored=await f.service.read();
+ assert.deepEqual(restored.todos?.ids,[assigned]);
+ assert.ok(restored.items.every(item=>!item.ignored&&item.restoreScope===undefined));
+ assert.equal(restored.items.find(item=>item.id===assigned)?.manualTodoAt,undefined);
+ f.source.tickets.set(manual,ticket(manual,'开发人员修改'));
+ await f.service.fetch([manual],true);
+ assert.deepEqual((await f.service.read()).todos?.ids,ids);
+});
+
+test('忽略后转出个人待办或离开开发节点，恢复去向随同步和重抓更新',async t=>{
+ const {source,service,ignore}=await fixture(t);
+ source.mine.add(assigned);
+ await service.sync();
+ await service.fetch([manual]);
+ await ignore([assigned,manual],true);
+ source.mine.clear();
+ await service.sync();
+ await tick();
+ const {items}=await service.read();
+ const transferred=items.find(item=>item.id===assigned);
+ assert.ok(transferred?.developerFix&&transferred.ignored);
+ assert.equal(transferred.restoreScope,'none');
+ assert.equal(items.find(item=>item.id===manual)?.restoreScope,'mine');
+ source.tickets.set(manual,ticket(manual,'待验证'));
+ assert.equal((await service.fetch([manual],true)).items[0]?.restoreScope,'none');
+ await ignore([assigned,manual],false);
+ assert.deepEqual((await service.read()).todos?.ids,[]);
+});
+
+test('忽略和恢复均先校验整批单号，非法参数或不存在的单据不改变已有记录',async t=>{
+ const {service,ignore}=await fixture(t);
+ await service.fetch([manual]);
+ for(const ignored of [true,false]){
+  const before=await service.read();
+  for(const [payload,code] of [
+   [{ids:[manual,missing],ignored},404],[{ids:[manual,'bad'],ignored},400],
+   [{ids:[],ignored},400],[{ids:[manual],ignored:String(ignored)},400]
+  ] as const){
+   const result=await service.post('/ignore',payload);
+   assert.equal(result.statusCode,code,result.body);
+   assert.deepEqual(await service.read(),before);
+  }
+  await ignore([manual],ignored);
+  assert.equal((await service.read()).items[0]?.ignored,ignored);
  }
 });

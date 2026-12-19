@@ -182,11 +182,12 @@ export function createAnalysis({root,context,esc,request}){
      }
     }
     const collect=!!(osmu&&data.canCollect);
-    const items=collect?await environments():[];
+    const items=collect?await environments(i>1):[];
     if(!current(i))return;
     delete node.dataset.logPending;
     node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect);
-    if(collect)osmu.attach(body,items,clear,logMarkup);
+    if(collect)osmu.attach(body,data,items,clear,logMarkup);
+    else osmu?.forget();
     if(!preview)node.querySelector('[data-scope]')?.remove();
     if(focus)node.querySelectorAll('[data-service]').forEach(el=>{if(el.value===focus)el.focus({preventScroll:true});});
    }catch(e){
@@ -248,7 +249,11 @@ export function createAnalysis({root,context,esc,request}){
  async function prepare(form,targets){
   const items=[...form.querySelectorAll('.fxitem')];
   let environments;
-  const list=()=>environments??=request('/api/osmu/environments').then(result=>result.items).catch(()=>[]);
+  // Share the initial lookup across tickets, but recheck availability on a new preview.
+  const list=refresh=>{
+   if(refresh||!environments)environments=request('/api/osmu/environments').then(result=>result.items).catch(()=>[]);
+   return environments;
+  };
   async function next(){
    while(form.isConnected&&items.length){
     const section=items.shift(),ticket=targets.find(t=>t.id===section.dataset.id);

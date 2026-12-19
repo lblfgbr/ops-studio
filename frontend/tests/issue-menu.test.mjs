@@ -21,9 +21,9 @@ async function setup(t,closed=false){
  w.HTMLElement.prototype.hidePopover=function(){this.removeAttribute('data-visible');};
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
- const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'待定位',updated:'2026-12-12T12:10:22Z',
+ const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,ignored:false,updated:'2026-12-12T12:10:22Z',
   ai:{business:{at:'2026-12-12T12:11:36Z'}},version:{code:'27B',branch:'master'},module:{name:'故障助手'},warnings:[],projects:[]}));
- if(closed)Object.assign(items[0],{status:'已关闭',closed:true,experience:'待确认'});
+ if(closed)Object.assign(items[0],{status:'已关闭',statusCode:'',developerFix:false,closed:true,experience:'待确认'});
  const runs=[{id:items[1].id,state:'分析中',seq:'new',created:'2026-12-12T12:30:30Z'},
   {id:items[0].id,state:'失败',seq:'prior',created:'2026-12-12T12:23:00Z',
    diagnostic:{at:'2026-12-12T12:23:32Z',stage:'只读分析',reason:'失败 <img src=x>'}}];
@@ -49,9 +49,10 @@ test('行尾菜单分组并对齐触发按钮，下方空间不足时翻转，�
  const second=$('#ixrows tr:nth-child(2) .iv-more');
  assert.equal(trigger.getAttribute('aria-controls'),menu.id);
  assert.equal(menu.getAttribute('role'),'menu');
- assert.equal(menu.querySelectorAll('[role=separator]').length,2);
+ assert.equal(menu.querySelectorAll('[role=separator]').length,3);
  assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(el=>el.textContent),
-  ['问题详情','解决记录','操作记录','试识别','修正识别结果','重新识别','重新抓取','删除本地记录']);
+  ['问题详情','解决记录','操作记录','试识别','修正识别结果','重新识别','重新抓取','移至已忽略','删除本地记录']);
+ assert.equal(menu.querySelector('[data-ix=ignore]').dataset.id,'DTS12345');
  trigger.getBoundingClientRect=()=>({right:w.innerWidth,top:w.innerHeight-46,bottom:w.innerHeight-16});
  Object.defineProperties(menu,{offsetHeight:{value:314},offsetWidth:{value:172}});
  trigger.click();assert.equal(trigger.getAttribute('aria-expanded'),'true');
@@ -62,7 +63,9 @@ test('行尾菜单分组并对齐触发按钮，下方空间不足时翻转，�
  key('End');assert.equal(d.activeElement.dataset.ix,'remove');
  key('Home');assert.equal(d.activeElement.dataset.ix,'view');
  key('Escape');assert.equal(d.activeElement,trigger);assert.equal(trigger.getAttribute('aria-expanded'),'false');
- key('ArrowUp',second);assert.equal(d.activeElement.dataset.ix,'trial');
+ key('ArrowUp',second);assert.equal(d.activeElement.dataset.ix,'ignore');
+ key('ArrowUp');assert.equal(d.activeElement.dataset.ix,'trial');
+ key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'ignore');
  key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'view');
  key('Tab');assert.equal(second.getAttribute('aria-expanded'),'false');
 });
@@ -102,17 +105,21 @@ test('打开操作记录与详情抽屉时保持同一张单，删除操作仍�
  assert.deepEqual(writes,[]);
 });
 
-test('从知识中心返回已处理，问题单行和解决记录指向同一份经验草稿，详情不提供修复操作',async t=>{
- const {$,writes}=await setup(t,true);
+test('已处理的行菜单可忽略单据，问题单行和解决记录指向同一份经验草稿，详情不提供修复操作',async t=>{
+ const {$,writes,trigger,menu,key}=await setup(t,true);
  const url='/knowledge.html#experience?id=DTS12345';
  assert.equal($('#iq-links-list [aria-pressed=true]').dataset.ix,'closed');
  assert.equal($('#ixrows .iv-experience').getAttribute('href'),url);
  assert.equal($('#ixrows .iv-experience').textContent,'确认经验');
+ trigger.click();
+ assert.equal(menu.querySelector('[data-ix=ignore]').dataset.id,'DTS12345');
+ assert.equal(menu.querySelector('[data-ix=remove],[data-ix=edit],[data-ix=again],[data-ix=refetch]'),null);
+ key('Escape');
  $('#ixrows [data-ix=records]').click();
  assert.equal($('#ixdialog .iv-experience').getAttribute('href'),url);
  $('#ixdialog [data-ix=view]').click();
  assert.equal($('[data-ticket-view]').dataset.id,'DTS12345');
- assert.equal($('#ixdialog .iv-more,#ixdialog [data-ix=edit],#ixdialog [data-ix=target]'),null);
+ assert.equal($('#ixdialog [data-ix=edit],#ixdialog [data-ix=target],#ixdialog [data-ix=remove]'),null);
  $('#ixdialog [data-ix=result]').click();
  assert.ok($('#ixdialog [data-ix=edit]'));
  assert.equal($('#ixdialog [data-ix=work],#ixdialog [data-ix=again],#ixdialog [data-fx=start]'),null);

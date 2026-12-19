@@ -14,6 +14,7 @@ import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
 import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
 import type {Materials} from '../src/modules/issues/analysis.js';
+import type {EnvironmentLink} from '../src/modules/issues/issue-environment.js';
 import type {osmuRoutes} from '../src/modules/osmu/jobs.js';
 
 const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
@@ -40,7 +41,7 @@ async function git(cwd:string,...args:string[]){
 }
 
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
- occurredAt?:string;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
+ occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
 async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
@@ -67,7 +68,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
  fixRoutes(app,store,()=>({title,detail:state.context,images:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
-  ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode,occurredAt:materials.occurredAt}:{}),
+  ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode,occurredAt:materials.occurredAt,environmentLink:materials.environmentLink}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
   context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
@@ -520,8 +521,8 @@ test('分析资料按启动时的提交采集，调整复用原始快照，审�
  assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
 });
 
-for(const action of ['revise','approve']){
- test('OSMU 日志已停用或发生时间已变更时，不复用旧摘要 '+action,async t=>{
+for(const change of ['发生时间','关联环境'])for(const action of ['revise','approve']){
+ test('OSMU 日志已停用或'+change+'已变更时，不复用旧摘要 '+action,async t=>{
   const service='demo-js',occurredAt='2026-01-01 12:00:00',summary='ERROR 1 行';
   const data:AnalysisFixture={moduleName:'故障助手',versionCode:'27B',prompts:[],occurredAt,osmu:{
    available:()=>[{id:1,name:'测试',url:'https://example.test'}],
@@ -548,7 +549,8 @@ for(const action of ['revise','approve']){
   assert.equal(disabled.statusCode,409);
   assert.match(disabled.body,/日志能力已停用/);
   assert.equal((await changeLogs(true)).statusCode,200);
-  data.occurredAt='2026-01-02 12:00:00';
+  if(change==='关联环境')data.environmentLink={id:2,name:'新环境',type:'VM',match:'手动关联',state:'matched'};
+  else data.occurredAt='2026-01-02 12:00:00';
   assert.equal((await submit()).statusCode,200);
   const stale=await wait(seq);
   assert.equal(stale.state,'失败');
