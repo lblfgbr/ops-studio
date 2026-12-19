@@ -85,28 +85,17 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       + '<span class="credential-line"><span>密码 ' + escapeHtml(password) + '</span><button type="button" data-copy-credential="' + prefix + 'Password" data-environment-id="' + environment.id + '">复制</button></span></div>'
   }
 
-  function sshCell(environment) {
-    const rootLine = environment.type === 'container'
-      ? '<span class="credential-line"><span>root / ' + escapeHtml(environment.rootPassword || '未配置') + '</span></span>'
-      : ''
-    return '<div data-label="SSH 地址"><strong class="mono">' + escapeHtml(environment.ip) + ':' + escapeHtml(environment.port) + '</strong>'
-      + '<span class="credential-line"><span>' + escapeHtml(environment.user) + (environment.type === 'vm' ? '' : ' / ' + escapeHtml(environment.password)) + '</span></span>' + rootLine + '</div>'
-  }
-
-  const expandedContainerEnvironments = new Set()
-
   function compactServiceEntry(environment, prefix, label) {
     const address = environment[prefix + 'Url']
     if (!address) return '<span><b>' + label + '</b><em>未配置</em></span>'
     const url = normalizeAddress(address)
-    let displayAddress = address
-    if (url) {
-      const parsed = new URL(url)
-      if (parsed.hostname === environment.ip) displayAddress = (parsed.port ? ':' + parsed.port : '同 SSH 主机') + (parsed.pathname === '/' ? '' : parsed.pathname)
-    }
-    const content = url
-      ? '<a href="' + escapeHtml(url) + '" title="' + escapeHtml(address) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(displayAddress) + '</a>'
-      : '<em class="mono">' + escapeHtml(address) + '</em>'
+    const parsed = url && new URL(url)
+    if (!parsed || parsed.username || parsed.password) return '<span><b>' + label + '</b><em>请检查地址</em></span>'
+    // The summary must not expose login parameters from a saved URL.
+    const path = parsed.pathname === '/' ? '' : parsed.pathname
+    const safeAddress = parsed.origin + path
+    const displayAddress = parsed.hostname === environment.ip ? (parsed.port ? ':' + parsed.port : '同 SSH 主机') + path : safeAddress
+    const content = '<a href="' + escapeHtml(safeAddress) + '" title="' + escapeHtml(safeAddress) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(displayAddress) + '</a>'
     return '<span><b>' + label + '</b>' + content + '</span>'
   }
 
@@ -136,6 +125,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     return originalEnvironmentEditor()
   }
 
+  const openEnvironmentRows = new Set()
   environmentTable = function () {
     const items = visibleEnvironments()
     const locked = selectedReleaseVersion().locked
@@ -143,29 +133,53 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       return '<div class="environment-empty"><h2>没有匹配的环境</h2><p style="margin-top:5px">' + (locked ? '历史版本为只读，可调整筛选条件查看已有环境。' : '调整筛选条件，或在当前发布版本下新增环境。') + '</p></div>'
     }
     const container = state.resourceType === 'container'
-    const head = container
-      ? '<div class="environment-row container-compact-row head"><span>环境</span><span>SSH 地址</span><span>业务面 / 管理面</span><span>连接状态</span><span>最近测试</span><span style="text-align:right">操作</span></div>'
-      : '<div class="environment-row head"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style="text-align:right">操作</span></div>'
+    const build = state.resourceType === 'build'
+    const rowClass = 'environment-row env-compact' + (build ? ' only-ssh' : '')
+    const disabled = locked || state.batch || testTokens.size ? ' disabled' : ''
+    const head = '<div class="' + rowClass + ' head"><span>环境</span><span>后台 SSH</span>'
+      + (build ? '' : '<span>业务面</span><span>管理面</span>') + '<span style="text-align:right">操作</span></div>'
     const rows = items.map(item => {
-      const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size)
-      const name = '<div class="environment-row-name"><span class="environment-kind-icon">' + (item.type === 'vm' ? '虚' : item.type === 'build' ? '构' : '容') + '</span><div><strong>' + escapeHtml(item.name) + '</strong>' + (item.type !== 'container' ? '<span class="mono">' + escapeHtml(item.workdir) + '</span>' : '<span class="badge environment-architecture ' + (item.architecture === 'aarch64' ? 'violet' : item.architecture === 'x86_64' ? 'brand' : '') + '" data-label="系统架构">' + architectureLabel(item.architecture) + '</span>') + '</div></div>'
-      const architecture = '<div data-label="系统架构"><span class="badge ' + (item.architecture === 'aarch64' ? 'violet' : 'brand') + '">' + architectureLabel(item.architecture) + '</span></div>'
-      const connectionStatus = '<div data-label="连接状态">' + environmentStatus(item) + '</div>'
-      const lastTest = '<div data-label="最近测试"><strong>' + escapeHtml(item.lastTest) + '</strong><span class="environment-cell-copy">' + escapeHtml(item.latency) + '</span></div>'
-      const userSelector = item.type === 'container'
+      const open = openEnvironmentRows.has(item.id)
+      const name = '<div class="environment-row-name"><strong title="' + escapeHtml(item.name) + '">' + escapeHtml(item.name)
+        + '</strong><span class="mono">' + escapeHtml(item.ip) + ':' + escapeHtml(item.port) + '</span></div>'
+      const probes = '<div class="env-probes" data-env-probes="' + item._apiId + '" data-kind="' + item.type + '"></div>'
+      const actions = '<div class="env-quick"><button type="button" data-edit-environment="' + item.id + '"' + disabled + '>编辑</button>'
+        + '<button type="button" data-env-expand="' + item.id + '" aria-controls="extra-' + item.id + '" aria-expanded="' + open + '">'
+        + (open ? '收起' : '详情') + '</button></div>'
+      const meta = '<div class="env-meta"><span class="environment-kind-icon">' + (container ? '容' : build ? '构' : '虚')
+        + '</span><div><strong>' + architectureLabel(item.architecture) + ' · ' + escapeHtml(item.user)
+        + '</strong><span class="environment-cell-copy mono">' + escapeHtml(item.workdir) + '</span></div></div>'
+      const entries = build ? '' : '<div class="container-entry-list">' + compactServiceEntry(item, 'businessPlane', '业务面')
+        + compactServiceEntry(item, 'managementPlane', '管理面') + '</div>'
+      const manual = '<div><span>SSH 测试　</span>' + environmentStatus(item)
+        + '<span class="environment-cell-copy">' + escapeHtml(item.lastTest) + ' · ' + escapeHtml(item.latency) + '</span></div>'
+      const userSelector = container
         ? '<select class="environment-filter compact" data-test-user="' + item.id + '" aria-label="测试账号"><option value="SOPUSER">sopuser</option><option value="ROOT" ' + (item.rootPasswordConfigured ? '' : 'disabled') + '>root' + (item.rootPasswordConfigured ? '' : '（未配置）') + '</option></select>'
         : ''
-      const detailButton = container ? '<button class="button small ghost" data-toggle-container-details="' + item.id + '">' + (expandedContainerEnvironments.has(item.id) ? '收起' : '详情') + '</button>' : ''
-      const actions = '<div class="environment-actions">' + userSelector + '<button class="button small" data-test-environment="' + item.id + '" ' + (unavailable ? 'disabled' : '') + '>测试连接</button>' + detailButton + '<button class="button small ghost" data-edit-environment="' + item.id + '" ' + (unavailable ? 'disabled' : '') + '>编辑</button><select class="environment-filter" data-more-environment="' + item.id + '" aria-label="更多操作" ' + (unavailable ? 'disabled' : '') + '><option value="">更多</option><option value="copy">复制 SSH 命令</option><option value="delete">删除环境</option></select></div>'
-      if (container) {
-        const ssh = '<div data-label="SSH 地址"><strong class="mono">' + escapeHtml(item.ip) + ':' + escapeHtml(item.port) + '</strong><span class="environment-cell-copy">sopuser · root</span></div>'
-        const entries = '<div class="container-entry-list" data-label="业务面 / 管理面">' + compactServiceEntry(item, 'businessPlane', '业务面') + compactServiceEntry(item, 'managementPlane', '管理面') + '</div>'
-        const main = '<div class="environment-row container-compact-row">' + name + ssh + entries + connectionStatus + lastTest + actions + '</div>'
-        return main + (expandedContainerEnvironments.has(item.id) ? containerDetails(item) : '')
-      }
-      return '<div class="environment-row">' + name + sshCell(item) + architecture + connectionStatus + lastTest + actions + '</div>'
+      const credentials = container || build ? '<button class="button small ghost" data-toggle-container-details="' + item.id + '" aria-expanded="false">查看账号</button>' : ''
+      const tools = '<div class="environment-actions">' + userSelector
+        + '<button class="button small" data-test-environment="' + item.id + '"' + disabled + '>测试连接</button>' + credentials
+        + '<select class="environment-filter" data-more-environment="' + item.id + '" aria-label="更多操作"' + disabled + '>'
+        + '<option value="">更多</option><option value="copy">复制 SSH 命令</option><option value="delete">删除环境</option></select></div>'
+      const extra = '<div class="env-extra" id="extra-' + item.id + '"' + (open ? '' : ' hidden') + '>' + meta + entries + manual + tools + '</div>'
+      return '<div class="' + rowClass + '">' + name + probes + actions + extra + '</div>'
     }).join('')
     return '<div class="environment-table">' + head + rows + '</div>'
+  }
+
+  function toggleCredentials(button, show) {
+    const panel = button.closest('.env-extra')
+    const item = environments.find(env => env.id === button.dataset.toggleContainerDetails)
+    if (!item) return
+    panel.querySelector('.container-detail-row')?.remove()
+    if (show) {
+      const details = item.type === 'build'
+        ? '<div class="container-detail-row"><div class="container-detail-grid">' + credentialDetail(item, 'huawei 密码', item.password, 'password') + '</div></div>'
+        : containerDetails(item)
+      panel.insertAdjacentHTML('beforeend', details)
+    }
+    button.setAttribute('aria-expanded', String(show))
+    button.textContent = show ? '隐藏账号' : '查看账号'
   }
 
   async function loadResources(initial = false) {
@@ -1242,12 +1256,25 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       updateDeploymentPickerSelection()
       return
     }
+    const toggle = event.target.closest?.('[data-env-expand]')
+    if (toggle) {
+      const id = toggle.dataset.envExpand
+      const panel = document.getElementById('extra-' + id)
+      const open = panel.hidden
+      if (open) openEnvironmentRows.add(id)
+      else {
+        openEnvironmentRows.delete(id)
+        const credentials = panel.querySelector('[data-toggle-container-details]')
+        if (credentials) toggleCredentials(credentials, false)
+      }
+      panel.hidden = !open
+      toggle.textContent = open ? '收起' : '详情'
+      toggle.setAttribute('aria-expanded', String(open))
+      return
+    }
     const containerDetailsButton = event.target.closest?.('[data-toggle-container-details]')
     if (containerDetailsButton) {
-      const id = containerDetailsButton.dataset.toggleContainerDetails
-      if (expandedContainerEnvironments.has(id)) expandedContainerEnvironments.delete(id)
-      else expandedContainerEnvironments.add(id)
-      render(false)
+      toggleCredentials(containerDetailsButton, containerDetailsButton.getAttribute('aria-expanded') !== 'true')
       return
     }
     if (event.target.closest?.('[data-deployment-candidates]')) return loadDeploymentCandidates()
