@@ -38,9 +38,6 @@
 .ix .ir-table .ixops :is(a,button){font-weight:550}
 .ix .ir-table .ixops [data-fx=plan]{background:var(--kc-pale);padding:7px 11px;border-radius:7px;border:1px solid #dbeadf}
 .ix .ir-table :is(button:not(:disabled),a):hover{text-decoration:underline}
-.ix #ixdialog .ip-review .ip-decision{margin-top:18px}
-.ix #ixdialog .ip-review .ip-buttons{flex-wrap:wrap;justify-content:flex-end;gap:8px}
-.ix #ixdialog .ip-buttons .kc-btn{padding:7px 11px;min-height:37px}
 @media(max-width:945px){
  .ix .ir-panel #ir-query{flex:1 1 200px;width:auto}
  .ix .ir-panel .ixbar{gap:9px}
@@ -82,5 +79,4 @@
  .ix .ir-panel .ixbar .kc-btn{order:2;margin-left:auto;padding-inline:9px}
  .ix .ir-panel .ir-selection{padding:9px 10px;gap:6px}
  .ix .ir-panel .ir-selection .kc-btn{padding-inline:9px}
- .ix #ixdialog .ip-buttons .kc-btn{font-size:12px;padding-inline:8px}
 }

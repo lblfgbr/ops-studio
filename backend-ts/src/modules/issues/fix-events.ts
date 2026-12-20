@@ -1,0 +1,55 @@
+import {z} from 'zod';
+import type {TaskStore} from '../../platform/store.js';
+import {redactDiagnostic} from '../autout/diagnostics.js';
+import type {PiActivity} from './fix-pi.js';
+
+type Activity=PiActivity|{kind:'stage'|'result'|'error';title:string;body:string};
+const payload=z.object({
+ version:z.number().int().positive(),time:z.iso.datetime(),
+ kind:z.enum(['stage','text','tool','result','error']),title:z.string().max(120),
+ body:z.string().max(4000),tool:z.string().max(32).optional()
+});
+const retained=512;
+
+// Only call this for validated, public plan fields. Neither the original
+// assistant message nor the edit proposal belongs in the replay history.
+function summary(value:string){
+ const text=redactDiagnostic(value);
+ if(/\[REDACTED\]|["'](?:edits|before|after)["']\s*:|\b(?:password|access[_-]?token|api[_-]?key|secret|credential|cookie|authorization)\b\s*[:=：]|(?:密码|密钥|口令|令牌)\s*[:=：]|[a-z]:[\\/]|(?:^|\s)\/(?:Users|home|root|private|var|tmp|etc)\//i.test(text))
+  return '详情已隐藏，请在方案中核对。';
+ return text.slice(0,4000);
+}
+
+export function fixEvents(store:TaskStore){
+ const db=store.db;
+ db.exec(`
+  CREATE TABLE IF NOT EXISTS issue_fix_events(
+   domain TEXT NOT NULL DEFAULT 'issue-fix' CHECK(domain='issue-fix'),
+   run TEXT NOT NULL, sequence INTEGER NOT NULL, payload TEXT NOT NULL,
+   PRIMARY KEY(run,sequence),
+   FOREIGN KEY(domain,run) REFERENCES domain_records(domain,id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TRIGGER IF NOT EXISTS issue_fix_events_trim AFTER INSERT ON issue_fix_events
+  WHEN NEW.sequence>${retained} BEGIN
+   DELETE FROM issue_fix_events WHERE run=NEW.run AND sequence<=NEW.sequence-${retained};
+  END;
+ `);
+ const insert=db.prepare(`INSERT INTO issue_fix_events(run,sequence,payload)
+  SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM issue_fix_events WHERE run=?`);
+ const select=db.prepare('SELECT sequence,payload FROM issue_fix_events WHERE run=? AND sequence>? ORDER BY sequence LIMIT 128');
+ function append(seq:string,version:number,entry:Activity){
+  try{
+   const body=entry.kind==='result'?summary(entry.body):entry.body;
+   const value=payload.parse({...entry,body,time:new Date().toISOString(),version});
+   insert.run(seq,JSON.stringify(value),seq);
+  }catch{
+   // A progress sink failure must never throw inside a child stdout callback
+   // or cause a successful external write to be treated as retryable.
+   process.stderr.write('[issues] 解决任务进度保存失败。\n');
+  }
+ }
+ function after(seq:string,cursor:number){
+  return select.all(seq,cursor).map(row=>({sequence:Number(row.sequence),...payload.parse(JSON.parse(String(row.payload)))}));
+ }
+ return {append,after};
+}

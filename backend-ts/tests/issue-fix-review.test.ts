@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
-import {runProcess} from '../src/infrastructure/process.js';
+import {runProcess,type ProcessResult} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
@@ -42,7 +42,8 @@ async function git(cwd:string,...args:string[]){
 
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
  occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
-async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture){
+type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>)=>Promise<ProcessResult>;
+async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture,pi?:PiFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -99,6 +100,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   if(args[0]==='pi'){
    materials?.prompts.push(input??'');
    state.analyses++;
+   assert.equal(args[args.indexOf('--mode')+1],'json');
    const tools=args[args.indexOf('--tools')+1],extension=args.indexOf('--extension');
    if(port||token){
     assert.ok(materials?.search&&port&&token);
@@ -112,6 +114,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
     assert.equal(extension,-1);
     assert.equal(tools,'read,grep,find,ls');
    }
+   if(pi){assert.ok(_line);return pi(_line);}
    if(customPlan)return ok(typeof customPlan==='function'?customPlan(state.analyses):customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
@@ -173,6 +176,70 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  }
  return {app,state,begin,wait,post,store,configure,mr,screenshots};
 }
+
+test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点回放，调整与删除不重放外部任务',async t=>{
+ let release=()=>{};
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const {app,wait,post,state,store,mr}=await fixture(t,undefined,{},undefined,async line=>{
+  const send=(event:unknown)=>line(JSON.stringify(event),false);
+  const call={toolCallId:'private-call',toolName:'read'};
+  send({type:'session',cwd:'/private/project'});
+  send({type:'message_end',message:{role:'user',content:'private-ticket'}});
+  send({type:'tool_execution_start',...call,args:{path:src,offset:1}});
+  await gate;
+  send({type:'tool_execution_end',...call,result:{content:'private-output'}});
+  const text=JSON.stringify({cause:'默认值错误',solution:'使用 2',edits:[{path:src,before:'a=1',after:'a=2'}]});
+  send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'thinking',thinking:'private-thought'},{type:'text',text}]}});
+  line('private-stderr',true);
+  // Raw capture truncation is normal in JSON mode when tool results are large.
+  return {exitCode:0,output:'private-capture',outputTruncated:true,outputChars:900000};
+ });
+ const origin=await app.listen({host:'127.0.0.1',port:0});
+ const result=await post('',{items:[item],review:true,note:'private-note'});
+ const seq=result.json<{ids:[string]}>().ids[0],url=base+'/'+seq+'/events';
+ let stream='';
+ try{
+  const response=await fetch(origin+url,{signal:AbortSignal.timeout(15000),headers:{Connection:'close'}});
+  assert.match(response.headers.get('content-type')??'',/text\/event-stream/);
+  const reader=response.body!.getReader(),decoder=new TextDecoder();
+  while(!stream.includes('正在读取 Demo.java')){
+   const part=await reader.read();
+   assert.equal(part.done,false);
+   stream+=decoder.decode(part.value,{stream:true});
+  }
+  assert.equal(store.getRecord<Run>('issue-fix',seq)?.state,'分析中');
+  assert.doesNotMatch(stream,/默认值错误|使用 2/);
+  release();
+  for(;;){
+   const part=await reader.read();
+   if(part.done)break;
+   stream+=decoder.decode(part.value,{stream:true});
+  }
+ }finally{release();}
+ assert.doesNotMatch(stream,/private-|thinking|edits|a=1|a=2|src\/main|w00000001/);
+ assert.match(stream,/已读取 Demo.java/);
+ assert.match(stream,/默认值错误/);assert.match(stream,/使用 2/);
+ assert.equal((await wait(seq)).state,'待确认');
+ const ids=[...stream.matchAll(/^id: (\d+)$/gm)].map(m=>Number(m[1]));
+ assert.deepEqual(ids,ids.map((_,i)=>i+1));
+ const last=ids.at(-1)!;
+ const replay=await app.inject({url:url+'?after=1',headers:{'last-event-id':String(last-1)}});
+ assert.equal([...replay.body.matchAll(/^id: /gm)].length,1);
+ assert.match(replay.body,/方案 V1 已生成/);
+ assert.equal((await app.inject(url+'?after='+last)).body,'');
+ assert.equal((await app.inject(url+'?after=-1')).statusCode,400);
+ assert.equal((await app.inject({url,headers:{'last-event-id':'NaN'}})).statusCode,400);
+ assert.equal((await app.inject(base+'/bad/events')).statusCode,400);
+ assert.equal((await post('/'+seq+'/revise',{version:1,note:'private-revision'})).statusCode,200);
+ assert.equal((await wait(seq)).plan?.version,2);
+ const newer=(await app.inject(url+'?after='+last)).body;
+ assert.match(newer,/方案 V2 已生成/);assert.doesNotMatch(newer,/"version":1|private-/);
+ assert.equal(state.analyses,2);assert.equal(state.uploads,0);
+ assert.doesNotMatch(JSON.stringify(mr.events),/private-|Demo\.java|默认值错误/);
+ assert.equal((await post('/remove',{seqs:[seq]})).statusCode,200);
+ assert.equal((await app.inject(url)).statusCode,404);
+ assert.equal(store.db.prepare('SELECT 1 FROM issue_fix_events WHERE run=?').get(seq),undefined);
+});
 
 const assignees=['x00000123','y00000456'];
 const denied='HTTP 400: The assignee user must be Committer or higher-level or setting in protected branches, or set the disable merge by self. Please check the following noAuthUsers: x00000123 (CH.00201400)';

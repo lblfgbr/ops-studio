@@ -3238,6 +3238,268 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
  #iq-flow dialog.iq-sheet[open].is-closing{transform:translateX(-100%);transition:transform 155ms cubic-bezier(.4,0,.65,.5)}
  #iq-flow dialog.iq-sheet[open].is-closing::backdrop{opacity:0;transition-duration:155ms}
 }
+/* 解决任务确认稿。任务与方案默认使用宽抽屉，单独打开问题详情保留原始宽度。 */
+#iq-flow .iq-sheet:has([data-layout-view]){
+ width:min(1140px,96vw);height:min(900px,94dvh);margin:auto;border-radius:15px;overflow:visible;
+ box-shadow:0 18px 64px #152d2836;transition:none;transform:none
+}
+#iq-flow .iq-sheet:has([data-layout-view])::backdrop{background:#152d2866}
+#iq-flow .iq-sheet:has([data-layout-view=B]){height:100dvh;margin:0 auto 0 0;border-radius:0 14px 14px 0}
+#iq-flow .iq-layout-demo{
+ position:absolute;inset:calc(100% + 8px) auto auto 50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px;
+ background:#183a30;color:white;border-radius:24px;box-shadow:0 4px 10px #14251e2b;padding:4px 9px;white-space:nowrap;font-size:13px
+}
+#iq-flow .iq-layout-demo button{border:0;border-radius:50%;color:inherit;background:none;width:29px;height:29px;font-size:17px;padding:0;cursor:pointer}
+#iq-flow .iq-layout-demo button:hover{background:#ffffff24}
+#iq-flow .iq-layout-demo select{height:28px;min-height:26px;max-width:115px;padding:2px 31px 2px 10px!important;border-radius:16px!important;cursor:pointer}
+#iq-flow [data-layout-view]{border-radius:inherit;overflow:hidden;--task-pad:clamp(20px,2.2vw,30px)}
+#iq-flow [data-layout-view] .iq-head{padding:15px var(--task-pad) 0;max-height:32dvh;overflow:auto}
+#iq-flow [data-layout-view] .iq-head h2{font-size:21px;margin:4px 0;line-height:1.45}
+#iq-flow [data-layout-view] .iq-sub{font-size:13px}
+#iq-flow [data-layout-view] .iq-subtabs{margin:6px 0 -1px;gap:26px}
+#iq-flow [data-layout-view] .iq-subtabs button{padding-block:9px 11px}
+#iq-flow .iq-task-seq{font-size:12px;color:var(--iq-dim);border-left:1px solid var(--iq-stroke);padding-left:11px}
+#iq-flow [data-layout-view] .iq-track{margin:0;padding:15px var(--task-pad);border-bottom:1px solid var(--iq-stroke);background:var(--kc-bg);flex:none}
+#iq-flow [data-layout-view] .iq-track li:not(:last-child):after{margin-inline:9px 16px}
+#iq-flow [data-layout-view] .iq-track li.past b{background:#dcefe6}
+#iq-flow [data-layout-view] .iq-scroll{padding:0}
+#iq-flow [data-layout-view] .iq-scroll:not(:has(.iq-review-grid)){padding:20px var(--task-pad);width:100%;max-width:940px;margin-inline:auto}
+#iq-flow [data-layout-view] .iq-foot{padding:13px var(--task-pad);gap:8px}
+#iq-flow [data-layout-view] .iq-foot .iq-hint{flex:1 1 200px;font-size:13px}
+#iq-flow [data-layout-view] .iq-foot button{font-size:13px;min-height:37px;padding:7px 13px}
+#iq-flow [data-layout-view] .iq-foot .iq-hint.iq-error{flex-basis:100%;overflow:auto;max-height:18dvh}
+#iq-flow .iq-review-grid{min-height:100%;display:grid;grid-template-columns:minmax(0,1fr) 34%;grid-template-rows:auto 1fr;align-content:start}
+#iq-flow .iq-review-grid>*{min-width:0;padding:22px var(--task-pad)}
+#iq-flow .iq-review-grid .iq-primary{padding-bottom:0}
+#iq-flow .iq-review-grid .iq-source{padding-top:0}
+#iq-flow .iq-review-grid .iq-activity{grid-row:1/3;grid-column:2;border-left:1px solid var(--iq-stroke);background:#fbfcfb}
+#iq-flow .iq-review-grid :is(.iq-plan-text,.iq-activity)>h3,#iq-flow .iq-status h3{
+ display:flex;gap:9px;align-items:center;flex-wrap:wrap;font-size:17px;font-weight:650;line-height:1.5
+}
+#iq-flow .iq-review-grid h3 .kc-icon{color:var(--iq-green)}
+#iq-flow .iq-review-grid .iq-plan-text>h3>span:not(.kc-icon){font-size:12px;color:var(--iq-green);padding:2px 7px;border-radius:5px;background:var(--iq-tint)}
+#iq-flow .iq-review-grid :is(h3,h4,summary) small{font-size:12px;font-weight:400;line-height:1.6;color:var(--iq-dim);margin-left:auto}
+#iq-flow .iq-plan-text section{border-top:1px solid var(--iq-stroke);margin-top:16px}
+#iq-flow .iq-plan-text h4{display:flex;gap:8px;align-items:baseline;margin:15px 0 7px;font-size:15px;line-height:1.5;font-weight:650}
+#iq-flow .iq-plan-text p{font-size:14px;color:#3e564b;line-height:1.75;white-space:pre-wrap}
+#iq-flow .iq-plan-text .iq-lead{margin:9px 0 0;font-size:16px;line-height:1.8;color:var(--iq-ink)}
+#iq-flow .iq-plan-text .iq-file{margin-top:6px;color:#3a554b;gap:8px}
+#iq-flow .iq-plan-text code{font:13px/1.6 ui-monospace,Consolas,monospace;min-width:0;overflow-wrap:anywhere}
+#iq-flow .iq-locate{margin:7px 0 0}
+#iq-flow .iq-locate summary,#iq-flow .iq-fold>summary{display:flex;align-items:center;gap:7px;list-style:none}
+#iq-flow .iq-locate summary::-webkit-details-marker,#iq-flow .iq-fold>summary::-webkit-details-marker{display:none}
+#iq-flow .iq-locate summary:after,#iq-flow .iq-fold>summary:after{content:"";height:6px;width:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 3px 1px}
+#iq-flow :is(.iq-locate,.iq-fold)[open]>summary:after{transform:rotate(225deg);margin-bottom:-3px}
+#iq-flow .iq-locate summary>span:not(.kc-icon){font-size:12px;white-space:nowrap}
+#iq-flow .iq-locate[open] summary>span:not(.kc-icon){display:none}
+#iq-flow .iq-locate p{padding:7px 14px;background:var(--kc-bg);font-size:13px}
+#iq-flow .iq-locate p:first-of-type{margin-top:8px}
+#iq-flow .iq-checks{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 15px;margin:0;color:#3e564b;font-size:14px;line-height:1.7}
+#iq-flow .iq-checks dd{margin:0}
+#iq-flow .iq-checks dt{color:var(--iq-dim)}
+#iq-flow .iq-fold{margin:17px 0 0;border-top:1px solid var(--iq-stroke)}
+#iq-flow .iq-fold>summary{padding:14px 0;font-weight:550;font-size:14px;color:var(--iq-green)}
+#iq-flow .iq-fold .iq-inputs{border:0;margin:0}
+#iq-flow .iq-feedback{background:var(--kc-bg);border-radius:9px;padding:16px;margin-bottom:18px}
+#iq-flow .iq-feedback textarea{font-size:14px;line-height:1.65}
+#iq-flow .iq-feedback p{color:var(--iq-dim);font-size:13px}
+#iq-flow .iq-status{border-radius:10px;background:var(--iq-tint);padding:17px 19px;margin-bottom:20px;color:var(--iq-green)}
+#iq-flow .iq-status p{margin-top:5px}
+#iq-flow .iq-activity ol{list-style:none;margin:17px 0 0;padding:0}
+#iq-flow .iq-activity li{position:relative;display:grid;grid-template-columns:56px minmax(0,1fr);gap:13px;padding:0 0 19px 21px;line-height:22px}
+#iq-flow .iq-activity li:last-child{padding-bottom:0}
+#iq-flow .iq-activity li:not(:last-child):before{position:absolute;content:"";left:4px;top:13px;height:calc(100% - 4px);width:1px;background:var(--iq-stroke)}
+#iq-flow .iq-activity li:after{position:absolute;content:"";left:1px;top:8px;width:7px;height:7px;border-radius:50%;background:#a3bbae}
+#iq-flow .iq-activity time{color:var(--iq-dim);font-size:12px;font-variant-numeric:tabular-nums}
+#iq-flow .iq-activity b{font-weight:550;font-size:14px}
+#iq-flow .iq-activity p{color:var(--iq-dim);font-size:13px;line-height:1.6;margin-top:3px}
+#iq-flow .iq-activity :is(.live,.latest){color:var(--iq-green)}
+#iq-flow .iq-activity .error{color:#af4539}
+#iq-flow .iq-activity li:is(.live,.latest,.error):after{background:currentColor;box-shadow:0 0 0 4px var(--iq-tint)}
+#iq-flow .iq-activity li.error:after{box-shadow:0 0 0 4px #ffebe6}
+#iq-flow [data-layout-view=B] .iq-review-grid{display:flex;flex-direction:column}
+#iq-flow [data-layout-view=B] .iq-activity{border:none;border-block:1px solid var(--iq-stroke);margin-top:20px}
+#iq-flow [data-layout-view=B] .iq-source .iq-fold{margin:0;border:0}
+#iq-flow [data-layout-view=C] .iq-review-grid{grid-template-columns:195px minmax(0,1fr);grid-template-rows:1fr}
+#iq-flow [data-layout-view=C] .iq-review-grid nav{padding:19px 13px;border-right:1px solid var(--iq-stroke)}
+#iq-flow [data-layout-view=C] [data-pane]{display:block;width:100%;font-size:14px;padding:11px 14px;margin-bottom:4px;color:var(--iq-dim);border-radius:7px;border:0;background:transparent;text-align:left;cursor:pointer}
+#iq-flow [data-layout-view=C] [data-pane]:hover{background:var(--kc-bg)}
+#iq-flow [data-layout-view=C] [data-pane][aria-pressed=true]{background:var(--iq-tint);color:var(--iq-green);font-weight:600}
+#iq-flow [data-layout-view=C] .iq-review-grid :is(.iq-activity,.iq-source,.iq-primary){grid-row:1;grid-column:2;background:white;border:0;padding-block:24px}
+#iq-flow [data-layout-view=C] :is([data-show]:not([data-show=main])>.iq-primary,[data-show]:not([data-show=events])>.iq-activity,[data-show]:not([data-show=inputs])>.iq-source){display:none}
+@container iq-drawer (min-width:821px){
+ #iq-flow [data-layout-view=A] .iq-activity{position:sticky;top:0;align-self:start;height:100cqh}
+}
+#iq-flow .iq-status time{margin-left:auto;font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+#iq-flow .iq-sheet:has([data-layout-view]) .iq-nav{gap:8px}
+#iq-flow .iq-sheet:has([data-layout-view]) .iq-head h2:focus{outline:0}
+@media(max-height:860px){
+ #iq-flow [data-layout-view] .iq-head{padding-top:11px}
+ #iq-flow [data-layout-view] .iq-track{padding-block:12px}
+ #iq-flow .iq-review-grid>*{padding-block:16px}
+ #iq-flow .iq-plan-text section{margin-top:13px}
+ #iq-flow .iq-plan-text h4{margin-top:12px}
+ #iq-flow .iq-fold{margin-top:13px}
+ #iq-flow [data-layout-view] .iq-foot{padding-block:11px}
+}
+@container iq-drawer (max-width:980px){
+ #iq-flow [data-layout-view]{--task-pad:20px}
+ #iq-flow .iq-review-grid{grid-template-columns:minmax(0,1fr) 36%}
+ #iq-flow .iq-activity li{column-gap:9px;padding-left:17px}
+ #iq-flow [data-layout-view] .iq-foot .iq-hint{font-size:12px}
+ #iq-flow [data-layout-view] .iq-foot button{padding-inline:10px}
+}
+@container iq-drawer (max-width:820px){
+ #iq-flow [data-layout-view] .iq-track{padding-block:10px;font-size:12px}
+ #iq-flow [data-layout-view] .iq-head{padding-top:9px}
+ #iq-flow [data-layout-view] .iq-head h2{font-size:18px}
+ #iq-flow [data-layout-view] .iq-subtabs{gap:10px;margin-top:4px}
+ #iq-flow [data-layout-view] .iq-subtabs button{font-size:13px;padding-block:7px 9px}
+ #iq-flow .iq-review-grid,#iq-flow [data-layout-view=C] .iq-review-grid{display:flex;flex-direction:column}
+ #iq-flow .iq-review-grid .iq-activity{background:#fbfcfb;border:0;border-block:1px solid var(--iq-stroke);margin-top:18px}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary{display:contents}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-status{order:-2;margin:15px var(--task-pad) 0}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-plan-text{padding-inline:var(--task-pad)}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-activity{order:-1;margin:14px 0 0}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-fold{margin-inline:var(--task-pad)}
+ #iq-flow [data-layout-view=A][data-stage=running] .iq-primary>.iq-plan-text{margin-top:14px}
+ #iq-flow .iq-source .iq-fold{margin-top:0;border:0}
+ #iq-flow [data-layout-view=C] .iq-review-grid nav{display:flex;gap:4px;padding:9px var(--task-pad) 0;border:0}
+ #iq-flow [data-layout-view=C] .iq-review-grid [data-pane]{padding:7px 0;font-size:13px;text-align:center}
+ #iq-flow [data-layout-view=C] .iq-review-grid :is(.iq-primary,.iq-source,.iq-activity){margin:0;padding-block:12px}
+ #iq-flow [data-layout-view] .iq-foot{padding-block:9px}
+ #iq-flow [data-layout-view] .iq-foot .iq-actions{gap:6px}
+}
+@container iq-drawer (max-width:650px){
+ #iq-flow [data-layout-view]{--task-pad:15px}
+ #iq-flow [data-layout-view] .iq-task-seq{display:none}
+ #iq-flow [data-layout-view] .iq-head>.iq-line:first-child{gap:2px}
+ #iq-flow [data-layout-view] .iq-head :is(.iq-inline,.iq-nav){gap:3px}
+ #iq-flow [data-layout-view] .iq-nav button{width:26px;height:28px}
+ #iq-flow [data-layout-view] .iq-head h2{font-size:17px;margin-block:4px 2px}
+ #iq-flow [data-layout-view] .iq-head .iq-sub{font-size:12px}
+ #iq-flow [data-layout-view] .iq-track li{flex:1;flex-direction:column;gap:4px}
+ #iq-flow [data-layout-view] .iq-track li:after{display:none}
+ #iq-flow [data-layout-view] .iq-track{padding-inline:4px}
+ #iq-flow [data-layout-view] .iq-foot .iq-hint{flex-basis:100%}
+ #iq-flow [data-layout-view] .iq-foot .iq-actions{width:100%}
+ #iq-flow [data-layout-view] .iq-foot .iq-actions:has([data-iq=approveNext]){display:grid;grid-template-columns:1fr 1.4fr}
+ #iq-flow [data-layout-view] .iq-foot .iq-actions:has([data-iq=approveNext]) [data-iq=adjust]{grid-column:1;grid-row:1}
+ #iq-flow [data-layout-view] .iq-foot .iq-actions:has([data-iq=approveNext]) [data-iq=approve]{grid-column:2;grid-row:1}
+ #iq-flow [data-layout-view] .iq-foot button{font-size:13px;padding:6px 9px;min-height:35px}
+ #iq-flow .iq-review-grid :is(.iq-plan-text,.iq-activity)>h3,#iq-flow .iq-status h3{font-size:16px;gap:6px}
+ #iq-flow .iq-plan-text .iq-lead{font-size:15px}
+ #iq-flow .iq-status{padding:13px}
+ #iq-flow .iq-activity li{padding-bottom:12px}
+ #iq-flow .iq-plan-text .iq-file{align-items:flex-start}
+ #iq-flow .iq-plan-text code{font-size:12px}
+ #iq-flow .iq-plan-text section{margin-top:13px}
+ #iq-flow .iq-plan-text h4{margin-top:12px}
+}
+@media(max-height:620px){
+ #iq-flow [data-layout-view] .iq-head{max-height:25dvh;overflow:auto}
+ #iq-flow [data-layout-view] .iq-track{padding-block:7px}
+ #iq-flow [data-layout-view] .iq-foot{max-height:29dvh;overflow:auto}
+ #iq-flow [data-layout-view] .iq-track li:not([aria-current]):not(.past){display:none}
+}
+@media(min-width:821px) and (max-height:780px){
+ #iq-flow [data-layout-view] .iq-subtabs{margin-top:1px}
+ #iq-flow [data-layout-view] .iq-subtabs button{padding-block:7px 9px}
+ #iq-flow [data-layout-view] .iq-track{padding-block:10px}
+ #iq-flow .iq-plan-text section{margin-top:10px}
+ #iq-flow .iq-plan-text h4{margin:9px 0 4px}
+ #iq-flow .iq-plan-text .iq-file,#iq-flow .iq-locate{margin-top:4px}
+ #iq-flow .iq-checks{row-gap:4px}
+}
+
+/* 抽屉右缘可用鼠标、触摸或键盘调整，分栏随抽屉实际宽度变化。 */
+#iq-flow .iq-sheet{container:iq-drawer / inline-size}
+#iq-flow .iq-sheet:has(.iq-resize){width:var(--drawer-width,min(666px,100vw));max-width:100vw}
+#iq-flow .iq-sheet:has([data-layout-view=A]){width:var(--drawer-width,min(1160px,94vw));height:100dvh;margin:0 auto 0 0;border-radius:0 14px 14px 0}
+#iq-flow .iq-sheet:has([data-layout-view=B]){width:var(--drawer-width,min(838px,100vw))}
+#iq-flow .iq-sheet:has(.iq-layout-demo){height:calc(100dvh - 52px);margin-block:0;bottom:auto}
+#iq-flow .iq-sheet:has([data-layout-view=C]){margin-inline:auto}
+#iq-flow .iq-resize{position:absolute;inset:0 0 0 auto;width:12px;cursor:ew-resize;touch-action:none;z-index:5;display:grid;align-items:center;justify-items:end;user-select:none}
+#iq-flow .iq-resize span{width:9px;height:66px;border:1px solid #afd1c1;border-right:0;border-radius:6px 0 0 6px;background:var(--iq-tint);display:grid;place-items:center}
+#iq-flow .iq-resize span:after{content:"";height:28px;width:4px;border-inline:1px solid var(--iq-green)}
+#iq-flow .iq-resize:is(:hover,:focus-visible),#iq-flow .iq-resizing .iq-resize{box-shadow:inset -3px 0 var(--iq-green)}
+#iq-flow .iq-resizing{user-select:none;cursor:ew-resize}
+#iq-flow [data-layout-view=A] .iq-review-grid{grid-template-columns:minmax(0,1fr) 40%}
+#iq-flow [data-layout-view] .iq-scroll:has(.iq-review-grid){container-type:size}
+#iq-flow .iq-review-grid .iq-activity{padding:0 20px 0 18px;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#f8faf9}
+#iq-flow .iq-stage-log{padding-block:15px;overflow:auto;min-height:0;scrollbar-width:thin}
+#iq-flow .iq-stage-log h3{display:flex;align-items:center;gap:7px;font-size:15px}
+#iq-flow .iq-output-bar,#iq-flow .iq-output-tools{display:flex;align-items:center;gap:16px;flex:none}
+#iq-flow .iq-output-bar{border-bottom:1px solid var(--iq-stroke);padding-top:4px}
+#iq-flow .iq-activity button,#iq-flow .iq-subtabs [data-pi=zoom]{border:0;background:none;color:var(--iq-green);font-weight:550;cursor:pointer;font-size:13px;padding:7px 0}
+#iq-flow .iq-output-bar button{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+#iq-flow .iq-output-bar button[aria-pressed]{padding:11px 0 10px;color:var(--iq-dim);font-weight:500;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+#iq-flow .iq-output-bar button[aria-pressed=true]{color:var(--iq-green);font-weight:650;border-color:currentColor}
+#iq-flow .iq-output-bar button[data-pi=expand]{margin-left:auto;color:var(--iq-dim)}
+#iq-flow .iq-activity button:hover,#iq-flow .iq-tool-group summary:hover{color:var(--iq-green)}
+#iq-flow .iq-stream{flex:1;display:flex;flex-direction:column;min-height:0}
+#iq-flow [data-output-view=output] .iq-stage-log,#iq-flow [data-output-view=steps] .iq-stream{display:none}
+#iq-flow .iq-output-tools{font-size:12px;color:var(--iq-dim);min-height:42px;border-top:1px solid var(--iq-stroke);gap:12px}
+#iq-flow .iq-pi-status{display:inline-flex;align-items:center;gap:4px;margin-right:auto;white-space:nowrap}
+#iq-flow .iq-pi-status .kc-icon{color:var(--iq-green)}
+#iq-flow .iq-stream button{font-size:12px;color:var(--iq-dim);white-space:nowrap}
+#iq-flow .iq-output{overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;flex:1;min-height:0;scrollbar-width:thin;padding:20px 5px 22px 0}
+#iq-flow .iq-pi-context{display:none;max-width:80%;width:fit-content;white-space:pre-wrap;margin:0 0 26px auto;padding:10px 16px;background:#f1f4f2;border-radius:17px;font-size:14px;line-height:1.7}
+#iq-flow .iq-pi-thread{display:flex;flex-direction:column;gap:13px;font-size:14px;color:#25322d}
+#iq-flow .iq-activity .iq-pi-message p{color:inherit;font-size:inherit;line-height:1.8;white-space:pre-wrap;margin:0}
+#iq-flow .iq-pi-message strong{display:block;margin:3px 0 5px;font-weight:650}
+#iq-flow .iq-pi-error{color:#a03224}
+#iq-flow .iq-pi-break{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--iq-dim);margin-top:6px}
+#iq-flow .iq-pi-break:after{content:"";flex:1;height:1px;background:var(--iq-stroke);margin-left:4px}
+#iq-flow .iq-pi-thread code{font:12px/1.65 ui-monospace,Consolas,monospace;color:#47554f;background:#ebf0ed;padding:1px 5px;border-radius:5px}
+#iq-flow .iq-tool-group{margin:0}
+#iq-flow .iq-tool-group summary{display:flex;align-items:center;gap:7px;list-style:none;line-height:24px;color:var(--iq-dim);width:fit-content}
+#iq-flow .iq-tool-group summary::-webkit-details-marker{display:none}
+#iq-flow .iq-tool-group summary .kc-icon,#iq-flow .iq-tool-group summary svg{width:15px;height:15px;flex:none}
+#iq-flow .iq-tool-group summary .kc-icon:last-child{margin-left:-3px}
+#iq-flow .iq-tool-group[open] summary .kc-icon:last-child{transform:rotate(90deg)}
+#iq-flow .iq-tool-list{border-left:1px solid var(--iq-stroke);padding:3px 0 3px 16px;margin:8px 0 2px 7px}
+#iq-flow .iq-tool-line+.iq-tool-line{margin-top:15px}
+#iq-flow .iq-tool-line>div{display:flex;align-items:center;gap:7px;font-weight:550}
+#iq-flow .iq-tool-line time{margin-left:auto;font-weight:400}
+#iq-flow .iq-tool-line p{margin:4px 0 0;color:var(--iq-dim);font-size:13px}
+#iq-flow .iq-tool-list .iq-pi-file{display:block;width:fit-content;margin-top:7px}
+#iq-flow .iq-pi-working{display:flex;align-items:center;gap:9px;font-size:13px;line-height:24px;color:var(--iq-dim);margin-top:13px}
+#iq-flow .iq-pi-working:empty{display:none}
+#iq-flow .iq-pi-working:before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--iq-green);margin-inline:4px 1px}
+#iq-flow .streaming .iq-output:has(.iq-pi-working:empty) .iq-pi-message:last-child p:after{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;background:currentColor;border-radius:50%;margin-left:4px}
+@media (prefers-reduced-motion:no-preference){
+ #iq-flow .iq-pi-working:before{animation:iq-working 1.3s infinite ease-in-out}
+}
+@keyframes iq-working{0%,100%{opacity:.4}50%{opacity:1;box-shadow:0 0 0 4px var(--iq-tint)}}
+#iq-flow .iq-subtabs [data-pi=zoom]{margin-left:auto;display:none}
+#iq-flow :is([data-layout-view=B],[data-layout-view=C]) .iq-subtabs [data-pi=zoom]{display:block}
+#iq-flow [data-layout-view]:is([data-layout-view=B],[data-layout-view=C]) .iq-activity{height:max(330px,85cqh);padding-block:0}
+#iq-flow [data-layout-view] .iq-review-grid[data-pi-wide]{display:block}
+#iq-flow [data-layout-view] .iq-review-grid[data-pi-wide]>:not(.iq-activity){display:none}
+#iq-flow [data-layout-view] .iq-review-grid[data-pi-wide]>.iq-activity{display:flex;height:100cqh;border:0;margin:0;background:white;padding:0 max(var(--task-pad),calc((100% - 750px)/2))}
+#iq-flow [data-pi-wide] .iq-pi-context{display:block}
+#iq-flow [data-pi-wide] .iq-pi-thread{gap:15px;font-size:15px}
+#iq-flow [data-pi-wide] .iq-tool-group summary{font-size:14px}
+#iq-flow .iq-panel .iq-output-return{display:none}
+#iq-flow .iq-panel:has([data-pi-wide]) .iq-foot>:not(.iq-output-return){display:none}
+#iq-flow .iq-panel:has([data-pi-wide]) .iq-output-return{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:var(--iq-dim)}
+@container iq-drawer (max-width:820px){
+ #iq-flow [data-layout-view] .iq-activity{height:max(320px,78cqh);padding:0 var(--task-pad)}
+ #iq-flow [data-layout-view] .iq-subtabs [data-pi=zoom]{display:block}
+ #iq-flow [data-layout-view] .iq-subtabs{justify-content:flex-start;gap:14px}
+}
+@container iq-drawer (max-width:530px){
+ #iq-flow [data-layout-view] .iq-subtabs{gap:7px;justify-content:space-between}
+ #iq-flow [data-layout-view] .iq-subtabs button{font-size:12px;padding-inline:0}
+ #iq-flow [data-layout-view] .iq-subtabs [data-pi=zoom]{margin:0}
+ #iq-flow .iq-output-bar{gap:11px}
+}
+@media(max-width:650px){
+ #iq-flow .iq-resize{display:none}
+ #iq-flow .iq-sheet:has(.iq-resize){width:100vw;border-radius:0}
+}
+
 #iq-rec .rec-page .rec-more{margin-block:16px 0}
 #iq-rec dialog .rec-title{margin-bottom:10px}
 #iq-rec dialog .iq-actions,#iq-rec dialog [role=alert]:not(:empty){margin-top:19px}
@@ -19473,16 +19735,403 @@ function createIssueFlow(){
    return `<section><h3>${title}<span class="kc-count">${set.length}</span></h3>${set.map(card).join('')||'<div class="iq-none">暂无单据</div>'}</section>`;
   }).join('')}</div>`;
  }
+ // 任务详情确认稿。A 居中对照，B 单栏抽屉，C 分区阅读。三种布局共享同一份离线任务。
+ const layouts={A:'双栏抽屉',B:'单栏抽屉',C:'分区阅读'};
+ let layout=Object.hasOwn(layouts,flowParams.get('variant'))?flowParams.get('variant'):'A';
+ const previewTasks=['review','pi','execute'];
+ const showSwitcher=flowParams.has('variant')||previewTasks.includes(example);
+ function switcher(){
+  if(!showSwitcher)return '';
+  return `<div class="iq-layout-demo" role="group" aria-label="离线演示布局">
+   <button type="button" data-layout="-1" aria-label="上一个布局">←</button><span>${layout} · ${layouts[layout]}</span><button type="button" data-layout="1" aria-label="下一个布局">→</button>
+   <select aria-label="演示场景" data-example>${[['review','方案审阅'],['pi','Pi 分析'],['execute','执行修复'],['failed','验证失败']].map(([key,title])=>`<option value="${key}" ${example===key?'selected':''}>${title}</option>`).join('')}</select></div>`;
+ }
+ function chooseLayout(delta){
+  const keys=Object.keys(layouts);
+  layout=keys[(keys.indexOf(layout)+delta+keys.length)%keys.length];
+  const url=new URL(location.href);
+  url.searchParams.set('variant',layout);
+  // file: 地址有时不允许修改查询参数，仍可在当前任务内切换。
+  try{history.replaceState(history.state,'',url)}catch{}
+  draw(true);
+  host()?.querySelector('[data-layout="'+delta+'"]')?.focus({preventScroll:true});
+ }
+ document.addEventListener('keydown',e=>{
+  if(!e.target.closest?.('#iq-flow .iq-sheet:has(.iq-layout-demo)')||e.target.closest('textarea,input,select,[contenteditable],[role=menu],[role=listbox],.iq-resize,.iq-output')||
+   e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.isComposing||ui.overlay)return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();chooseLayout(e.key==='ArrowRight'?1:-1)}
+ });
+ document.addEventListener('click',e=>{
+  const button=e.target.closest('#iq-flow [data-layout]');
+  if(button)return chooseLayout(Number(button.dataset.layout));
+  const tab=e.target.closest('#iq-flow [data-pane]');
+  if(!tab)return;
+  const section=tab.closest('.iq-review-grid');
+  for(const item of section.querySelectorAll('[data-pane]'))item.setAttribute('aria-pressed',String(item===tab));
+  section.dataset.show=tab.dataset.pane;
+  tab.closest('.iq-scroll').scrollTop=0;
+ });
+ document.addEventListener('change',e=>{
+  if(!e.target.matches('#iq-flow [data-example]'))return;
+  const url=new URL(location.href);
+  url.searchParams.set('example',e.target.value);
+  url.searchParams.set('variant',layout);
+  location.href=url.href;
+ });
+ // 把宽度留在当前演示会话中。进度刷新会替换内容，拖动期间由对话框捕获指针。
+ const drawerWidths=new Map();
+ let resizing=null;
+ const minDrawer=()=>Math.min(480,innerWidth);
+ function sizeDrawer(sheet,width){
+  const edge=sheet.querySelector('.iq-resize');
+  if(!edge){sheet.style.removeProperty('--drawer-width');return}
+  const key=edge.dataset.drawer;
+  if(width!=null)drawerWidths.set(key,Math.round(Math.max(minDrawer(),Math.min(width,innerWidth))));
+  const value=drawerWidths.get(key);
+  if(value)sheet.style.setProperty('--drawer-width',Math.min(innerWidth,value)+'px');
+  else sheet.style.removeProperty('--drawer-width');
+  edge.setAttribute('aria-valuemin',minDrawer());
+  edge.setAttribute('aria-valuemax',innerWidth);
+  edge.setAttribute('aria-valuenow',sheet.offsetWidth);
+ }
+ function drawerEdge(key){
+  return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
+ }
+ document.addEventListener('pointerdown',e=>{
+  const edge=e.target.closest('#iq-flow .iq-resize');
+  if(!edge||e.button!==0||!e.isPrimary)return;
+  const sheet=edge.closest('dialog');
+  e.preventDefault();
+  resizing={sheet,id:e.pointerId,offset:sheet.offsetWidth-e.clientX};
+  sheet.setPointerCapture(e.pointerId);
+  sheet.classList.add('iq-resizing');
+ });
+ document.addEventListener('pointermove',e=>{
+  if(resizing?.id===e.pointerId)sizeDrawer(resizing.sheet,e.clientX+resizing.offset);
+ });
+ document.addEventListener('lostpointercapture',e=>{
+  if(resizing?.id!==e.pointerId)return;
+  resizing.sheet.classList.remove('iq-resizing');resizing=null;
+ });
+ document.addEventListener('dblclick',e=>{
+  const sheet=e.target.closest('#iq-flow .iq-sheet');
+  if(!sheet||!sheet.querySelector('.iq-resize')||Math.abs(e.clientX-sheet.getBoundingClientRect().right)>12)return;
+  drawerWidths.delete(sheet.querySelector('.iq-resize').dataset.drawer);
+  sizeDrawer(sheet);
+ });
+ document.addEventListener('keydown',e=>{
+  const edge=e.target.closest?.('#iq-flow .iq-resize');
+  if(!edge)return;
+  const sheet=edge.closest('dialog'),delta=e.shiftKey?100:24;
+  const values={ArrowLeft:sheet.offsetWidth-delta,ArrowRight:sheet.offsetWidth+delta,Home:minDrawer(),End:innerWidth};
+  if(!Object.hasOwn(values,e.key))return;
+  e.preventDefault();sizeDrawer(sheet,values[e.key]);
+ });
+ window.addEventListener('resize',()=>{
+  const sheet=host()?.querySelector('.iq-sheet[open]');
+  if(sheet)sizeDrawer(sheet);
+ });
+ const isReview=t=>t.stage==='plan'||t.stage==='hold';
+ const taskLayout=t=>t.task&&['work','adjust'].includes(ui.view)&&['analysis','plan','hold','running','failed','verify','done'].includes(t.stage);
+ const taskRepos=t=>t.reviewed||fixtureRepos(t);
+ const taskFiles=t=>t.index===0&&!t.fileOnly?['src/main/java/DiagnosisService.java','src/test/java/DiagnosisServiceTest.java']:[t.file.split(':')[0]];
+ const stageIndex=t=>t.stage==='analysis'||analysisFailed(t)?0:isReview(t)?1:
+  t.stage==='done'?5:t.stage==='verify'||mrSetup(t)||t.step>=3?4:t.stage==='failed'||t.step===2?3:2;
  function stages(t){
-  if(!t.task)return '';
-  const index=t.stage==='analysis'||analysisFailed(t)?0:['plan','hold'].includes(t.stage)?1:
-   t.stage==='verify'||mrSetup(t)||t.stage==='done'||t.step>=3?4:t.stage==='failed'||t.step===2?3:2;
-  return `<ol class="iq-track">${['只读分析','方案审阅','执行修改','验证',mrSetup(t)?'配置 MR':'创建 MR'].map((s,i)=>{
-   const ok=i<index||t.stage==='done',err=i===index&&['failed','verify'].includes(t.stage);
-   return `<li class="${ok?'past':err?(t.stage==='verify'?'uncertain':'err'):index===i?'current':''}"><b>${ok?icon('check'):err?'!':i+1}</b>${s}</li>`;
+  const index=stageIndex(t);
+  const steps=['Pi 分析','方案审阅','执行修改',t.fileOnly?'文件校验':'变更验证',mrSetup(t)?'配置 MR':'提交与 MR'];
+  return `<ol class="iq-track" aria-label="任务进度">${steps.map((s,i)=>{
+   const ok=i<index,here=i===index,err=here&&['failed','verify'].includes(t.stage);
+   return `<li ${here?'aria-current="step"':''} class="${ok?'past':err?(t.stage==='verify'?'uncertain':'err'):here?'current':''}"><b aria-label="${ok?'已完成':here?stageName(t):'未开始'}">${ok?icon('check'):err?'!':i+1}</b>${s}</li>`;
   }).join('')}</ol>`;
  }
-
+ // 标记为模拟的事件摘要。时间来自演示步骤，和任务历史一样只保留在当前页面。
+ const eventTime=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false});
+ function recordEvent(t,title,detail){
+  t.updatedAt=Date.now();
+  (t.events??=[]).unshift([eventTime(),title,detail]);
+ }
+ let elapsedTimer;
+ function updateElapsed(){
+  clearTimeout(elapsedTimer);
+  const time=host()?.querySelector('.iq-sheet[open] [data-updated]');
+  if(!time)return;
+  const seconds=Math.floor((Date.now()-Number(time.dataset.updated))/1000);
+  time.textContent='本步已用 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+  elapsedTimer=setTimeout(updateElapsed,1000);
+ }
+ function analysisSteps(t){
+  const repos=taskRepos(t).map(([name])=>name);
+  return [
+   ['核对目标分支',repos.join('、')+' · '+t.branch],
+   ['读取分析资料',t.input?.note?'问题描述、补充要求和仓库资料':'问题描述和仓库资料'],
+   ['Pi 定位问题',repos.length>1?'对照 '+repos.length+' 个仓库的调用关系':'检查 '+(repos[0]||t.repo)+' 的相关代码'],
+   ['Pi 生成修复方案',t.file]
+  ];
+ }
+ function testSummary(t){
+  return t.fileOnly?'文件校验通过，未运行 UT':'定向 UT 通过 2/2，全量 UT 通过 '+(t.index===5?'4/4':'18/18');
+ }
+ function executionSteps(t){
+  return [
+   ['准备修复分支',branch(t)],
+   ['应用已确认的方案 V'+t.v,t.repo+' · '+taskFiles(t).length+' 个文件'],
+   [t.fileOnly?'执行文件校验':'验证代码变更',t.fileOnly?'检查文件格式和变更范围':'先运行定向 UT，再运行适用的全量 UT'],
+   ['提交代码',testSummary(t)],
+   ['推送并创建 MR',branch(t)],
+   ['已创建 MR !'+t.iid,'等待人工评审']
+  ];
+ }
+ function initialEvents(t){
+  const events=[],add=(time,[title,detail])=>events.unshift([time,title,detail]);
+  const times=['09:16:36','09:16:42','09:16:45','09:17:50'];
+  analysisSteps(t).slice(0,analysisFailed(t)?3:4).forEach((step,i)=>add(times[i],step));
+  if(!analysisFailed(t))add('09:18:02',['方案 V1 已生成',t.repo+' · '+taskFiles(t).length+' 个文件']);
+  if(t.stage==='hold')add('09:20:00',['已暂缓','等待继续审阅']);
+  if(stageIndex(t)>1){
+   const limit=mrSetup(t)?4:t.stage==='verify'?4:t.stage==='failed'?2:t.stage==='done'?5:t.step;
+   executionSteps(t).slice(1,limit+1).forEach((step,i)=>add(['09:21:01','09:21:09','09:22:31','09:22:40','09:23:02'][i],step));
+   if(mrSetup(t))add('09:22:55',['已创建 MR !'+t.iid,'正在配置合并人']);
+  }
+  if(t.incident)add(t.incident.time.slice(11,19),[t.incident.title,t.incident.code]);
+  if(t.setupResult)add('09:24:01',[stageName(t),t.setupResult]);
+  return events;
+ }
+ // 离线演示只展示可公开的进展、工具摘要和分析结论，工具事件整条到达，正文逐段输出。
+ function piSteps(t,failed=false){
+  const repo=taskRepos(t).map(([name])=>name),service=t.index===0&&!t.fileOnly;
+  const intro=service?'我先查批量诊断入口，确认页面发了几次请求。':'我先核对目标分支，再从问题描述对应的入口排查。';
+  const rows=[
+   [['Pi','开始分析',intro],['准备','核对目标分支',t.branch]],
+   [['ls','查看仓库目录',repo.join('、')||t.repo],['read','读取分析资料',t.input?.note?'问题描述、补充要求和仓内资料':'问题描述和仓内资料']],
+   [['find','查找相关文件',failed?'未找到可用的修改位置':t.repo+' / '+taskFiles(t)[0]]],
+   []
+  ];
+  if(failed){
+   rows[2].push(['异常','分析未完成',t.incident?.seq===t.seq?t.incident.reason:'当前范围内未定位到修复点。']);
+   return rows;
+  }
+  if(service&&repo.includes('AssistantWebsite')){
+   rows[1].push(['Pi','检查请求','页面只提交了一次请求。我再查一下服务端怎么处理这 100 个网元。']);
+  }
+  rows[2].push(['grep','搜索调用位置',service?'找到 3 处调用，批量诊断入口位于 DiagnosisService.java:84。':'匹配位置　'+t.file],
+   ['read','读取相关代码',service?'DiagnosisService.java · 第 76–108 行':'代码定位　'+t.file]);
+  if(service)rows[2].push(['read','核对批量接口约束','docs/query/batch.md · 每次最多查询 20 个网元。']);
+  rows[3].push(['Pi','定位结果',service?'超时来自服务端的串行查询。每查完一个网元才会查下一个，100 个网元就要等 100 次。':t.cause],
+   ['Pi','建议修改',service?'批量接口每次能查 20 个网元，分 5 批就能查完。合并时按原顺序返回结果，保留每个网元的错误信息。':t.solution],
+   ['校验','核对方案范围',t.repo+' · '+taskFiles(t).length+' 个文件，尚未修改。']);
+  return rows;
+ }
+ function piState(t){
+  if(!t.pi){
+   const failed=analysisFailed(t),groups=piSteps(t,failed);
+   const times=[['09:16:36','09:16:39'],['09:16:42','09:16:44','09:16:45'],['09:16:46','09:17:10','09:17:25','09:17:39'],['09:17:50','09:17:55','09:18:01']];
+   const rows=groups.flatMap((group,i)=>group.map(([kind,title,body],n)=>({kind,title,body,time:times[i][n]})));
+   t.pi={rows,failed,follow:false,top:0,view:stageIndex(t)>1?'steps':'output'};
+  }
+  return t.pi;
+ }
+ const piText=row=>row.kind==='Pi'||row.kind==='异常';
+ function piGroup(row){
+  if(piText(row))return '';
+  if(row.kind==='校验')return 'files';
+  return ['准备','ls'].includes(row.kind)||row.title==='读取分析资料'?'scope':'code';
+ }
+ function piToolTitle(t,key,rows){
+  if(key==='files')return '拟修改 '+taskFiles(t).length+' 个文件';
+  if(key==='scope')return rows.length>1?'已查看 '+(taskRepos(t).length||1)+' 个仓库':'已核对目标分支';
+  const reads=rows.filter(row=>row.kind==='read').length;
+  return [rows.some(row=>row.kind==='grep')?'已搜索 1 次':'已查找相关文件',reads?'读取了 '+reads+' 个文件':''].filter(Boolean).join('，');
+ }
+ function piToolLine(row){
+  const tool=['准备','校验'].includes(row.kind)?'':row.kind;
+  return `<div class="iq-tool-line"><div>${tool?'<code>'+esc(tool)+'</code>':''}${esc(row.title)}<time>${esc(row.time)}</time></div><p>${esc(row.body)}</p></div>`;
+ }
+ function piTools(t,key,rows){
+  const symbol=key==='scope'?'folder':key==='files'?'file':'search';
+  const files=key==='files'?taskFiles(t).map(path=>'<code class="iq-pi-file">'+esc(path)+'</code>').join(''):'';
+  return `<details class="iq-tool-group" data-tools="${key}" ${t.pi.disclosed?.has(key)?'open':''}>
+   <summary>${icon(symbol)}<span class="iq-tool-caption">${esc(piToolTitle(t,key,rows))}</span>${icon('chev')}</summary>
+   <div class="iq-tool-list">${rows.map(piToolLine).join('')}${files}</div>
+  </details>`;
+ }
+ function piMessage(t,row){
+  const result=row.title==='定位结果',error=row.kind==='异常';
+  const lead=result?`<div class="iq-pi-break">定位到 <code>${esc(t.file)}</code></div>`:'';
+  const heading=error?'分析未完成':row.title==='建议修改'?'建议修改':'';
+  return `${lead}<div class="iq-pi-message${error?' iq-pi-error':''}">${heading?'<strong>'+heading+'</strong>':''}<p>${esc(row.body)}</p></div>`;
+ }
+ function piConversation(t,rows){
+  const blocks=[];
+  for(const row of rows){
+   const key=piGroup(row);
+   if(key&&blocks.at(-1)?.key===key)blocks.at(-1).entries.push(row);
+   else blocks.push({key,entries:[row]});
+  }
+  return blocks.map(({key,entries})=>key?piTools(t,key,entries):piMessage(t,entries[0])).join('');
+ }
+ // 只更新正在输出的段落或工具组，展开过的记录和选中的文字留在原位。
+ function appendPiEvent(box,t,rows,chunk){
+  const row=rows.at(-1),key=piGroup(row);
+  if(!chunk.start){
+   box.lastElementChild.querySelector('p').append(chunk.delta);
+  }else if(!key){
+   box.insertAdjacentHTML('beforeend',piMessage(t,row));
+  }else if(box.lastElementChild?.dataset.tools===key){
+   const group=box.lastElementChild;
+   group.querySelector('.iq-tool-list').insertAdjacentHTML('beforeend',piToolLine(row));
+   group.querySelector('.iq-tool-caption').textContent=piToolTitle(t,key,rows.filter(item=>piGroup(item)===key));
+  }else box.insertAdjacentHTML('beforeend',piTools(t,key,[row]));
+ }
+ const piExpandIcon=wide=>`<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${wide?'M3 12h5v5M8 12l-5 5M17 8h-5V3M12 8l5-5':'M8 3H3v5M3 3l5 5M12 17h5v-5M17 17l-5-5'}"/></svg>`;
+ function piPanel(t,timeline){
+  const state=piState(t),live=t.stage==='analysis',replay=!!state.playback;
+  const entries=state.playback||state.rows;
+  const status=replay?'分析回放中':t.queued?'排队中':live?'分析中':state.failed?'分析失败':'分析完成';
+  const context=t.input?.description||t.description;
+  return `<section class="iq-activity" data-output-view="${state.view}" data-pi-id="${esc(t.seq)}">
+   <div class="iq-output-bar">
+    <button type="button" data-pi="output" aria-pressed="${state.view==='output'}">${icon('spark')}Pi 执行详情</button>
+    <button type="button" data-pi="steps" aria-pressed="${state.view==='steps'}">阶段记录</button>
+    <button type="button" data-pi="expand" aria-expanded="${!!state.wide}">${piExpandIcon(state.wide)}${state.wide?'收起':'展开'}</button>
+   </div>
+   <div class="iq-stream${live||replay?' streaming':''}">
+    <div class="iq-output" role="log" aria-live="off" aria-label="Pi 执行输出" tabindex="0">
+     ${context?'<div class="iq-pi-context" aria-label="问题描述">'+esc(context)+'</div>':''}
+     <div class="iq-pi-thread">${t.queued?'<p>正在等待空闲位置，Pi 尚未开始。</p>':piConversation(t,entries)}</div>
+     ${!t.queued&&(live||replay)?'<div class="iq-pi-working" role="status">'+esc(state.working||'')+'</div>':''}
+    </div>
+    <div class="iq-output-tools">
+     <span class="iq-pi-status">${!live&&!replay&&!state.failed?icon('check'):''}${status}<span> · 模拟</span></span>
+     ${live?'':`<button type="button" data-pi="replay">${replay?'结束回放':'回放输出'}</button>`}
+     <button type="button" data-pi="follow" aria-pressed="${state.follow}">${followLabel(state,live||replay)}</button>
+    </div>
+   </div>
+   <div class="iq-stage-log">${timeline}</div></section>`;
+ }
+ function syncOutput(box,state){
+  if(!box||!box.clientHeight)return;
+  box.scrollTop=state.follow?box.scrollHeight:state.top;
+ }
+ function renderDetail(t){
+  const sheet=host()?.querySelector('.iq-sheet[open]');
+  const activity=sheet?.querySelector('.iq-activity');
+  if(activity?.dataset.piId!==t.seq)return;
+  const state=piState(t);
+  activity.outerHTML=taskActivity(t);
+  sheet.querySelector('.iq-review-grid').toggleAttribute('data-pi-wide',!!state.wide);
+  syncOutput(sheet.querySelector('.iq-output'),state);
+ }
+ // 按块追加到当前行。输出到达时无需重绘列表、表单或整个详情。
+ async function* piChunks(t,rows,duration){
+  const pieces=rows.map(([kind,title,body,time])=>({kind,title,body,time}));
+  const interval=duration/Math.max(1,pieces.reduce((n,row)=>n+(piText(row)?Array.from(row.body).length:9),0));
+  for(const row of pieces){
+   const {kind,title,body,time}=row;
+   if(!piText(row)){
+    yield {working:title==='读取相关代码'?'正在读取 '+taskFiles(t)[0].split('/').at(-1):'正在'+title};
+    await new Promise(resolve=>setTimeout(resolve,interval*9));
+    yield {start:true,kind,title,delta:body,time};
+    continue;
+   }
+   for(const [i,delta] of Array.from(body).entries()){
+    yield {start:i===0,kind,title,delta,time};
+    await new Promise(resolve=>setTimeout(resolve,interval));
+   }
+  }
+ }
+ async function streamRows(t,source,duration,replay=false){
+  const state=t.pi,rows=replay?state.playback:state.rows;
+  if(!source.length)return;
+  for await(const chunk of piChunks(t,source,duration)){
+   if(t.pi!==state||replay&&rows!==state.playback)return;
+   state.working=chunk.working||'';
+   if(!chunk.working){
+    if(chunk.start)rows.push({kind:chunk.kind,title:chunk.title,time:chunk.time||eventTime(),body:''});
+    rows.at(-1).body+=chunk.delta;
+   }
+   const panel=host()?.querySelector('.iq-sheet[open] [data-pi-id]');
+   if(panel?.dataset.piId!==t.seq)continue;
+   const box=panel.querySelector('.iq-output');
+   const working=box.querySelector('.iq-pi-working');
+   if(working&&working.textContent!==state.working)working.textContent=state.working;
+   if(!chunk.working)appendPiEvent(box.querySelector('.iq-pi-thread'),t,rows,chunk);
+   if(state.follow)box.scrollTop=box.scrollHeight;
+  }
+ }
+ function followLabel(state,live){
+  if(live)return state.follow?'✓ 跟随最新':'↓ 回到最新';
+  return state.follow?'↑ 回到开头':'↓ 查看末尾';
+ }
+ function followOutput(box,state,follow){
+  state.follow=follow;
+  const button=box.parentElement.querySelector('[data-pi=follow]');
+  button.setAttribute('aria-pressed',String(follow));
+  button.textContent=followLabel(state,box.parentElement.classList.contains('streaming'));
+ }
+ document.addEventListener('toggle',e=>{
+  const group=e.target;
+  if(!group.matches?.('#iq-flow .iq-tool-group')||!group.isConnected)return;
+  const t=get(ui.id);
+  if(!t?.pi||group.closest('[data-pi-id]')?.dataset.piId!==t.seq)return;
+  const state=t.pi,keys=state.disclosed??=new Set(),key=group.dataset.tools;
+  if(!group.open){keys.delete(key);return}
+  if(keys.has(key))return;
+  keys.add(key);
+  const box=group.closest('.iq-output');
+  state.top=box.scrollTop;
+  if(state.follow)followOutput(box,state,false);
+ },true);
+ document.addEventListener('scroll',e=>{
+  const box=e.target;
+  if(!box.matches?.('#iq-flow .iq-output')||!box.clientHeight)return;
+  const state=get(ui.id)?.pi;
+  if(!state)return;
+  state.top=box.scrollTop;
+  if(state.follow&&box.scrollHeight-box.clientHeight-box.scrollTop>4)followOutput(box,state,false);
+ },true);
+ document.addEventListener('click',async e=>{
+  const button=e.target.closest('#iq-flow [data-pi]');
+  if(!button)return;
+  const key=button.dataset.pi,t=get(ui.id),state=piState(t),grid=button.closest('.iq-panel').querySelector('.iq-review-grid');
+  if(key==='follow'){
+   const box=grid.querySelector('.iq-output');
+   followOutput(box,state,!state.follow);
+   if(state.follow)box.scrollTop=box.scrollHeight;
+   else if(!state.playback&&t.stage!=='analysis')box.scrollTop=0;
+   return;
+  }
+  if(key==='replay'){
+   const replay=state.playback?null:[];
+   state.playback=replay;state.working='';state.follow=true;renderDetail(t);
+   if(!replay)return;
+   await streamRows(t,state.rows.map(row=>[row.kind,row.title,row.body,row.time]),12000,true);
+   if(state.playback!==replay||state!==t.pi)return;
+   state.playback=null;renderDetail(t);return;
+  }
+  if(key==='expand'||key==='zoom'||key==='back'){
+   state.wide=!state.wide;
+   if(key==='zoom')state.view='output';
+   const scroll=grid.closest('.iq-scroll');
+   if(state.wide)state.previousTop=scroll.scrollTop;
+   grid.toggleAttribute('data-pi-wide',state.wide);
+   scroll.scrollTop=state.wide?0:state.previousTop||0;
+  }else state.view=key;
+  renderDetail(t);
+  grid.querySelector('[data-pi="'+(key==='zoom'||key==='back'?'expand':key)+'"]')?.focus({preventScroll:true});
+ });
+ function taskActivity(t){
+  const live=t.stage==='analysis'||t.stage==='running';
+  const events=t.events??=initialEvents(t);
+  const row=([time,title,detail],i)=>{
+   const state=i?'':live?'live':['failed','verify'].includes(t.stage)?'error':'latest';
+   return `<li class="${state}"><time>${esc(time)}</time><div><b>${esc(title)}</b><p>${esc(detail)}</p></div></li>`;
+  };
+  return piPanel(t,`<h3>${icon('clock')}${stageIndex(t)<2?'Pi 分析记录':'任务动态'}<small>模拟记录</small></h3>
+   <ol>${events.slice(0,6).map(row).join('')}</ol>
+   ${events.length>6?`<details data-history="earlier"><summary>更早的记录（${events.length-6}）</summary><ol>${events.slice(6).map((entry,i)=>row(entry,i+6)).join('')}</ol></details>`:''}
+   `);
+ }
  function input(t,key,title,attrs='',value=t[key]){
   return `<label>${title}<input data-iqfield="${key}" ${byId(t)} value="${esc(t.draft[key]??value??'')}" ${attrs}></label>`;
  }
@@ -19502,18 +20151,58 @@ function createIssueFlow(){
  const editFields=t=>`<div class="iq-fields">${input(t,'module','业务模块','list="iq-modules" required placeholder="选择或填写业务模块"') }${input(t,'raw','问题版本','required')}
    <label>问题类型<select data-iqfield="kind" ${byId(t)}><option value="">请选择问题类型</option>${kinds.map(k=>`<option ${(t.draft.kind??t.kind)===k?'selected':''}>${k}</option>`).join('')}</select></label></div>`;
  function proposal(t){
-  return `<section class="iq-block"><h3>${icon('spark')}AI 分析<span>Pi · 只读</span></h3>
-   ${t.reviewed?.length?repoList(t,t.reviewed):''}<div class="iq-fact"><b>拟修改仓库</b><span>${esc(t.repo)}</span></div>
-   <p>${esc(t.cause)}</p><div class="iq-file">${icon('file')}<code>${esc(t.file)}</code></div></section>
-   <section class="iq-block"><h3>${icon('wrench')}修复方案<span>V${t.v}</span></h3>
-   <p>${esc(t.solution)}</p>${t.note?`<p class="iq-change">补充要求　${esc(t.note)}</p>`:''}
-   ${t.edits.length?`<p class="iq-change">本次调整　${esc(t.edits.at(-1))}</p>`:''}
-   <div class="iq-fact"><b>验证</b><span>${esc(t.tests)}${t.fileOnly?'':' 业务代码运行适用的全量 UT，有测试文件时先运行定向测试。'}</span></div>
-   <div class="iq-fact"><b>风险</b><span>${t.fileOnly?'确认英文提示与原意一致，其他语言的提示保持不变。':t.index===0?'单批失败可能影响同批网元，需保留逐项错误提示。':'保留现有接口，需回归原有正常路径。'}</span></div>
-   ${t.edits.length?`<details><summary>历史方案</summary>${t.edits.map((s,i)=>`<p>V${i+1} · ${esc(i?t.edits[i-1]:t.solution)}</p>`).join('')}</details>`:''}</section>`;
+  const files=taskFiles(t),repos=taskRepos(t);
+  const risk=t.fileOnly?'核对英文提示与原意，其他语言的提示保持不变。':t.index===0?'同批网元可能受单点超时影响，需逐项返回错误。':'保持现有接口兼容，检查原有正常路径。';
+  const evidence=t.index===0&&!t.fileOnly?'100 个网元会触发 100 次串行查询。批量接口每次最多接收 20 个网元，返回顺序可能变化。':t.input?.description;
+  const solutionAt=version=>version===1?t.solution:t.solution+'\n补充约束　'+t.edits[version-2];
+  const adjustment=ui.view==='adjust'?`<section class="iq-block iq-feedback"><h3>调整方案</h3>
+   ${area(t,'change','补充要求','例如，单个网元超时时保留同批其他网元的结果')}
+   <p>Pi 将重新分析，生成的新方案仍需你确认。</p></section>`:'';
+  return `${adjustment}<article class="iq-plan-text">
+   <h3>${icon('wrench')}修复方案 <span>V${t.v}</span>${isReview(t)?'<small>尚未修改文件</small>':''}</h3>
+   <p class="iq-lead">${esc(solutionAt(t.v))}</p>
+   ${t.note?'<p class="iq-change">补充要求　'+esc(t.note)+'</p>':''}
+   ${t.edits.length?`<details data-history="previous"><summary>对照上版方案 V${t.v-1}</summary>
+    <p>${esc(solutionAt(t.v-1))}</p></details>`:''}
+   <section><h4>原因与定位</h4><p>${esc(t.cause)}</p>
+    <details data-history="evidence" class="iq-locate"><summary>${icon('file')}<code>${esc(t.file)}</code><span>查看依据</span></summary>
+     ${evidence?'<p>'+esc(evidence)+'</p>':''}
+     ${repos.length?'<p>分析范围　'+esc(repos.map(([name])=>name).join('、'))+'</p>':''}
+    </details></section>
+   <section><h4>计划修改 ${files.length} 个文件 <small>${esc(t.repo)}</small></h4>
+    ${files.map(file=>`<div class="iq-file">${icon('file')}<code>${esc(file)}</code></div>`).join('')}</section>
+   <section><h4>风险与验证</h4><dl class="iq-checks"><dt>风险</dt><dd>${esc(risk)}</dd><dt>验证</dt><dd>${esc(t.tests)}${t.fileOnly?'':' 有测试文件时先运行定向 UT，再运行适用的全量 UT。'}</dd></dl></section>
+  </article>`;
  }
-
-
+ function progress(t){
+  const analyzing=t.stage==='analysis',done=t.stage==='done',repos=taskRepos(t);
+  const current=t.queued?'等待空闲的分析任务':analyzing?['正在核对目标分支','正在读取分析资料','Pi 正在定位问题','Pi 正在生成修复方案'][t.analysisStep??0]:
+   done?t.incident?.merged?'MR !'+t.iid+' 已合入':'已创建 MR !'+t.iid:mrSetup(t)?'正在核对 MR !'+t.iid:'正在'+executionSteps(t)[t.step][0];
+  const analysisNext=['核对完成后读取问题描述和仓库资料。','接下来由 Pi 检查代码，定位问题。','定位后生成修复方案，确认前不会修改文件。','方案生成后等你审阅，确认前不会修改文件。'];
+  const next=analyzing?t.queued?'有空闲位置后自动开始。':analysisNext[t.analysisStep??0]:
+   done?t.setupResult||'等待人工评审。':mrSetup(t)?'只补齐缺失的人员配置，不会重复上传。':
+   ['准备应用已确认的方案。','接下来将验证改动。','验证通过后自动提交代码。','接下来将推送修复分支并创建 MR。','创建成功后等待人工评审。'][t.step];
+  const status=analyzing?`<h4>分析范围</h4>${repos.length?repoList(t,repos):esc(t.repo)}
+   <h4>问题描述</h4><p>${esc(t.input?.description||t.description)}</p>
+   ${t.input?.note?'<h4>补充要求</h4><p>'+esc(t.input.note)+'</p>':''}`:
+   `<dl class="iq-checks"><dt>验证结果</dt><dd>${done||t.step>=3?testSummary(t):t.step===2?'验证中':'待执行'}</dd>
+   <dt>修复分支</dt><dd><code>${esc(branch(t))}</code></dd>
+   ${t.step>=2||done?'<dt>修改文件</dt><dd>'+taskFiles(t).map(file=>'<code>'+esc(file)+'</code>').join('<br>')+'</dd>':''}</dl>`;
+  return `<div class="iq-status" role="status">
+   <h3>${icon(done?'check':analyzing?'spark':'clock')}${esc(current)}${done?'':'<time aria-hidden="true" data-updated="'+t.updatedAt+'"></time>'}</h3>
+   <p>${esc(next)}</p></div><section class="iq-plan-text">${status}</section>`;
+ }
+ function taskContent(t){
+  const failed=['failed','verify'].includes(t.stage);
+  const warning=t.recheck?`<div class="iq-tip iq-attention">${esc(recheckText(t))}</div>`:'';
+  const primary=failed?failureCard(t.incident,!!t.heartbeatTimer,false):isReview(t)?warning+proposal(t):progress(t);
+  const confirmed=stageIndex(t)>1?`<details class="iq-fold" data-history="confirmed"><summary>已确认的方案 V${t.v}</summary>${proposal(t)}</details>`:'';
+  const input=analysisInputs(t.input,failed?t.incident:null);
+  const panes=[['main',t.stage==='verify'?'核对状态':failed?'失败诊断':isReview(t)?'修复方案':'当前进度'],['events',stageIndex(t)<2?'Pi 分析记录':'任务动态'],['inputs','分析输入']];
+  const nav=layout==='C'?`<nav aria-label="任务内容">${panes.map(([id,name],i)=>`<button type="button" data-pane="${id}" aria-pressed="${!i}">${name}</button>`).join('')}</nav>`:'';
+  const inputs=layout==='C'?input:`<details class="iq-fold" data-history="inputs" ${example==='screenshots'?'open':''}><summary>${t.input?.legacy?'问题单信息':'本次分析输入与资料'}<small>查看与复制</small></summary>${input}</details>`;
+  return `<div class="iq-review-grid" data-show="main" ${piState(t).wide?'data-pi-wide':''}>${nav}<div class="iq-primary">${primary}${confirmed}</div>${taskActivity(t)}<div class="iq-source">${inputs}</div></div>`;
+ }
 
  // 只将演示中已知的事实写入快照，保留失败时的任务编号与分支。不要拼接原始日志、表单内容或账号。
  function failureSnapshot(t){
@@ -19540,7 +20229,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.285 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -19573,7 +20262,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.285 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -19591,7 +20280,7 @@ function createIssueFlow(){
    <dl>${fields.map(([key,value,status])=>`<dt>${key}</dt><dd>${key==='截图摘要'&&images?.items?shotList(images):(status?'<small>'+esc(status)+'</small>':'')+esc(value)}</dd>`).join('')}</dl>
   </section>`;
  }
- function failureCard(f,advance=false){
+ function failureCard(f,advance=false,includeInputs=true){
   return `<section class="iq-diagnosis${f.uncertain?' iq-uncertain':''}" aria-label="问题诊断">
    <h3>${icon('alert')}${f.title}</h3>
    <p>${f.reason}</p>${f.evidence?'<code>'+f.evidence+'</code>':''}
@@ -19600,13 +20289,13 @@ function createIssueFlow(){
     <dt>下一步</dt><dd>${f.next}</dd></dl>
    <div class="iq-reference">任务 #${f.seq}　·　${f.time}　·　${f.code}</div>
    ${copyArea(diagnosisText(f))}
-  </section>${analysisInputs(f.input,f)}`;
+  </section>${includeInputs?analysisInputs(f.input,f):''}`;
  }
  function validationHint(message,field,t){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.285 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -19625,7 +20314,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.285 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -19646,23 +20335,11 @@ function createIssueFlow(){
  }
 
 
- function execution(t){
-  const failed=t.stage==='failed',uncertain=t.stage==='verify',done=t.stage==='done';
-  if(analysisFailed(t))return failureCard(t.incident);
-  const at=done?5:uncertain||setupFailed(t)?4:failed?2:t.step;
-  const lines=['拉取代码','应用已确认的方案 V'+t.v,t.fileOnly?'执行文件校验':'验证改动','提交修复分支',t.incident?.merged?'核对 MR !'+t.iid:mrSetup(t)?'配置 MR !'+t.iid:'推送并创建 MR'];
-  return `${failed||uncertain?failureCard(t.incident,!!t.heartbeatTimer):''}<section class="iq-block"><h3>${icon('layers')}${failed||uncertain?'执行进度':t.incident?.merged?'MR !'+t.iid+' 已合入':done?'已创建 MR !'+t.iid+'，等待评审':'正在'+lines[at]}</h3>
-  <div class="iq-log">${lines.map((s,i)=>`<div class="${i<at?'past':i!==at?'':failed?'iq-stopped':uncertain?'iq-unsure':'current'}">${icon(i<at?'check':i===at&&(failed||uncertain)?'alert':'clock')}<b>${s}</b><span>${i<at?(i===2?t.fileOnly?'文件校验通过 · 未运行 UT':'定向 2/2 · 全量 '+(t.index===5?'4/4':'18/18'):i===4?'!'+t.iid:'已完成'):i>at?(failed?'未执行':'未开始'):setupFailed(t)?'合并人配置失败':failed?'定向 1/2 · 失败':uncertain?'待核对':'执行中'}</span></div>`).join('')}</div>
-  ${mrSetup(t)&&!failed?'<p class="iq-tip">'+(done?t.setupResult:(t.automatic?'第 1 / 3 次自动核对。':'')+'正在核对原 MR 的远端状态和人员，跳过已完成项。')+'</p>':''}
-  <p>修复分支　<code>${esc(branch(t))}</code></p>
-  <details><summary>已确认的方案 V${t.v}</summary><p>${esc(t.solution)}</p><p>${esc(t.edits.at(-1)||t.note||t.tests)}</p></details></section>`;
- }
  function work(t){
   const stage=t.stage;
   if(ui.view==='ticket')return issueDetailTab(t);
   if(ui.view==='result')return resultTab(t);
   if(ui.view==='records')return recordsTab(t);
-  if(ui.view==='work'&&t.recheck)return `<section class="iq-block"><h3>${branchChanged(t)?'核对目标分支':'核对识别变更'}</h3><p>原方案仍保留，重新核对前不能确认执行。</p><p class="iq-tip">${esc(recheckText(t))}</p></section>`+proposal(t);
   if(ui.view==='work'&&stage==='check'&&t.reason!=='module')return resultTab(t);
   if(ui.view==='log')return `${t.incident?(t.seq===t.incident.seq&&t.stage!=='done'?'':'<h3>上次尝试的诊断记录</h3>')+failureCard(t.incident):''}<section class="iq-block"><h3>操作记录</h3><div class="iq-log">${t.history.map(([time,s])=>`<div><time>${time}</time><b>${esc(s)}</b></div>`).join('')}</div></section>`;
   if(ui.view==='edit'||stage==='check')return `<section class="iq-block"><h3>${icon('filter')}${t.reason==='module'?'确认业务模块':'修正识别结果'}</h3><p>${esc(t.description)}</p>
@@ -19674,10 +20351,7 @@ function createIssueFlow(){
    ${repoFields(t.recheck?{...t,...recheckResult(t)}:t)}${area(t,'note','补充要求（选填）',stage==='failed'&&!analysisFailed(t)?'例如，空结果时返回可重试的提示':'复现步骤、日志片段或修复限制')}
    ${recognition.prepare(t)}
    <p class="iq-tip">按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后提交、推送并创建 MR。</p></section>`;
-  if(stage==='identifying'||stage==='analysis')return `<section class="iq-block"><h3>${icon('clock')}${t.queued?'等待空闲的分析任务':stage==='analysis'?'Pi 正在分析代码':'正在识别版本、模块与问题类型'}</h3><p>${esc(t.description)}</p><div class="iq-loader"></div><p>可继续处理其他单据，完成后会更新列表状态。</p></section>`;
-  if(ui.view==='adjust')return `<section class="iq-block"><h3>调整修复方案 · V${t.v}</h3><p>${esc(t.solution)}</p>${area(t,'change','希望怎样调整？','例如，减小批次，并增加超时场景的测试')}<p>原方案会保留。新方案仍需你确认。</p></section>`;
-  if(stage==='plan'||stage==='hold')return proposal(t);
-  return execution(t);
+  return `<section class="iq-block"><h3>${icon('clock')}正在识别版本、模块与问题类型</h3><p>${esc(t.description)}</p><div class="iq-loader"></div><p>可继续处理其他单据，完成后会更新列表状态。</p></section>`;
  }
  function actions(t){
   const main=(key,text)=>btn(key,text,'primary',key==='analyze'&&t.draft.evidence?.osmu?.jobs.some(j=>j.state==='busy')?'disabled':''),back=btn('work','返回处理');
@@ -19808,24 +20482,30 @@ function createIssueFlow(){
 
  function panel(t){
   const list=shown(),index=list.indexOf(t);
+  const task=taskLayout(t);
+  // 在同一任务内查阅原单和历史时，保持窗口位置。单独打开问题详情仍使用原抽屉。
+  const inTask=task||t.task&&host()?.querySelector('.iq-sheet[open] [data-layout-view]');
   const tabs=[['ticket','问题详情'],['result','识别结果'],['records','解决记录'],['work',t.task?'当前任务':'处理问题']];
-  return `<section class="iq-panel" aria-label="问题单处理" data-active="${t.id}">
+  return `<section class="iq-panel" aria-label="问题单处理" data-active="${t.id}" ${inTask?'data-layout-view="'+layout+'" data-stage="'+t.stage+'"':''}>
    <div class="iq-head">
-    <div class="iq-line"><div class="iq-inline">${tag(t)}<span class="iq-code">${t.id}</span></div>
+    <div class="iq-line"><div class="iq-inline">${tag(t)}<span class="iq-code">${t.id}</span>${inTask?'<span class="iq-task-seq">任务 #'+esc(t.seq)+'</span>':''}</div>
     <div class="iq-nav">${index<0?'':btn('prev',previous(),'quiet icon','aria-label="上一单" '+(list.length<2?'disabled':''))+
      `<span>${index+1} / ${list.length}</span>`+btn('next',icon('chev'),'quiet icon','aria-label="下一单" '+(list.length<2?'disabled':''))}
      ${btn('more',moreIcon,'quiet icon',byId(t)+' aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" title="更多操作"') }
      ${btn('dismiss',icon('close'),'quiet icon','aria-label="关闭详情"')}</div></div>
-    <h2>${esc(t.title)}</h2>
+    <h2 ${task?'tabindex="-1" autofocus':''}>${esc(t.title)}</h2>
     <div class="iq-line iq-sub"><span>${esc(t.module||'待复核')} · ${esc(t.kind||'待分类')} · ${esc(repoCaption(t))}　${targetButton(t)}</span></div>
     <div class="iq-subtabs" role="group" aria-label="问题单详情">
-    ${tabs.map(([k,title])=>`<button type="button" data-iq="${k}" aria-pressed="${ui.view===k||k==='work'&&['adjust','edit','retry','log'].includes(ui.view)}">${title}</button>`).join('')}</div>
+    ${tabs.map(([k,title])=>`<button type="button" data-iq="${k}" aria-pressed="${ui.view===k||k==='work'&&['adjust','edit','retry','log'].includes(ui.view)}">${title}</button>`).join('')}
+    ${task?'<button type="button" data-pi="zoom">Pi 详情</button>':''}</div>
    </div>
-   <div class="iq-scroll">${ui.view==='work'?stages(t):''}${work(t)}${ui.view==='work'&&t.task&&!['failed','verify'].includes(t.stage)?analysisInputs(t.input):''}</div>
+   ${task?stages(t):''}
+   <div class="iq-scroll">${task?taskContent(t):work(t)}</div>
    <div class="iq-foot">
-    <div class="iq-hint" role="status">${ui.view==='work'&&t.stage==='plan'&&!t.recheck?'只确认当前方案。验证通过后提交、推送并创建 MR。':ui.view==='work'&&t.stage==='hold'?'已暂缓，未修改代码。':''}</div>
+    ${task?`<div class="iq-output-return"><span>${t.stage==='analysis'?'正在生成方案，确认前不会修改文件。':isReview(t)?'方案 V'+t.v+' 已生成，请审阅后再确认。':esc(stageName(t))}</span><button type="button" class="kc-btn primary" data-pi="back">${isReview(t)?'返回审阅方案':'返回任务详情'}</button></div>`:''}
+    <div class="iq-hint" role="status">${ui.view==='work'&&t.stage==='plan'&&!t.recheck?'验证通过后自动提交、推送并创建 MR。':ui.view==='work'&&t.stage==='hold'?'已暂缓，未修改代码。':''}</div>
     <div class="iq-actions">${actions(t)}</div>
-   </div></section>`;
+   </div></section>${inTask&&layout==='C'?'':drawerEdge(inTask?layout:'ticket')}${inTask?switcher():''}`;
  }
  function body(){
   const settings=issuePage==='settings',tasks=issuePage==='runs';
@@ -19896,6 +20576,11 @@ function createIssueFlow(){
   const focus=document.activeElement,field=focus?.dataset.iqfield,search=focus?.id==='iq-search';
   const cursor=search||field?focus.selectionStart:null;
   const scroll=root.querySelector('.iq-scroll')?.scrollTop||0;
+  const activityScroll=sheet.querySelector('.iq-activity')?.scrollTop||0;
+  const oldStage=sheet.querySelector('[data-stage]')?.dataset.stage;
+  const pane=keep&&sheet.querySelector('.iq-review-grid')?.dataset.show;
+  const focusInput=keep&&focus.closest?.('.iq-inputs');
+  const focusTools=keep&&focus.closest?.('.iq-tool-group')?.dataset.tools;
   const expanded=keep?[...sheet.querySelectorAll('details[data-history][open]')].map(el=>el.dataset.history):[];
   const oldInput=sheet.querySelector('.iq-inputs');
   const oldReport=sheet.querySelector('.iq-diagnosis .iq-copy-area');
@@ -19908,13 +20593,27 @@ function createIssueFlow(){
    const report=sheet.querySelector('.iq-diagnosis .iq-copy-area');
    if(keep&&report&&oldReport&&report.querySelector('textarea').value===oldReport.querySelector('textarea').value)report.replaceWith(oldReport);
    for(const detail of sheet.querySelectorAll('details[data-history]'))if(expanded.includes(detail.dataset.history))detail.open=true;
+   if(keep&&activityScroll&&sheet.querySelector('.iq-activity'))sheet.querySelector('.iq-activity').scrollTop=activityScroll;
+   if(pane&&layout==='C'&&(oldStage===get(ui.id).stage||focusInput)){
+    const grid=sheet.querySelector('.iq-review-grid');
+    if(grid){
+     grid.dataset.show=pane;
+     for(const item of grid.querySelectorAll('[data-pane]'))item.setAttribute('aria-pressed',String(item.dataset.pane===pane));
+    }
+   }
    if(!sheet.open)sheet.showModal();
+   sizeDrawer(sheet);
+   if(sheet.querySelector('.iq-output'))syncOutput(sheet.querySelector('.iq-output'),get(ui.id).pi);
+   updateElapsed();
+   if(focusInput&&focus.isConnected)focus.focus({preventScroll:true});
+   if(focusTools)sheet.querySelector('[data-tools="'+focusTools+'"] summary')?.focus({preventScroll:true});
+   if(!keep&&ui.view==='adjust')sheet.querySelector('[data-iqfield=change]')?.focus({preventScroll:true});
    if(!keep)sheet.querySelector('.iq-scroll').scrollTop=0;
   }else{if(sheet.open)sheet.close();sheet.innerHTML=''}
   const all=root.querySelector('#iq-all');if(all)all.indeterminate=!!ui.picked.size&&!all.checked;
   const table=root.querySelector('.iq-wide');
   if(table)table.scrollLeft=ui.scrollX||0;
-  if(keep&&root.querySelector('.iq-scroll'))root.querySelector('.iq-scroll').scrollTop=scroll;
+  if(keep&&(!oldStage||oldStage===get(ui.id)?.stage||focusInput)&&root.querySelector('.iq-scroll'))root.querySelector('.iq-scroll').scrollTop=scroll;
   if((keep||search)&&!ui.overlay&&(search||field)){
    const next=root.querySelector(search?'#iq-search':'[data-iqfield="'+field+'"]');
    next?.focus({preventScroll:true});if(cursor!=null&&next?.setSelectionRange)next.setSelectionRange(cursor,cursor);
@@ -20092,20 +20791,34 @@ function createIssueFlow(){
  function pump(){
   while(activePlans<2&&waitingPlans.length){
    const t=waitingPlans.shift();activePlans++;t.queued=false;note(t,'Pi 开始只读分析');
-   setTimeout(()=>{
+   const steps=analysisSteps(t);
+   if(!t.reviewed.some(([name])=>name===details[t.index][2]))steps.pop();
+   const groups=piSteps(t,steps.length===3);
+   const advance=async i=>{
+    if(i<steps.length){
+     t.analysisStep=i;
+     recordEvent(t,...steps[i]);
+     if(i)updateProgress(t);
+     await streamRows(t,groups[i],example==='pi'?[1500,2500,6500,5500][i]:1500);
+     void advance(i+1);
+     return;
+    }
     activePlans--;
     if(t.reviewed&&!t.reviewed.some(([name])=>name===details[t.index][2])){
-     t.stage='failed';t.v=0;
+     t.stage='failed';t.v=0;t.pi.failed=true;
      t.incident={id:t.id,seq:t.seq,repo:t.repo,target:t.branch,time:diagnosticTime(),input:t.input,
       title:'当前仓库范围内未定位到修复点',stage:'只读分析',code:'ANALYSIS_FAILED',
       reason:'所选仓库的资料和代码不足以确认修改位置。',detail:[],impact:'未生成方案，未修改代码。',
       next:'核对模块映射或恢复按模块分析，结合各仓的调用关系重新定位。'};
      note(t,'证据不足，未生成方案');
+     recordEvent(t,'未生成方案',t.incident.reason);
     }else{
      t.stage='plan';note(t,'方案 V'+t.v+' 已就绪，等待确认');
+     recordEvent(t,'方案 V'+t.v+' 已生成',t.repo+' · '+taskFiles(t).length+' 个文件');
     }
     pump();updateProgress(t);
-   },2450);
+   };
+   advance(0);
   }
  }
  function analyze(t,revise=false,common='',archived=false){
@@ -20128,7 +20841,12 @@ function createIssueFlow(){
   }
   const frozen=revise?t.input?.evidence:recognition.snapshotFor(t);
   t.legacy=false;captureInputs(t);t.input.evidence=frozen;
-  t.draft={};t.task=true;t.stage='analysis';t.queued=true;waitingPlans.push(t);pump();
+  t.draft={};t.task=true;t.stage='analysis';t.queued=true;
+  t.pi={rows:[],follow:true,top:0,view:'output'};
+  if(!revise)t.events=[];
+  else t.reviewed??=fixtureRepos(t);
+  recordEvent(t,revise?'已提交调整要求':'已提交分析任务','等待空闲位置');
+  waitingPlans.push(t);pump();
  }
  function identify(t,mode='recalc'){
   const token=t.inference=(t.inference||0)+1;
@@ -20155,22 +20873,27 @@ function createIssueFlow(){
   clearTimeout(t.heartbeatTimer);delete t.heartbeatTimer;
   t.stage='running';t.advancing=true;t.automatic=automatic;
   note(t,(automatic?'第 1 次自动核对':latest?'应用最新人员配置':'重试当前步骤 · 使用原人员配置')+' · MR !'+t.iid);
+  recordEvent(t,'核对远端 MR','MR !'+t.iid);
   draw(automatic);
   setTimeout(()=>{
    t.stage='done';t.step=5;t.advancing=false;
    t.setupResult=(automatic?'第 1 次自动核对成功。':'')+'已核对 MR !'+t.iid+'，跳过已完成项，按'+(latest||t.incident.noSettings?'最新':'原')+'人员配置补齐合并人。未重跑 Pi、重新上传或创建新 MR。';
-   note(t,t.setupResult);updateProgress(t);
+   note(t,t.setupResult);recordEvent(t,'核对完成',t.setupResult);updateProgress(t);
   },1200);
  }
  function run(t){
   t.advancing=true;
+  t.updatedAt=Date.now();
+  t.events??=initialEvents(t);
+  const steps=executionSteps(t);
   const step=()=>{
    if(t.stage!=='running')return;
    if(++t.step===5){t.advancing=false;t.stage='done';note(t,'验证通过，已创建 MR !'+t.iid)}
-   else{note(t,['','开始修改文件',t.fileOnly?'正在执行文件校验':'正在验证改动','验证通过，正在提交代码','正在创建 MR'][t.step]);setTimeout(step,1850)}
+   else{note(t,['','开始修改文件',t.fileOnly?'正在执行文件校验':'正在验证改动','验证通过，正在提交代码','正在创建 MR'][t.step]);setTimeout(step,3000)}
+   recordEvent(t,...steps[t.step]);
    updateProgress(t);
   };
-  setTimeout(step,1850);
+  setTimeout(step,3000);
  }
  function focus(t,open=true){
   if(t.stage==='running'&&!t.advancing)run(t);
@@ -20366,6 +21089,7 @@ function createIssueFlow(){
    if(['ticket','result','records'].includes(view))ui.view=view;
   }
   if(key==='retry'&&t.note)t.draft.note??=t.note;
+  if(key==='adjust'&&t.pi)t.pi.wide=false;
   if(['ticket','result','records','log','work','edit','adjust','retry'].includes(key)){
    if(!ui.drawer)focus(t);
    ui.view=key;
@@ -20398,11 +21122,11 @@ function createIssueFlow(){
    if(key==='revise'&&!t.draft.change?.trim())return validationHint('请填写调整要求，例如增加空结果测试。','change',t);
    analyze(t,key==='revise');ui.view='work';ui.picked.delete(t.id);
   }
-  if(key==='resume'){t.stage='plan';note(t,'已继续审阅')}
-  if(key==='hold'){t.stage='hold';note(t,'已暂缓，等待继续审阅')}
+  if(key==='resume'){t.stage='plan';note(t,'已继续审阅');recordEvent(t,'继续审阅','方案 V'+t.v)}
+  if(key==='hold'){t.stage='hold';note(t,'已暂缓，等待继续审阅');recordEvent(t,'已暂缓','等待继续审阅')}
   if(['approve','approveNext'].includes(key)&&t.stage==='plan'&&!t.recheck){
    const next=key==='approveNext'?nextPlan(t):null;
-   t.stage='running';t.step=1;note(t,'已确认方案 V'+t.v+'，开始自动修复');run(t);
+   t.pi.wide=false;t.pi.view='steps';t.stage='running';t.step=1;recordEvent(t,...executionSteps(t)[1]);note(t,'已确认方案 V'+t.v+'，开始自动修复');run(t);
    if(next)focus(next);
   }
   draw();
@@ -20500,6 +21224,16 @@ function createIssueFlow(){
   focus(t);draw();
   requestAnimationFrame(()=>host()?.querySelector('.rc-services')?.scrollIntoView({block:'start'}));
  },{once:true});
+ if(previewTasks.includes(example))window.addEventListener('load',()=>{
+  if(!host())return;
+  const t=items.find(row=>row.index===(example==='execute'?2:0));
+  if(example==='pi'){
+   t.task=false;t.history=t.history.filter(([,s])=>!s.includes('已生成'));
+   analyze(t);
+  }
+  if(flowParams.get('expanded')==='1')piState(t).wide=true;
+  focus(t);draw();
+ },{once:true});
  if(example==='more')window.addEventListener('load',()=>{
   const trigger=host()?.querySelector('.iq-ellipsis');
   if(trigger)trigger.click();
@@ -20509,7 +21243,7 @@ function createIssueFlow(){
   if(example==='repos'&&host()){focus(items[1]);draw();return}
   if(example==='scope'&&host()){modal('scope',items[0],[]);return}
   if(example==='api'&&host()){modal('fetch',null,[]);showFetchTimeout();return}
-  const item=example==='screenshots'?items.find(t=>t.images?.items):['inputs','legacy','diagnosis','files',...mrExamples].includes(example)?items[0]:items.find(t=>t.stage===example);
+  const item=example==='screenshots'?items.find(t=>t.images?.items):['inputs','legacy','diagnosis','files',...mrExamples].includes(example)?items.find(t=>t.index===0):items.find(t=>t.stage===example);
   if(!host()||!item)return;
   if(!item.mine)manuallyAdded.add(item.id);
   if(['heartbeat','mrsetup','mrlegacy'].includes(example))item.heartbeatTimer=setTimeout(()=>resumeSetup(item,'advanceHeartbeat'),60000);
@@ -20531,7 +21265,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.285 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.286 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -20984,7 +21718,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.285</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.285</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.286</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.286</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -23328,7 +24062,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.285 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.286 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}

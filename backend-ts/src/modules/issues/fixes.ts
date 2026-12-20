@@ -7,6 +7,7 @@ import type {TaskStore} from '../../platform/store.js';
 import {noFileLogs,type LogSink} from '../../infrastructure/file-logs.js';
 import {AnalysisError,commandResult,diagnosis,failureReason,FixError,fixLogger,MrRoleFailure,mrSetupLabel,type CommandFailure,type TestReport} from './fix-log.js';
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
+import {durableSse} from '../../infrastructure/sse.js';
 import {utRepairBranch} from '../autout/languages.js';
 import {MrConfiguration} from '../autout/mr-settings.js';
 import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type MrRecovery,type MrSnapshot,type Resume} from './fix-mr.js';
@@ -17,6 +18,8 @@ import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {fixEvents} from './fix-events.js';
+import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
 import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
 
@@ -36,6 +39,7 @@ const retarget=branchChoice.extend({version:decision.shape.version.optional()});
 const reanalyze=decision.extend({item:selection,note});
 const revision=decision.extend({note:note.min(1)}).transform(data=>({...data,type:'revise' as const}));
 const runId=z.string().regex(/^[a-f0-9]{12}$/);
+const eventCursor=z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative()).default(0);
 const removal=z.object({seqs:z.array(runId).min(1)}).strict();
 const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓']);
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
@@ -88,6 +92,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
  const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal);
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
+ const events=fixEvents(store);
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
  const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
@@ -97,11 +102,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all()){
   if(active(r)){
-   const analyzing=r.state==='分析中';
+   const analyzing=r.state==='分析中',revising=r.state==='排队中'&&r.message==='等待重新分析';
    r.state=attached(r)?'失败':r.step>=4?'待核对':'已中断';
    r.message=attached(r)?'服务重启，MR 配置中断，仅核对远端状态':'服务重启，任务未自动重放，请核对工作区及远端。';
    if(!r.mrRecovery||!r.diagnostic)r.diagnostic=diagnosis(r,r.message,analyzing);
    scheduleRecovery(r,true);save(r);
+   const version=analyzing||revising?(r.plan?.version??0)+1:r.plan?.version??1;
+   events.append(r.seq,version,{kind:'error',title:'任务已中断',body:r.message});
    if(r.review)store.deleteRecord(draftDomain,r.seq);
    fixLogger(logs,r)('interrupted',{reason:r.message});
   }else{
@@ -148,6 +155,19 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const {seq}=params.data;
   if(!store.getRecord<Run>(domain,seq))return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
   return {input:store.getRecord<z.infer<typeof analysisInput>>(inputDomain,seq)??null};
+ });
+ app.get(base+'/:seq/events',async(req,reply)=>{
+  const params=z.object({seq:runId}).safeParse(req.params);
+  const query=z.object({after:eventCursor}).safeParse(req.query);
+  const header=eventCursor.safeParse(req.headers['last-event-id']);
+  if(!params.success||!query.success||!header.success)return reply.code(400).send({message:'请核对任务编号和事件序号'});
+  const {seq}=params.data;
+  const current=()=>store.getRecord<Run>(domain,seq);
+  if(!current())return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+  durableSse(reply,n=>events.after(seq,n),()=>{
+   const run=current();
+   return !run||!active(run);
+  },Math.max(header.data,query.data.after));
  });
  function workspace(){
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
@@ -272,6 +292,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(!r.review||!pending(r)||r.plan?.version!==body.data.version)throw fail('任务状态或方案版本已改变，请刷新后重试');
    if(body.data.type==='hold'){
     r.state='已暂缓';r.message='已保留只读方案，未执行修复';save(r);
+    events.append(r.seq,r.plan.version,{kind:'stage',title:r.state,body:r.message});
    }else{
     checkSource(r);
     const info=reviewInput(r),sources=resolveSources(store,info.dependencies,r);
@@ -350,6 +371,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=controller.signal;
   const log=fixLogger(logs,r),queued=Date.now();
+  const planning=action.type==='start'||action.type==='revise';
+  const version=planning?(r.plan?.version??0)+1:r.plan?.version??1;
+  const stage=(title:string,body:string)=>events.append(r.seq,version,{kind:'stage',title,body});
+  stage(planning?'等待分析':'等待执行',r.message||'任务已排队，等待空闲位置。');
   const reports:TestReport[]=[];
   let failedCommand:CommandFailure|undefined;
   if(automatic)log('mr_heartbeat',{round:r.mrRecovery?.attempts,readOnly:!!r.mrRecovery?.readOnly});
@@ -359,14 +384,21 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    release=await queue.acquire(signal);
    r.state=r.review&&action.type!=='approve'&&action.type!=='mr'?'分析中':'执行中';save(r);
    log('started',{waitMs:Date.now()-queued});
+   if(action.type==='mr')stage('核对已有 MR','检查原合并请求及人员配置。');
+   else stage('核对目标分支',action.type==='start'?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
+    const stream=pi?piStream(entry=>events.append(r.seq,version,entry)):undefined;
+    if(pi&&label.startsWith('Pi 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
+    if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
     const collect=(line:string,stderr:boolean)=>{
      observed=true;
-     if(!stderr&&stdout.length<600000)stdout+=line+'\n';
+     if(stderr)return;
+     if(stream)stream.line(line);
+     else if(stdout.length<600000)stdout+=line+'\n';
     };
     const started=Date.now(),timeoutMs=automatic?30_000:args[0]==='git'?600000:1800000;
     const tool=['git','mvn','npm','pi'].includes(args[0]!)?args[0]!:'codehub-cli';
@@ -380,7 +412,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
      throw error;
     }
-    const captured=stdoutOnly&&observed?stdout:result.output;
+    if(stream){
+     if(!observed)for(const line of result.output.split(/\r?\n/))stream.line(line);
+     stdout=stream.finish();
+     // JSON mode repeats messages and includes tool payloads. The limit applies
+     // to the final assistant answer, not the bounded raw process capture.
+     result={...result,outputTruncated:stdout.length>600000||(!observed&&!!result.outputTruncated)};
+    }
+    const captured=stdoutOnly&&(stream||observed)?stdout:result.output;
     const reply=args[0]==='git'&&args.includes('-z')?captured.trimEnd():captured.trim();
     const outcome=commandResult(result,pi&&!reply);
     log('command_end',{tool,label,durationMs:Date.now()-started,...outcome});
@@ -434,6 +473,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
     if(info.selection){
      r.message='读取本次分析资料';save(r);
+     stage('读取分析资料','汇总本次选用的问题单资料和仓库信息。');
      info.materials=await materials.collect(info.selection,{parent,bases,onFailure:event=>log('repository_knowledge_failed',event)});
      saveInput(r,info);
     }
@@ -455,8 +495,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     };
     const search=action.type==='start'&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;
+    stage('Pi 开始只读分析',action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
+     names.length>1?'我会对照 '+names.length+' 个仓库的代码，检查调用关系，确认问题出在哪个仓库。':
+     '我会结合问题描述和目标分支的代码，查找原因和需要修改的位置。');
     const analysis=await withKnowledgeChannel(search,signal,async env=>sources.length>1?
      reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo});
+    stage('校验修复方案','核对分析资料、目标仓库和代码基线。');
     checkEvidence(names);
     const after=await inspectSources(parent,sources,r.branch,run,false);
     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
@@ -464,11 +508,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
     r.repo=selected.name;r.dir=resolve(parent,r.repo);
     rememberExperiencePlan(store,r,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===r.repo)?.url);
+    events.append(r.seq,version,{kind:'result',title:'定位结果',body:analysis.summary.cause});
+    events.append(r.seq,version,{kind:'result',title:'建议修改',body:analysis.summary.solution});
     if(r.review||!analysis.automatic){
      r.review=true;
      if(r.plan)r.previousPlan=r.plan;
      r.plan={...analysis.summary,baseSha:selected.sha,version:(r.plan?.version??0)+1};
      store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(r,sources,info,bases)});
+     stage('方案 V'+version+' 已生成','计划修改 '+r.plan.files.length+' 个文件，等待确认。');
      r.state='待确认';r.message='只读分析完成，等待确认方案';return;
     }
     draft=analysis.draft;
@@ -480,11 +527,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const url=sources.find(s=>s.name===r.repo)!.url;
    await checkRemoteBranch();
    checkEvidence();
+   stage('应用修复方案','切换到修复分支，应用已校验的修改。');
    await git('switch','-c',r.source);
    const changes=await applyReview(r.dir,draft);
    r.files=changes.paths;r.summary=clean(changes.cause+'。'+changes.solution);r.step=2;save(r);
    log('stage',{language:changes.suites.map(s=>s.js?'JS':'Java').join('+')||'text',changedFiles:r.files.length,
     testFiles:changes.suites.reduce((n,s)=>n+s.tests.length,0),resources:changes.resources});
+   stage('验证代码变更','检查 '+r.files.length+' 个文件的改动和暂存范围。');
    await git('add','--',...r.files.map(path=>':(literal)'+path));
    const staged=(await git('diff','--cached','--name-only','--no-renames','-z')).split('\0').filter(Boolean);
    if(staged.length!==r.files.length||staged.some(f=>!r.files.includes(f)))throw new FixError('暂存范围不匹配');
@@ -492,6 +541,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    await git('diff','--cached','--check');
    r.tests=await verify(r.dir,run,changes,fields=>{reports.push(fields);log('test_report',fields);});
    r.step=3;save(r);log('stage',{tests:r.tests});
+   stage('提交代码',r.tests);
    if(await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==head||await git('write-tree')!==tree||await git('diff','--name-only')||await git('remote','get-url','origin')!==url)throw new FixError('验证期间工作区或分支发生变化');
    const description=clean(changes.solution).slice(0,150).trim();
    if(!description)throw new FixError('缺少有效的修改内容，无法提交');
@@ -503,6 +553,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(await git('show','-s','--format=%s','HEAD')!==title)throw new FixError('提交信息与修复内容不一致，已停止上传');
    r.sha=await git('rev-parse','HEAD');r.step=4;save(r);log('stage',{sha:checkedSha(r.sha)});
    checkEvidence();
+   stage('推送并创建 MR','提交已生成，正在创建合并请求。');
    await publish(r,run,url,{type:'upload',title},config,store,save,log);
   }catch(error){
    reason=failureReason(error,signal.aborted);
@@ -523,6 +574,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    log('finished',{durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{
     save(r);
+    if(reason)events.append(r.seq,version,{kind:'error',title:r.state==='失败'&&r.diagnostic?r.diagnostic.stage+'失败':r.state,body:r.message});
+    else if(r.step===5)stage(r.state,r.message);
     if(r.review&&!pending(r))store.deleteRecord(draftDomain,r.seq);
    }finally{release?.();}
   }

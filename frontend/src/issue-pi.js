@@ -1,0 +1,335 @@
+// The drawer reads one task's event stream. Replaying the received events never
+// opens another stream or sends a task action.
+const active=run=>['排队中','分析中','执行中'].includes(run.state);
+const analyzing=run=>['分析中','待确认','已暂缓'].includes(run.state)||run.diagnostic?.code==='ANALYSIS_FAILED'||
+ run.state==='排队中'&&(run.message==='等待重新分析'||!run.plan&&!run.iid)||run.review&&!run.plan&&run.step<=1;
+const initialView=run=>analyzing(run)?'output':'steps';
+const introduction=row=>row.kind==='stage'&&row.title==='Pi 开始只读分析'&&!!row.body;
+const timeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',timeStyle:'medium'});
+const clock=time=>Number.isFinite(Date.parse(time))?timeFormat.format(new Date(time)):'';
+const expandIcon=wide=>`<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${wide?'M3 12h5v5M8 12l-5 5M17 8h-5V3M12 8l5-5':'M8 3H3v5M3 3l5 5M12 17h5v-5M17 17l-5-5'}"/></svg>`;
+function readEvent(data){
+ let row;
+ try{row=JSON.parse(data)}catch{return}
+ if(!Number.isSafeInteger(row?.sequence)||row.sequence<1||!['stage','tool','text','result','error'].includes(row.kind)||
+  typeof row.title!=='string'||row.title.length>120||typeof row.body!=='string'||row.body.length>4000||
+  typeof row.time!=='string'||!Number.isFinite(Date.parse(row.time))||
+  row.tool!==undefined&&(typeof row.tool!=='string'||row.tool.length>32)||
+  row.version!==undefined&&(!Number.isSafeInteger(row.version)||row.version<1))return;
+ return row;
+}
+
+export function createIssuePi({root,esc,icon}){
+ const win=root.ownerDocument.defaultView;
+ let current;
+ const wide=seq=>current?.run.seq===seq&&!!current.wide;
+ const find=()=>root.querySelector('#ixdialog[open] .iq-activity[data-pi-id]');
+ function panel(run,description){
+  const open=wide(run.seq),view=initialView(run);
+  return `<section class="iq-activity" data-output-view="${view}" data-pi-id="${esc(run.seq)}">
+   <div class="iq-output-bar">
+    <button type="button" data-pi="output" aria-pressed="${view==='output'}">${icon('spark')}Pi 执行详情</button>
+    <button type="button" data-pi="steps" aria-pressed="${view==='steps'}">阶段记录</button>
+    <button type="button" data-pi="expand" aria-expanded="${open}">${expandIcon(open)}${open?'收起':'展开'}</button>
+   </div>
+   <div class="iq-stream">
+    <div class="iq-output" role="log" aria-live="off" aria-label="Pi 执行输出" tabindex="0">
+     ${description?'<div class="iq-pi-context" aria-label="问题描述">'+esc(description)+'</div>':''}
+     <div class="iq-pi-thread"></div><div class="iq-pi-working" role="status"></div>
+    </div>
+    <div class="iq-output-tools">
+     <span class="iq-pi-status"></span>
+     <button type="button" data-pi="replay" hidden>回放输出</button>
+     <button type="button" data-pi="follow" aria-pressed="false"></button>
+    </div>
+   </div>
+   <div class="iq-stage-log"></div></section>`;
+ }
+ function syncScroll(s){
+  if(s.follow)s.box.scrollTop=s.box.scrollHeight;
+ }
+ function showView(s){
+  s.area.dataset.outputView=s.view;
+  for(const tab of s.area.querySelectorAll('.iq-output-bar [aria-pressed]'))tab.setAttribute('aria-pressed',String(tab.dataset.pi===s.view));
+  if(s.view==='output')s.box.scrollTop=s.follow?s.box.scrollHeight:s.top||0;
+ }
+ function elapsed(s){
+  const label=s.area.closest('.iq-panel')?.querySelector('[data-pi-elapsed]');
+  if(!label||!active(s.run)||!s.stageAt)return;
+  const seconds=Math.max(0,Math.floor((Date.now()-s.stageAt)/1000));
+  label.textContent='本步已用 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+ }
+ function controls(s){
+  const {run,area,conversation:rows,replaying,follow}=s;
+  const live=replaying||active(run)&&!s.ended&&analyzing(run);
+  const complete=run.plan&&run.plan.version===s.version&&(!analyzing(run)||!active(run));
+  const status=replaying?'回放中':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
+   complete?'分析完成':s.retry?'正在重连':!rows.length&&!s.ended?'读取中':run.state;
+  area.querySelector('.iq-pi-status').innerHTML=(status==='分析完成'?icon('check'):'')+esc(status);
+  area.querySelector('.iq-stream').classList.toggle('streaming',live&&!s.unavailable);
+  const replay=area.querySelector('[data-pi=replay]');
+  replay.hidden=!s.ended||!rows.length||active(run);
+  replay.textContent=replaying?'结束回放':'回放输出';
+  const button=area.querySelector('[data-pi=follow]');
+  button.hidden=!rows.length;
+  button.setAttribute('aria-pressed',String(follow));
+  button.textContent=live?(follow?'✓ 跟随最新':'↓ 回到最新'):(follow?'↑ 回到开头':'↓ 查看末尾');
+  if(!rows.length&&!replaying){
+   if(s.ended||s.unavailable){
+    s.working.textContent='';
+    const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Pi 输出。';
+    s.thread.innerHTML=`<div class="iq-pi-message"><p>${message}当前状态为${esc(run.state)}。</p></div>`+
+     (run.plan&&!active(run)?`<div class="iq-pi-message"><strong>已保存的方案 V${esc(run.plan.version)}</strong><p>${esc(run.plan.cause)}</p><p>${esc(run.plan.solution)}</p></div>`:'');
+   }else s.working.textContent=s.retry?'连接中断，正在重新读取…':s.stage||'正在读取任务记录…';
+  }
+ }
+ function stages(s){
+  const {run,log}=s;
+  const entries=s.rows.filter(row=>row.kind==='stage'||row.kind==='error').reverse();
+  const row=({time,title,body,version,kind},i)=>`<li class="${kind==='error'?'error':i?'':active(run)?'live':'latest'}">
+   <time>${clock(time)}</time><div><b>${version&&!title.includes('V'+version)?'V'+version+' · ':''}${esc(title)}</b>${body?'<p>'+esc(body)+'</p>':''}</div></li>`;
+  const earlier=log.querySelector('details')?.open,top=log.scrollTop;
+  const fallback=`<li><time></time><div><b>当前状态</b><p>${esc(run.state)}</p></div></li>`+
+   (run.created?row({time:run.created,title:'创建任务'},1):'');
+  log.innerHTML=`<h3>${icon('clock')}任务动态</h3><ol>${entries.length?entries.slice(0,6).map(row).join(''):fallback}</ol>
+   ${entries.length>6?`<details ${earlier?'open':''}><summary>更早的记录（${entries.length-6}）</summary><ol>${entries.slice(6).map((item,i)=>row(item,i+6)).join('')}</ol></details>`:''}`;
+  log.scrollTop=top;
+ }
+ function tool(s,row){
+  if(!s.group){
+   s.thread.insertAdjacentHTML('beforeend',`<details class="iq-tool-group" data-tools="${row.sequence}">
+    <summary>${icon(row.tool==='read'?'file':'search')}<span class="iq-tool-caption"></span>${icon('chev')}</summary>
+    <div class="iq-tool-list"></div></details>`);
+   s.group={node:s.thread.lastElementChild,counts:new Map()};
+  }
+  const {node,counts}=s.group;
+  const label=row.tool==='read'?'读取':['find','grep'].includes(row.tool)?'搜索':row.tool==='ls'?'查看目录':row.tool==='experience_search'?'查阅经验':'工具调用';
+  counts.set(label,(counts.get(label)||0)+1);
+  node.querySelector('.iq-tool-caption').textContent=[...counts].map(([name,n])=>name+' '+n+' 次').join('，');
+  node.querySelector('.iq-tool-list').insertAdjacentHTML('beforeend',`<div class="iq-tool-line">
+   <div>${row.tool?'<code>'+esc(row.tool)+'</code>':''}${esc(row.title)}<time>${clock(row.time)}</time></div>
+   <p>${esc(row.body)}</p></div>`);
+ }
+ // Reveal only text already received. Stage changes never have to wait for
+ // a paragraph to finish. A failure interrupts the animation immediately.
+ function finishText(s){
+  for(const text of s.reveals){
+   win.clearTimeout(text.timer);
+   text.node.textContent=text.body;
+  }
+  s.reveals.clear();
+ }
+ function archive(s){
+  const children=[...s.thread.children].filter(el=>!el.hasAttribute('data-version'));
+  if(!children.length)return;
+  s.thread.insertAdjacentHTML('beforeend',`<details class="iq-tool-group" data-version="${s.version}">
+   <summary>${icon('clock')}查看 V${s.version} 的分析${icon('chev')}</summary><div class="iq-tool-list"></div></details>`);
+  s.thread.lastElementChild.querySelector('.iq-tool-list').append(...children);
+ }
+ function evidence(s){
+  const plan=s.run.plan;
+  if(!plan||plan.version!==s.version)return;
+  const result=s.thread.querySelector(':scope > [data-location]');
+  if(result&&plan.evidence?.[0]){
+   result.removeAttribute('data-location');
+   result.insertAdjacentHTML('beforebegin','<div class="iq-pi-break">定位到 <code>'+esc(plan.evidence[0])+'</code></div>');
+  }
+  const suggestion=s.thread.querySelector(':scope > [data-plan-files]');
+  if(suggestion&&plan.files?.length){
+   suggestion.removeAttribute('data-plan-files');
+   suggestion.insertAdjacentHTML('afterend',`<details class="iq-tool-group">
+    <summary>${icon('file')}拟修改 ${plan.files.length} 个文件${icon('chev')}</summary>
+    <div class="iq-tool-list">${plan.files.map(file=>'<code class="iq-pi-file">'+esc(file)+'</code>').join('')}</div></details>`);
+  }
+ }
+ function append(s,row,animate){
+  if(row.kind==='error')finishText(s);
+  s.working.textContent='';
+  if(row.version&&row.version!==s.version){
+   if(s.version)archive(s);
+   s.version=row.version;s.group=null;
+  }
+  if(row.kind==='text'){
+   s.working.textContent=row.body||row.title;
+  }else if(row.kind==='tool')tool(s,row);
+  else{
+   s.group=null;
+   const result=row.kind==='result'&&row.title==='定位结果';
+   const suggestion=row.kind==='result'&&row.title==='建议修改';
+   const heading=result||introduction(row)?'':row.title;
+   s.thread.insertAdjacentHTML('beforeend',`<div class="iq-pi-message${row.kind==='error'?' iq-pi-error':''}" ${result?'data-location':suggestion?'data-plan-files':''}>
+    ${heading?'<strong>'+esc(heading)+'</strong>':''}<p></p></div>`);
+   const node=s.thread.lastElementChild.querySelector('p');
+   if(result||suggestion)evidence(s);
+   if(!animate||row.kind==='error'||win.matchMedia?.('(prefers-reduced-motion: reduce)').matches)node.textContent=row.body;
+   else{
+    const letters=Array.from(row.body),step=Math.ceil(letters.length/40);
+    const text={node,body:row.body};
+    s.reveals.add(text);
+    const reveal=()=>{
+     node.append(letters.splice(0,step).join(''));syncScroll(s);
+     if(letters.length)text.timer=win.setTimeout(reveal,25);
+     else s.reveals.delete(text);
+    };
+    reveal();
+   }
+  }
+  syncScroll(s);
+ }
+ function replay(s,start){
+  win.clearTimeout(s.playTimer);finishText(s);
+  s.replaying=start;
+  if(start){
+   s.previous={thread:s.thread,top:s.box.scrollTop,follow:s.follow,group:s.group,version:s.version};
+   const empty=s.thread.cloneNode(false);
+   s.thread.replaceWith(empty);s.thread=empty;s.version=null;s.group=null;s.follow=true;
+   let index=0;
+   const next=()=>{
+    const row=s.conversation[index++];
+    if(!row)return replay(s,false);
+    append(s,row,true);
+    s.playTimer=win.setTimeout(next,row.kind==='result'||introduction(row)?1200:Math.max(70,Math.min(650,10000/s.conversation.length)));
+   };
+   next();
+  }else{
+   const {thread,top,follow,group,version}=s.previous;
+   s.thread.replaceWith(thread);Object.assign(s,{thread,group,version,follow,previous:null});
+   s.working.textContent='';s.box.scrollTop=top;
+  }
+  controls(s);
+ }
+ function connect(s){
+  if(!win.EventSource){s.unavailable=true;controls(s);return}
+  let source,opened=false;
+  try{source=s.source=new win.EventSource('/api/issues/runs/'+encodeURIComponent(s.run.seq)+'/events?after='+s.after)}
+  catch{s.unavailable=true;controls(s);return}
+  source.onopen=()=>{
+   if(s.source!==source)return;
+   opened=true;s.unavailable=false;
+   if(!s.conversation.length)s.thread.replaceChildren();
+   controls(s);
+  };
+  source.onmessage=e=>{
+   if(s.source!==source)return;
+   opened=true;
+   const row=readEvent(e.data);
+   if(!row||row.sequence<=s.after)return;
+   s.after=row.sequence;s.rows.push(row);s.failures=0;
+   if(row.kind==='stage'){
+    s.stage=row.title;s.stageAt=Date.parse(row.time);
+    elapsed(s);
+   }
+   const taskFailure=row.kind==='error'&&!analyzing(s.run);
+   if(!taskFailure&&(row.kind!=='stage'||introduction(row))){
+    s.conversation.push(row);
+    append(s,row,active(s.run)&&analyzing(s.run));
+   }else s.working.textContent='';
+   if(row.kind==='stage'||row.kind==='error')stages(s);
+   controls(s);
+  };
+  source.onerror=()=>{
+   if(s.source!==source)return;
+   const closed=source.readyState===2;
+   source.close();s.source=null;
+   // durableSse ends the response after delivering the tail. EventSource
+   // reports that EOF through onerror, just like an interrupted connection.
+   const last=s.rows.at(-1);
+   if(opened&&(!active(s.run)||last?.kind==='error'||last?.kind==='stage'&&/^方案 V\d+ 已生成$/.test(last.title))){
+    s.ended=true;s.working.textContent='';controls(s);return;
+   }
+   if(closed&&!opened&&s.failures>=3){s.unavailable=true;controls(s);return}
+   s.retry=win.setTimeout(()=>{
+    s.retry=null;
+    if(current===s&&s.area===find())connect(s);
+   },Math.min(10000,1000*2**s.failures++));
+   controls(s);
+  };
+ }
+ function stop(){
+  if(!current)return;
+  const s=current;current=null;
+  observer.disconnect();
+  s.source?.close();s.source=null;
+  win.clearInterval(s.clock);
+  win.clearTimeout(s.retry);win.clearTimeout(s.playTimer);finishText(s);
+ }
+ const observer=new win.MutationObserver(()=>{
+  if(current&&(!current.area.isConnected||!current.area.closest('#ixdialog[open]')))stop();
+ });
+ win.addEventListener('pagehide',stop);
+ function mount(run){
+  const area=find();
+  if(!area||area.dataset.piId!==run.seq)return stop();
+  if(current?.run.seq!==run.seq)stop();
+  const s=current??={run,rows:[],conversation:[],after:0,failures:0,follow:active(run),view:initialView(run),wide:false,reveals:new Set()};
+  const changed=run.state!==s.run.state||run.plan?.version!==s.run.plan?.version;
+  if(changed&&s.replaying)replay(s,false);
+  if(changed)finishText(s);
+  if(initialView(s.run)!==initialView(run))s.view=initialView(run);
+  // A hold or a fast revision can start and finish between two list reads.
+  // Even when both snapshots are idle the cursor may have advanced.
+  if(changed&&!active(s.run)){
+   if(!s.conversation.length)s.thread.replaceChildren();
+   s.ended=false;s.unavailable=false;s.stage='';
+   if(active(run))s.follow=true;
+  }
+  // Reuse the current thread, including open groups and any partially revealed
+  // body, when polling replaces the drawer around it.
+  if(s.area&&s.area!==area){
+   area.querySelector('.iq-pi-thread').replaceWith(s.thread);
+   area.querySelector('.iq-pi-working').replaceWith(s.working);
+   area.querySelector('.iq-stage-log').replaceWith(s.log);
+  }
+  Object.assign(s,{area,run,box:area.querySelector('.iq-output'),thread:area.querySelector('.iq-pi-thread'),
+   working:area.querySelector('.iq-pi-working'),log:area.querySelector('.iq-stage-log')});
+  area.closest('.iq-review-grid')?.toggleAttribute('data-pi-wide',s.wide);
+  evidence(s);stages(s);controls(s);showView(s);
+  win.clearInterval(s.clock);
+  if(active(run)&&area.closest('.iq-panel')?.querySelector('[data-pi-elapsed]')){
+   elapsed(s);
+   s.clock=win.setInterval(()=>elapsed(s),1000);
+  }
+  observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
+  if(!s.source&&!s.retry&&!s.ended)connect(s);
+ }
+ root.addEventListener('toggle',e=>{
+  const s=current;
+  if(!s||!e.target.matches?.('.iq-tool-group[open]')||!s.thread.contains(e.target))return;
+  s.follow=false;s.top=s.box.scrollTop;controls(s);
+ },true);
+ root.addEventListener('scroll',e=>{
+  const s=current;
+  if(!s||e.target!==s.box||!s.box.clientHeight)return;
+  s.top=s.box.scrollTop;
+  if(s.follow&&s.box.scrollHeight-s.box.clientHeight-s.top>4){s.follow=false;controls(s)}
+ },true);
+ root.addEventListener('click',e=>{
+  const button=e.target.closest('#ixdialog .iq-panel [data-pi]'),s=current;
+  if(!button||!s||s.area!==find())return;
+  const key=button.dataset.pi,{area,box}=s;
+  if(key==='follow'){
+   s.follow=!s.follow;
+   if(s.follow)syncScroll(s);
+   else if((!active(s.run)||!analyzing(s.run))&&!s.replaying)box.scrollTop=0;
+   controls(s);return;
+  }
+  if(key==='replay'){
+   if(!active(s.run)&&s.ended&&s.conversation.length)replay(s,!s.replaying);
+   return;
+  }
+  const grid=area.closest('.iq-review-grid'),scroll=area.closest('.iq-scroll');
+  if(key==='expand'||key==='zoom'||key==='back'){
+   s.wide=key==='zoom'||key==='expand'&&!s.wide;
+   if(key==='zoom')s.view='output';
+   if(s.wide)s.previousTop=scroll.scrollTop;
+   grid.toggleAttribute('data-pi-wide',s.wide);
+   scroll.scrollTop=s.wide?0:s.previousTop||0;
+   const expand=area.querySelector('[data-pi=expand]');
+   expand.setAttribute('aria-expanded',String(s.wide));
+   expand.innerHTML=expandIcon(s.wide)+(s.wide?'收起':'展开');
+   expand.focus({preventScroll:true});
+  }else s.view=key;
+  showView(s);
+ });
+ return {panel,mount,stop,wide};
+}

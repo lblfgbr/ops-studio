@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import Fastify from 'fastify';
+import {TaskStore} from '../src/platform/store.js';
+import {fixEvents} from '../src/modules/issues/fix-events.js';
+import {fixRoutes} from '../src/modules/issues/fixes.js';
+import {piStream,type PiActivity} from '../src/modules/issues/fix-pi.js';
+
+const plan=JSON.stringify({cause:'空记录',solution:'保留默认值',edits:[{path:'src/A.java',before:'private-source',after:'private-edit'}]});
+const assistant={role:'assistant',stopReason:'stop',content:[{type:'thinking',thinking:'private-thought'},{type:'text',text:plan}]};
+function fixture(){
+ const events:PiActivity[]=[];
+ const stream=piStream(event=>events.push(event));
+ return {...stream,events,send:(event:unknown)=>stream.line(JSON.stringify(event))};
+}
+
+test('Pi 只向进度面板发送受控工具摘要，完整方案只交给方案校验',()=>{
+ const {send,events,finish,line}=fixture();
+ send({type:'session',cwd:'/private/team'});
+ send({type:'agent_start'});
+ send({type:'message_end',message:{role:'user',content:'private-ticket'}});
+ send({type:'message_update',assistantMessageEvent:{type:'thinking_delta',delta:'private-thought'}});
+ send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:plan}});
+ send({type:'message_end',message:{...assistant,stopReason:'toolUse'}});
+ const read={toolName:'read',toolCallId:'private-tool-id'};
+ const grep={toolName:'grep',toolCallId:'b'};
+ send({...read,type:'tool_execution_start',args:{path:'./src/core/Demo.java',offset:76,limit:30,other:'private-arg'}});
+ send({...grep,type:'tool_execution_start',args:{pattern:'private-pattern'}});
+ send({...read,type:'tool_execution_update',partialResult:{content:[{type:'text',text:'private-partial'}]}});
+ send({...grep,type:'tool_execution_end',isError:true,result:{content:[{type:'text',text:'private-error'}]}});
+ send({...read,type:'tool_execution_end',isError:false,durationMs:8.7,result:{content:[{type:'text',text:'private-contents'}]}});
+ line('invalid private-record');
+ send({type:'message_end',message:{role:'toolResult',content:plan}});
+ assert.equal(finish(),'');
+ send({type:'message_start',message:{role:'assistant'}});
+ send({type:'message_update',assistantMessageEvent:{type:'thinking_delta',delta:'private-thought'}});
+ assert.equal(events.length,4);
+ for(const delta of [plan,'private-fragment'])send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta}});
+ send({type:'message_end',message:assistant});
+ send({type:'agent_end',messages:[assistant],willRetry:false});
+ send({type:'agent_settled',aborted:false});
+ assert.equal(finish(),plan);
+ assert.deepEqual(events.map(e=>e.kind),['text','text','tool','tool','text']);
+ assert.equal(events[4]!.body,'正在整理分析结果…');
+ assert.match(events[0]!.body,/Demo\.java.*第 76 行/);
+ assert.equal(events[2]!.tool,'grep');
+ assert.match(events[2]!.body,/未成功/);
+ assert.equal(events[3]!.tool,'read');
+ assert.match(events[3]!.body,/Demo\.java.*第 76 行.*9 ms/);
+ assert.doesNotMatch(JSON.stringify(events),/private|src|edits|空记录|保留默认值/);
+});
+
+test('路径、凭据、检索内容和未知工具不会进入进度',()=>{
+ const {send,events}=fixture();
+ const run=(toolName:string,args:unknown)=>{
+  const call={toolName,toolCallId:'id'};
+  send({...call,type:'tool_execution_start',args});
+  send({...call,type:'tool_execution_end',isError:false,result:{text:'sensitive'}});
+ };
+ for(const path of ['/home/sensitive.ts','D:\\data\\sensitive.ts','../sensitive.ts','~/.ssh/id_rsa','a/.git/sensitive.ts',
+  'a/.env','https://user:sensitive@host/x','token-sensitive.ts','sensitive.pem','sensitive-w12345678.ts','sensitive<script>.js','sensitive\n.cmd',null]){
+  run('read',{path,offset:'sensitive'});
+ }
+ for(const tool of ['ls','find','experience_search'])run(tool,{path:'sensitive',query:'sensitive'});
+ const count=events.length;
+ for(const tool of ['bash','write','sensitive','constructor','__proto__'])run(tool,{command:'sensitive'});
+ assert.equal(events.length,count);
+ assert.deepEqual(events.slice(-6).filter(e=>e.kind==='tool').map(e=>e.tool),['ls','find','experience_search']);
+ assert.doesNotMatch(JSON.stringify(events),/sensitive|\.env|id_rsa|https:/);
+});
+
+test('不采用中断、待重试、工具调用或未完成的模型输出',()=>{
+ for(const stopReason of ['aborted','error','length','toolUse','pending']){
+  const {send,finish}=fixture();
+  send({type:'message_end',message:{...assistant,stopReason}});
+  assert.equal(finish(),'');
+ }
+ const {send,line,finish}=fixture();
+ line(plan);
+ send({type:'agent_start'});
+ send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:plan}});
+ assert.equal(finish(),'');
+ send({type:'message_end',message:assistant});
+ send({type:'agent_end',messages:[assistant],willRetry:true});
+ assert.equal(finish(),'');
+ send({type:'agent_start'});
+ send({type:'agent_end',messages:[{role:'assistant',content:plan}]});
+ assert.equal(finish(),plan);
+ send({type:'agent_settled',aborted:true});
+ assert.equal(finish(),'');
+});
+
+test('兼容纯文本 JSON，60 万字符上限只计最终文本，超限保留标记字符',()=>{
+ const pretty=JSON.stringify(JSON.parse(plan),null,2);
+ const plain=fixture();
+ for(const line of pretty.split('\n'))plain.line(line);
+ assert.equal(plain.finish(),pretty);
+ for(const length of [600000,600001,700000]){
+  const text='字'.repeat(length);
+  const {send,finish}=fixture();
+  send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:text}});
+  send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'字'},{type:'text',text:text.slice(1)}]}});
+  assert.equal(finish().length,Math.min(600001,length));
+  const legacy=fixture();
+  legacy.line(text);
+  assert.equal(legacy.finish(),finish());
+ }
+});
+
+test('事件按任务独立限量保存，重启中断时可从游标恢复且不会重跑 Pi',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'issue-pi-')),filename=join(dir,'events.db');
+ const seq='000000000001',other='000000000002';
+ const db=new TaskStore(filename);
+ try{
+  for(const id of [seq,other])db.putRecord('issue-fix',id,{
+   seq:id,id:'DTS12345',state:id===seq?'分析中':'待确认',step:1,attempt:1,
+   created:new Date().toISOString(),review:true,plan:{version:1}
+  });
+  const events=fixEvents(db);
+  for(let i=0;i<520;i++)events.append(seq,2,{kind:'tool',tool:'read',title:'读取相关代码',body:'已读取 Demo.java'});
+  events.append(other,1,{kind:'result',title:'定位结果',body:'token=private-value'});
+  assert.equal(events.after(seq,0)[0]?.sequence,9);
+  assert.equal(events.after(other,0)[0]?.sequence,1);
+  assert.doesNotMatch(JSON.stringify(events.after(other,0)),/private-value|Demo\.java/);
+ }finally{db.close();}
+ const store=new TaskStore(filename),app=Fastify();
+ t.after(async()=>{await app.close();store.close();await rm(dir,{recursive:true,force:true});});
+ let calls=0;
+ fixRoutes(app,store,()=>{throw Error('不应读取单据');},async()=>{calls++;return {exitCode:0,output:''};});
+ const replay=await app.inject('/api/issues/runs/'+seq+'/events?after=519');
+ assert.deepEqual([...replay.body.matchAll(/^id: (\d+)$/gm)].map(m=>m[1]),['520','521']);
+ assert.match(replay.body,/Demo\.java/);
+ assert.match(replay.body,/"kind":"error"/);assert.match(replay.body,/已中断/);
+ assert.doesNotMatch(replay.body,/"version":1|定位结果/);
+ assert.equal(calls,0);
+});

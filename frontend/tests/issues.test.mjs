@@ -5,6 +5,7 @@ import {JSDOM} from 'jsdom';
 import * as issueViews from '../src/issue-views.js';
 import {issueDiagnostics} from '../src/issue-diagnostics.js';
 import {issueTarget} from '../src/issue-target.js';
+import {createIssueDrawer} from '../src/issue-drawer.js';
 import {createAnalysis} from '../src/issue-analysis.js';
 import {createRecognition} from '../src/issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
@@ -53,7 +54,7 @@ async function page(t,configured,job,renew){
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
  };
- Object.assign(w,issueViews,{createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await pause();
  return {w,d,writes,ticket,assigned,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
@@ -1152,12 +1153,61 @@ test('仅在当前任务结束只读分析时自动打开方案，其他任务�
  await poll();
  assert.ok(d.querySelector('.ip-review'));
  action('leave-plan');await pause();
- action('detail');
- other.step=3;
+ d.querySelector('[data-run="'+other.seq+'"] .ir-title').click();
+ run.state='已暂缓';
  await poll();
  assert.ok(d.querySelector('dialog[open] .it-view'));
+ assert.equal(d.querySelector('[data-fix-detail]').dataset.fixDetail,other.seq);
  assert.equal(d.querySelector('.ip-review'),null);
  click('close');
+});
+
+test('拖动任务抽屉并展开 Pi 后，分析结束保留宽度和记录，回到审阅可调整方案',async t=>{
+ const {w,d,data,poll,action}=await runList(t,['分析中']);
+ const run=data.runs[0],sources=[];
+ const original=w.fetch;
+ w.fetch=async(url,options)=>url.endsWith('/input')?
+  {ok:true,json:async()=>({input:{title:'原始问题',detail:'分析时的描述 <img>',note:''}})}:original(url,options);
+ w.EventSource=class {
+  constructor(url){this.url=url;sources.push(this)}
+  close(){this.closed=true}
+ };
+ action('detail');await pause();
+ const dialog=d.querySelector('#ixdialog'),get=selector=>dialog.querySelector(selector);
+ Object.defineProperty(dialog,'offsetWidth',{get:()=>parseInt(dialog.style.getPropertyValue('--drawer-width'))||960});
+ dialog.setPointerCapture=()=>{};
+ const pointer=(name,target,x)=>{
+  const event=new w.MouseEvent(name,{bubbles:true,clientX:x,button:0});
+  Object.assign(event,{pointerId:1,isPrimary:true});
+  target.dispatchEvent(event);
+ };
+ const key=key=>get('.iq-resize').dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true}));
+ pointer('pointerdown',get('.iq-resize'),956);
+ pointer('pointermove',dialog,696);pointer('lostpointercapture',dialog,696);
+ assert.equal(get('.iq-resize').getAttribute('aria-valuenow'),'700');
+ key('Home');assert.equal(dialog.offsetWidth,480);
+ key('End');assert.equal(dialog.offsetWidth,w.innerWidth);
+ key('ArrowLeft');assert.equal(dialog.offsetWidth,w.innerWidth-24);
+ get('[data-pi=expand]').click();
+ assert.ok(get('[data-pi-wide]'));
+ assert.equal(get('.iq-pi-context').textContent,'分析时的描述 <img>');
+ const event={sequence:1,kind:'tool',tool:'read',title:'读取相关代码',body:'已读取 Demo.java',time:new Date().toISOString(),version:1};
+ sources[0].onmessage({data:JSON.stringify(event)});
+ get('.iq-tool-group').open=true;
+ run.state='待确认';run.step=1;
+ run.plan={version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['Demo.java'],evidence:['Demo.java · 第 1 行']};
+ await poll();
+ assert.equal(sources.length,1);
+ assert.ok(get('.ip-review [data-pi-wide] .iq-tool-group[open]'));
+ assert.equal(get('.iq-resize').getAttribute('aria-valuenow'),String(w.innerWidth-24));
+ get('[data-pi=back]').click();
+ assert.equal(get('.iq-lead').textContent,'修复');
+ assert.equal(get('[data-pi-wide]'),null);
+ action('leave-plan');await pause();
+ assert.ok(sources[0].closed);
+ d.querySelector('#fxrows .ir-title').click();
+ assert.ok(get('.ip-review .iq-locate'));
+ assert.equal(get('.iq-resize').getAttribute('aria-valuenow'),String(w.innerWidth-24));
 });
 
 async function readyTicket(t){

@@ -1,0 +1,135 @@
+import {createIssuePi} from './issue-pi.js';
+
+// Refreshes can replace the content while the handle is being dragged.
+// Keep pointer capture on the dialog and widths local to this page.
+function drawerResize(root){
+ const win=root.ownerDocument.defaultView,widths=new Map();
+ const minimum=()=>Math.min(480,win.innerWidth);
+ let drag=null;
+ function size(dialog,width){
+  const edge=dialog?.querySelector('.iq-resize');
+  if(!edge)return;
+  const key=edge.dataset.drawer;
+  if(width!=null)widths.set(key,Math.round(Math.max(minimum(),Math.min(width,win.innerWidth))));
+  const value=widths.get(key);
+  if(value)dialog.style.setProperty('--drawer-width',Math.min(value,win.innerWidth)+'px');
+  else dialog.style.removeProperty('--drawer-width');
+  edge.setAttribute('aria-valuemin',minimum());
+  edge.setAttribute('aria-valuemax',win.innerWidth);
+  edge.setAttribute('aria-valuenow',dialog.offsetWidth);
+ }
+ root.addEventListener('pointerdown',e=>{
+  const edge=e.target.closest('.iq-resize');
+  if(!edge||e.button!==0||!e.isPrimary)return;
+  const dialog=edge.closest('dialog');
+  e.preventDefault();
+  drag={dialog,id:e.pointerId,offset:dialog.offsetWidth-e.clientX};
+  dialog.setPointerCapture(e.pointerId);
+  dialog.classList.add('iq-resizing');
+ });
+ root.addEventListener('pointermove',e=>{
+  if(drag&&drag.id===e.pointerId)size(drag.dialog,e.clientX+drag.offset);
+ });
+ root.addEventListener('lostpointercapture',e=>{
+  if(drag&&drag.id===e.pointerId){
+   drag.dialog.classList.remove('iq-resizing');
+   drag=null;
+  }
+ });
+ root.addEventListener('dblclick',e=>{
+  const dialog=e.target.closest('#ixdialog'),edge=dialog?.querySelector('.iq-resize');
+  if(!edge||Math.abs(e.clientX-dialog.getBoundingClientRect().right)>12)return;
+  widths.delete(edge.dataset.drawer);
+  size(dialog);
+ });
+ root.addEventListener('keydown',e=>{
+  const edge=e.target.closest('.iq-resize');
+  if(!edge)return;
+  const dialog=edge.closest('dialog'),delta=e.shiftKey?100:24;
+  const values={ArrowLeft:dialog.offsetWidth-delta,ArrowRight:dialog.offsetWidth+delta,Home:minimum(),End:win.innerWidth};
+  if(!Object.hasOwn(values,e.key))return;
+  e.preventDefault();size(dialog,values[e.key]);
+ });
+ win.addEventListener('resize',()=>size(root.querySelector('#ixdialog[open]')));
+ return size;
+}
+function edge(key){
+ return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
+}
+
+export function createIssueDrawer({root,esc,icon}){
+ const pi=createIssuePi({root,esc,icon}),size=drawerResize(root);
+ function track(r,stage,setup){
+  const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
+   stage==='review'?1:setup||r.step>=3?4:r.step===2?3:2;
+  const steps=['Pi 分析','方案审阅','执行修改',r.tests?.includes('文件校验')?'文件校验':'变更验证',setup?'配置 MR':'提交与 MR'];
+  return `<ol class="iq-track" aria-label="任务进度">${steps.map((label,i)=>{
+   const past=i<current,here=i===current,failed=here&&stage==='failed',skipped=i===1&&!r.review&&!r.plan;
+   const style=skipped?'':past?'past':failed?'err':here?'current':'';
+   const status=skipped?'已跳过':past?'已完成':here?r.state:'未开始';
+   return `<li ${here?'aria-current="step"':''} class="${style}"><b aria-label="${esc(status)}">${skipped?'–':past?icon('check'):failed?'!':i+1}</b>${label}</li>`;
+  }).join('')}</ol>`;
+ }
+ function plan(r,reviewing){
+  const p=r.plan,previous=r.previousPlan;
+  return `<article class="iq-plan-text">
+   <h3>${icon('wrench')}修复方案 <span>V${esc(p.version)}</span>${reviewing?'<small>尚未修改文件</small>':''}</h3>
+   <p class="iq-lead">${esc(p.solution)}</p>
+   ${r.note?'<p class="iq-change">补充要求　'+esc(r.note)+'</p>':''}
+   ${previous?`<details class="ip-revised" data-history="previous"><summary>对照上版方案 V${esc(previous.version)}</summary><p>${esc(previous.solution)}</p><p>${esc(previous.files.join('、'))}</p></details>`:''}
+   <section><h4>原因与定位</h4><p>${esc(p.cause)}</p>
+    ${p.evidence?.length?`<details class="iq-locate" data-history="evidence"><summary>${icon('file')}<code>${esc(p.evidence[0])}</code><span>查看依据</span></summary>
+     ${p.evidence.slice(1).map(line=>'<p>'+esc(line)+'</p>').join('')}
+     <p>分析范围　${esc(r.repositories?.join('、')||r.repo)} · ${esc(r.branch)} @ ${esc(p.baseSha?.slice(0,9))}</p></details>`:''}
+   </section>
+   <section><h4>计划修改 ${p.files.length} 个文件 <small>${esc(r.repo)}</small></h4>
+    ${p.files.map(file=>`<div class="iq-file">${icon('file')}<code>${esc(file)}</code></div>`).join('')}</section>
+   <section><h4>风险与验证</h4><dl class="iq-checks"><dt>风险</dt><dd>${esc(p.risks)}</dd><dt>验证</dt><dd>${esc(p.validation)}</dd></dl></section>
+  </article>`;
+ }
+ function panel(r,{stage,setup,nav,context,tabs,description,primary,source='',footer}){
+  const review=stage==='review',failed=stage==='failed';
+  const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
+  const label=r.state==='待确认'?'待审方案':r.state;
+  const tone=review?'warm':failed?'error':stage==='done'?'good':'live';
+  return `<div class="iq-panel ${review?'ip-review':'it-view'}" data-stage="${stage}">
+   <div class="iq-head">
+    <div class="iq-line${review?' ip-controls':''}">
+     <div class="iq-inline"><span class="iv-tag iv-${tone}">${esc(label)}</span><span>${esc(r.id)}</span>
+      <span class="iq-task-seq">任务 #${esc(r.seq)}${r.attempt>1?' · 第 '+esc(r.attempt)+' 次尝试':''}</span></div>
+     <div class="iq-nav">${nav}<button class="kc-btn quiet icon" ${review?'data-fx="leave-plan"':'data-ix="close"'} aria-label="关闭详情">${icon('close')}</button></div>
+    </div>
+    <h2 id="ixhead" tabindex="-1" autofocus>${esc(r.title||r.id)}</h2>
+    <div class="iq-sub">${context}</div>
+    <div class="iq-subtabs">${tabs}<button type="button" data-pi="zoom">Pi 详情</button></div>
+   </div>
+   ${track(r,stage,setup)}
+   <div class="iq-scroll"><div class="iq-review-grid" ${pi.wide(r.seq)?'data-pi-wide':''}>
+    <div class="iq-primary">${primary}
+     ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}
+    </div>
+    ${pi.panel(r,description)}
+    <div class="iq-source"><details class="iq-fold" data-history="inputs"><summary>本次分析输入与资料<small>查看与复制</small></summary>
+     ${source}<div ${review?'data-plan-input':'data-fix-input'}></div>
+    </details></div>
+   </div></div>
+   <div class="iq-foot${review?' ip-decision':''}">
+    <div class="iq-output-return"><span>${review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在生成方案，确认前不会修改文件。':esc(label)}</span>
+     <button type="button" class="kc-btn primary" data-pi="back">${review?'返回审阅方案':'返回任务详情'}</button></div>
+    ${footer}
+   </div>
+  </div>`;
+ }
+ function mount(dialog,run){
+  if(!dialog.querySelector('.iq-resize'))dialog.insertAdjacentHTML('beforeend',edge('task'));
+  size(dialog);
+  pi.mount(run);
+ }
+ function ticket(dialog,html){
+  const fromTask=dialog.open&&dialog.querySelector('[data-drawer="task"]');
+  pi.stop();
+  dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
+  size(dialog);
+ }
+ return {panel,plan,mount,ticket,stop:pi.stop};
+}
