@@ -70,12 +70,41 @@ test('内嵌占位优先使用原图，允许可信主机，网络图和内嵌�
  assert.match(last.reason,/5 张/);
 });
 
-test('禁止非 HTTPS、端口、凭据、不可信主机和无效地址，不回显地址和查询参数',async t=>{
+test('可信 HTTP 地址只用 HTTPS 读取，保留签名、去重，不回退明文或跟随重定向',async t=>{
+ const host='dts-szv.clouddragon.huawei.com';
+ const calls:string[]=[];
+ t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+  calls.push(url);
+  assert.equal(options.redirect,'error');
+  assert.equal(options.headers,undefined);
+  if(url.endsWith('/fail'))throw Error('private');
+  return new Response(png);
+ });
+ const results=await run(`<img src="HTTP://${host}:80/a?sig=abc%2F123&amp;n=2#x"><img src="/a?sig=abc%2F123&amp;n=2"><img src="http://${host}/fail">`);
+ assert.deepEqual(calls,[`https://${host}/a?sig=abc%2F123&n=2`,`https://${host}/fail`]);
+ assert.deepEqual(results[0],{data:png,mime:'image/png'});
+ assert.ok(results[1]&&'state' in results[1]&&results[1].state==='failed');
+});
+
+test('浏览器临时地址和附件引用不联网，跳过原因区分来源且无原文',async t=>{
+ const mock=t.mock.method(globalThis,'fetch',async()=>{throw Error('不应联网')});
+ const results=await run('<img src="blob:https://example.org/private"><img src="cid:private"><img src="file:///private">');
+ assert.equal(results.length,3);
+ for(const [i,pattern] of [/blob/,/cid/,/本地文件/].entries()){
+  const result=results[i];
+  assert.ok(result&&'reason' in result&&result.state==='skipped');
+  assert.match(result.reason,pattern);
+  assert.doesNotMatch(result.reason,/private|example/);
+ }
+ assert.equal(mock.mock.callCount(),0);
+});
+
+test('禁止不支持的协议、非默认端口、凭据、不可信主机和无效地址，不回显地址和查询参数',async t=>{
  const fetchMock=t.mock.method(globalThis,'fetch',async()=>{throw Error('不应联网');});
  const host='dts-szv.clouddragon.huawei.com';
- const results=await run([`http://${host}`,`https://${host}:8443`,`https://private@${host}`,`//${host}.invalid`,'https://[']
+ const results=await run([`ftp://${host}`,`http://${host}:8080`,`http://private@${host}`,`http://${host}.invalid`,`https://${host}:8443`,`https://private@${host}`,`//${host}.invalid`,'https://[']
   .map(url=>`<img src="${url}/image?signature=private">`).join(''));
- assert.equal(results.length,5);
+ assert.equal(results.length,8);
  for(const r of results){
   assert.ok('reason' in r);
   assert.equal(r.state,'skipped');

@@ -116,11 +116,22 @@ test('未提供的环境和时间不能成为证据，旧模型缺少初判或�
  assert.equal(requests.length,2);
 });
 
+test('两张截图从旧 HTTP 和占位地址恢复，下载后都进入视觉模型且不泄露原始链接',async t=>{
+ const {downloads,vision,requests}=mockModels(t,[kind]);
+ const ai=await run('<img src="http://dts-szv.clouddragon.huawei.com/one?sig=secret">'+
+  '<img src="blob:https://example.org/temporary" data-src="cid:attachment" data-original="/two">');
+ assert.deepEqual(downloads,['https://dts-szv.clouddragon.huawei.com/one?sig=secret','https://dts-szv.clouddragon.huawei.com/two']);
+ assert.equal(vision.length,2);
+ assert.deepEqual(ai.images?.items?.map(item=>item.state),['recognized','recognized']);
+ assert.match(requests[0]!,/阶段二处理耗时/);
+ assert.doesNotMatch(JSON.stringify([ai,vision,requests]),/sig=secret|temporary|cid:attachment/);
+});
+
 test('详情图片按 HTML 语义解析并去重，限制主机及数量，两个模型共用摘要，重跑不再下载',async t=>{
  const {downloads,requests,vision}=mockModels(t,[business,kind,kind]);
  const html='<IMG alt="a > b" src=/shot?a=1&amp;b=2><img src="/shot?a=1&amp;b=2#z">'+
   '<!-- <img src="/comment"> --><img data-src="/lazy"><img src="data:image/png;base64,xxx" data-original="/real">'+
-  '<img src="https://other.example/img"><img src="http://dts-szv.clouddragon.huawei.com/unsafe">'+
+  '<img src="https://other.example/img"><img src="http://other.example/unsafe">'+
   '<img src="https://user@dts-szv.clouddragon.huawei.com/auth"><img src="/4"><img src="/5"><img src="/6">';
  const ai=await run(html,true);
  assert.deepEqual(downloads,['/shot?a=1&b=2','/lazy','/real','/4','/5'].map(path=>'https://dts-szv.clouddragon.huawei.com'+path));

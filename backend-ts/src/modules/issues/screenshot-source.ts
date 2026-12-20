@@ -21,11 +21,16 @@ function checkedUrl(href:string):Remote|Skip{
  if(href.length>16384)return skip('截图地址过长');
  const url=URL.parse(href,'https://'+dtsHost+'/');
  if(!url)return skip('截图地址无效');
- if(url.protocol!=='https:')return skip('截图链接必须使用 HTTPS');
+ if(url.protocol==='blob:')return skip('截图仅有浏览器临时地址（blob），请在 DTS 正文重新粘贴原图');
+ if(url.protocol==='cid:')return skip('截图仅有附件引用（cid），请在 DTS 正文重新粘贴原图');
+ if(url.protocol==='file:')return skip('截图指向本地文件，请在 DTS 正文重新粘贴原图');
+ if(url.protocol!=='https:'&&url.protocol!=='http:')return skip('截图地址协议不受支持，请提供 HTTPS 链接或内嵌图片');
  if(url.username||url.password)return skip('截图地址包含登录凭据');
  if(url.port)return skip('截图链接使用了非默认端口');
  const extra=(process.env.OPS_DTS_IMAGE_HOSTS||'').split(',').map(host=>host.trim().toLowerCase());
  if(url.hostname!==dtsHost&&!extra.includes(url.hostname))return skip('截图来源未列入可信主机，请核对 OPS_DTS_IMAGE_HOSTS');
+ // Legacy DTS markup can use HTTP. Only request the validated host over HTTPS.
+ if(url.protocol==='http:')url.protocol='https:';
  url.hash='';
  return {kind:'url',href:url.href};
 }
@@ -63,14 +68,18 @@ export function screenshotSources(html:unknown):ScreenshotSource[]{
  sanitize(html.slice(0,maxScreenshotHtml),{allowedTags:[],allowedAttributes:{},onOpenTag(tag,attrs){
   if(tag!=='img'||++tags>maxTags)return;
   const src=attrs.src?.trim();
-  const href=src&&!inline.test(src)?src:attrs['data-src']?.trim()||attrs['data-original']?.trim()||src;
-  if(!href){sources.push(skip('图片标签缺少截图地址'));return;}
-  let source=inline.test(href)?embedded(href):checkedUrl(href);
-  // Some editors keep an unusable lazy URL alongside the actual pasted image.
-  if(source.kind==='skip'&&src&&href!==src&&inline.test(src)){
-   const fallback=embedded(src);
-   if(fallback.kind==='inline')source=fallback;
+  const lazy=[attrs['data-src'],attrs['data-original']];
+  // Prefer the original over inline placeholders and legacy HTTP links.
+  const candidates=src&&!inline.test(src)&&!/^http:/i.test(src)?[src,...lazy]:[...lazy,src];
+  let source:ScreenshotSource|undefined,href='';
+  for(const candidate of candidates){
+   const value=candidate?.trim();
+   if(!value)continue;
+   const parsed=inline.test(value)?embedded(value):checkedUrl(value);
+   if(!source||parsed.kind!=='skip'){source=parsed;href=value;}
+   if(parsed.kind!=='skip')break;
   }
+  if(!source){sources.push(skip('图片标签缺少截图地址'));return;}
   const key=source.kind==='url'?source.href:createHash('sha256').update(source.kind==='inline'?source.data:href).digest('hex');
   if(seen.has(key))return;
   seen.add(key);
