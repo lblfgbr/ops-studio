@@ -1,10 +1,12 @@
+import {agentDisplayText} from './agent-display.js';
+
 // The drawer reads one task's event stream. Replaying the received events never
 // opens another stream or sends a task action.
 const active=run=>['排队中','分析中','执行中'].includes(run.state);
 const analyzing=run=>['分析中','待确认','已暂缓'].includes(run.state)||run.diagnostic?.code==='ANALYSIS_FAILED'||
  run.state==='排队中'&&(run.message==='等待重新分析'||!run.plan&&!run.iid)||run.review&&!run.plan&&run.step<=1;
 const initialView=run=>analyzing(run)?'output':'steps';
-const introduction=row=>row.kind==='stage'&&row.title==='Pi 开始只读分析'&&!!row.body;
+const introduction=row=>row.kind==='stage'&&row.title==='Agent 开始只读分析'&&!!row.body;
 const timeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',timeStyle:'medium'});
 const clock=time=>Number.isFinite(Date.parse(time))?timeFormat.format(new Date(time)):'';
 const expandIcon=wide=>`<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${wide?'M3 12h5v5M8 12l-5 5M17 8h-5V3M12 8l5-5':'M8 3H3v5M3 3l5 5M12 17h5v-5M17 17l-5-5'}"/></svg>`;
@@ -16,6 +18,7 @@ function readEvent(data){
   typeof row.time!=='string'||!Number.isFinite(Date.parse(row.time))||
   row.tool!==undefined&&(typeof row.tool!=='string'||row.tool.length>32)||
   row.version!==undefined&&(!Number.isSafeInteger(row.version)||row.version<1))return;
+ if(row.kind==='stage'||row.kind==='error')return {...row,title:agentDisplayText(row.title),body:agentDisplayText(row.body)};
  return row;
 }
 
@@ -28,12 +31,12 @@ export function createIssuePi({root,esc,icon}){
   const open=wide(run.seq),view=initialView(run);
   return `<section class="iq-activity" data-output-view="${view}" data-pi-id="${esc(run.seq)}">
    <div class="iq-output-bar">
-    <button type="button" data-pi="output" aria-pressed="${view==='output'}">${icon('spark')}Pi 执行详情</button>
+    <button type="button" data-pi="output" aria-pressed="${view==='output'}">${icon('spark')}Agent 执行详情</button>
     <button type="button" data-pi="steps" aria-pressed="${view==='steps'}">阶段记录</button>
     <button type="button" data-pi="expand" aria-expanded="${open}">${expandIcon(open)}${open?'收起':'展开'}</button>
    </div>
    <div class="iq-stream">
-    <div class="iq-output" role="log" aria-live="off" aria-label="Pi 执行输出" tabindex="0">
+    <div class="iq-output" role="log" aria-live="off" aria-label="Agent 执行输出" tabindex="0">
      ${description?'<div class="iq-pi-context" aria-label="问题描述">'+esc(description)+'</div>':''}
      <div class="iq-pi-thread"></div><div class="iq-pi-working" role="status"></div>
     </div>
@@ -77,7 +80,7 @@ export function createIssuePi({root,esc,icon}){
   if(!rows.length&&!replaying){
    if(s.ended||s.unavailable){
     s.working.textContent='';
-    const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Pi 输出。';
+    const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Agent 输出。';
     s.thread.innerHTML=`<div class="iq-pi-message"><p>${message}当前状态为${esc(run.state)}。</p></div>`+
      (run.plan&&!active(run)?`<div class="iq-pi-message"><strong>已保存的方案 V${esc(run.plan.version)}</strong><p>${esc(run.plan.cause)}</p><p>${esc(run.plan.solution)}</p></div>`:'');
    }else s.working.textContent=s.retry?'连接中断，正在重新读取…':s.stage||'正在读取任务记录…';

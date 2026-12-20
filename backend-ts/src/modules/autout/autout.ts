@@ -1,3 +1,4 @@
+import {agentMessage} from '../../infrastructure/agent-display.js';
 import {runLoggedProcess,diagnosticEvent,redactDiagnostic,redactJsonDiagnostic} from './diagnostics.js';
 import {utLanguage,utRepairBranch,utTestFile,jsGeneratedFile,type UtLanguage} from './languages.js';
 import {captureJsInitialization,filterJsInitialization,statusPath,type JsInitialization} from './js-initialization.js';
@@ -196,7 +197,7 @@ export class AutoUtService{
   this.save(task);intervention(this.store,id,'compile-command');return this.continue(id);
  }
  continue(id:string){const task=this.get(id);if(task.mr?.iid){return this.controlMr(id,'retry');}if(this.deleting.has(id))throw Object.assign(new Error('任务正在删除，不能继续执行'),{statusCode:409});const repository=this.repository(task.repository);if(!repository)throw Object.assign(new Error('代码仓未配置，任务无法继续。'),{statusCode:409});if(!(task.executionMode==='MANUAL'&&task.status==='WAITING_CONFIRMATION')&&task.status!=='WAITING_EXTERNAL'&&task.status!=='RETRY_PENDING')throw Object.assign(new Error('当前任务不处于可继续或重试的阶段。'),{statusCode:409});if(task.status==='RETRY_PENDING')task.attempts=0;this.change(task,'DISCOVERED',`下一阶段已进入执行队列：${stageInfo[task.nextStage].message}`);this.save(task);this.schedule(task,repository);return task;}
- events(id:string,after:number){return this.get(id).liveEvents.filter(e=>e.sequence>after);}terminal(id:string){return this.terminalStatus(this.get(id).status);}
+ events(id:string,after:number){return (this.get(id).liveEvents??[]).filter(e=>e.sequence>after);}terminal(id:string){return this.terminalStatus(this.get(id).status);}
  private validate(username:string,ticket:string,baseBranch:string){identity.parse(username);identity.parse(ticket);branch.parse(baseBranch);}
  private async workspace(value:string){if(!value?.trim())throw Object.assign(new Error('请选择工作目录'),{statusCode:400});const root=resolve(value),probe=join(root,`.container-ops-kit-${randomUUID()}.probe`);try{const info=await stat(root);if(!info.isDirectory())throw new Error();await writeFile(probe,'',{flag:'wx'});await unlink(probe);}catch{await unlink(probe).catch(()=>{});throw Object.assign(new Error(`工作目录不存在或不可写：${root}`),{statusCode:400});}return root;}
  private async queuedRepair<T>(task:AutoUtTask,work:()=>Promise<T>,initial=false):Promise<T>{
@@ -223,7 +224,7 @@ export class AutoUtService{
       if(task.governance.mode==='SUPPLEMENT'&&!task.governance.targets?.length)this.completeWithoutChanges(task,'实际 UT 通过，未找到适合补充测试的候选类。');
       else this.wait(task,'REPAIR',task.governance.mode==='REPAIR'?'已按实际失败用例进入修复。':'实际 UT 通过，跳过修复并补充测试。',35);}
     }else if(stage==='REPAIR')await this.repair(task,workspace);else if(stage==='VERIFY')await this.verify(task,repository,workspace);else if(stage==='PUBLISH')await this.publish(task,workspace);this.save(task);if(task.governance?.lastFailure&&task.nextStage==='REPAIR'&&['WAITING_CONFIRMATION','RETRY_PENDING'].includes(task.status))await this.notifyTaskFailure(task);}while(task.executionMode==='AUTOMATIC'&&task.status==='WAITING_CONFIRMATION');}
-  catch(error){this.change(task,'WAITING_EXTERNAL',error instanceof Error?error.message:'Auto-UT 执行异常');this.save(task);if(!this.closing&&!this.deleting.has(task.id))await this.notifyTaskFailure(task);}}
+  catch(error){this.change(task,'WAITING_EXTERNAL',error instanceof Error?agentMessage(error.message):'Auto-UT 执行异常');this.save(task);if(!this.closing&&!this.deleting.has(task.id))await this.notifyTaskFailure(task);}}
  private async rememberClonedWorkspace(task:AutoUtTask){
   const workspace=autoUtWorkspace(task),info=await lstat(workspace);
   this.store.putRecord('auto-ut-workspace',workspace,{root:await realpath(task.workspaceRoot),path:await realpath(workspace),dev:info.dev,ino:info.ino});
@@ -260,7 +261,7 @@ export class AutoUtService{
   const recovering=task.status==='WAITING_CONFIRMATION'&&task.executionMode==='AUTOMATIC';
   const reason=task.governance?.lastFailure&&recovering?task.governance.lastFailure:task.message;
   await this.mrWorkflow.notifyProgress(task,'task:'+task.nextStage+':'+task.attempts+':'+reason,
-   `阶段：${stageInfo[task.nextStage].message}\n原因：${reason}\n`+(recovering?'正在自动恢复，暂不需要介入。':'需要人工介入，请打开任务查看详情，处理后重试当前步骤。'));
+   `阶段：${stageInfo[task.nextStage].message}\n原因：${agentMessage(reason)}\n`+(recovering?'正在自动恢复，暂不需要介入。':'需要人工介入，请打开任务查看详情，处理后重试当前步骤。'));
  }
  private async command(task:AutoUtTask,command:string[],directory:string,timeout:number,label:string,required=true){this.controllers.get(task.id)?.signal.throwIfAborted();if(utLanguage(task.language)==='JS'&&(command[0]==='mvn'||command[0]==='npm'))command=await jsExecutionCommand(command,directory);const id=randomUUID();this.emit(task,'operation_start',label,id,redactDiagnostic(displayCommand(command)));const safe=label.replace(/[^\p{L}\p{N}._-]/gu,'_');try{const result=await runLoggedProcess(command,directory,timeout,join(settings.logDirectory,task.id,`${safe}.log`),undefined,undefined,this.controllers.get(task.id)?.signal,{taskId:task.id,repository:task.repository,language:task.language??'Java',stage:task.nextStage,attempt:task.attempts,label});this.emit(task,'operation_end',label,id,'',result.exitCode!==0);if(required&&result.exitCode!==0)throw new Error(`${label}失败，退出码 ${result.exitCode}：${redactDiagnostic(result.output.slice(-4000))}`);return result;}catch(error){this.emit(task,'operation_end',label,id,'',true);throw error;}}
  private async prepare(task:AutoUtTask,repository:Repository,workspace:string){await mkdir(resolve(workspace,'..'),{recursive:true});const exists=await stat(workspace).then(()=>true).catch(()=>false);if(exists){const git=await this.command(task,['git','rev-parse','--git-dir'],workspace,120000,'检查Git仓库');if(git.exitCode!==0)throw new Error(`工作目录不是 Git 仓库：${workspace}`);const origin=(await this.command(task,['git','remote','get-url','origin'],workspace,120000,'检查远端')).output.trim();if(origin.replace(/\/+$/,'').toLowerCase()!==repository.url.replace(/\/+$/,'').toLowerCase())throw new Error(`工作目录的 origin 与配置不一致：${workspace}`);if((await this.command(task,['git','status','--porcelain'],workspace,120000,'准备状态')).output.trim())throw new Error(`工作目录存在未提交修改，请先处理：${workspace}`);await this.command(task,['git','fetch','origin'],workspace,600000,'拉取仓库');}else{await this.command(task,['git','clone','--branch',task.baseBranch,repository.url,workspace],resolve(workspace,'..'),600000,'克隆仓库');await this.rememberClonedWorkspace(task);}
@@ -523,21 +524,45 @@ export class AutoUtService{
 }
 
 async function multipartFields(request:FastifyRequest){const fields=new Map<string,string>();let file:Buffer|undefined,name='';for await(const part of request.parts({limits:{fileSize:20*1024*1024,files:1,fields:10}})){if(part.type==='file'){name=part.filename??'';file=await part.toBuffer();}else fields.set(part.fieldname,String(part.value));}if(!file)throw Object.assign(new Error('请选择 CSV'),{statusCode:400});return{fields,file,name};}
+function displayLiveEvent(event:LiveEvent){
+ if(event.type==='prompt'&&/^pi$/i.test(event.toolName))return {...event,toolName:'Agent'};
+ if(['status','error','completed','operation_start','operation_end'].includes(event.type))
+  return {...event,content:agentMessage(event.content)};
+ return event;
+}
+function displayProgress<T extends AutoUtTask|GovernanceRecord>(record:T){
+ const view={...record,message:agentMessage(record.message)};
+ if(record.governance){
+  const governance={...record.governance};
+  if(governance.lastFailure)governance.lastFailure=agentMessage(governance.lastFailure);
+  if(governance.classResults)governance.classResults=governance.classResults.map(r=>({...r,message:agentMessage(r.message)}));
+  view.governance=governance;
+ }
+ return view;
+}
+function displayTask(task:AutoUtTask){
+ const view=displayProgress(task);
+ if(task.mr?.error)view.mr={...task.mr,error:agentMessage(task.mr.error)};
+ if(task.history)view.history=task.history.map(event=>({...event,message:agentMessage(event.message)}));
+ if(task.liveEvents)view.liveEvents=task.liveEvents.map(displayLiveEvent);
+ return view;
+}
+
 export async function autoUtRoutes(app:FastifyInstance,service:AutoUtService,schedules?:UnifiedSchedules){
  app.get('/api/auto-ut/mr-settings',async()=>service.mrConfiguration.get());
  app.put('/api/auto-ut/mr-settings',async request=>service.mrConfiguration.save(request.body));
- app.post('/api/auto-ut/tasks/:id/mr-control',async request=>{const body=z.object({action:z.enum(['pause','resume','retry','apply-settings','retry-notifications','check','rerun-pipeline'])}).parse(request.body);return service.controlMr(z.object({id:z.string()}).parse(request.params).id,body.action);});
+ app.post('/api/auto-ut/tasks/:id/mr-control',async request=>{const body=z.object({action:z.enum(['pause','resume','retry','apply-settings','retry-notifications','check','rerun-pipeline'])}).parse(request.body);return displayTask(await service.controlMr(z.object({id:z.string()}).parse(request.params).id,body.action));});
 await app.register(multipart);const id=(p:unknown)=>z.object({id:z.uuid()}).parse(p).id;
  app.post('/api/auto-ut/scan',async request=>{const{fields,file}=await multipartFields(request);return service.scan(file,fields.get('username')??'',fields.get('ticket')??'',fields.get('baseBranch')??'');});
  app.post('/api/auto-ut/tasks',async(request,reply)=>{const{fields,file}=await multipartFields(request);const mode=z.enum(['MANUAL','AUTOMATIC']).default('AUTOMATIC').parse(fields.get('executionMode'));return reply.code(202).send(await service.start(file,fields.get('username')??'',fields.get('ticket')??'',fields.get('baseBranch')??'',fields.get('workspaceRoot')??'',mode));});
- app.get('/api/auto-ut/governance',async req=>{const q=z.object({version:z.string().optional(),days:z.coerce.number().int().min(0).max(365).default(0)}).parse(req.query);return service.governanceSummary(q.version,q.days);});
+ app.get('/api/auto-ut/governance',async req=>{const q=z.object({version:z.string().optional(),days:z.coerce.number().int().min(0).max(365).default(0)}).parse(req.query);const result=service.governanceSummary(q.version,q.days);return {...result,records:result.records.map(displayProgress),blockedRecords:result.blockedRecords.map(displayProgress)};});
  app.post('/api/auto-ut/governance/:id/release-block',async req=>service.releaseArchivedMr(id(req.params),z.object({reason:z.string().trim().min(1).max(500)}).parse(req.body).reason));
  app.post('/api/auto-ut/governance/:id/mr-state',async req=>service.resolveMr(id(req.params),z.object({state:z.enum(['MERGED','CLOSED'])}).parse(req.body).state));
- app.post('/api/auto-ut/tasks/:id/compile-retry',async(req,reply)=>{const body=z.object({command:z.string().min(1).max(4096),saveForService:z.boolean().default(false)}).strict().parse(req.body);return reply.code(202).send(await service.retryCompile(id(req.params),body.command,body.saveForService));});
- app.get('/api/auto-ut/tasks',async()=>service.tasks());app.get('/api/auto-ut/tasks/:id',async req=>service.get(id(req.params)));app.post('/api/auto-ut/tasks/:id/continuation',async(req,reply)=>reply.code(202).send(await service.continue(id(req.params))));app.delete('/api/auto-ut/tasks/:id',async(req,reply)=>reply.code(200).send(await service.deleteTask(id(req.params))));
+ app.post('/api/auto-ut/tasks/:id/compile-retry',async(req,reply)=>{const body=z.object({command:z.string().min(1).max(4096),saveForService:z.boolean().default(false)}).strict().parse(req.body);return reply.code(202).send(displayTask(await service.retryCompile(id(req.params),body.command,body.saveForService)));});
+ app.get('/api/auto-ut/tasks',async()=>service.tasks().map(displayTask));app.get('/api/auto-ut/tasks/:id',async req=>displayTask(service.get(id(req.params))));app.post('/api/auto-ut/tasks/:id/continuation',async(req,reply)=>reply.code(202).send(displayTask(await service.continue(id(req.params)))));app.delete('/api/auto-ut/tasks/:id',async(req,reply)=>reply.code(200).send(await service.deleteTask(id(req.params))));
  app.put('/api/auto-ut/repositories/:repository',async req=>{const{name}=z.object({name:z.string()}).parse({name:(req.params as{repository?:unknown}).repository});const{url}=z.object({url:z.string().max(2000)}).parse(req.body);return service.saveRepository(name,url);});
  app.get('/api/auto-ut/workspace-directories',async req=>browse(z.object({path:z.string().max(4096).optional()}).parse(req.query).path));
- app.get('/api/auto-ut/tasks/:id/events',async(req,reply)=>{const taskId=id(req.params);service.get(taskId);const query=z.object({afterSequence:z.coerce.number().int().min(0).default(0)}).parse(req.query);const header=z.coerce.number().int().min(0).parse(req.headers['last-event-id']??0);durableSse(reply,n=>service.events(taskId,n),()=>service.terminal(taskId),Math.max(query.afterSequence,header));});
+ app.get('/api/auto-ut/tasks/:id/events',async(req,reply)=>{const taskId=id(req.params);service.get(taskId);const query=z.object({afterSequence:z.coerce.number().int().min(0).default(0)}).parse(req.query);const header=z.coerce.number().int().min(0).parse(req.headers['last-event-id']??0);durableSse(reply,n=>service.events(taskId,n).map(displayLiveEvent),()=>service.terminal(taskId),Math.max(query.afterSequence,header));});
  app.get('/api/auto-ut/schedule',async(_req,reply)=>{const value=service.getSchedule();return value?service.scheduleResponse(value):reply.code(204).send();});
  app.put('/api/auto-ut/schedule',async request=>{const{fields,file,name}=await multipartFields(request),configuredRoot=z.string().trim().min(1,'请配置工作目录').max(4096).parse(fields.get('workspaceRoot'));const value={reportFileName:name,report:file.toString('base64'),username:identity.parse(fields.get('username')),ticket:identity.parse(fields.get('ticket')),baseBranch:branch.parse(fields.get('baseBranch')),workspaceRoot:resolve(configuredRoot),dailyTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).parse(fields.get('dailyTime'))};await stat(value.workspaceRoot).then(s=>{if(!s.isDirectory())throw new Error();}).catch(()=>{throw Object.assign(new Error(`工作目录不存在或不可写：${value.workspaceRoot}`),{statusCode:400});});return schedules?schedules.saveLegacyCsv(value):service.saveSchedule(value);});
  app.delete('/api/auto-ut/schedule',async(_req,reply)=>{if(schedules)schedules.deleteLegacyCsv();else service.deleteSchedule();return reply.code(204).send();});

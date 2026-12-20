@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {AutoUtService,parseCodecovReport,surefireFailureDetails,type AutoUtTask} from '../src/modules/autout/autout.js';
+import Fastify from 'fastify';
+import {AutoUtService,autoUtRoutes,parseCodecovReport,surefireFailureDetails,type AutoUtTask} from '../src/modules/autout/autout.js';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
 
@@ -73,4 +74,26 @@ test('服务编译命令持久化、跨版本复用，临时修改和其他服�
   retry(base,true);await service.deleteTask(failed.id,false);const restored=await start('R28C00');assert.deepEqual(restored[0]!.mavenSelection,[]);
   assert.deepEqual(service.get(first[0]!.id).mavenSelection,['-pl','model,website-service','-am']);
  }finally{await service.close();store.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('Agent 兼容旧 UT 任务和 SSE，保留提示、工具内容和缺省字段',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),service=new AutoUtService(store,undefined,false);
+ t.after(async()=>{await app.close();await service.close();store.close();});
+ await autoUtRoutes(app,service);
+ const id=crypto.randomUUID(),base='/api/auto-ut/tasks/'+id;
+ const task={id,repository:'Demo',workspaceRoot:tmpdir(),baseBranch:'main',message:'Pi 执行完成',status:'RESOLVED'};
+ store.putRecord('auto-ut-task',id,task);
+ const old=(await app.inject(base)).json();
+ assert.equal(old.message,'Agent 执行完成');assert.equal('history' in old,false);assert.equal('liveEvents' in old,false);
+ const liveEvents=[{sequence:1,type:'prompt',toolName:'Pi',content:'Pi 任务原文'},
+  {sequence:2,type:'status',content:'Pi 已开始分析'},{sequence:3,type:'tool_end',content:'Pi 文件内容'}];
+ const original={...task,liveEvents,history:[{message:'Pi 执行完成'}],
+  governance:{classResults:[{target:'Pi.java',status:'FAILED',message:'Pi Agent 回归失败'}]}};
+ store.putRecord('auto-ut-task',id,original);
+ const view=(await app.inject(base)).json();
+ assert.equal(view.history[0].message,'Agent 执行完成');assert.equal(view.liveEvents[0].toolName,'Agent');
+ assert.deepEqual(view.governance.classResults,[{target:'Pi.java',status:'FAILED',message:'Agent 回归失败'}]);
+ const stream=(await app.inject(base+'/events')).body;
+ assert.match(stream,/Agent 已开始分析/);assert.match(stream,/Pi 任务原文/);assert.match(stream,/Pi 文件内容/);
+ assert.deepEqual(store.getRecord('auto-ut-task',id),original);
 });

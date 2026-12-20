@@ -50,6 +50,9 @@ test('global overview uses stored state, de-duplicates UT and excludes secrets a
   store.putRecord('build-task','done',{id:'done',status:'SUCCEEDED',createdAt:now});
   new ApplicationService(store).create(input);
   const result=platformOverview(store,{summary:()=>({pending:[{id:'mr',repo:'team/repo',iid:'12',phase:'HUMAN',status:'等待人工审核',updatedAt:now,running:false}]})});
+  const legacy=platformOverview(store,{summary:()=>({pending:[{id:'mr',repo:'team/Pi',iid:'12',phase:'FAILED',status:'Pi 检视失败',updatedAt:now,running:false}]})});
+  const review=legacy.todos.find(todo=>todo.kind==='mr');
+  assert.equal(review?.reason,'Agent 检视失败');assert.equal(review.title,'team/Pi !12');
   assert.equal(result.running,2);assert.equal(result.attention,3);assert.equal(result.applications,1);
   assert.deepEqual(result.todos.map(x=>x.kind).sort(),['build','deploy','mr']);
   assert.doesNotMatch(JSON.stringify(result),/secret|private\/path/);

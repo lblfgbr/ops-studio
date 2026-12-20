@@ -1,3 +1,4 @@
+import {agentDisplayText} from './agent-display.js';
 import appMetadata from '../../package.json' with {type:'json'};
 
 // Compact diagnostics never include ticket text or notes. The separate, editable
@@ -41,9 +42,9 @@ function productMessage(text){
  if(typeof text!=='string'||text.length>220||!text)return '';
  const normalized=text.replace(/DTS\d{5,24}|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
   .replace(/字段 (?:edits|evidence|validation|risks|solution|cause)(?:\.\d+)?(?:\.(?:before|after|path))? /g,'')
-  .replace(/\b(?:DTS|Token|CodeHub|Pi|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|Unicode|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
+  .replace(/\b(?:DTS|Token|CodeHub|Pi|Agent|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|Unicode|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
  if(/密码|密钥|原文|原始日志|补充要求|凭据[为是]|账号[为是]|工号[为是]|[^\u3400-\u9fff 0-9，。、“”《》·（）！\-]/.test(normalized)||/\d{5}/.test(normalized))return '';
- return text;
+ return agentDisplayText(text);
 }
 function runContext(r){
  const repo=safeName(r.repo),target=safeName(r.branch);
@@ -68,7 +69,7 @@ function taskAdvice(step,hint){
  if(hint==='目标分支不存在')return '核对目标仓库和远端分支名称，更正后重新分析。';
  if(hint==='认证失败或权限不足')return '检查当前工具的登录状态和仓库权限。';
  if(hint==='磁盘空间不足')return '检查任务工作目录所在磁盘的剩余空间。';
- if(hint==='模型上下文不足')return '请缩小分析范围，或在 Pi 中选择支持更长上下文的模型。';
+ if(hint==='模型上下文不足')return '请缩小分析范围，或在 Agent 中选择支持更长上下文的模型。';
  if(hint==='请求限流')return '请核对模型或服务的请求额度，等待限流解除。';
  if(['连接超时','连接被拒绝','域名解析失败','证书校验失败'].includes(hint))return '请检查服务地址、访问网络和证书配置。';
  if(hint==='编译失败'||hint==='依赖解析失败')return '先检查构建依赖和编译结果，再重新分析。';
@@ -112,12 +113,12 @@ function runDiagnostic(r){
  const candidates=step===1?candidateFiles(r):[];
  const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
   (uncertain?'尚未确认远端操作的最终结果。':'任务未完成，请按任务编号核对后端执行记录。');
- const tool=['git','mvn','npm','pi','codehub-cli'].includes(d.tool)?d.tool:'';
+ const tool=d.tool==='pi'?'Agent':['git','mvn','npm','codehub-cli'].includes(d.tool)?d.tool:'';
  const operation=setup?mrOperation(r):productMessage(d.operation);
  const evidence=[tool,operation,Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
  const mr=/^\d{1,12}$/.test(r.iid)?'MR !'+r.iid:'MR';
  const progress=recoveryStatus(r);
- const impact=setup?'代码已推送，'+mr+' 已创建。不重跑 Pi、不重复上传或创建新 MR。':
+ const impact=setup?'代码已推送，'+mr+' 已创建。不重跑 Agent、不重复上传或创建新 MR。':
   uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
   outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
@@ -212,7 +213,7 @@ function screenshots(id,images){
  // Only recognized screenshots consume an entry in the ordered summary list.
  let i=0;
  const rows=items.map((s,n)=>{
-  const note=s.state==='recognized'?notes[i++]:s.reason;
+  const note=s.state==='recognized'?notes[i++]:agentDisplayText(s.reason);
   const src=typeof id==='string'&&/^DTS\d{5,24}$/.test(id)&&typeof s.previewId==='string'&&previewId.test(s.previewId)
    ?'/api/issues/'+id+'/screenshots/'+s.previewId:'';
   return {title:'截图 '+(n+1),state:s.state,label:shotLabels[s.state],text:note||'',src};

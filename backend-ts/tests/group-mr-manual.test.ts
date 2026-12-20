@@ -171,3 +171,24 @@ test('confirmed manual-comment operation hash releases only its own stale pendin
   await h.service.submitManual({url});await settle(h.service);assert.equal(h.state.piCalls,1);
  }finally{await h.close();}
 });
+
+test('Agent 历史检视仅转换平台通知，原始写保护、回复及用户评论保持不变',async()=>{
+ const h=harness(),app=Fastify();groupMrRoutes(app,h.service);
+ try{
+  const {entryId}=await h.service.submitManual({url});await settle(h.service);
+  const row=h.service.list()[0]!;
+  row.phase='FAILED';row.stage='PI';row.status='Pi 检视失败';row.writePending='Pi 提交检视意见';
+  row.detail='spawn pi ENOENT';row.events=[{time:row.createdAt,phase:'PI',message:'Pi 正在检视'}];
+  row.reply={text:'Pi 检视原始回复',mode:'quote',status:'sent'};
+  row.reviewComments=[{id:'1',body:'Pi 检视原始意见',resolved:false}];
+  h.store.putRecord('group-mr-entry',entryId,row);
+  const view=(await app.inject('/api/automation/group-mr/status')).json().pending[0];
+  assert.equal(view.stage,'PI');assert.equal(view.writePending,row.writePending);
+  assert.equal(view.status,'Agent 检视失败');assert.match(view.detail,/Agent（ENOENT）/);
+  assert.equal(view.attempts[0].events[0].message,'Agent 正在检视');
+  assert.deepEqual(view.reply,row.reply);assert.deepEqual(view.reviewComments,row.reviewComments);
+  assert.deepEqual(h.store.getRecord('group-mr-entry',entryId),row);
+  await h.service['notifyManualOutcome'](row);await h.service['notifyManualOutcome'](row);
+  assert.equal(h.sent.length,2);assert.match(h.sent[1]!.content,/Agent 检视失败/);
+ }finally{await app.close();await h.close();}
+});

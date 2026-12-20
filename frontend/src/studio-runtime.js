@@ -20,7 +20,7 @@ import {mountReviewRules} from './studio/review-rules.js';
 window.mountReviewRules=mountReviewRules;
 
 import './model-settings.css';
-import {openModels} from './model-settings.js';
+import {modelStatus,openModels} from './model-settings.js';
 
 let modelRequest;
 async function refreshModelStatus(){
@@ -34,8 +34,7 @@ async function refreshModelStatus(){
   const models=await modelRequest;
   for(const row of rows){
    const kind=row.dataset.modelStatus;
-   const provider=models[kind];
-   row.textContent=provider.active?provider.model||'待配置':kind==='text'?'Pi CLI':'未启用';
+   row.textContent=modelStatus(kind,models[kind]);
   }
  }catch{
   for(const row of rows)row.textContent='读取失败';

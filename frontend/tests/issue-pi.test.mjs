@@ -147,7 +147,29 @@ test('已结束的任务在历史分批传输时断线，从已读游标续传�
  assert.equal(jobs.size,0);
 });
 
-test('开场和结论取自当前方案，确认修复后默认展示阶段，手动切回 Pi 详情不受轮询影响',t=>{
+test('新旧分析事件在阶段、正文和回放均显示 Agent，保留工具路径和原始结论',t=>{
+ for(const name of ['Pi','Agent']){
+  const {mount,sources,get,click,drain}=fixture(t);
+  mount('待确认');
+  const [source]=sources;
+  source.emit(1,'stage','我会对照问题描述。',{title:name+' 开始只读分析',version:1});
+  source.emit(2,'tool','已读取 src/Pi.java',{tool:'read',title:'查看文件'});
+  source.emit(3,'result','保留常量 Pi 的初始值。',{title:'定位结果'});
+  source.emit(4,'error','请检查 '+(name==='Pi'?'Pi CLI':name)+' 的登录状态',{title:name+' 分析失败'});
+  source.end();
+  assert.equal(get('[data-pi=output]').textContent,'Agent 执行详情');
+  assert.equal(get('.iq-output').getAttribute('aria-label'),'Agent 执行输出');
+  assert.match(get('.iq-stage-log').textContent,/Agent 分析失败.*请检查 Agent 的登录状态.*Agent 开始只读分析/s);
+  const thread=get('.iq-pi-thread').textContent;
+  assert.match(thread,/我会对照问题描述.*src\/Pi.java.*保留常量 Pi 的初始值.*Agent 分析失败.*请检查 Agent 的登录状态/s);
+  assert.doesNotMatch(thread,/开始只读分析/);
+  click('replay');drain();
+  assert.equal(get('.iq-pi-thread').textContent,thread);
+  assert.equal(sources.length,1);
+ }
+});
+
+test('开场和结论取自当前方案，确认修复后默认展示阶段，手动切回 Agent 详情不受轮询影响',t=>{
  const {mount,sources,get,click}=fixture(t);
  const plan={version:1,evidence:['src/Detail.ts · 第 31 行'],files:['src/Detail.ts']},seq='ab1234567890';
  mount('待确认',seq,{plan});
@@ -228,7 +250,10 @@ test('旧任务空流及浏览器不支持 EventSource 时使用已有状态和�
  for(const enabled of [true,false]){
   const {get,mount,sources,jobs}=fixture(t,enabled);
   mount('待确认','b12345678901',{plan:{version:2,cause:'已定位',solution:'保留原分支 <img>'}});
-  if(enabled){sources[0].open();sources[0].end()}
+  if(enabled){
+   sources[0].open();sources[0].end();
+   assert.match(get('.iq-pi-thread').textContent,/没有保存 Agent 输出/);
+  }
   assert.match(get('.iq-pi-thread').textContent,/待确认.*已保存的方案 V2.*保留原分支/s);
   assert.equal(get('img,.iq-tool-group'),null);
   assert.equal(get('[data-pi=replay]').hidden,true);

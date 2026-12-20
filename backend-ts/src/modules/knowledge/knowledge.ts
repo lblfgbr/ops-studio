@@ -226,7 +226,7 @@ export class KnowledgeCenter {
  }
  private async pi(prompt:string){
    const result=await this.execute(['pi','--print','--no-session','--no-context-files','--no-skills','--no-extensions','--no-prompt-templates','--no-tools'],process.cwd(),120000,undefined,undefined,prompt,this.controller.signal);
-   if(result.exitCode!==0||result.outputTruncated)throw fail('模型调用失败，请检查 Pi 登录与模型配置',502);
+   if(result.exitCode!==0||result.outputTruncated)throw fail('模型调用失败，请检查 Agent 登录与模型配置',502);
    return result.output.trim();
  }
  async ask(value:unknown){const input=z.object({documentId:z.uuid().optional(),image:z.string().max(7000000).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),question:z.string().trim().min(1).max(3000),folderId:z.uuid().nullable(),history:z.array(z.object({role:z.enum(['user','assistant']),text:z.string().max(12000)})).max(10).default([])}).strict().parse(value);this.folder(input.folderId);if(this.answering)throw fail('知识助手正在回答，请稍后重试',429);
@@ -256,7 +256,7 @@ export function knowledgeCenterRoutes(app:FastifyInstance,store:TaskStore){const
  modelRoutes(app,service.models,body=>service.testModel(body));
  app.get('/api/knowledge/capabilities',async()=>{
   const {text,vision}=service.models.current();
-  return {text:text.active?text.model:'Pi CLI',vision:vision.active?vision.model:'',docs:vision.active&&vision.docs,images:vision.active&&vision.images};
+  return {text:text.active?text.model:'Agent',vision:vision.active?vision.model:'',docs:vision.active&&vision.docs,images:vision.active&&vision.images};
  });
  app.put('/api/knowledge/position',async req=>service.move(req.body));
  app.get('/api/knowledge',async()=>({positions:service.positions(),folders:service.folders(),documents:service.documents().map(({sections,...d})=>({...d,sectionCount:sections.length}))}));

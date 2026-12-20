@@ -1,3 +1,4 @@
+import {agentMessage} from '../../infrastructure/agent-display.js';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import {redactDiagnostic} from '../autout/diagnostics.js';
@@ -49,7 +50,14 @@ export function fixEvents(store:TaskStore){
   }
  }
  function after(seq:string,cursor:number){
-  return select.all(seq,cursor).map(row=>({sequence:Number(row.sequence),...payload.parse(JSON.parse(String(row.payload)))}));
+  return select.all(seq,cursor).map(row=>{
+   const entry=payload.parse(JSON.parse(String(row.payload)));
+   if(entry.kind==='stage'||entry.kind==='error'){
+    entry.title=agentMessage(entry.title);
+    entry.body=agentMessage(entry.body);
+   }
+   return {sequence:Number(row.sequence),...entry};
+  });
  }
  return {append,after};
 }

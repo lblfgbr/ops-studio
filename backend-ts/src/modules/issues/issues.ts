@@ -418,6 +418,17 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
 
 }
 
+// Keep the stored trace intact when building signed analysis and approval inputs.
+function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issueEnvironments>,assigned?:ReadonlySet<string>){
+ const view=analyze(t,ctx,environments,assigned);
+ if(!ctx.providers.text.active){
+  const {business,category}=view.ai;
+  if(business?.model==='Pi CLI')view.ai.business={...business,model:'Agent'};
+  if(category?.model==='Pi CLI')view.ai.category={...category,model:'Agent'};
+ }
+ return view;
+}
+
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
  const screenshots=new ScreenshotStore(store);
  const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id));
@@ -558,7 +569,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  });
  app.get(base+'/settings',async()=>{
   const {text,vision}=models.current();
-  return {...config(),modelNames:{text:text.active?text.model:'Pi CLI',vision:vision.active&&vision.images?vision.model:'未启用图片识别'}};
+  return {...config(),modelNames:{text:text.active?text.model:'Agent',vision:vision.active&&vision.images?vision.model:'未启用图片识别'}};
  });
  app.put(base+'/settings',async req=>{
   if(busy)throw fail('正在抓取，请稍后保存',409);
@@ -620,7 +631,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const ctx=context(store,config()),{kb,warning}=ctx,labels=experiences.labels();
   const tickets=store.records<Ticket>('issue-data'),snapshot=todoSnapshot(),todos=todoView(tickets,snapshot);
   const assigned=new Set(snapshot?.ids);
-  return {revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...analyze(t,ctx,environments,assigned),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
+  return {revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...displayTicket(t,ctx,environments,assigned),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
   if(busy)throw fail('正在抓取问题单，请稍后操作',409);
@@ -725,7 +736,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   else if(input.overwrite)for(const t of tickets){store.putRecord('issue-data',t.id,t);experiences.local(t.id);}
   queue.changed();
   return {queued:modelRun,items:tickets.map(t=>{
-   const result=analyze(t,ctx);
+   const result=displayTicket(t,ctx);
    return {id:t.id,version:input.version?result.version:undefined,module:input.module?result.module:undefined,
     category:input.category?result.ai.category:undefined,job:t.job};
   })};
@@ -774,7 +785,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    }
    queue.submit(work,ctx);
    const assigned=new Set(todoSnapshot()?.ids),environments=issueEnvironments(store);
-   return {items:work.map(({ticket})=>analyze(ticket,ctx,environments,assigned)),errors,warning};
+   return {items:work.map(({ticket})=>displayTicket(ticket,ctx,environments,assigned)),errors,warning};
   }finally{busy=false;}
  });
 }

@@ -34,7 +34,7 @@ function selectRepository(plan:z.infer<typeof candidate>,repositories:string[]){
  if(plan.reason==='multiple_repositories'||Array.isArray(plan.repository)||plan.repositories!==undefined)
   throw new FixError('修复涉及多个仓库，请拆分为单仓修复方案后重新分析');
  if(typeof plan.repository!=='string'||!repositories.includes(plan.repository))
-  throw new FixError('Pi 未指定唯一有效的修复仓库，请核对本次分析的仓库列表');
+  throw new FixError('Agent 未指定唯一有效的修复仓库，请核对本次分析的仓库列表');
  return plan.repository;
 }
 // Free-form model output must never become a diagnostic or a task log.
@@ -54,11 +54,11 @@ async function emptyPlan(dir:string,plan:z.infer<typeof candidate>,repositories?
   }catch{ /* Ignore unverified locations. */ }
  }
  const message=plan.reason==='multiple_repositories'||Array.isArray(plan.repository)||plan.repositories!==undefined?'修复涉及多个仓库，请拆分为单仓修复方案后重新分析':
-  plan.reason==='not_found'?'Pi 未找到匹配文件，请补充现有文案、翻译键或文件位置':
-  plan.reason==='ambiguous_match'?'Pi 找到多个可能的修改位置，请指定文件或翻译键':
-  plan.reason==='already_fixed'?'Pi 判断目标内容已经存在，请核对分支和实际版本':
+  plan.reason==='not_found'?'Agent 未找到匹配文件，请补充现有文案、翻译键或文件位置':
+  plan.reason==='ambiguous_match'?'Agent 找到多个可能的修改位置，请指定文件或翻译键':
+  plan.reason==='already_fixed'?'Agent 判断目标内容已经存在，请核对分支和实际版本':
   plan.reason==='insufficient_evidence'?(repositories?'跨仓分析证据不足，无法确定单仓修复方案':'分析证据不足，请补充定位依据'):
-  'Pi 未定位到可应用的修改（edits 为空），未提供具体原因';
+  'Agent 未定位到可应用的修改（edits 为空），未提供具体原因';
  return new AnalysisError(message,candidates);
 }
 function solutionExcerpt(text:string){
@@ -78,7 +78,7 @@ async function parsePlan(dir:string,output:string,repositories?:string[],allowEx
  const plans=last||blocks.length?jsonValues(repositories?output:blocks.at(-1)?.[1]??output):values;
  const candidates=plans.map(v=>candidate.safeParse(v)).filter(v=>v.success);
  if(repositories&&(candidates.length>1||plans.some(v=>Array.isArray(v)&&v.some(p=>candidate.safeParse(p).success))))
-  throw new FixError('Pi 返回多个方案，请拆分为单仓修复方案后重新分析');
+  throw new FixError('Agent 返回多个方案，请拆分为单仓修复方案后重新分析');
  const plan=candidates.at(-1)?.data;
  if(plan&&(Array.isArray(plan.edits)&&!plan.edits.length||typeof plan.reason==='string'&&['insufficient_evidence','multiple_repositories','not_found','ambiguous_match','already_fixed'].includes(plan.reason)))throw await emptyPlan(dir,plan,repositories);
  const repo=repositories&&plan?selectRepository(plan,repositories):'';
@@ -96,7 +96,7 @@ async function parsePlan(dir:string,output:string,repositories?:string[],allowEx
   if(repositories&&!scopedEdits.safeParse(plan?.edits).success)throw new FixError('每项修改只能提供相对路径和替换内容，不能单独指定仓库');
   return {proposal:parsed.data,repo,excerpted};
  }
- if(!output.trim())throw new FixError('Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型');
+ if(!output.trim())throw new FixError('Agent 未输出修复方案，请检查 Agent 的登录状态和默认模型');
  if(!plan)return plans.length?'缺少 edits 字段':'未返回完整的 JSON 对象';
  return parsed.error.issues.slice(0,2).map(issue=>
   '字段 '+issue.path.join('.')+' '+(issue.code==='too_big'?'超过 '+issue.maximum+(issue.origin==='array'?' 项':' 字')+'上限':'缺失或格式错误')
@@ -136,11 +136,11 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
  const args=['pi','--print','--mode','json','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates',
   ...(knowledge?['--extension',fileURLToPath(new URL('../../infrastructure/pi-issue-knowledge.js',import.meta.url))]:[]),
   '--tools',knowledge?'read,grep,find,ls,experience_search':'read,grep,find,ls'];
- const first=await parsePlan(dir,await run(args,'Pi 定位并生成修改',dir,prompt(),knowledge),repositories);
+ const first=await parsePlan(dir,await run(args,'Agent 定位并生成修改',dir,prompt(),knowledge),repositories);
  if(typeof first!=='string')return first;
- const retry=await run(args,'Pi 修正返回格式 · '+first,dir,prompt()+'\n上次输出'+first+'。请重新分析，solution 只概括修改和目的，尽量控制在 600 字内，代码放入 edits 并保留完整替换内容。逐项检查字段后仅返回完整 JSON。',knowledge);
+ const retry=await run(args,'Agent 修正返回格式 · '+first,dir,prompt()+'\n上次输出'+first+'。请重新分析，solution 只概括修改和目的，尽量控制在 600 字内，代码放入 edits 并保留完整替换内容。逐项检查字段后仅返回完整 JSON。',knowledge);
  const corrected=await parsePlan(dir,retry,repositories,review);
- if(typeof corrected==='string')throw new FixError('Pi 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
+ if(typeof corrected==='string')throw new FixError('Agent 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
  return corrected;
 }
 function checkedEditPath(input:string,index:number,repositories?:string[]){
@@ -246,7 +246,7 @@ async function prepare(dir:string,result:z.infer<typeof patch>,repositories?:str
   const original=normalize(before),replacement=normalize(after);
   const start=content.indexOf(original);
   if((!original&&!file.fresh)||start<0||(original&&content.indexOf(original,start+1)!==-1))
-   throw new FixError('Pi 修改片段与当前文件不唯一匹配，请重新核对');
+   throw new FixError('Agent 修改片段与当前文件不唯一匹配，请重新核对');
   if(first&&!file.fresh)locations.push(path+' · 第 '+content.slice(0,start).split('\n').length+' 行');
   const next=content.slice(0,start)+replacement+content.slice(start+original.length);
   if(next===content||/[\0\uD800-\uDFFF]/u.test(next))throw new FixError('修改为空或包含二进制内容或无效字符');

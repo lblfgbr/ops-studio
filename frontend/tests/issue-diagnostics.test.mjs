@@ -65,9 +65,35 @@ test('旧任务不补造失败时间、工具信息或测试统计，未失败�
  const {text}=render(t,diagnostics.run({...run,diagnostic:undefined,step:1,state:'失败',review:true,plan:null,
   message:'Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型'}));
  assert.match(text,/只读分析与方案/);
- assert.match(text,/Pi 未输出修复方案/);
+ assert.match(text,/Agent 未输出修复方案，请检查 Agent 的登录状态和默认模型/);
  assert.match(text,/任务创建时间　2026-12-15 09:22:20/);
  assert.doesNotMatch(text,/异常时间|退出码|测试用例失败|全量回归/);
+});
+
+test('新旧分析错误统一显示 Agent，复制保留用户原文和路径，工具标识仍受白名单限制',async t=>{
+ for(const name of ['Pi','Agent']){
+  const diagnostic={code:'ANALYSIS_FAILED',stage:name+' 分析',tool:'pi',operation:name+' 定位并生成修改',
+   reason:name+' 未生成修改',hint:'模型上下文不足',candidates:[{repository:'Demo',path:'src/Pi.java'}]};
+  const task={...context,state:'失败',step:1,repo:'Demo',diagnostic};
+  const input={title:'Pi 取值问题',detail:'Pi CLI 用户原文',note:'修改 src/Pi.java'};
+  const {doc,text,button}=render(t,diagnostics.run(task)+diagnostics.inputs(task,input));
+  assert.match(text,/Agent 分析失败/);
+  assert.match(text,/Agent 未生成修改\nAgent · Agent 定位并生成修改/);
+  assert.match(diagnostics.run({...task,diagnostic:{...diagnostic,candidates:[]}}),/在 Agent 中选择/);
+  assert.doesNotMatch(doc.querySelector('.issue-diagnostic').textContent,/\bpi\b|CLI/i);
+  const report=doc.querySelector('.issue-inputs textarea').value;
+  assert.ok(report.startsWith(text));
+  for(const part of [...Object.values(input),'Demo/src/Pi.java'])assert.ok(report.includes(part),part);
+  const copied=[];
+  doc.defaultView.navigator.clipboard={writeText:value=>copied.push(value)};
+  await diagnostics.copy(button);
+  await diagnostics.copyReport(doc.querySelector('[data-issue-report-copy]'));
+  assert.deepEqual(copied,[text,report]);
+  assert.equal(diagnostic.tool,'pi');
+  assert.equal(diagnostic.stage,name+' 分析');
+  const untrusted={...diagnostic,tool:'pi-private',reason:name+' 凭据为 private'};
+  assert.doesNotMatch(diagnostics.run({...task,diagnostic:untrusted}),/private|凭据为/);
+ }
 });
 
 test('区分服务中断、本地提交结果未明及远端结果待核对，不声称已推送',t=>{
@@ -92,7 +118,7 @@ test('MR 配置失败的简版和排查信息都标明原 MR 与失败步骤，�
   const {doc,text}=render(t,diagnostics.run(setup)+diagnostics.inputs(setup,{title:'原始标题'}));
   assert.equal(doc.querySelector('.is-uncertain'),null);
   assert.ok(doc.querySelector('.issue-inputs textarea').value.startsWith(text));
-  for(const part of ['MR_SETUP_FAILED','第 5 / 5 步',label+'（'+key+'）','退出码 1','已推送','MR !821 已创建','重试当前步骤','应用最新人员配置','不重跑 Pi'])assert.ok(text.includes(part),part);
+  for(const part of ['MR_SETUP_FAILED','第 5 / 5 步',label+'（'+key+'）','退出码 1','已推送','MR !821 已创建','重试当前步骤','应用最新人员配置','不重跑 Agent'])assert.ok(text.includes(part),part);
   assert.doesNotMatch(text,/结果待核对|未提交|未推送|未创建|private|原始标题/);
  }
  setup.mrRetry=false;
@@ -182,7 +208,7 @@ test('输入校验可复制静态示例，剪贴板被拒时只选中所在卡�
 });
 
 test('排查信息包含同一份失败诊断和四项输入，单据正文只按文字显示，简版仍不包含输入',async t=>{
- const reason='Pi 未定位到可修改的代码（edits 为空），请核对仓库、目标分支并补充复现步骤';
+ const reason='Agent 未定位到可修改的代码（edits 为空），请核对仓库、目标分支并补充复现步骤';
  const failed={...context,state:'失败',step:1,review:true,repo:'FMEMateService',branch:'master',
   title:'其他标题',note:'其他要求',dir:'/private/folder',diagnostic:{stage:'只读分析',code:'ANALYSIS_FAILED',reason}};
  const payload='</textarea><img src=x onerror=alert(1)> & "';
@@ -323,7 +349,7 @@ test('多仓定位失败保留分析范围，不把首个候选当作目标仓�
  assert.doesNotMatch(report,/仓库　ProbeWebsite|secret/);
 });
 
-test('未生成修改时显示 Pi 的受控原因，只有排查信息包含分析范围内的候选相对路径与行号',async t=>{
+test('未生成修改时显示 Agent 的受控原因，只有排查信息包含分析范围内的候选相对路径与行号',async t=>{
  const repository='ExampleService',path='service/src/main/resources/i18n/helpResource_en_US.properties';
  const reason='Pi 找到多个可能的修改位置，请指定文件或翻译键';
  const task={...context,state:'失败',step:1,review:true,repo:'',repositories:[repository,'SharedUI'],
@@ -332,7 +358,7 @@ test('未生成修改时显示 Pi 的受控原因，只有排查信息包含分�
    {repository:'Other',path:'other.txt'},{repository,path:'../wrong'},{repository,path:'hidden/token.properties'}
   ]}};
  const {doc,text,button}=render(t,diagnostics.run(task)+diagnostics.inputs(task,{title:'英文界面提示错误'}));
- assert.ok(text.includes(reason));
+ assert.match(text,/Agent 找到多个可能的修改位置，请指定文件或翻译键/);
  assert.doesNotMatch(text,/properties|语言包|1152/);
  const box=doc.querySelector('.issue-inputs');
  assert.match(box.querySelector('.issue-privacy').textContent,/候选文件路径/);

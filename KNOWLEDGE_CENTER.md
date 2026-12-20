@@ -54,13 +54,13 @@
 
 在运行 Ops Studio 的电脑上，通过本机地址点击工作台右上角“模型配置”或知识中心的“全局模型配置”。两处共用 /api/models，原 /api/knowledge/models 仍兼容。升级时旧配置归首次启动后端的系统账号。不同系统账号分别保存配置，同一后端的浏览器共用配置。局域网访客可使用已启用的能力，管理和测试接口仅向本机开放。
 
-- 文本模型默认使用 Pi CLI，沿用本机登录和模型设置。也可选择 OpenAI 兼容 API，填写完整接口地址（如 `https://text.example.com/v1/chat/completions`）、模型 ID 和可选的 API Key。
+- 文本模型默认使用 Agent，沿用本机的登录状态和模型设置。也可选择 OpenAI 兼容 API，填写完整接口地址（如 `https://text.example.com/v1/chat/completions`）、模型 ID 和可选的 API Key。
 - 视觉模型默认关闭。启用后可配置另一组地址、模型 ID 和密钥。服务需要支持 `image_url` 的 Base64 数据。按需勾选文档识别和带图提问。
 - 点击“测试连接”只测试当前选中的模型，发送固定示例内容。点击“保存设置”后两组配置共同生效。修改接口地址时须重新填写或明确清除原密钥。设置接口不会返回已保存的密钥。密钥保存在实例 SQLite 数据库中，请限制数据库文件和备份的访问权限，并优先使用 HTTPS。
 
 ### 上下文窗口与最大输出 Token
 
-文本和视觉 API 可以各自设置两个可选的正整数。请按服务实际支持的规格填写。留空不附加该项限制，原有配置无需迁移。Pi 模式沿用 Pi 的设置。
+文本和视觉 API 可以各自设置两个可选的正整数。请按服务实际支持的规格填写。留空不附加该项限制，原有配置无需迁移。使用 Agent 时沿用其本机设置。
 
 - **上下文窗口**是一次请求的输入与输出总预算，仅用于本地检查。填写两项时，最大输出必须小于窗口，差值是输入预算。仅填写窗口时，无法预知服务默认输出额度，建议同时填写最大输出。
 - **最大输出 Token**通过 `max_tokens` 传给兼容接口，连接测试、问答和文档识别都使用相应模型的设置。清空后不发送该字段。
@@ -75,4 +75,4 @@
 
 从项目根目录启动后端，保留 `backend-ts/assets/bge/tokenizer.json`。分词器数据来自 `dsh-recall@0.3.0` 的 `lib/vendor/tokenizer.json`，许可文件在同目录。量化模型随 `dsh-recall-models@0.1.0` 安装。仅使用 CPU 的环境可设置环境变量 `ONNXRUNTIME_NODE_INSTALL=skip` 跳过额外的 GPU 组件下载。
 
-启动方式不变：根目录 npm ci / npm run build，前端 npm ci / npm run build。Windows/内网 Pi 真实调用需在已登录环境验收。此变更不自动部署或合并。
+启动方式不变：根目录 npm ci / npm run build，前端 npm ci / npm run build。在 Windows 或内网环境中，需登录后验证 Agent 的实际调用。此变更不自动部署或合并。

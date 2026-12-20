@@ -1,4 +1,5 @@
 import type {FastifyInstance} from 'fastify';
+import {agentMessage} from '../infrastructure/agent-display.js';
 import {z} from 'zod';
 import type {TaskStore} from './store.js';
 import type {GroupMrService} from '../modules/automation/group-mr.js';
@@ -20,7 +21,7 @@ export function platformOverview(store:TaskStore,groupMr:MrOverviewSource){
     if(['RESOLVED','NO_CHANGE'].includes(item.status)&&!item.governance?.classResults?.some(c=>c.status==='FAILED'))continue;
     todos.push({id:item.id,kind:'ut',title:item.repository||'UT 治理',reason:'UT 任务需要处理',time:item.updatedAt||item.createdAt,domain:'automation',page:'tasks'});
   }
-  for(const item of mr){if(item.running||item.phase==='QUEUED')running++;else todos.push({id:item.id,kind:'mr',title:`${item.repo} !${item.iid}`,reason:item.phase==='HUMAN'?'等待人工审核':item.status,time:item.updatedAt,domain:'automation',page:'group-mr'});}
+  for(const item of mr){if(item.running||item.phase==='QUEUED')running++;else todos.push({id:item.id,kind:'mr',title:`${item.repo} !${item.iid}`,reason:item.phase==='HUMAN'?'等待人工审核':agentMessage(item.status),time:item.updatedAt,domain:'automation',page:'group-mr'});}
   for(const [kind,items] of [['build',builds],['deploy',deployments]] as const)for(const item of items){
     if(['PENDING','RUNNING','ANALYZING','PREPARING','DEPLOYING'].includes(item.status))running++;
     if(['FAILED','AWAITING_REVIEW'].includes(item.status))todos.push({id:item.id,kind,title:item.module||item.id,reason:item.status==='AWAITING_REVIEW'?'部署等待确认':kind==='build'?'构建失败':'部署失败',time:item.updatedAt||item.createdAt,domain:'container',page:kind});

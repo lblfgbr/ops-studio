@@ -146,3 +146,22 @@ test('事件按任务独立限量保存，重启中断时可从游标恢复且�
  assert.equal((await app.inject('/api/issues/runs/'+other+'/events?tail=1&after=1')).body,'event: end\ndata: 1\n\n');
  assert.equal(calls,0);
 });
+
+test('Agent 历史任务只映射平台状态和诊断，保留工具标识、要求与方案原文',async t=>{
+ const store=new TaskStore(':memory:'),app=Fastify(),seq='000000000001';
+ t.after(async()=>{await app.close();store.close();});
+ const original={id:'DTS12345',seq,state:'待确认',message:'Pi 修正返回格式',note:'Pi 分析 Pi.java',
+  diagnostic:{tool:'pi',operation:'Pi 定位并生成修改',reason:'Pi 未输出修复方案，请检查 Pi CLI 的登录状态和默认模型'}};
+ store.putRecord('issue-fix',seq,original);
+ fixRoutes(app,store,()=>{throw Error('不应读取单据');});
+ const events=fixEvents(store);
+ events.append(seq,1,{kind:'stage',title:'Pi 开始只读分析',body:'正在分析'});
+ events.append(seq,1,{kind:'result',title:'方案',body:'Pi 模块依赖 api/pi 和 Pi.java'});
+ const run=(await app.inject('/api/issues/runs')).json().runs[0];
+ assert.equal(run.message,'Agent 修正返回格式');
+ assert.equal(run.note,original.note);
+ assert.deepEqual(run.diagnostic,{tool:'pi',operation:'Agent 定位并生成修改',reason:'Agent 未输出修复方案，请检查 Agent 的登录状态和默认模型'});
+ const stream=(await app.inject('/api/issues/runs/'+seq+'/events')).body;
+ assert.match(stream,/Agent 开始只读分析/);assert.match(stream,/Pi 模块依赖 api\/pi 和 Pi\.java/);
+ assert.deepEqual(store.getRecord('issue-fix',seq),original);
+});

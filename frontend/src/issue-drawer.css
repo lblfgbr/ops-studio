@@ -132,7 +132,7 @@
 .ix #ixdialog .iq-activity li:is(.live,.latest,.error):after{background:currentColor;box-shadow:0 0 0 4px var(--iq-tint)}
 .ix #ixdialog .iq-activity li.error:after{box-shadow:0 0 0 4px #ffebe6}
 
-/* Pi transcript and stage history. */
+/* Agent transcript and stage history. */
 .ix #ixdialog .iq-review-grid .iq-activity{grid-row:1/3;grid-column:2;border-left:1px solid var(--iq-stroke);padding:0 20px 0 18px;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#f8faf9}
 .ix #ixdialog .iq-stage-log{padding-block:15px;overflow:auto;min-height:0;scrollbar-width:thin}
 .ix #ixdialog .iq-stage-log h3{display:flex;align-items:center;gap:7px;font-size:15px}

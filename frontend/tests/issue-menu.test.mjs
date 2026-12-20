@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {setImmediate as tick} from 'node:timers/promises';
 import {JSDOM} from 'jsdom';
+import * as agentDisplay from '../src/agent-display.js';
 import * as issueViews from '../src/issue-views.js';
 import {issueDiagnostics} from '../src/issue-diagnostics.js';
 import {issueTarget} from '../src/issue-target.js';
@@ -39,7 +40,7 @@ async function setup(t,closed=false){
   if(method!=='GET')writes.push(path);
   return {ok:true,json:async()=>structuredClone(data[path])};
  };
- Object.assign(w,issueViews,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,agentDisplay,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await tick();
  const key=(key,el=d.activeElement)=>el.dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
  return {w,d,$,key,writes,trigger:$('#ixrows .iv-more'),menu:$('#ixrows .iv-menu')};

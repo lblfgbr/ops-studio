@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
+import * as agentDisplay from '../src/agent-display.js';
 import * as issueViews from '../src/issue-views.js';
 import {issueDiagnostics} from '../src/issue-diagnostics.js';
 import {issueTarget} from '../src/issue-target.js';
@@ -54,7 +55,7 @@ async function page(t,configured,job,renew){
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
  };
- Object.assign(w,issueViews,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,agentDisplay,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await pause();
  return {w,d,writes,ticket,assigned,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
@@ -1162,7 +1163,7 @@ test('仅在当前任务结束只读分析时自动打开方案，其他任务�
  click('close');
 });
 
-test('拖动任务抽屉并展开 Pi 后，分析结束保留宽度和记录，回到审阅可调整方案',async t=>{
+test('拖动任务抽屉并展开 Agent 后，分析结束保留宽度和记录，回到审阅可调整方案',async t=>{
  const {w,d,data,poll,action}=await runList(t,['分析中']);
  const run=data.runs[0],sources=[];
  const original=w.fetch;
@@ -1174,6 +1175,8 @@ test('拖动任务抽屉并展开 Pi 后，分析结束保留宽度和记录，�
  };
  action('detail');await pause();
  const dialog=d.querySelector('#ixdialog'),get=selector=>dialog.querySelector(selector);
+ assert.match(get('.iq-track').textContent,/Agent 分析/);
+ assert.equal(get('[data-pi=zoom]').textContent,'Agent 详情');
  Object.defineProperty(dialog,'offsetWidth',{get:()=>parseInt(dialog.style.getPropertyValue('--drawer-width'))||960});
  dialog.setPointerCapture=()=>{};
  const pointer=(name,target,x)=>{
@@ -1818,12 +1821,15 @@ test('历史任务可以切回当前方案，展示人工修正的类型并隐�
  ticket.ai.category.result.分析依据=['旧分类依据'];
  const run={id:ticket.id,seq:'ab0000000002',title:ticket.title,repo:'ProbeWebsite',branch:'master',state:'待确认',step:1,review:true,
   plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'方案',files:[],evidence:[]}};
- runs.push(run,{...run,seq:'ab0000000001',state:'已中断',superseded:true});
+ runs.push(run,{...run,seq:'ab0000000001',state:'已中断',superseded:true,message:'Pi 定位并生成修改',
+  diagnostic:{at:'2026-12-15T01:23:17Z',stage:'Pi 分析',reason:'请检查 Pi CLI 的登录状态'}});
  await refresh();
  d.querySelector('[data-fx=runs]').click();await pause();
  input(w,d.querySelector('#ir-query'),'ProbeWebsite');
  d.querySelector('#fxrows [data-ix=records]').click();
  assert.equal(d.querySelectorAll('.iv-record').length,2);
+ assert.match(d.querySelector('.iv-record[data-seq="ab0000000001"]').textContent,/Agent 定位并生成修改/);
+ assert.match(d.querySelector('.iv-log').textContent,/Agent 分析 · 请检查 Agent 的登录状态/);
  d.querySelector('.iv-record[data-seq="ab0000000001"]').click();
  assert.equal(d.querySelector('[data-fix-detail]').dataset.fixDetail,'ab0000000001');
  const tab=key=>d.querySelector('.iv-tabs [data-ix='+key+']').click();

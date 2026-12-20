@@ -17530,7 +17530,10 @@ function osmuDemoPage(){
     }
 
     // Normalize legacy platform labels at presentation time; keep commands and user content intact.
-    function agentDisplayText(text) { return String(text||'').replace(/\bPi\b/g,'Agent'); }
+    function agentDisplayText(text) {
+      return String(text||'').replace(/(?<![\w./\\-])Pi(?: +(?:CLI|Agent))?\b(?![./\\-]\w)/g,'Agent')
+        .replace(/\bpi --mode rpc\b/g,'Agent').replace(/\bspawn pi (ENOENT|EACCES|EPERM)\b/g,'Agent 启动失败（$1）');
+    }
     function autoUtDisplayStatus(text) {
       return agentDisplayText(text).replace(/第\s*\d+\s*轮[-·：:]?\s*/g,'').replaceAll('最大修复轮次','自动修复上限').replaceAll('下一轮修复','继续修复');
     }
@@ -17551,16 +17554,16 @@ function osmuDemoPage(){
       const current=autoUtLiveState(item.id);
       const entries=current.entries.filter(entry=>entry.text||entry.ref).map(entry=>autoUtEntry(item,current,entry)).join('');
       const operations=Object.values(current.operations||{}).map(operation=>`<div class="auto-ut-operation ${operation.error?'error':operation.status==='完成'?'done':''}"><i></i><strong>${escapeHtml(autoUtDisplayStatus(operation.name||'执行步骤'))}</strong><span>${escapeHtml(operation.status)}</span>${operation.command?`<code>${escapeHtml(operation.command)}</code>`:''}</div>`).join('');
-      const history=(item.history||[]).map(event=>`<div class="ut-task-history-line"><time>${escapeHtml(qwDate(event.time))}</time><span>${escapeHtml(autoUtStatus[event.status]||event.status)}</span><p>${escapeHtml(event.message)}</p></div>`).join('');
+      const history=(item.history||[]).map(event=>`<div class="ut-task-history-line"><time>${escapeHtml(qwDate(event.time))}</time><span>${escapeHtml(autoUtStatus[event.status]||event.status)}</span><p>${escapeHtml(agentDisplayText(event.message))}</p></div>`).join('');
       const raw=current.entries.map(entry=>{
         const heading=entry.time?entry.time+' ':'';
-        if(entry.kind==='tool'){const tool=current.tools[entry.ref];return tool?`${heading}[工具 ${tool.name||''} · ${tool.status}]\n${tool.args||''}\n${tool.output||''}`:'';}
-        if(entry.kind==='operation'){const operation=current.operations[entry.ref];return operation?`${heading}[${operation.name} · ${operation.status}]\n${operation.command||''}`:'';}
+        if(entry.kind==='tool'){const tool=current.tools[entry.ref];return tool?`${heading}[工具 ${agentDisplayText(tool.name)} · ${tool.status}]\n${tool.args||''}\n${tool.output||''}`:'';}
+        if(entry.kind==='operation'){const operation=current.operations[entry.ref];return operation?`${heading}[${agentDisplayText(operation.name)} · ${operation.status}]\n${operation.command||''}`:'';}
         const label={message:'回复',thinking:'思考',prompt:'提示词',status:entry.error?'错误':'状态'}[entry.kind]||entry.kind;
-        return entry.text?`${heading}[${label}]\n${entry.text}`:'';
+        return entry.text?`${heading}[${label}]\n${entry.kind==='status'?agentDisplayText(entry.text):entry.text}`:'';
       }).filter(Boolean).join('\n\n');
       const result=item.status==='RESOLVED'?`<section class="ut-agent-result"><strong>✓ 治理完成</strong><p>${escapeHtml(autoUtDisplayStatus(item.message))}</p>${item.pullRequestUrl?`<a class="button primary" href="${escapeHtml(item.pullRequestUrl)}" target="_blank" rel="noopener noreferrer">查看 MR ↗</a>`:''}</section>`:'';
-      const overview=`<div class="ut-agent-overview"><div><span>${item.governance?.baseline?'实际失败用例':'报告失败用例'}</span><strong>${item.governance?.baseline?.failedIds?.length??item.reportedFailedTests??'—'}</strong></div><div><span>行覆盖率门禁</span><strong>${Number.isFinite(item.lineGoal)?(item.lineGoal*100).toFixed(1)+'%':'—'}</strong></div><div><span>分支覆盖率门禁</span><strong>${Number.isFinite(item.branchGoal)?(item.branchGoal*100).toFixed(1)+'%':'—'}</strong></div></div>${(item.governance?.classResults||[]).map(r=>`<p class="ut-agent-hint">${r.status==='PASSED'?'✓':'!'} ${escapeHtml(r.target)}：${escapeHtml(r.message)}</p>`).join('')}${operations||'<div class="ut-task-log-empty">尚无执行步骤记录。</div>'}`;
+      const overview=`<div class="ut-agent-overview"><div><span>${item.governance?.baseline?'实际失败用例':'报告失败用例'}</span><strong>${item.governance?.baseline?.failedIds?.length??item.reportedFailedTests??'—'}</strong></div><div><span>行覆盖率门禁</span><strong>${Number.isFinite(item.lineGoal)?(item.lineGoal*100).toFixed(1)+'%':'—'}</strong></div><div><span>分支覆盖率门禁</span><strong>${Number.isFinite(item.branchGoal)?(item.branchGoal*100).toFixed(1)+'%':'—'}</strong></div></div>${(item.governance?.classResults||[]).map(r=>`<p class="ut-agent-hint">${r.status==='PASSED'?'✓':'!'} ${escapeHtml(r.target)}：${escapeHtml(agentDisplayText(r.message))}</p>`).join('')}${operations||'<div class="ut-task-log-empty">尚无执行步骤记录。</div>'}`;
       return `<section class="auto-ut-live ut-task-live" data-auto-ut-live="${escapeHtml(item.id)}"><div class="auto-ut-live-head"><strong>${tab==='pi'?'执行记录':tab==='history'?'原始日志':'执行概览'}</strong><span>${escapeHtml(autoUtDisplayStatus(autoUtActiveStatus.has(item.status)?current.status:item.message||current.status))}</span></div><div class="ut-agent-feed" data-ut-feed>${tab==='pi'?`<div class="auto-ut-conversation">${entries||'<div class="ut-task-log-empty">尚未进入 Agent 修复阶段。</div>'}</div>`:tab==='history'?`${history}<pre class="ut-agent-raw">${escapeHtml(raw||'暂无实时事件。')}</pre><p class="ut-agent-hint">连续输出已合并，展示最近 160 条记录；完整原始事件保存在服务端日志目录。</p>`:overview}</div><footer class="ut-agent-toolbar"><label><input type="checkbox" data-ut-follow ${current.ui.follow?'checked':''}> 跟随最新输出</label><button class="qw-link" data-ut-latest ${current.ui.follow?'hidden':''}>有新输出 · 回到底部 ↓</button><span>记录可回看 · 详情可展开</span></footer>${result}</section>`;
     }
     const autoUtTaskStages=[['PREPARE','准备代码'],['BASELINE','基线检查'],['REPAIR','智能修复'],['VERIFY','验证结果'],['PUBLISH','提交 MR'],['TRACK','跟踪合入']];
@@ -18358,7 +18361,7 @@ function createIssueFlow(){
   }
   t.history.push(['09:12','同步 DTS，已读取单据详情']);
   if(stage!=='identifying')t.history.unshift(['09:13',stage==='check'?reasonText(t):'识别完成 · '+module+' / '+kind]);
-  if(t.task)t.history.unshift(['09:18','Pi 已生成方案 V1']);
+  if(t.task)t.history.unshift(['09:18','Agent 已生成方案 V1']);
   if(stage==='hold')t.history.unshift(['09:20','审阅已暂缓，等待补充拓扑性能基线']);
   if(['failed','running','verify','done'].includes(stage))t.history.unshift(['09:21','已确认方案 V1，启动自动修复']);
   if(['failed','verify','done'].includes(stage))t.history.unshift(['09:23',names[stage][0]+(stage==='done'?' !'+t.iid:'')]);
@@ -18405,8 +18408,8 @@ function createIssueFlow(){
  };
  const destination=t=>closed(t)?'已处理':developer(t)&&(t.mine||manuallyAdded.has(t.id))?'待处理':'暂不列入';
 
- // 两种模拟记录共用同一份示例单据，不读取本机 DTS 或 Pi。
- const example=flowParams.get('example');
+ // 两种模拟记录共用同一份示例单据，不读取本机 DTS 或 Agent。
+ const example=flowParams.get('example')==='pi'?'agent':flowParams.get('example');
  if(example==='inbox'&&!history.state?.ignoredIssues)ignored.add(items[12].id);
  if(['quality','inbox','environment'].includes(example)){
   Object.assign(items[1],{
@@ -18443,7 +18446,7 @@ function createIssueFlow(){
   t.history[0]=['09:18','只读分析失败，未生成修复方案'];
   t.incident={id:t.id,seq:t.seq,repo:t.repo,target:t.branch,time:'2026-12-16 09:18:32 +08:00',
    title:'只读分析失败',stage:'第 2 / 5 步 · 只读分析',code:'ANALYSIS_FAILED',
-   reason:'Pi 返回的修改列表为空（edits 为空）。',detail:[],impact:'未提交、未推送、未创建 MR。',
+   reason:'Agent 返回的修改列表为空（edits 为空）。',detail:[],impact:'未提交、未推送、未创建 MR。',
    next:'核对分析输入，补充复现步骤后重新分析。'};
   t.legacy=example==='legacy';
  }
@@ -18458,7 +18461,7 @@ function createIssueFlow(){
    t.stage='failed';t.v=0;t.history[0]=['09:18','只读分析失败，未生成修复方案'];
    t.incident={id:t.id,seq:t.seq,repo:t.repo,target:t.branch,time:'2026-12-16 09:18:32 +08:00',
     title:'只读分析失败',stage:'第 2 / 5 步 · 只读分析',code:'ANALYSIS_FAILED',
-    reason:'Pi 未生成修改。已找到候选文件，但证据不足，无法确认具体修改位置。',
+    reason:'Agent 未生成修改。已找到候选文件，但证据不足，无法确认具体修改位置。',
     candidates:[{repository:t.repo,path,line:1152}],detail:[],impact:'未提交、未推送、未创建 MR。',
     next:'核对候选文件，补充复现步骤和预期结果后重新分析。'};
   }
@@ -18471,7 +18474,7 @@ function createIssueFlow(){
   t.incident={id:t.id,seq:t.seq,version:t.v,repo:t.repo,target:t.branch,time:'2026-12-16 09:23:17 +08:00',
    title:'MR 配置失败',stage:'第 5 / 5 步 · 配置 MR 合并人',code:'MR_SETUP_FAILED',noSettings,
    reason:'配置 MR 合并人（assignees）失败，退出码 1。',detail:['合并请求　!'+t.iid],
-   impact:'代码已推送，MR !'+t.iid+' 已创建。不重跑 Pi、不重复上传或创建新 MR。',
+   impact:'代码已推送，MR !'+t.iid+' 已创建。不重跑 Agent、不重复上传或创建新 MR。',
    next:noSettings?'旧任务未保存原人员配置，自动核对会使用当前仓库的人员配置，也可手动应用最新人员配置。':'核对原 MR，只补齐缺少的配置。可手动重试当前步骤，或应用最新人员配置。'};
   t.incident.heartbeat='后台每 60 秒核对一次，最多 3 次。已核对 0 / 3 次。';
   if(example==='heartbeat-paused'){
@@ -19738,13 +19741,13 @@ function createIssueFlow(){
  // 任务详情确认稿。A 居中对照，B 单栏抽屉，C 分区阅读。三种布局共享同一份离线任务。
  const layouts={A:'双栏抽屉',B:'单栏抽屉',C:'分区阅读'};
  let layout=Object.hasOwn(layouts,flowParams.get('variant'))?flowParams.get('variant'):'A';
- const previewTasks=['review','pi','execute'];
+ const previewTasks=['review','agent','execute'];
  const showSwitcher=flowParams.has('variant')||previewTasks.includes(example);
  function switcher(){
   if(!showSwitcher)return '';
   return `<div class="iq-layout-demo" role="group" aria-label="离线演示布局">
    <button type="button" data-layout="-1" aria-label="上一个布局">←</button><span>${layout} · ${layouts[layout]}</span><button type="button" data-layout="1" aria-label="下一个布局">→</button>
-   <select aria-label="演示场景" data-example>${[['review','方案审阅'],['pi','Pi 分析'],['execute','执行修复'],['failed','验证失败']].map(([key,title])=>`<option value="${key}" ${example===key?'selected':''}>${title}</option>`).join('')}</select></div>`;
+   <select aria-label="演示场景" data-example>${[['review','方案审阅'],['agent','Agent 分析'],['execute','执行修复'],['failed','验证失败']].map(([key,title])=>`<option value="${key}" ${example===key?'selected':''}>${title}</option>`).join('')}</select></div>`;
  }
  function chooseLayout(delta){
   const keys=Object.keys(layouts);
@@ -19839,7 +19842,7 @@ function createIssueFlow(){
   t.stage==='done'?5:t.stage==='verify'||mrSetup(t)||t.step>=3?4:t.stage==='failed'||t.step===2?3:2;
  function stages(t){
   const index=stageIndex(t);
-  const steps=['Pi 分析','方案审阅','执行修改',t.fileOnly?'文件校验':'变更验证',mrSetup(t)?'配置 MR':'提交与 MR'];
+  const steps=['Agent 分析','方案审阅','执行修改',t.fileOnly?'文件校验':'变更验证',mrSetup(t)?'配置 MR':'提交与 MR'];
   return `<ol class="iq-track" aria-label="任务进度">${steps.map((s,i)=>{
    const ok=i<index,here=i===index,err=here&&['failed','verify'].includes(t.stage);
    return `<li ${here?'aria-current="step"':''} class="${ok?'past':err?(t.stage==='verify'?'uncertain':'err'):here?'current':''}"><b aria-label="${ok?'已完成':here?stageName(t):'未开始'}">${ok?icon('check'):err?'!':i+1}</b>${s}</li>`;
@@ -19865,8 +19868,8 @@ function createIssueFlow(){
   return [
    ['核对目标分支',repos.join('、')+' · '+t.branch],
    ['读取分析资料',t.input?.note?'问题描述、补充要求和仓库资料':'问题描述和仓库资料'],
-   ['Pi 定位问题',repos.length>1?'对照 '+repos.length+' 个仓库的调用关系':'检查 '+(repos[0]||t.repo)+' 的相关代码'],
-   ['Pi 生成修复方案',t.file]
+   ['Agent 定位问题',repos.length>1?'对照 '+repos.length+' 个仓库的调用关系':'检查 '+(repos[0]||t.repo)+' 的相关代码'],
+   ['Agent 生成修复方案',t.file]
   ];
  }
  function testSummary(t){
@@ -19902,7 +19905,7 @@ function createIssueFlow(){
   const repo=taskRepos(t).map(([name])=>name),service=t.index===0&&!t.fileOnly;
   const intro=service?'我先查批量诊断入口，确认页面发了几次请求。':'我先核对目标分支，再从问题描述对应的入口排查。';
   const rows=[
-   [['Pi','开始分析',intro],['准备','核对目标分支',t.branch]],
+   [['Agent','开始分析',intro],['准备','核对目标分支',t.branch]],
    [['ls','查看仓库目录',repo.join('、')||t.repo],['read','读取分析资料',t.input?.note?'问题描述、补充要求和仓内资料':'问题描述和仓内资料']],
    [['find','查找相关文件',failed?'未找到可用的修改位置':t.repo+' / '+taskFiles(t)[0]]],
    []
@@ -19912,13 +19915,13 @@ function createIssueFlow(){
    return rows;
   }
   if(service&&repo.includes('AssistantWebsite')){
-   rows[1].push(['Pi','检查请求','页面只提交了一次请求。我再查一下服务端怎么处理这 100 个网元。']);
+   rows[1].push(['Agent','检查请求','页面只提交了一次请求。我再查一下服务端怎么处理这 100 个网元。']);
   }
   rows[2].push(['grep','搜索调用位置',service?'找到 3 处调用，批量诊断入口位于 DiagnosisService.java:84。':'匹配位置　'+t.file],
    ['read','读取相关代码',service?'DiagnosisService.java · 第 76–108 行':'代码定位　'+t.file]);
   if(service)rows[2].push(['read','核对批量接口约束','docs/query/batch.md · 每次最多查询 20 个网元。']);
-  rows[3].push(['Pi','定位结果',service?'超时来自服务端的串行查询。每查完一个网元才会查下一个，100 个网元就要等 100 次。':t.cause],
-   ['Pi','建议修改',service?'批量接口每次能查 20 个网元，分 5 批就能查完。合并时按原顺序返回结果，保留每个网元的错误信息。':t.solution],
+  rows[3].push(['Agent','定位结果',service?'超时来自服务端的串行查询。每查完一个网元才会查下一个，100 个网元就要等 100 次。':t.cause],
+   ['Agent','建议修改',service?'批量接口每次能查 20 个网元，分 5 批就能查完。合并时按原顺序返回结果，保留每个网元的错误信息。':t.solution],
    ['校验','核对方案范围',t.repo+' · '+taskFiles(t).length+' 个文件，尚未修改。']);
   return rows;
  }
@@ -19931,7 +19934,7 @@ function createIssueFlow(){
   }
   return t.pi;
  }
- const piText=row=>row.kind==='Pi'||row.kind==='异常';
+ const piText=row=>row.kind==='Agent'||row.kind==='异常';
  function piGroup(row){
   if(piText(row))return '';
   if(row.kind==='校验')return 'files';
@@ -19991,14 +19994,14 @@ function createIssueFlow(){
   const context=t.input?.description||t.description;
   return `<section class="iq-activity" data-output-view="${state.view}" data-pi-id="${esc(t.seq)}">
    <div class="iq-output-bar">
-    <button type="button" data-pi="output" aria-pressed="${state.view==='output'}">${icon('spark')}Pi 执行详情</button>
+    <button type="button" data-pi="output" aria-pressed="${state.view==='output'}">${icon('spark')}Agent 执行详情</button>
     <button type="button" data-pi="steps" aria-pressed="${state.view==='steps'}">阶段记录</button>
     <button type="button" data-pi="expand" aria-expanded="${!!state.wide}">${piExpandIcon(state.wide)}${state.wide?'收起':'展开'}</button>
    </div>
    <div class="iq-stream${live||replay?' streaming':''}">
-    <div class="iq-output" role="log" aria-live="off" aria-label="Pi 执行输出" tabindex="0">
+    <div class="iq-output" role="log" aria-live="off" aria-label="Agent 执行输出" tabindex="0">
      ${context?'<div class="iq-pi-context" aria-label="问题描述">'+esc(context)+'</div>':''}
-     <div class="iq-pi-thread">${t.queued?'<p>正在等待空闲位置，Pi 尚未开始。</p>':piConversation(t,entries)}</div>
+     <div class="iq-pi-thread">${t.queued?'<p>正在等待空闲位置，Agent 尚未开始。</p>':piConversation(t,entries)}</div>
      ${!t.queued&&(live||replay)?'<div class="iq-pi-working" role="status">'+esc(state.working||'')+'</div>':''}
     </div>
     <div class="iq-output-tools">
@@ -20127,7 +20130,7 @@ function createIssueFlow(){
    const state=i?'':live?'live':['failed','verify'].includes(t.stage)?'error':'latest';
    return `<li class="${state}"><time>${esc(time)}</time><div><b>${esc(title)}</b><p>${esc(detail)}</p></div></li>`;
   };
-  return piPanel(t,`<h3>${icon('clock')}${stageIndex(t)<2?'Pi 分析记录':'任务动态'}<small>模拟记录</small></h3>
+  return piPanel(t,`<h3>${icon('clock')}${stageIndex(t)<2?'Agent 分析记录':'任务动态'}<small>模拟记录</small></h3>
    <ol>${events.slice(0,6).map(row).join('')}</ol>
    ${events.length>6?`<details data-history="earlier"><summary>更早的记录（${events.length-6}）</summary><ol>${events.slice(6).map((entry,i)=>row(entry,i+6)).join('')}</ol></details>`:''}
    `);
@@ -20157,7 +20160,7 @@ function createIssueFlow(){
   const solutionAt=version=>version===1?t.solution:t.solution+'\n补充约束　'+t.edits[version-2];
   const adjustment=ui.view==='adjust'?`<section class="iq-block iq-feedback"><h3>调整方案</h3>
    ${area(t,'change','补充要求','例如，单个网元超时时保留同批其他网元的结果')}
-   <p>Pi 将重新分析，生成的新方案仍需你确认。</p></section>`:'';
+   <p>Agent 将重新分析，生成的新方案仍需你确认。</p></section>`:'';
   return `${adjustment}<article class="iq-plan-text">
    <h3>${icon('wrench')}修复方案 <span>V${t.v}</span>${isReview(t)?'<small>尚未修改文件</small>':''}</h3>
    <p class="iq-lead">${esc(solutionAt(t.v))}</p>
@@ -20176,9 +20179,9 @@ function createIssueFlow(){
  }
  function progress(t){
   const analyzing=t.stage==='analysis',done=t.stage==='done',repos=taskRepos(t);
-  const current=t.queued?'等待空闲的分析任务':analyzing?['正在核对目标分支','正在读取分析资料','Pi 正在定位问题','Pi 正在生成修复方案'][t.analysisStep??0]:
+  const current=t.queued?'等待空闲的分析任务':analyzing?['正在核对目标分支','正在读取分析资料','Agent 正在定位问题','Agent 正在生成修复方案'][t.analysisStep??0]:
    done?t.incident?.merged?'MR !'+t.iid+' 已合入':'已创建 MR !'+t.iid:mrSetup(t)?'正在核对 MR !'+t.iid:'正在'+executionSteps(t)[t.step][0];
-  const analysisNext=['核对完成后读取问题描述和仓库资料。','接下来由 Pi 检查代码，定位问题。','定位后生成修复方案，确认前不会修改文件。','方案生成后等你审阅，确认前不会修改文件。'];
+  const analysisNext=['核对完成后读取问题描述和仓库资料。','接下来由 Agent 检查代码，定位问题。','定位后生成修复方案，确认前不会修改文件。','方案生成后等你审阅，确认前不会修改文件。'];
   const next=analyzing?t.queued?'有空闲位置后自动开始。':analysisNext[t.analysisStep??0]:
    done?t.setupResult||'等待人工评审。':mrSetup(t)?'只补齐缺失的人员配置，不会重复上传。':
    ['准备应用已确认的方案。','接下来将验证改动。','验证通过后自动提交代码。','接下来将推送修复分支并创建 MR。','创建成功后等待人工评审。'][t.step];
@@ -20198,7 +20201,7 @@ function createIssueFlow(){
   const primary=failed?failureCard(t.incident,!!t.heartbeatTimer,false):isReview(t)?warning+proposal(t):progress(t);
   const confirmed=stageIndex(t)>1?`<details class="iq-fold" data-history="confirmed"><summary>已确认的方案 V${t.v}</summary>${proposal(t)}</details>`:'';
   const input=analysisInputs(t.input,failed?t.incident:null);
-  const panes=[['main',t.stage==='verify'?'核对状态':failed?'失败诊断':isReview(t)?'修复方案':'当前进度'],['events',stageIndex(t)<2?'Pi 分析记录':'任务动态'],['inputs','分析输入']];
+  const panes=[['main',t.stage==='verify'?'核对状态':failed?'失败诊断':isReview(t)?'修复方案':'当前进度'],['events',stageIndex(t)<2?'Agent 分析记录':'任务动态'],['inputs','分析输入']];
   const nav=layout==='C'?`<nav aria-label="任务内容">${panes.map(([id,name],i)=>`<button type="button" data-pane="${id}" aria-pressed="${!i}">${name}</button>`).join('')}</nav>`:'';
   const inputs=layout==='C'?input:`<details class="iq-fold" data-history="inputs" ${example==='screenshots'?'open':''}><summary>${t.input?.legacy?'问题单信息':'本次分析输入与资料'}<small>查看与复制</small></summary>${input}</details>`;
   return `<div class="iq-review-grid" data-show="main" ${piState(t).wide?'data-pi-wide':''}>${nav}<div class="iq-primary">${primary}${confirmed}</div>${taskActivity(t)}<div class="iq-source">${inputs}</div></div>`;
@@ -20229,7 +20232,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.287 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -20262,7 +20265,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.287 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -20295,7 +20298,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.287 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -20314,7 +20317,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.286 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.287 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -20497,7 +20500,7 @@ function createIssueFlow(){
     <div class="iq-line iq-sub"><span>${esc(t.module||'待复核')} · ${esc(t.kind||'待分类')} · ${esc(repoCaption(t))}　${targetButton(t)}</span></div>
     <div class="iq-subtabs" role="group" aria-label="问题单详情">
     ${tabs.map(([k,title])=>`<button type="button" data-iq="${k}" aria-pressed="${ui.view===k||k==='work'&&['adjust','edit','retry','log'].includes(ui.view)}">${title}</button>`).join('')}
-    ${task?'<button type="button" data-pi="zoom">Pi 详情</button>':''}</div>
+    ${task?'<button type="button" data-pi="zoom">Agent 详情</button>':''}</div>
    </div>
    ${task?stages(t):''}
    <div class="iq-scroll">${task?taskContent(t):work(t)}</div>
@@ -20790,7 +20793,7 @@ function createIssueFlow(){
  }
  function pump(){
   while(activePlans<2&&waitingPlans.length){
-   const t=waitingPlans.shift();activePlans++;t.queued=false;note(t,'Pi 开始只读分析');
+   const t=waitingPlans.shift();activePlans++;t.queued=false;note(t,'Agent 开始只读分析');
    const steps=analysisSteps(t);
    if(!t.reviewed.some(([name])=>name===details[t.index][2]))steps.pop();
    const groups=piSteps(t,steps.length===3);
@@ -20799,7 +20802,7 @@ function createIssueFlow(){
      t.analysisStep=i;
      recordEvent(t,...steps[i]);
      if(i)updateProgress(t);
-     await streamRows(t,groups[i],example==='pi'?[1500,2500,6500,5500][i]:1500);
+     await streamRows(t,groups[i],example==='agent'?[1500,2500,6500,5500][i]:1500);
      void advance(i+1);
      return;
     }
@@ -20877,7 +20880,7 @@ function createIssueFlow(){
   draw(automatic);
   setTimeout(()=>{
    t.stage='done';t.step=5;t.advancing=false;
-   t.setupResult=(automatic?'第 1 次自动核对成功。':'')+'已核对 MR !'+t.iid+'，跳过已完成项，按'+(latest||t.incident.noSettings?'最新':'原')+'人员配置补齐合并人。未重跑 Pi、重新上传或创建新 MR。';
+   t.setupResult=(automatic?'第 1 次自动核对成功。':'')+'已核对 MR !'+t.iid+'，跳过已完成项，按'+(latest||t.incident.noSettings?'最新':'原')+'人员配置补齐合并人。未重跑 Agent、重新上传或创建新 MR。';
    note(t,t.setupResult);recordEvent(t,'核对完成',t.setupResult);updateProgress(t);
   },1200);
  }
@@ -21227,7 +21230,7 @@ function createIssueFlow(){
  if(previewTasks.includes(example))window.addEventListener('load',()=>{
   if(!host())return;
   const t=items.find(row=>row.index===(example==='execute'?2:0));
-  if(example==='pi'){
+  if(example==='agent'){
    t.task=false;t.history=t.history.filter(([,s])=>!s.includes('已生成'));
    analyze(t);
   }
@@ -21265,7 +21268,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.286 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.287 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -21718,7 +21721,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.286</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.286</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.287</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.287</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -22138,11 +22141,11 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
     function governanceResult(task){
       const g=task.governance;
       if(task.status!=='RESOLVED')return autoUtDisplayStatus(task.message||autoUtStatus[task.status]||'等待执行');
-      if(!g)return task.message||'历史任务已完成';
+      if(!g)return agentDisplayText(task.message)||'历史任务已完成';
       const failures=g.classResults?.filter(r=>r.status==='FAILED')||[];
-      if(failures.length)return failures.map(r=>r.target+'：'+r.message).join('；');
+      if(failures.length)return failures.map(r=>r.target+'：'+agentDisplayText(r.message)).join('；');
       const fixed=g.fixedIds?.length||0,added=g.addedIds?.length||0;
-      return fixed||added?[fixed?'已修复 '+fixed+' 个用例':'',added?'已新增 '+added+' 个用例':''].filter(Boolean).join(' · '):task.message||'无需处理';
+      return fixed||added?[fixed?'已修复 '+fixed+' 个用例':'',added?'已新增 '+added+' 个用例':''].filter(Boolean).join(' · '):agentDisplayText(task.message)||'无需处理';
     }
     function automationToolsContent(){
       const c=groupMrUi.config,disabled=groupMrUi.toggleBusy||!groupMrUi.loaded||!c?.groupId||!c?.authorizedSender;
@@ -22779,7 +22782,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
 
     function mrProcessingRecords(r){
       const events=r.events||[],reply=r.reply,notes=r.reviewComments||[],url=/^https:\/\/codehub-y\.huawei\.com\/[A-Za-z0-9._/-]+\/merge_requests\/\d+$/.test(r.url||'')?r.url:'';
-      return `<section class="group-mr-detail-section" data-mr-detail-id="${escapeHtml(r.id)}" aria-label="MR 详情"><h2 class="group-mr-section-title">MR 详情</h2><div class="panel group-mr-detail"><div class="group-mr-detail-head"><h3>${escapeHtml(groupMrRepo(r))} !${escapeHtml(r.iid)}</h3><span class="group-mr-status ${groupMrTone(r)}">${escapeHtml(r.queued?'排队中':groupMrPhases[r.phase]||r.phase)}</span></div><p class="group-mr-meta">当前提交 ${escapeHtml(r.sha?.slice(0,12)||'等待确认')}${r.previousSha?' · 上轮提交 '+escapeHtml(r.previousSha.slice(0,12)):''} · ${escapeHtml(groupMrTrigger(r))} · ${escapeHtml(qwDate(r.updatedAt))}</p><div class="nav-record-actions">${['review','merge'].map(kind=>`<button class="button small" data-group-mr-action="${kind}" data-record-id="${escapeHtml(r.id)}" ${r.workbenchMissing||groupMrActionReason(r,kind)||groupMrRecordBusy(r)?'disabled':''} title="${escapeHtml(r.workbenchMissing?'记录已移除':groupMrActionReason(r,kind))}">${kind==='review'?'一键审核':mrMergeLabel(r)}</button>`).join('')}</div>${url?`<div class="group-mr-message"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></div>`:''}<div class="group-mr-notice"><strong>最新结果</strong><p>${escapeHtml(agentDisplayText(r.status||'等待处理'))}</p>${r.detail?`<p>${escapeHtml(agentDisplayText(r.detail))}</p>`:''}</div>${r.workbenchMissing?'':humanReviewPanel(r)}${r.source==='manual'?`<div class="group-mr-reply"><small>授权账号通知 · ${escapeHtml(r.notification?.receiver||r.notificationReceiver||'未记录')}</small><p>${r.notification?.status==='sent'?'已发送私聊通知':r.notification?.status==='sending'?'正在发送私聊通知':r.notification?'私聊通知结果待核对，请检查 WeLink 配置；不自动重发':'检视完成后发送私聊通知'}。此任务不发送群消息。</p></div>`:`<div class="group-mr-reply"><small>${reply?(reply.status==='sent'?'已发送':reply.status==='sending'?'正在发送':reply.status==='checked'?'已人工核对':'发送结果待核对')+' · '+(reply.mode==='quote'?'引用原群消息回复':'附原 MR 链接回复'):'群消息回复'}</small><p>${escapeHtml((reply?.text||'暂无已记录的回复').replaceAll('Pi 检视','Agent 检视'))}</p></div>`}${r.writePending&&!r.running&&!r.queued?`<div class="group-mr-notice error" role="alert">${r.writePending==='合并'?mrMergeRecoveryMessage():escapeHtml(agentDisplayText(r.writePending))+'结果待核对，请先确认远端状态。'}${mrApprovalRecoveryButton(r)}${r.writePending==='Pi 提交检视意见'?`<button class="button" data-group-mr-action="ack-pi" data-record-id="${escapeHtml(r.id)}" ${groupMrRecordBusy(r)||r.workbenchMissing?'disabled':''}>已核对 Agent 提交结果，解除拦截</button>`:''}${r.writePending==='群消息回复'?`<button class="button" data-group-mr-action="ack" data-record-id="${escapeHtml(r.id)}" ${groupMrRecordBusy(r)||r.workbenchMissing?'disabled':''}>已人工核对，解除拦截</button>`:''}</div>`:''}${groupMrAttempts(r)}${r.piOutput?`<details class="group-mr-events" data-qw-open="group-mr-agent-output-${escapeHtml(r.id)}"><summary>Agent 最终回复</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(r.piOutput)}</pre></details>`:''}${events.length?`<details class="group-mr-events" data-qw-open="group-mr-events-${escapeHtml(r.id)}"><summary>处理记录（${events.length}）</summary>${events.map(v=>`<div><time>${escapeHtml(qwDate(v.time))}</time><b>${escapeHtml(groupMrPhases[v.phase]||v.phase)}</b><span>${escapeHtml(agentDisplayText(v.message))}</span></div>`).join('')}</details>`:''}</div></section>`;
+      return `<section class="group-mr-detail-section" data-mr-detail-id="${escapeHtml(r.id)}" aria-label="MR 详情"><h2 class="group-mr-section-title">MR 详情</h2><div class="panel group-mr-detail"><div class="group-mr-detail-head"><h3>${escapeHtml(groupMrRepo(r))} !${escapeHtml(r.iid)}</h3><span class="group-mr-status ${groupMrTone(r)}">${escapeHtml(r.queued?'排队中':groupMrPhases[r.phase]||r.phase)}</span></div><p class="group-mr-meta">当前提交 ${escapeHtml(r.sha?.slice(0,12)||'等待确认')}${r.previousSha?' · 上轮提交 '+escapeHtml(r.previousSha.slice(0,12)):''} · ${escapeHtml(groupMrTrigger(r))} · ${escapeHtml(qwDate(r.updatedAt))}</p><div class="nav-record-actions">${['review','merge'].map(kind=>`<button class="button small" data-group-mr-action="${kind}" data-record-id="${escapeHtml(r.id)}" ${r.workbenchMissing||groupMrActionReason(r,kind)||groupMrRecordBusy(r)?'disabled':''} title="${escapeHtml(r.workbenchMissing?'记录已移除':groupMrActionReason(r,kind))}">${kind==='review'?'一键审核':mrMergeLabel(r)}</button>`).join('')}</div>${url?`<div class="group-mr-message"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></div>`:''}<div class="group-mr-notice"><strong>最新结果</strong><p>${escapeHtml(agentDisplayText(r.status||'等待处理'))}</p>${r.detail?`<p>${escapeHtml(agentDisplayText(r.detail))}</p>`:''}</div>${r.workbenchMissing?'':humanReviewPanel(r)}${r.source==='manual'?`<div class="group-mr-reply"><small>授权账号通知 · ${escapeHtml(r.notification?.receiver||r.notificationReceiver||'未记录')}</small><p>${r.notification?.status==='sent'?'已发送私聊通知':r.notification?.status==='sending'?'正在发送私聊通知':r.notification?'私聊通知结果待核对，请检查 WeLink 配置；不自动重发':'检视完成后发送私聊通知'}。此任务不发送群消息。</p></div>`:`<div class="group-mr-reply"><small>${reply?(reply.status==='sent'?'已发送':reply.status==='sending'?'正在发送':reply.status==='checked'?'已人工核对':'发送结果待核对')+' · '+(reply.mode==='quote'?'引用原群消息回复':'附原 MR 链接回复'):'群消息回复'}</small><p>${escapeHtml(agentDisplayText(reply?.text||'暂无已记录的回复'))}</p></div>`}${r.writePending&&!r.running&&!r.queued?`<div class="group-mr-notice error" role="alert">${r.writePending==='合并'?mrMergeRecoveryMessage():escapeHtml(agentDisplayText(r.writePending))+'结果待核对，请先确认远端状态。'}${mrApprovalRecoveryButton(r)}${r.writePending==='Pi 提交检视意见'?`<button class="button" data-group-mr-action="ack-pi" data-record-id="${escapeHtml(r.id)}" ${groupMrRecordBusy(r)||r.workbenchMissing?'disabled':''}>已核对 Agent 提交结果，解除拦截</button>`:''}${r.writePending==='群消息回复'?`<button class="button" data-group-mr-action="ack" data-record-id="${escapeHtml(r.id)}" ${groupMrRecordBusy(r)||r.workbenchMissing?'disabled':''}>已人工核对，解除拦截</button>`:''}</div>`:''}${groupMrAttempts(r)}${r.piOutput?`<details class="group-mr-events" data-qw-open="group-mr-agent-output-${escapeHtml(r.id)}"><summary>Agent 最终回复</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(agentDisplayText(r.piOutput))}</pre></details>`:''}${events.length?`<details class="group-mr-events" data-qw-open="group-mr-events-${escapeHtml(r.id)}"><summary>处理记录（${events.length}）</summary>${events.map(v=>`<div><time>${escapeHtml(qwDate(v.time))}</time><b>${escapeHtml(groupMrPhases[v.phase]||v.phase)}</b><span>${escapeHtml(agentDisplayText(v.message))}</span></div>`).join('')}</details>`:''}</div></section>`;
     }
     // A list entry summarizes the next useful action; the full workflow stays in the review header.
     function mrTask(r){
@@ -22839,7 +22842,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
 
     function groupMrMonitorContent(){
       const m=groupMrUi.monitor||{},c=groupMrUi.config||groupMrDefaults,status=m.running?(m.state==='processing'?'正在处理 MR':'正在读取消息'):!c.enabled?'已暂停':m.error?'监听异常':m.lastSuccessAt?'等待新消息':'等待首次连接',logs=m.logs||[];
-      return `<section class="panel group-mr-monitor" aria-label="监听运行状态"><div class="group-mr-monitor-head"><div><strong class="${m.error?'error':''}">${status}</strong><span>最近成功读取：${m.lastSuccessAt?escapeHtml(qwDate(m.lastSuccessAt)):'尚无'}</span></div><button class="qw-link" data-group-mr-logs aria-expanded="${groupMrUi.logsOpen}">${groupMrUi.logsOpen?'收起日志':'监听日志'}</button></div><p>${escapeHtml(agentDisplayText(m.message||'开启监听后，首次读取仅建立起点；请在连接成功后发送 MR 链接。'))}</p>${m.command?`<p>正在执行：<code>${escapeHtml(m.command)}</code></p>`:''}<div class="group-mr-monitor-counts"><span>读取 ${m.readCount??0} 条</span><span>新增 ${m.newCount??0} 条</span><span>匹配 MR ${m.matchedCount??0} 条</span><span>过滤 ${m.filteredCount??0} 条</span></div>${groupMrUi.logsOpen?`<div class="group-mr-monitor-log-head"><span>最近 100 条监听日志</span><button class="qw-link" data-group-mr-refresh>刷新日志</button></div><div class="group-mr-monitor-log" role="log" aria-label="监听日志">${logs.length?[...logs].reverse().map(e=>`<div class="${e.level==='error'?'error':''}"><time>${escapeHtml(qwDate(e.time))}</time><span>${escapeHtml(agentDisplayText(e.message))}</span></div>`).join(''):'<p>暂无监听日志。首次开启最多等待一个轮询周期。</p>'}</div><p class="group-mr-log-path">默认文件：<code>data/logs/automation/group-mr-monitor.jsonl</code>。错误日志：<code>data/logs/automation/group-mr-errors.jsonl</code>（仅出错时生成）。配置 PLATFORM_LOG_DIR 时位于该目录的 automation 子目录。记录失败阶段与脱敏返回结构，不记录群消息正文、代码和凭据。</p>`:''}</section>`;
+      return `<section class="panel group-mr-monitor" aria-label="监听运行状态"><div class="group-mr-monitor-head"><div><strong class="${m.error?'error':''}">${status}</strong><span>最近成功读取：${m.lastSuccessAt?escapeHtml(qwDate(m.lastSuccessAt)):'尚无'}</span></div><button class="qw-link" data-group-mr-logs aria-expanded="${groupMrUi.logsOpen}">${groupMrUi.logsOpen?'收起日志':'监听日志'}</button></div><p>${escapeHtml(agentDisplayText(m.message||'开启监听后，首次读取仅建立起点；请在连接成功后发送 MR 链接。'))}</p>${m.command?`<p>正在执行：<code>${escapeHtml(agentDisplayText(m.command))}</code></p>`:''}<div class="group-mr-monitor-counts"><span>读取 ${m.readCount??0} 条</span><span>新增 ${m.newCount??0} 条</span><span>匹配 MR ${m.matchedCount??0} 条</span><span>过滤 ${m.filteredCount??0} 条</span></div>${groupMrUi.logsOpen?`<div class="group-mr-monitor-log-head"><span>最近 100 条监听日志</span><button class="qw-link" data-group-mr-refresh>刷新日志</button></div><div class="group-mr-monitor-log" role="log" aria-label="监听日志">${logs.length?[...logs].reverse().map(e=>`<div class="${e.level==='error'?'error':''}"><time>${escapeHtml(qwDate(e.time))}</time><span>${escapeHtml(agentDisplayText(e.message))}</span></div>`).join(''):'<p>暂无监听日志。首次开启最多等待一个轮询周期。</p>'}</div><p class="group-mr-log-path">默认文件：<code>data/logs/automation/group-mr-monitor.jsonl</code>。错误日志：<code>data/logs/automation/group-mr-errors.jsonl</code>（仅出错时生成）。配置 PLATFORM_LOG_DIR 时位于该目录的 automation 子目录。记录失败阶段与脱敏返回结构，不记录群消息正文、代码和凭据。</p>`:''}</section>`;
     }
     function groupMrContent(){
       if(groupMrUi.configOpen==='rules')return `<div id="rules" class="quality-workspace group-mr-workspace">
@@ -22852,7 +22855,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       if(selected)groupMrUi.selected=selected.id;
       const tableActions=true,eligible=visible.filter(groupMrCanSelect);groupMrUi.checked=groupMrUi.checked.filter(id=>eligible.some(r=>r.id===id));
       const rows=visible.map(r=>`<tr tabindex="0" class="group-mr-row ${mrWorkbench.lastViewed===r.id?'nav-last-viewed':''}" data-group-mr-record="${escapeHtml(r.id)}">${tableActions?`<td class="group-mr-check-cell"><input type="checkbox" data-group-mr-check="${escapeHtml(r.id)}" aria-label="选择 ${escapeHtml(groupMrRepo(r))} ${escapeHtml(r.iid)}" ${groupMrUi.checked.includes(r.id)?'checked':''} ${!eligible.some(v=>v.id===r.id)||groupMrRecordBusy(r)?'disabled':''}></td>`:''}<td>${document.documentElement.classList.contains('desk')&&r.title?`<strong class="ds-mr-title" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</strong>`:''}${groupMrUrl(r)?`<a class="qw-link group-mr-record-link" data-group-mr-record-button="${escapeHtml(r.id)}" href="${escapeHtml(groupMrUrl(r))}" target="_blank" rel="noopener noreferrer" title="在 CodeHub 打开 MR">${escapeHtml(groupMrRepo(r))} !${escapeHtml(r.iid)}</a>`:`<span class="group-mr-record-link">${escapeHtml(groupMrRepo(r))} !${escapeHtml(r.iid)}</span>`}<span class="qw-sub">提交 ${escapeHtml(r.sha?.slice(0,8)||'等待确认')}</span></td><td><span class="group-mr-trigger" title="${escapeHtml(groupMrTrigger(r))}">${escapeHtml(groupMrTrigger(r))}</span></td>${mrTaskCells(r)}<td>${escapeHtml(qwDate(r.updatedAt))}</td>${tableActions?`<td class="group-mr-action-cell"><div class="mr-inline-actions">${mrTaskAction(r)}${demoMoreActions('mr-'+r.id,`${mrRetryButton(r)}<button class="qw-link nav-enter" data-mr-open="${escapeHtml(r.id)}">查看代码</button><button type="button" class="qw-link" data-group-mr-action="delete" data-record-id="${escapeHtml(r.id)}" ${groupMrActionReason(r,'delete')||groupMrRecordBusy(r)?'disabled':''} title="${r.running||r.queued?'正在执行或排队，请结束后再删除':r.writePending?'从列表移除，保留待核对状态':'删除这条记录并停止跟进'}">删除</button>`,groupMrTrigger(r))}</div></td>`:''}</tr>`).join('');
-      return `<div class="quality-workspace group-mr-workspace nav-list">${qwHeader('MR 检视',`群监听 ${escapeHtml(c.groupId||'尚未配置的群组')} · ${c.enabled?'已启用 · 自动跟进当前提交':'已暂停'}`,'<button class="button" data-group-mr-logs>监听日志</button><button class="button" data-group-mr-config>检视配置</button><button class="button" data-open-rules>检视规则</button>')}${manualMrContent()}<div class="group-mr-overview"><div class="panel"><span>监听群组</span><strong class="group-mr-group-name" title="${escapeHtml(c.groupId||'未配置')}">${escapeHtml(c.groupId||'未配置')}</strong><small>只提取有效 MR 链接，忽略其他文字</small></div><div class="panel"><span>待处理 MR</span><strong class="active">${groupMrUi.loaded?m.pending:'—'}</strong><small>执行中 ${groupMrUi.monitor?.activeCount??0} / ${groupMrUi.monitor?.concurrency??5} · 排队中 ${groupMrUi.monitor?.queuedCount??0}</small></div><div class="panel"><span>需要开发者修改</span><strong class="warn">${groupMrUi.loaded?m.issues:'—'}</strong><small>修复后可直接重新执行</small></div><div class="panel"><span>今日已合并</span><strong class="success">${groupMrUi.loaded?m.mergedToday:'—'}</strong><small>合并后移出待处理列表</small></div><div class="panel"><span>全部已合并</span><strong class="success">${groupMrUi.loaded?(m.mergedTotal??groupMrUi.history.filter(r=>r.phase==='DONE').length):'—'}</strong><small>不限定日期 · 按 MR 去重</small></div></div><div data-mr-status-error role="alert" ${groupMrUi.error?'':'hidden'}>${groupMrUi.error?'<p class="group-mr-notice error">加载失败：'+escapeHtml(groupMrUi.error)+'</p>':''}</div>${groupMrUi.monitor?.error?`<div class="group-mr-notice error" role="alert">WeLink 群监听异常：${escapeHtml(groupMrUi.monitor.error)}</div>`:''}${groupMrMonitorContent()}${mrCurrentBar(null)}<nav class="group-mr-tabs" aria-label="MR 记录类型"><button class="${groupMrUi.tab==='pending'?'active':''}" data-group-mr-tab="pending" aria-pressed="${groupMrUi.tab==='pending'}">待处理</button><button class="${groupMrUi.tab==='history'?'active':''}" data-group-mr-tab="history" aria-pressed="${groupMrUi.tab==='history'}">执行历史</button></nav><div class="group-mr-toolbar"><span>${mrRows().length} 条${groupMrUi.tab==='pending'?'待处理':'已合入 / 已关闭'} MR · <span data-group-mr-auto-refresh title="${groupMrUi.lastRefreshedAt?'最近刷新：'+escapeHtml(qwDate(groupMrUi.lastRefreshedAt)):'等待首次读取'}">${groupMrUi.error?'刷新失败，将自动重试':'每 '+(groupMrPollDelay()/1000)+' 秒自动刷新'}</span></span><div><button class="qw-link" data-group-mr-refresh ${groupMrUi.loading?'disabled':''}>${groupMrUi.loading?'刷新中…':'刷新'}</button><select id="group-mr-phase" aria-label="按当前阶段过滤"><option value="">全部阶段</option>${['QUEUED','PIPELINE','PI','COMMENTS','HUMAN','REVIEW','APPROVE','MERGE'].map(p=>`<option value="stage:${p}" ${groupMrUi.phaseFilter==='stage:'+p?'selected':''}>${escapeHtml(groupMrPhases[p])}</option>`).join('')}${['DONE','CLOSED','ISSUES','FAILED','NO_PERMISSION','INTERRUPTED'].map(p=>`<option value="${p}" ${groupMrUi.phaseFilter===p?'selected':''}>${escapeHtml(groupMrPhases[p])}</option>`).join('')}</select><input id="group-mr-search" aria-label="搜索仓库或 MR 编号" placeholder="搜索仓库或 MR 编号" value="${escapeHtml(groupMrUi.query)}"></div></div><div class="mr-batch-bar"><span>已选 <b>${groupMrUi.checked.length}</b> 条</span>${groupMrUi.tab==='pending'?['review','merge'].map(kind=>{const count=visible.filter(r=>groupMrUi.checked.includes(r.id)&&!groupMrActionReason(r,kind)).length;return `<button class="button small" data-group-mr-action="${kind}" ${!count||groupMrUi.actionBusy?'disabled':''}>批量${kind==='review'?'一键审核':'合入'}${count?'（'+count+'）':''}</button>`}).join(''):''}<button class="qw-link" data-group-mr-action="batch" ${!groupMrUi.checked.length||groupMrUi.actionBusy||visible.some(r=>groupMrUi.checked.includes(r.id)&&groupMrActionReason(r,'delete'))?'disabled':''}>删除选中（${groupMrUi.checked.length}）</button>${groupMrUi.checked.length?`<button class="qw-link" data-group-mr-clear ${groupMrUi.actionBusy?'disabled':''}>清空选择</button>`:''}<span class="mr-batch-note">批量操作仅处理符合条件的选中项</span></div><div data-mr-review-feedback-host>${groupMrReviewFeedback()}</div><div class="mr-split"><section class="panel qw-table-wrap"><table class="group-mr-table ${tableActions?'group-mr-history-table':''}"><thead><tr>${tableActions?`<th class="group-mr-check-cell"><input type="checkbox" data-group-mr-check-all aria-label="选择当前页可操作的记录" ${eligible.length&&groupMrUi.checked.length===Math.min(eligible.length,200)?'checked':''} ${!eligible.length?'disabled':''}></th>`:''}<th>MR</th><th>触发来源</th><th>当前阶段</th><th>当前情况 / 待办</th><th>更新时间</th>${tableActions?'<th class="group-mr-action-cell">操作</th>':''}</tr></thead><tbody>${rows||`<tr><td colspan="${tableActions?7:5}" class="group-mr-empty">${!groupMrUi.loaded?(groupMrUi.error?'记录加载失败，请重试':'正在加载 MR 记录…'):(groupMrUi.query||groupMrUi.phaseFilter)?'没有匹配的 MR':groupMrUi.tab==='history'?'暂无已合入或已关闭的 MR':!c.authorizedSender?'请先配置授权账号，即可输入 MR 链接开始检视。':'暂无待处理 MR，可在上方输入链接开始检视'}</td></tr>`}</tbody></table>${mrPagination()}</section></div>${groupMrActionPanel()}</div>`;
+      return `<div class="quality-workspace group-mr-workspace nav-list">${qwHeader('MR 检视',`群监听 ${escapeHtml(c.groupId||'尚未配置的群组')} · ${c.enabled?'已启用 · 自动跟进当前提交':'已暂停'}`,'<button class="button" data-group-mr-logs>监听日志</button><button class="button" data-group-mr-config>检视配置</button><button class="button" data-open-rules>检视规则</button>')}${manualMrContent()}<div class="group-mr-overview"><div class="panel"><span>监听群组</span><strong class="group-mr-group-name" title="${escapeHtml(c.groupId||'未配置')}">${escapeHtml(c.groupId||'未配置')}</strong><small>只提取有效 MR 链接，忽略其他文字</small></div><div class="panel"><span>待处理 MR</span><strong class="active">${groupMrUi.loaded?m.pending:'—'}</strong><small>执行中 ${groupMrUi.monitor?.activeCount??0} / ${groupMrUi.monitor?.concurrency??5} · 排队中 ${groupMrUi.monitor?.queuedCount??0}</small></div><div class="panel"><span>需要开发者修改</span><strong class="warn">${groupMrUi.loaded?m.issues:'—'}</strong><small>修复后可直接重新执行</small></div><div class="panel"><span>今日已合并</span><strong class="success">${groupMrUi.loaded?m.mergedToday:'—'}</strong><small>合并后移出待处理列表</small></div><div class="panel"><span>全部已合并</span><strong class="success">${groupMrUi.loaded?(m.mergedTotal??groupMrUi.history.filter(r=>r.phase==='DONE').length):'—'}</strong><small>不限定日期 · 按 MR 去重</small></div></div><div data-mr-status-error role="alert" ${groupMrUi.error?'':'hidden'}>${groupMrUi.error?'<p class="group-mr-notice error">加载失败：'+escapeHtml(groupMrUi.error)+'</p>':''}</div>${groupMrUi.monitor?.error?`<div class="group-mr-notice error" role="alert">WeLink 群监听异常：${escapeHtml(agentDisplayText(groupMrUi.monitor.error))}</div>`:''}${groupMrMonitorContent()}${mrCurrentBar(null)}<nav class="group-mr-tabs" aria-label="MR 记录类型"><button class="${groupMrUi.tab==='pending'?'active':''}" data-group-mr-tab="pending" aria-pressed="${groupMrUi.tab==='pending'}">待处理</button><button class="${groupMrUi.tab==='history'?'active':''}" data-group-mr-tab="history" aria-pressed="${groupMrUi.tab==='history'}">执行历史</button></nav><div class="group-mr-toolbar"><span>${mrRows().length} 条${groupMrUi.tab==='pending'?'待处理':'已合入 / 已关闭'} MR · <span data-group-mr-auto-refresh title="${groupMrUi.lastRefreshedAt?'最近刷新：'+escapeHtml(qwDate(groupMrUi.lastRefreshedAt)):'等待首次读取'}">${groupMrUi.error?'刷新失败，将自动重试':'每 '+(groupMrPollDelay()/1000)+' 秒自动刷新'}</span></span><div><button class="qw-link" data-group-mr-refresh ${groupMrUi.loading?'disabled':''}>${groupMrUi.loading?'刷新中…':'刷新'}</button><select id="group-mr-phase" aria-label="按当前阶段过滤"><option value="">全部阶段</option>${['QUEUED','PIPELINE','PI','COMMENTS','HUMAN','REVIEW','APPROVE','MERGE'].map(p=>`<option value="stage:${p}" ${groupMrUi.phaseFilter==='stage:'+p?'selected':''}>${escapeHtml(groupMrPhases[p])}</option>`).join('')}${['DONE','CLOSED','ISSUES','FAILED','NO_PERMISSION','INTERRUPTED'].map(p=>`<option value="${p}" ${groupMrUi.phaseFilter===p?'selected':''}>${escapeHtml(groupMrPhases[p])}</option>`).join('')}</select><input id="group-mr-search" aria-label="搜索仓库或 MR 编号" placeholder="搜索仓库或 MR 编号" value="${escapeHtml(groupMrUi.query)}"></div></div><div class="mr-batch-bar"><span>已选 <b>${groupMrUi.checked.length}</b> 条</span>${groupMrUi.tab==='pending'?['review','merge'].map(kind=>{const count=visible.filter(r=>groupMrUi.checked.includes(r.id)&&!groupMrActionReason(r,kind)).length;return `<button class="button small" data-group-mr-action="${kind}" ${!count||groupMrUi.actionBusy?'disabled':''}>批量${kind==='review'?'一键审核':'合入'}${count?'（'+count+'）':''}</button>`}).join(''):''}<button class="qw-link" data-group-mr-action="batch" ${!groupMrUi.checked.length||groupMrUi.actionBusy||visible.some(r=>groupMrUi.checked.includes(r.id)&&groupMrActionReason(r,'delete'))?'disabled':''}>删除选中（${groupMrUi.checked.length}）</button>${groupMrUi.checked.length?`<button class="qw-link" data-group-mr-clear ${groupMrUi.actionBusy?'disabled':''}>清空选择</button>`:''}<span class="mr-batch-note">批量操作仅处理符合条件的选中项</span></div><div data-mr-review-feedback-host>${groupMrReviewFeedback()}</div><div class="mr-split"><section class="panel qw-table-wrap"><table class="group-mr-table ${tableActions?'group-mr-history-table':''}"><thead><tr>${tableActions?`<th class="group-mr-check-cell"><input type="checkbox" data-group-mr-check-all aria-label="选择当前页可操作的记录" ${eligible.length&&groupMrUi.checked.length===Math.min(eligible.length,200)?'checked':''} ${!eligible.length?'disabled':''}></th>`:''}<th>MR</th><th>触发来源</th><th>当前阶段</th><th>当前情况 / 待办</th><th>更新时间</th>${tableActions?'<th class="group-mr-action-cell">操作</th>':''}</tr></thead><tbody>${rows||`<tr><td colspan="${tableActions?7:5}" class="group-mr-empty">${!groupMrUi.loaded?(groupMrUi.error?'记录加载失败，请重试':'正在加载 MR 记录…'):(groupMrUi.query||groupMrUi.phaseFilter)?'没有匹配的 MR':groupMrUi.tab==='history'?'暂无已合入或已关闭的 MR':!c.authorizedSender?'请先配置授权账号，即可输入 MR 链接开始检视。':'暂无待处理 MR，可在上方输入链接开始检视'}</td></tr>`}</tbody></table>${mrPagination()}</section></div>${groupMrActionPanel()}</div>`;
     }
     function automationRecords(){
       const ut=[...new Map([...governanceUi.records,...state.autoUtTasks].map(t=>[t.id,t])).values()].map(t=>({id:t.id,kind:'ut',name:t.repository,version:t.reportVersion||'CSV',time:t.updatedAt||t.createdAt,state:autoUtActiveStatus.has(t.status)||(t.status==='RESOLVED'&&t.governance?.mrState==='PENDING')?'running':['RESOLVED','NO_CHANGE'].includes(t.status)&&!t.governance?.classResults?.some(r=>r.status==='FAILED')?'done':'waiting',result:governanceResult(t),task:t}));
@@ -22919,7 +22922,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
     const mrUi={config:null,draft:null};
     async function loadMrSettings(){try{const config=await autoUtCall('/api/auto-ut/mr-settings');if(!config?.roles)return;mrUi.config=config;if(workspaceUi.drawer?.type==='mr-settings'&&!mrUi.draft){mrUi.draft=JSON.parse(JSON.stringify(config));render(false);}}catch(e){showToast(e.message);}}
     function mrSettingsForm(tracking){const c=mrUi.draft;if(!c)return '<p class="qw-muted">正在读取 CodeHub 配置…</p>';const people=(key,label)=>`<label class="qw-field"><span>${label}</span><input data-mr-config="roles.${key}" value="${escapeHtml(c.roles[key].join(', '))}" placeholder="多个工号用逗号分隔；留空沿用 CodeHub 默认"></label>`;if(!tracking)return `<h3>默认处理人员</h3>${people('reviewers','检视人')}${people('approvers','审核人')}${people('assignees','合并人')}<p class="qw-muted">留空使用 CodeHub 默认人员。仓库单独指定的角色优先。</p><h3>仓库人员覆盖</h3>${c.repositories.map((r,i)=>`<div class="qw-mapping"><label class="qw-field"><span>仓库名</span><input data-mr-repository="${i}" value="${escapeHtml(r.repository)}"></label>${[['reviewers','检视人'],['approvers','审核人'],['assignees','合并人']].map(([k,n])=>`<label class="qw-field"><span>${n}</span><input data-mr-repo-role="${i}" data-role="${k}" value="${escapeHtml(r.roles[k]===undefined?'':r.roles[k].length?r.roles[k].join(', '):'-')}" placeholder="留空继承全局；- 使用 CodeHub 默认"></label>`).join('')}<button type="button" class="qw-link" data-mr-remove="${i}">移除仓库覆盖</button></div>`).join('')}<button type="button" class="button" data-mr-add>添加仓库覆盖</button>`;return `<h3>跟踪与自动修复</h3><label class="qw-field"><span><input type="checkbox" data-mr-config="autoRepair" ${c.autoRepair?'checked':''}> 自动修复明确的测试失败</span></label><div class="qw-two">${[['maxRepairRounds','最多修复轮次',1,10],['pipelineSeconds','流水线检查间隔（秒）',30,900],['reviewSeconds','人员处理检查间隔（秒）',60,1800],['reminderMinutes','再次提醒间隔（分钟）',10,1440]].map(([k,n,min,max])=>`<label class="qw-field"><span>${n}</span><input type="number" min="${min}" max="${max}" data-mr-config="${k}" value="${c[k]}"></label>`).join('')}</div><h3>WeLink 通知</h3><label class="qw-field"><span><input type="checkbox" data-mr-config="notifications" ${c.notifications?'checked':''}> 开启阶段通知</span></label><label class="qw-field"><span>异常联系人</span><input data-mr-config="contact" value="${escapeHtml(c.contact)}" placeholder="留空使用任务填写的用户名"></label><p class="qw-muted">全天通知，不限制工作日或时段。</p><label class="qw-field"><span>账号映射（每行：CodeHub工号=WeLink账号）</span><textarea id="mr-account-map" rows="4">${escapeHtml(Object.entries(c.welinkAccounts).map(([a,b])=>a+'='+b).join('\n'))}</textarea></label><p class="qw-muted">每阶段首次通知、再次提醒各一次，再超时通知异常联系人一次。运行账户需事先登录 codehub-cli 和 welink-cli；保存配置不会发送测试消息。新配置用于新任务，已有 MR 可单独应用。</p>`;}
-    function mrTaskControls(item){if(!item.mr?.iid||item.governance?.mrState!=='PENDING')return '';const m=item.mr,names={SETUP:'完善 MR 信息',PIPELINE:'等待流水线',REVIEW:'等待检视',APPROVE:'等待审核',MERGE:'等待合入'};return `<section class="qw-notice"><strong>${escapeHtml(names[m.phase]||m.phase)}${m.paused?' · 已暂停':''}</strong><p>${escapeHtml(m.error||'MR 合入后任务才会完成。')} · 自动修复 ${m.rounds}/${m.config.maxRepairRounds} 轮</p><div class="head-actions"><button class="button" data-mr-control="${m.paused?'retry':'pause'}" data-task-id="${escapeHtml(item.id)}">${m.paused?'重试当前步骤':'暂停自动处理'}</button>${m.phase==='PIPELINE'&&m.paused&&m.pipelineId&&!m.writePending?`<button class="button" data-mr-control="rerun-pipeline" data-task-id="${escapeHtml(item.id)}">重跑流水线</button>`:''}<button class="qw-link" data-mr-control="check" data-task-id="${escapeHtml(item.id)}">刷新合入状态</button>${Object.values(m.notifications||{}).some(n=>n.pending)?`<button class="qw-link" data-mr-control="retry-notifications" data-task-id="${escapeHtml(item.id)}">重发未确认通知</button>`:''}<button class="qw-link" data-mr-control="apply-settings" data-task-id="${escapeHtml(item.id)}">应用最新人员配置</button></div></section>`;}
+    function mrTaskControls(item){if(!item.mr?.iid||item.governance?.mrState!=='PENDING')return '';const m=item.mr,names={SETUP:'完善 MR 信息',PIPELINE:'等待流水线',REVIEW:'等待检视',APPROVE:'等待审核',MERGE:'等待合入'};return `<section class="qw-notice"><strong>${escapeHtml(names[m.phase]||m.phase)}${m.paused?' · 已暂停':''}</strong><p>${escapeHtml(agentDisplayText(m.error)||'MR 合入后任务才会完成。')} · 自动修复 ${m.rounds}/${m.config.maxRepairRounds} 轮</p><div class="head-actions"><button class="button" data-mr-control="${m.paused?'retry':'pause'}" data-task-id="${escapeHtml(item.id)}">${m.paused?'重试当前步骤':'暂停自动处理'}</button>${m.phase==='PIPELINE'&&m.paused&&m.pipelineId&&!m.writePending?`<button class="button" data-mr-control="rerun-pipeline" data-task-id="${escapeHtml(item.id)}">重跑流水线</button>`:''}<button class="qw-link" data-mr-control="check" data-task-id="${escapeHtml(item.id)}">刷新合入状态</button>${Object.values(m.notifications||{}).some(n=>n.pending)?`<button class="qw-link" data-mr-control="retry-notifications" data-task-id="${escapeHtml(item.id)}">重发未确认通知</button>`:''}<button class="qw-link" data-mr-control="apply-settings" data-task-id="${escapeHtml(item.id)}">应用最新人员配置</button></div></section>`;}
     function bindMrInteractions(){
       document.querySelectorAll('[data-mr-config]').forEach(el=>el.addEventListener('input',()=>{const keys=el.dataset.mrConfig.split('.');let obj=mrUi.draft;for(const key of keys.slice(0,-1))obj=obj[key];obj[keys.at(-1)]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):keys[0]==='roles'?commaList(el.value):el.value.trim();}));
       document.querySelectorAll('[data-mr-repository]').forEach(el=>el.addEventListener('input',()=>mrUi.draft.repositories[Number(el.dataset.mrRepository)].repository=el.value.trim()));
@@ -24062,7 +24065,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.286 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.287 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -24271,7 +24274,7 @@ for(const type of ['dragover','drop'])document.addEventListener(type,e=>{
 function kcLibrary(){const folder=kcFolder(kcState.folderId),docs=kcFiltered(),searching=!!kcState.query.trim();const children=searching?kcFolders.filter(f=>f.id!==kcState.folderId&&kcDescendants(kcState.folderId).has(f.id)&&f.name.toLowerCase().includes(kcState.query.toLowerCase())):kcChildren(kcState.folderId);const total=kcDirectoryDocs(kcState.folderId),ready=total.filter(d=>d.status==='可检索');const path=kcAncestors(kcState.folderId);const folderId=kcState.folderId||'root';return `<section class="kc-directory-layout"><aside class="kc-directory-tree"><div class="kc-tree-head"><h3>资料目录</h3><button class="kc-btn quiet icon" data-kc-directory-action="new-root" aria-label="新建顶层目录">${kcIcon('plus')}</button></div><div class="kc-tree-tools"><button data-kc-directory-action="expand">全部展开</button><span>·</span><button data-kc-directory-action="collapse">全部折叠</button></div><nav aria-label="资料目录树" class="kc-tree-scroll"><div class="kc-tree-row root ${!kcState.folderId?'selected':''}"><button class="kc-tree-label" data-kc-folder="root" ${!kcState.folderId?'aria-current="page"':''}>${kcIcon('folder')}<span>全部资料</span><small>${kcDocs.length}</small></button></div>${kcTreeNodes()}</nav><div class="kc-tree-foot">目录可以继续分层。<br>右侧显示当前层级的文件与子目录。</div></aside><div class="kc-directory-main"><nav class="kc-breadcrumb" aria-label="目录面包屑"><button data-kc-folder="root">${kcIcon('folder')}全部资料</button>${path.map((f,i)=>`${kcIcon('chev')}<button data-kc-folder="${f.id}" ${i===path.length-1?'aria-current="page"':''}>${kcEsc(f.name)}</button>`).join('')}</nav><div class="kc-directory-heading"><div><h2>${kcEsc(folder?.name||'全部资料')}</h2><p>${searching?'搜索当前目录及全部子目录':kcChildren(kcState.folderId).length+' 个子目录 · '+kcDocs.filter(d=>(d.folderId||null)===kcState.folderId).length+' 份本级文件'} <span>共 ${total.length} 份资料</span></p></div><button class="kc-btn soft" data-kc-ask-folder="${folderId}" ${ready.length?'':'disabled'}>${kcIcon('chat')}基于此目录提问 <small>${ready.length}</small></button>${folder?`<button class="kc-btn" data-demo-delete-folder="${folder.id}">删除目录</button>`:''}</div><div class="kc-directory-toolbar"><label class="kc-search">${kcIcon('search')}<input id="kc-search" aria-label="搜索资料" placeholder="搜索当前目录及子目录" value="${kcEsc(kcState.query)}"></label><button class="kc-btn" data-kc-directory-action="new">${kcIcon('plus')}新建目录</button><button class="kc-btn" data-kc="upload">${kcIcon('upload')}上传到此目录</button></div><div class="kc-directory-filter"><label><input type="checkbox" id="kc-include-subfolders" ${kcState.includeSubfolders||searching?'checked':''} ${searching?'disabled':''}>包含子目录文件</label><span class="spacer"></span><select class="kc-select" id="kc-category-filter" aria-label="筛选知识类型">${kcOptions(kcCats.map(x=>x[0]),kcState.category)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><button class="kc-btn quiet" data-kc="reset-filters">重置</button></div><section class="kc-panel kc-directory-table">${kcState.selected.size?`<div class="kc-bulkbar">已选择 ${kcState.selected.size} 份资料<button class="kc-btn quiet" data-kc-directory-action="move-selected">移动到目录</button></div>`:''}<div class="kc-table-wrap"><table class="kc-table"><thead><tr><th><input type="checkbox" id="kc-select-all" aria-label="选择当前列表全部有效资料" ${docs.filter(d=>d.status==='可检索').length&&docs.filter(d=>d.status==='可检索').every(d=>kcState.selected.has(d.id))?'checked':''}></th><th>名称</th><th>类型 / 版本</th><th>状态 / 数量</th><th>操作</th></tr></thead><tbody>${children.map(f=>`<tr class="kc-folder-table-row"><td></td><td><div class="kc-docname"><span class="kc-folder-symbol">${kcIcon('folder')}</span><div><button data-kc-folder="${f.id}">${kcEsc(f.name)}</button><small>${searching?kcEsc(kcFolderPath(f.parentId)):kcChildren(f.id).length+' 个子目录'}</small></div></div></td><td>目录</td><td><span class="kc-folder-count">${kcDirectoryDocs(f.id).length} 份资料</span></td><td><button class="kc-table-actions" data-kc-folder="${f.id}">进入</button><button class="kc-table-actions" data-kc-folder-rename="${f.id}">重命名</button></td></tr>`).join('')}${docs.map(d=>`<tr><td><input type="checkbox" data-kc-select="${d.id}" aria-label="选择 ${kcEsc(d.name)}" ${kcState.selected.has(d.id)?'checked':''} ${d.status==='可检索'?'':'disabled'}></td><td><div class="kc-docname">${kcFile(d)}<div><button data-kc-preview="${d.id}">${kcEsc(d.name)}.${d.ext}</button><small>${d.size} · ${d.date}</small>${searching||kcState.includeSubfolders?`<button class="kc-file-path" data-kc-folder="${d.folderId||'root'}" title="${kcEsc(kcFolderPath(d.folderId))}">${kcEsc(kcFolderPath(d.folderId).replace('全部资料 / ',''))}</button>`:''}</div></div></td><td>${d.cat}<small style="display:block">${d.version}</small></td><td>${kcBadge(d.status)}</td><td><button class="kc-table-actions" data-kc-preview="${d.id}">查看</button><button class="kc-table-actions" data-kv-download="${d.id}">下载</button>${demoStar(d)}<button class="kc-table-actions" data-demo-menu="${d.id}">⋯</button></td></tr>`).join('')}${!children.length&&!docs.length?`<tr><td colspan="5"><div class="kc-empty">${kcIcon('folder')}<p>${searching?'没有找到匹配的目录或文件。':'当前目录还没有文件。可以继续新建子目录，或上传资料。'}</p><button class="kc-btn" ${searching?'data-kc="reset-filters"':'data-kc="upload"'}>${searching?'清除筛选':'上传资料'}</button></div></td></tr>`:''}</tbody></table></div><div class="kc-table-footer"><span>${children.length} 个目录 · ${docs.length} 份文件${searching||kcState.includeSubfolders?'（含子目录）':'（当前层级）'}</span><span>${kcAncestors(kcState.folderId).length?'第 '+kcAncestors(kcState.folderId).length+' 层':'根目录'}</span></div></section><div class="kc-directory-tip">${kcIcon('light')}基于目录提问时，检索范围包括所有子目录下的可检索资料。</div></div></section>`;}
 function kcMaintenance(){let failed=kcDocs.filter(d=>['解析失败','待解析'].includes(d.status)),disabled=kcDocs.filter(d=>d.status==='已停用');return `<section class="kc-maintenance"><div class="kc-maint-stats">${[['drafts','file',kcDrafts.length,'待确认草稿','确认内容后加入团队知识'],['errors','alert',failed.length,'解析待处理','完善资料，让知识可被找到'],['disabled','clock',disabled.length,'已停用资料','保留历史，默认不参与问答']].map(([id,icon,n,title,copy])=>`<button class="kc-stat ${kcState.tab===id?'active':''}" data-kc-maint="${id}">${kcIcon(icon)}<div><div><b>${n}</b> <span>${title}</span></div><small>${copy}</small></div></button>`).join('')}</div><div class="kc-maint-title"><strong>${{drafts:'待确认的知识草稿',errors:'需要处理的资料',disabled:'已停用的历史资料'}[kcState.tab]}</strong><small>每一份可靠知识，都值得维护。</small></div>${kcState.tab==='drafts'?kcDrafts.map(d=>`<article class="kc-task"><span class="kc-file-icon docx">稿</span><div class="kc-task-body"><h3>${kcEsc(d.title)} ${kcBadge('待确认')}</h3><p>${kcEsc(d.body.split('\n')[0])}</p><div class="kc-task-meta"><span>${d.cat} · ${d.service}</span><span>${d.origin}</span><span>适用版本：${d.version}</span></div></div><button class="kc-btn" data-kc-draft="${d.id}">审阅草稿</button></article>`).join(''):(kcState.tab==='errors'?failed:disabled).map(d=>`<article class="kc-task">${kcFile(d)}<div class="kc-task-body"><h3>${kcEsc(d.name)}.${d.ext} ${kcBadge(d.status)}</h3><p>${d.status==='待解析'?'文件名已开始归档，实际内容尚未上传或解析。':kcEsc(d.summary)}</p><div class="kc-task-meta"><span>${d.service} · ${d.version}</span><span>${d.owner}</span></div></div>${d.status==='已停用'?`<button class="kc-btn" data-kc-restore="${d.id}">重新启用</button>`:`<button class="kc-btn" data-kc-retry="${d.id}">${d.status==='待解析'?'查看状态':'重试解析'}</button>`}</article>`).join('')}${(kcState.tab==='drafts'&&!kcDrafts.length)||(kcState.tab==='errors'&&!failed.length)||(kcState.tab==='disabled'&&!disabled.length)?`<div class="kc-panel kc-empty">${kcIcon('check')}<p>当前没有待处理内容。</p></div>`:''}<div class="kc-maint-info">${kcIcon('light')}自动整理的内容先进入草稿。核对来源、适用版本和关键结论后，再发布给团队使用。</div></section>`;}
 const kcModels={
- text:{active:true,url:'https://text.example.com/v1/chat/completions',model:'示例文本模型',contextWindow:'',maxOutputTokens:'',key:false},
+ text:{active:new URLSearchParams(location.search).get('sample')!=='agent',url:'https://text.example.com/v1/chat/completions',model:'示例文本模型',contextWindow:'',maxOutputTokens:'',key:false},
  vision:{active:true,url:'https://vision.example.com/v1/chat/completions',model:'示例视觉模型',contextWindow:'',maxOutputTokens:'',key:false,docs:true,images:true}
 };
 let kcPicture=null;
@@ -24301,7 +24304,7 @@ function kcModelsOpen(tab='text'){
 }
 function kcModelName(type){
  const config=kcModels[type];
- return config.active?config.model:type==='text'?'Pi CLI':'未启用';
+ return config.active?config.model:type==='text'?'Agent':'未启用';
 }
 function kcTokenError(c){
  for(const value of [c.contextWindow,c.maxOutputTokens]){
@@ -24319,13 +24322,13 @@ function kcTokenBudget(c,vision){
 }
 function kcModelDialog(m){
  const vision=m.tab==='vision',c=m.draft[m.tab];
- const status=(k)=>m.draft[k].active?m.draft[k].model||'待配置':k==='text'?'Pi CLI':'未启用';
+ const status=(k)=>m.draft[k].active?m.draft[k].model||'待配置':k==='text'?'Agent':'未启用';
  const toggle=(name,label)=>`<label><input type="checkbox" data-mfield="${name}" ${c[name]?'checked':''}>${label}</label>`;
  return `<div class="kc-overlay"><section class="kc-dialog kc-models" role="dialog" aria-modal="true" aria-labelledby="kc-modal-title">
  <header class="kc-dialog-header"><div><h2 id="kc-modal-title">全局模型配置</h2><p>当前系统账号下已接入的功能共用此配置。知识中心仍使用本地 BGE 检索。</p></div><button class="kc-btn quiet icon" data-kc="close" aria-label="关闭">${kcIcon('close')}</button></header>
  <div class="kc-dialog-content">
  <div class="km-tabs">${['text','vision'].map(k=>`<button data-kmodel="${k}" aria-pressed="${k===m.tab}">${kcIcon(k==='text'?'chat':'picture')}<span>${k==='text'?'文本模型':'视觉模型'}<small data-summary="${k}">${kcEsc(status(k))}</small></span></button>`).join('')}</div>
- <div class="km-line"><strong>${vision?'图片识别':'回答生成'}</strong><select aria-label="接入方式" data-mfield="active"><option value="off" ${!c.active?'selected':''}>${vision?'不启用':'Pi CLI'}</option><option value="api" ${c.active?'selected':''}>OpenAI 兼容 API</option></select></div>
+ <div class="km-line"><strong>${vision?'图片识别':'回答生成'}</strong><select aria-label="接入方式" data-mfield="active"><option value="off" ${!c.active?'selected':''}>${vision?'不启用':'Agent'}</option><option value="api" ${c.active?'selected':''}>OpenAI 兼容 API</option></select></div>
  ${c.active?`<div class="km-fields">
  <label>接口地址 <small>完整的 Chat Completions 地址</small><input data-mfield="url" type="url" value="${kcEsc(c.url)}" placeholder="https://${m.tab}.example.com/v1/chat/completions" autocomplete="off"></label>
  <label>模型 ID<input data-mfield="model" value="${kcEsc(c.model)}" placeholder="${vision?'vision-model':'text-model'}" maxlength="120" autocomplete="off"></label>
@@ -24334,7 +24337,7 @@ function kcModelDialog(m){
  <label>最大输出 Token<input data-mfield="maxOutputTokens" type="text" inputmode="numeric" placeholder="模型默认" value="${kcEsc(c.maxOutputTokens)}" aria-describedby="km-budget"></label>
  <div id="km-budget" role="status" data-invalid="${!!kcTokenError(c)}">${kcEsc(kcTokenBudget(c,vision))}</div>
  </div>${vision?`<div class="km-tasks">${toggle('docs','识别文档插图和扫描页')}${toggle('images','允许带图提问')}</div>`:''}`:
- `<div class="km-default">${kcIcon(vision?'picture':'chat')}<div><strong>${vision?'仅处理可提取的文字':'使用本机 Pi 的模型、上下文窗口和输出设置'}</strong><p>${vision?'选择 OpenAI 兼容 API 后，可以独立开启文档识别和带图提问。':'也可以切换到 OpenAI 兼容 API，直接指定回答问题的模型。'}</p></div></div>`}
+ `<div class="km-default">${kcIcon(vision?'picture':'chat')}<div><strong>${vision?'仅处理可提取的文字':'使用本机 Agent 的模型、上下文窗口和输出设置'}</strong><p>${vision?'选择 OpenAI 兼容 API 后，可以独立开启文档识别和带图提问。':'也可以切换到 OpenAI 兼容 API，直接指定回答问题的模型。'}</p></div></div>`}
  <p class="km-hint">${vision?(c.active?'图片发给视觉模型。文档识别结果加入知识库，提问配图仅用于当前问答。':'未启用时，扫描页和图片不参与检索。'):'文本模型接收问题、对话历史和检索到的资料。配图只传识别文字。'}</p>
  <div class="km-line"><button class="kc-link" data-kmodel="example">填入双模型示例</button><button class="kc-btn" data-kmodel="check" ${vision&&!c.active?'disabled':''}>模拟测试</button></div>
  <p class="km-notice" role="status">${kcEsc(m.notice)}</p>
