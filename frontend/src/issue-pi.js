@@ -201,7 +201,7 @@ export function createIssuePi({root,esc,icon}){
  function connect(s){
   if(!win.EventSource){s.unavailable=true;controls(s);return}
   let source,opened=false;
-  try{source=s.source=new win.EventSource('/api/issues/runs/'+encodeURIComponent(s.run.seq)+'/events?after='+s.after)}
+  try{source=s.source=new win.EventSource('/api/issues/runs/'+encodeURIComponent(s.run.seq)+'/events?tail=1&after='+s.after)}
   catch{s.unavailable=true;controls(s);return}
   source.onopen=()=>{
    if(s.source!==source)return;
@@ -227,16 +227,17 @@ export function createIssuePi({root,esc,icon}){
    if(row.kind==='stage'||row.kind==='error')stages(s);
    controls(s);
   };
+  // Earlier revisions can have their own completion rows. Only the server
+  // knows when every batch has drained, including an empty history.
+  source.addEventListener('end',e=>{
+   if(s.source!==source||e.data!==String(s.after))return;
+   source.close();s.source=null;
+   s.ended=true;s.working.textContent='';controls(s);
+  });
   source.onerror=()=>{
    if(s.source!==source)return;
    const closed=source.readyState===2;
    source.close();s.source=null;
-   // durableSse ends the response after delivering the tail. EventSource
-   // reports that EOF through onerror, just like an interrupted connection.
-   const last=s.rows.at(-1);
-   if(opened&&(!active(s.run)||last?.kind==='error'||last?.kind==='stage'&&/^方案 V\d+ 已生成$/.test(last.title))){
-    s.ended=true;s.working.textContent='';controls(s);return;
-   }
    if(closed&&!opened&&s.failures>=3){s.unavailable=true;controls(s);return}
    s.retry=win.setTimeout(()=>{
     s.retry=null;
@@ -269,6 +270,8 @@ export function createIssuePi({root,esc,icon}){
   // A hold or a fast revision can start and finish between two list reads.
   // Even when both snapshots are idle the cursor may have advanced.
   if(changed&&!active(s.run)){
+   s.source?.close();s.source=null;
+   win.clearTimeout(s.retry);s.retry=null;
    if(!s.conversation.length)s.thread.replaceChildren();
    s.ended=false;s.unavailable=false;s.stage='';
    if(active(run))s.follow=true;

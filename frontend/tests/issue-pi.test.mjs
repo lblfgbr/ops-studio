@@ -12,15 +12,16 @@ function fixture(t,enabled=true){
  w.clearTimeout=key=>jobs.delete(key);
  const tick=()=>{for(const [key,fn] of [...jobs])if(jobs.delete(key))fn()};
  const drain=()=>{for(let i=0;i<100&&jobs.size;i++)tick();assert.equal(jobs.size,0)};
- if(enabled)w.EventSource=class{
-  constructor(url){this.url=url;sources.push(this)}
+ if(enabled)w.EventSource=class extends w.EventTarget{
+  constructor(url){super();this.url=url;this.last=Number(new URL(url,w.location.href).searchParams.get('after'));sources.push(this)}
   open(){this.onopen()}
   emit(sequence,kind,body,extra={}){
+   this.last=sequence;
    const row={sequence,kind,time:'2026-12-18T01:02:03Z',title:kind,body,...extra};
    this.onmessage({data:JSON.stringify(row)});
   }
   close(){this.closed=true}
-  end(){this.onerror()}
+  end(cursor=this.last){this.dispatchEvent(new w.MessageEvent('end',{data:String(cursor)}))}
  };
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const pi=createIssuePi({root,esc,icon:()=>''});
@@ -41,7 +42,7 @@ test('事件仅追加一次，按连续的工具记录折叠，同一任务刷�
  const {w,click,get,mount,sources}=fixture(t);
  mount();
  const [source]=sources;
- assert.equal(source.url,'/api/issues/runs/a12345678901/events?after=0');
+ assert.equal(source.url,'/api/issues/runs/a12345678901/events?tail=1&after=0');
  source.open();
  source.onmessage({data:'not JSON'});
  source.emit(1,'stage','目标分支 master',{title:'分析中',version:1});
@@ -86,7 +87,7 @@ test('活动任务断线按游标恢复，终态读完后关闭，调整方案�
  mount();
  const [first]=sources;
  first.emit(2,'stage','进度一',{version:1});
- first.end();
+ first.onerror();
  assert.ok(first.closed);
  assert.match(get('.iq-pi-status').textContent,/重连/);
  tick();
@@ -110,6 +111,39 @@ test('活动任务断线按游标恢复，终态读完后关闭，调整方案�
  assert.match(get('.iq-pi-thread').textContent,/查看 V1 的分析.*方案一.*方案二.*无法完成分析/s);
  assert.equal(get('details[data-version="1"]').open,false);
  assert.doesNotMatch(get('.iq-pi-thread').textContent,/过期响应|重复/);
+ assert.equal(jobs.size,0);
+});
+
+test('已结束的任务在历史分批传输时断线，从已读游标续传，收到匹配的尾标后才允许回放',t=>{
+ const {mount,sources,get,tick,jobs}=fixture(t);
+ const show=()=>mount('待确认','a12345678901',{plan:{version:2}});
+ show();
+ const [first]=sources;
+ first.open();
+ first.emit(127,'result','第一版',{version:1});
+ first.emit(128,'stage','等待确认',{version:1,title:'方案 V1 已生成'});
+ first.onerror();
+ show();
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ tick();
+ const second=sources[1];
+ assert.match(second.url,/after=128$/);
+ first.end();
+ second.emit(129,'result','第二版',{version:2});
+ second.end(130);
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ second.onerror();
+ tick();
+ const third=sources[2];
+ assert.match(third.url,/after=129$/);
+ third.emit(130,'result','最后一条',{version:2});
+ third.end();
+ third.onerror();
+ show();
+ assert.ok(third.closed);
+ assert.equal(get('[data-pi=replay]').hidden,false);
+ assert.match(get('.iq-pi-thread').textContent,/第一版.*第二版.*最后一条/s);
+ assert.equal(sources.length,3);
  assert.equal(jobs.size,0);
 });
 
@@ -182,7 +216,7 @@ test('切换任务、关闭、替换抽屉和离开页面均停止旧流、动�
  assert.ok(sources[1].closed);
  assert.equal(jobs.size,0);
  dialog.open=true;mount();
- sources[2].end();
+ sources[2].onerror();
  dialog.innerHTML='<p>切换到问题详情</p>';await Promise.resolve();
  tick();assert.equal(sources.length,3);
  mount();
@@ -206,8 +240,10 @@ test('两次轮询间已完成调整，前后均待确认时仍从原游标获�
  const {mount,sources,get}=fixture(t),seq='a12345678901';
  mount('待确认',seq,{plan:{version:1}});
  sources[0].emit(1,'result','方案一',{version:1});
- sources[0].end();
  mount('待确认',seq,{plan:{version:2}});
+ assert.ok(sources[0].closed);
+ sources[0].end();
+ assert.equal(get('[data-pi=replay]').hidden,true);
  assert.match(sources[1].url,/after=1$/);
  sources[1].emit(2,'result','方案二',{version:2});
  sources[1].end();

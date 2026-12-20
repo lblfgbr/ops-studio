@@ -158,7 +158,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  });
  app.get(base+'/:seq/events',async(req,reply)=>{
   const params=z.object({seq:runId}).safeParse(req.params);
-  const query=z.object({after:eventCursor}).safeParse(req.query);
+  const query=z.object({after:eventCursor,tail:z.literal('1').optional()}).safeParse(req.query);
   const header=eventCursor.safeParse(req.headers['last-event-id']);
   if(!params.success||!query.success||!header.success)return reply.code(400).send({message:'请核对任务编号和事件序号'});
   const {seq}=params.data;
@@ -167,7 +167,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   durableSse(reply,n=>events.after(seq,n),()=>{
    const run=current();
    return !run||!active(run);
-  },Math.max(header.data,query.data.after));
+  },Math.max(header.data,query.data.after),query.data.tail==='1');
  });
  function workspace(){
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');

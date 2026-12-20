@@ -1168,8 +1168,8 @@ test('拖动任务抽屉并展开 Pi 后，分析结束保留宽度和记录，�
  const original=w.fetch;
  w.fetch=async(url,options)=>url.endsWith('/input')?
   {ok:true,json:async()=>({input:{title:'原始问题',detail:'分析时的描述 <img>',note:''}})}:original(url,options);
- w.EventSource=class {
-  constructor(url){this.url=url;sources.push(this)}
+ w.EventSource=class extends w.EventTarget {
+  constructor(url){super();this.url=url;sources.push(this)}
   close(){this.closed=true}
  };
  action('detail');await pause();

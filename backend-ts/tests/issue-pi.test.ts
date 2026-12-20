@@ -135,5 +135,14 @@ test('事件按任务独立限量保存，重启中断时可从游标恢复且�
  assert.match(replay.body,/Demo\.java/);
  assert.match(replay.body,/"kind":"error"/);assert.match(replay.body,/已中断/);
  assert.doesNotMatch(replay.body,/"version":1|定位结果/);
+ const history='/api/issues/runs/'+seq+'/events?tail=1';
+ const origin=await app.listen({host:'127.0.0.1',port:0});
+ const response=await fetch(origin+history,{signal:AbortSignal.timeout(15000),headers:{Connection:'close'}});
+ const full=await response.text();
+ assert.equal([...full.matchAll(/^id: /gm)].length,512);
+ assert.equal([...full.matchAll(/^event: end$/gm)].length,1);
+ assert.ok(full.endsWith('event: end\ndata: 521\n\n'));
+ assert.equal((await app.inject(history+'&after=521')).body,'event: end\ndata: 521\n\n');
+ assert.equal((await app.inject('/api/issues/runs/'+other+'/events?tail=1&after=1')).body,'event: end\ndata: 1\n\n');
  assert.equal(calls,0);
 });
