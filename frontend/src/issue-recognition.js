@@ -1,3 +1,4 @@
+import {agentDisplayText,agentModelName} from './agent-display.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 
 const labels={enabled:'模块匹配',category:'问题类型分类',comments:'最近评论',mrs:'关联 MR',text:'文本模型推断',vision:'视觉模型识图'};
@@ -106,7 +107,7 @@ export function createRecognition({root,context,esc,icon,template,request,syncLi
  }
  function models(){
   const names=context().modelNames;
-  return line('文本推断',draft.text?esc(names.text||'Pi CLI'):'已关闭','<a href="/index.html#/home/models" class="rec-link">配置模型 ↗</a>')+
+  return line('文本推断',draft.text?esc(agentModelName(names.text)||'Agent'):'已关闭','<a href="/index.html#/home/models" class="rec-link">配置模型 ↗</a>')+
    line('截图识别',draft.text&&draft.vision?esc(names.vision||'未启用'):'未启用')+
    '<p>文本模型根据单据和业务模块索引识别归属、判断问题类型。详细知识与日志仅用于后续分析。</p>';
  }
@@ -222,7 +223,7 @@ export function createRecognition({root,context,esc,icon,template,request,syncLi
   const {rows,modelNames}=context();
   const t=rows.find(item=>item.id===selected)||rows[0];
   if(!t)return '<p>暂无本地单据，请先抓取问题单。</p>';
-  const info=useModel()?'将调用 '+(modelNames.text||'Pi CLI')+'，使用本地单据资料'+(draft.enabled?'和模块索引':'')+(draft.vision?'，截图仅复用已有摘要':'')+'。':'仅按本地规则预览。';
+  const info=useModel()?'将调用 '+(agentModelName(modelNames.text)||'Agent')+'，使用本地单据资料'+(draft.enabled?'和模块索引':'')+(draft.vision?'，截图仅复用已有摘要':'')+'。':'仅按本地规则预览。';
   const picker=`<div class="rec-pick"><select aria-label="选择试识别问题单" id="rec-ticket" ${running?'disabled':''}>${rows.map(i=>`<option value="${esc(i.id)}" ${i===t?'selected':''}>${esc(i.id)} · ${esc(i.title)}</option>`).join('')}</select>
    ${button('run',running?'试识别中…':trial?'重新试识别':'试识别','soft',running?'disabled':'')}</div>
    <p>${esc(info)}不会覆盖单据。</p>`;
@@ -231,7 +232,7 @@ export function createRecognition({root,context,esc,icon,template,request,syncLi
   const {business,category}=trial,kind=category?.result?.分类;
   const result=trial.module||(!draft.enabled?'未启用':'待复核');
   const imageProblem=draft.text&&draft.vision&&(t.ai?.images?.failed||t.ai?.images?.status?.includes('失败'));
-  const warnings=[imageProblem&&'截图下载失败，试识别只能复用已有摘要。请返回列表重新抓取后复核。',business?.error,category?.error,
+  const warnings=[imageProblem&&'截图下载失败，试识别只能复用已有摘要。请返回列表重新抓取后复核。',agentDisplayText(business?.error),agentDisplayText(category?.error),
    business?.review&&'业务归属需复核',category?.result?.置信度==='低'&&'问题类型置信度低'].filter(Boolean);
   if(!trial.module&&trial.candidates.length>1)warnings.push('多个模块同时命中，请对照下方依据确认归属。');
   if(!warnings.length){

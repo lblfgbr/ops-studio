@@ -1,3 +1,9 @@
+import {agentDisplayText} from './agent-display.js';
+
+export function modelStatus(kind,provider){
+ return provider.active?provider.model||'待配置':kind==='text'?'Agent':'未启用';
+}
+
 export async function openModels(dialog,onSaved,initialTab='text'){
  const kcEsc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const icons={picture:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>',chat:'<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-9A9 9 0 1 1 21 11.5Z"/><path d="M7 9h9M7 13h6"/>',close:'<path d="m6 6 12 12M6 18 18 6"/>'};
@@ -5,7 +11,7 @@ export async function openModels(dialog,onSaved,initialTab='text'){
  async function api(path,method='GET',body){
   const res=await fetch('/api'+path,{method,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
   const data=await res.json();
-  if(!res.ok)throw Error(data.message||'请求失败');
+  if(!res.ok)throw Error(body?.kind==='pi'?agentDisplayText(data.message||'请求失败'):data.message||'请求失败');
   return data;
  }
 
@@ -97,13 +103,13 @@ export async function openModels(dialog,onSaved,initialTab='text'){
  }
  function kcModelDialog(m){
   const vision=m.tab==='vision',c=m.draft[m.tab];
-  const status=(k)=>m.draft[k].active?m.draft[k].model||'待配置':k==='text'?'Pi CLI':'未启用';
+  const status=k=>modelStatus(k,m.draft[k]);
   const toggle=(name,label)=>`<label><input type="checkbox" data-mfield="${name}" ${c[name]?'checked':''}>${label}</label>`;
   return `<section class="kc-models">
   <div class="kc-dialog-header"><div><h2 id="kc-modal-title">全局模型配置</h2><p>当前系统账号下已接入的功能共用此配置。知识中心仍使用本地 BGE 检索。</p></div><button class="kc-btn quiet icon" data-kmodel="close" aria-label="关闭">${kcIcon('close')}</button></div>
   <div class="kc-dialog-content">
   <div class="km-tabs">${['text','vision'].map(k=>`<button data-kmodel="${k}" aria-pressed="${k===m.tab}">${kcIcon(k==='text'?'chat':'picture')}<span>${k==='text'?'文本模型':'视觉模型'}<small data-summary="${k}">${kcEsc(status(k))}</small></span></button>`).join('')}</div>
-  <div class="km-line"><strong>${vision?'图片识别':'回答生成'}</strong><select aria-label="接入方式" data-mfield="active"><option value="off" ${!c.active?'selected':''}>${vision?'不启用':'Pi CLI'}</option><option value="api" ${c.active?'selected':''}>OpenAI 兼容 API</option></select></div>
+  <div class="km-line"><strong>${vision?'图片识别':'回答生成'}</strong><select aria-label="接入方式" data-mfield="active"><option value="off" ${!c.active?'selected':''}>${vision?'不启用':'Agent'}</option><option value="api" ${c.active?'selected':''}>OpenAI 兼容 API</option></select></div>
   ${c.active?`<div class="km-fields">
   <label>接口地址 <small>完整的 Chat Completions 地址</small><input data-mfield="url" type="url" value="${kcEsc(c.url)}" placeholder="https://${m.tab}.example.com/v1/chat/completions" autocomplete="off"></label>
   <label>模型 ID<input data-mfield="model" value="${kcEsc(c.model)}" placeholder="${vision?'vision-model':'text-model'}" maxlength="120" autocomplete="off"></label>
@@ -113,7 +119,7 @@ export async function openModels(dialog,onSaved,initialTab='text'){
   <label>最大输出 Token<input data-mfield="maxOutputTokens" type="text" inputmode="numeric" placeholder="模型默认" value="${kcEsc(c.maxOutputTokens)}" aria-describedby="km-budget"></label>
   <div id="km-budget" role="status" data-invalid="${!!kcTokenError(c)}">${kcEsc(kcTokenBudget(c,vision))}</div>
   </div>${vision?`<div class="km-tasks">${toggle('docs','识别文档插图和扫描页')}${toggle('images','允许带图提问')}</div>`:''}`:
-  `<div class="km-default">${kcIcon(vision?'picture':'chat')}<div><strong>${vision?'仅处理可提取的文字':'使用本机 Pi 的模型、上下文窗口和输出设置'}</strong><p>${vision?'选择 OpenAI 兼容 API 后，可以独立开启文档识别和带图提问。':'也可以切换到 OpenAI 兼容 API，直接指定回答问题的模型。'}</p></div></div>`}
+  `<div class="km-default">${kcIcon(vision?'picture':'chat')}<div><strong>${vision?'仅处理可提取的文字':'使用本机 Agent 的模型、上下文窗口和输出设置'}</strong><p>${vision?'选择 OpenAI 兼容 API 后，可以独立开启文档识别和带图提问。':'也可以切换到 OpenAI 兼容 API，直接指定回答问题的模型。'}</p></div></div>`}
   <p class="km-hint">${vision?(c.active?'图片发给视觉模型。文档识别结果加入知识库，提问配图仅用于当前问答。':'未启用时，扫描页和图片不参与检索。'):'文本模型接收问题、对话历史和检索到的资料。配图只传识别文字。'}</p>
   <div class="km-line"><small>测试仅发送示例内容</small><button class="kc-btn" data-kmodel="check" ${vision&&!c.active?'disabled':''}>测试连接</button></div>
   <p class="km-notice" role="status">${kcEsc(m.notice)}</p>

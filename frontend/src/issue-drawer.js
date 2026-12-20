@@ -62,7 +62,7 @@ export function createIssueDrawer({root,esc,icon}){
  function track(r,stage,setup){
   const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
    stage==='review'?1:setup||r.step>=3?4:r.step===2?3:2;
-  const steps=['Pi 分析','方案审阅','执行修改',r.tests?.includes('文件校验')?'文件校验':'变更验证',setup?'配置 MR':'提交与 MR'];
+  const steps=['Agent 分析','方案审阅','执行修改',r.tests?.includes('文件校验')?'文件校验':'变更验证',setup?'配置 MR':'提交与 MR'];
   return `<ol class="iq-track" aria-label="任务进度">${steps.map((label,i)=>{
    const past=i<current,here=i===current,failed=here&&stage==='failed',skipped=i===1&&!r.review&&!r.plan;
    const style=skipped?'':past?'past':failed?'err':here?'current':'';
@@ -101,7 +101,7 @@ export function createIssueDrawer({root,esc,icon}){
     </div>
     <h2 id="ixhead" tabindex="-1" autofocus>${esc(r.title||r.id)}</h2>
     <div class="iq-sub">${context}</div>
-    <div class="iq-subtabs">${tabs}<button type="button" data-pi="zoom">Pi 详情</button></div>
+    <div class="iq-subtabs">${tabs}<button type="button" data-pi="zoom">Agent 详情</button></div>
    </div>
    ${track(r,stage,setup)}
    <div class="iq-scroll"><div class="iq-review-grid" ${pi.wide(r.seq)?'data-pi-wide':''}>

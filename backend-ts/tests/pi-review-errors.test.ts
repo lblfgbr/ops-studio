@@ -94,7 +94,7 @@ test('failed MR analysis reports provider details in the exception and logs with
  store.putRecord('group-mr-entry',e.id,e);
  try{
   await assert.rejects(service['runPi'](e,'',[],'reviewer'),error=>{
-   assert.ok(error instanceof Error);assert.match(error.message,/assistant-error/);assert.match(error.message,/400/);assert.match(error.message,/tools\.0\.parameters/);
+   assert.ok(error instanceof Error);assert.match(error.message,/Agent 错误/);assert.match(error.message,/assistant-error/);assert.match(error.message,/400/);assert.match(error.message,/tools\.0\.parameters/);
    assert.doesNotMatch(error.message,/private-request-content|private-provider-token/);return true;
   });
   assert.equal(commands.length,1);assert.equal(store.records('group-mr-agent-submission').length,0);

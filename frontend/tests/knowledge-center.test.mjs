@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
-const models=readFileSync(new URL('../src/model-settings.js',import.meta.url),'utf8').replace('export async function','async function');
+const models=['agent-display','model-settings'].map(name=>readFileSync(new URL('../src/'+name+'.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'').replace(/^export /gm,'')).join('\n');
 const experience=readFileSync(new URL('../src/issue-experience.js',import.meta.url),'utf8').replace('export function','function');
 const source=models+experience+readFileSync(new URL('../src/knowledge-center.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'');
 const tick=()=>new Promise(r=>setTimeout(r,20));
@@ -45,6 +45,69 @@ test('upload filters dropped files and archives Markdown with its folder path',a
   assert.equal(calls[1][1].get('folderId'),'folder');
   assert.equal(calls[1][1].get('file').name,'说明.MD');
  }finally{dom.window.close();}
+});
+
+test('模型配置显示 Agent，兼容旧连接错误并保留测试协议和自定义模型 ID',async t=>{
+ const dom=new JSDOM('<dialog></dialog>',{url:'http://localhost/',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window,d=w.document,checks=[];
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ w.fetch=async(url,opts)=>{
+  if(url.endsWith('/models/test')){
+   checks.push(JSON.parse(opts.body));
+   return {ok:false,json:async()=>({message:'模型调用失败，请检查 Pi CLI 登录与模型配置'})};
+  }
+  return {ok:true,json:async()=>({
+   text:{active:false,model:'Pi CLI',url:'https://text.example/v1/chat/completions'},
+   vision:{active:false,model:'',url:''}
+  })};
+ };
+ w.eval(models);
+ await w.openModels(d.querySelector('dialog'),()=>{});
+ const summary=kind=>d.querySelector('[data-summary='+kind+']').textContent;
+ assert.equal(summary('text'),'Agent');
+ assert.equal(summary('vision'),'未启用');
+ assert.equal(d.querySelector('[data-mfield=active] option:checked').textContent,'Agent');
+ assert.match(d.querySelector('.km-default').textContent,/使用本机 Agent 的模型/);
+ d.querySelector('[data-kmodel=check]').click();await tick();
+ assert.deepEqual(checks[0],{kind:'pi'});
+ assert.equal(d.querySelector('.km-notice').textContent,'模型调用失败，请检查 Agent 登录与模型配置');
+ const select=d.querySelector('[data-mfield=active]');
+ select.value='api';select.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert.equal(summary('text'),'Pi CLI');
+ assert.equal(d.querySelector('[data-mfield=model]').value,'Pi CLI');
+ d.querySelector('[data-kmodel=check]').click();await tick();
+ assert.equal(checks[1].kind,'text');
+ assert.equal(checks[1].provider.model,'Pi CLI');
+});
+
+test('知识问答识别旧版 Agent 名称和提示，不改用户输入、回答或含 Pi 的自定义模型 ID',async t=>{
+ for(const text of ['Pi CLI','Pi-3.1']){
+  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html#chat',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const w=dom.window,d=w.document,requests=[];
+  w.fetch=async(url,opts)=>{
+   if(url.endsWith('/ask')){
+    requests.push(JSON.parse(opts.body));
+    if(requests.length===1&&text==='Pi CLI')return {ok:false,json:async()=>({message:'模型调用失败，请检查 Pi 登录与模型配置'})};
+    return {ok:true,json:async()=>({answer:'请阅读 Pi CLI 说明。',sources:[]})};
+   }
+   return {ok:true,json:async()=>url.endsWith('/capabilities')?{text}:{folders:[],documents:[]}};
+  };
+  w.eval(source);await tick();
+  assert.equal(d.querySelector('.kc-compose-foot span').textContent,text==='Pi CLI'?'回答 · Agent':'回答 · Pi-3.1');
+  const ask=async()=>{d.querySelector('[data-form=ask]').requestSubmit();await waitForQuestion(d);};
+  const question='Pi CLI 是什么？';
+  d.querySelector('[name=question]').value=question;
+  await ask();
+  if(text==='Pi CLI'){
+   assert.equal(d.querySelector('[role=alert]').textContent,'模型调用失败，请检查 Agent 登录与模型配置');
+   assert.equal(d.querySelector('[name=question]').value,question);
+   await ask();
+  }
+  assert.equal(requests.at(-1).question,question);
+  assert.match(d.querySelector('#kc-thread').textContent,/请阅读 Pi CLI 说明/);
+ }
 });
 
 test('separate model settings preserve masked keys and enable image questions',async()=>{

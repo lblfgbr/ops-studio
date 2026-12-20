@@ -140,7 +140,7 @@ export async function summarizeExperience(store:TaskStore,input:ExperienceInput,
  const data=evidence(store,input);
  let output:string;
  try{output=await ask(store,data.context,signal);}
- catch{signal.throwIfAborted();throw Error('经验总结调用失败，请检查文本模型配置或 Pi CLI');}
+ catch{signal.throwIfAborted();throw Error('经验总结调用失败，请检查文本模型配置或 Agent');}
  signal.throwIfAborted();
  try{
   if(output.length>60000)throw invalid();

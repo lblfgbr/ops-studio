@@ -49,7 +49,7 @@ function setup(t,config={}){
  const render=()=>{$('#page').innerHTML=rec.render();$('#rc-tools').innerHTML=rec.tools();syncLinks();};
  rec.reset();if(!config.catalog)rec.select('base');
  render();
- return {rec,render,w,d,$,click,calls,saves,mock};
+ return {rec,render,w,d,$,click,calls,saves,mock,modelNames};
 }
 
 test('首页展示全部分类与模块，通过关键词或仓库搜索后在左抽屉查看映射和规则',async t=>{
@@ -148,6 +148,19 @@ test('应用文档前真实编译，校验失败保持弹窗及草稿，上传�
  assert.deepEqual(calls.at(-1).body.settings.documents,['second','third']);
  assert.match($('.rec-trigger').textContent,/已选 2 份/);
  await click('undo');assert.match($('.rec-trigger').textContent,/已选 1 份/);
+});
+
+test('查看模型和试识别沿用 Agent 默认名称，保留配置的模型 ID',async t=>{
+ for(const [model,display] of [['Pi CLI','Agent'],['','Agent'],['vendor/Pi-v2','vendor/Pi-v2']]){
+  const {rec,render,$,click,modelNames}=setup(t);
+  modelNames.text=model;
+  await click('models');
+  assert.ok($('#iq-rec').textContent.includes(display));
+  assert.doesNotMatch($('#iq-rec').textContent,/Pi CLI/);
+  rec.go('test','DTS12345');render();
+  assert.ok($('#iq-rec').textContent.includes('将调用 '+display+'，'));
+  assert.equal(modelNames.text,model);
+ }
 });
 
 test('试识别仅在明确点击执行后调用，显示草稿对照与命中依据，输入及输出按纯文本展示',async t=>{

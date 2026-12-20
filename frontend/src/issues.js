@@ -1,6 +1,7 @@
 import {version} from '../../shared/issue-version.ts';
 import './knowledge-center.css';
 import './issues.css';
+import {agentDisplayText,agentModelName} from './agent-display.js';
 import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueVersionOptions,issueStage,issueBadge,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
 import {issueDiagnostics} from './issue-diagnostics.js';
 import {issueTarget} from './issue-target.js';
@@ -278,7 +279,7 @@ function fixConfig(targets,previous){
   const v=t.version,list=moduleRepos(t);
   const choices=[...new Set([...list.map(r=>r.name),...(cfg.mrs?t.projects||[]:[]),...fixRepos])];
   return `<section class="fxitem" data-id="${esc(t.id)}" data-single="${esc(previous?.repo)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
-  <p>${t.manual?.category?'手动确认问题类型 · '+esc(t.manual.category):esc([t.ai?.category?.result?.理由||t.module.reason,t.ai?.category?.result?.方案].filter(Boolean).join(' '))}</p>
+  <p>${t.manual?.category?'手动确认问题类型 · '+esc(t.manual.category):esc([t.ai?.category?.result?.理由||agentDisplayText(t.module.reason),t.ai?.category?.result?.方案].filter(Boolean).join(' '))}</p>
   ${repoList(t,list,true)||'<p>当前模块未关联代码仓，请手动指定。</p>'}
   <datalist id="repos-${esc(t.id)}">${choices.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>
   <div class="fxfields">${list.length?'':repoField(t.id,previous?.repo)}
@@ -288,7 +289,7 @@ function fixConfig(targets,previous){
   </section>`;
  }).join('')}
  <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
- <p>Pi 按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后自动提交、推送并创建 MR。</p>
+ <p>Agent 按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后自动提交、推送并创建 MR。</p>
  <div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
@@ -587,7 +588,7 @@ function reviewMarkup(){
  const adjustment=editing?`<section class="ip-adjust iq-feedback">
   <label for="ip-note"><b>调整方案</b></label>
   <textarea maxlength="4000" id="ip-note" rows="4" placeholder="例如，保持接口兼容，增加边界场景测试">${esc(r.note)}</textarea>
-  <p>Pi 将重新分析，生成的新方案仍需你确认。</p></section>`:'';
+  <p>Agent 将重新分析，生成的新方案仍需你确认。</p></section>`:'';
  const actions=editing?'<button class="kc-btn" data-fx="cancel-adjust">取消</button><button class="kc-btn primary" data-fx="revise">更新方案</button>':
   (paused?'':'<button class="kc-btn quiet" data-fx="hold">暂缓</button>')+
   (t&&blocked(t)?`<button class="kc-btn primary" data-ix="result" data-id="${esc(r.id)}">复核识别结果</button>`:
@@ -707,19 +708,20 @@ function fixDetail(r){
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
  }[r.state]||'正在'+steps[r.step];
+ const message=agentDisplayText(r.message);
  const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
-  merged?r.message||'原 MR 已合入，已停止自动核对。':
+  merged?message||'原 MR 已合入，已停止自动核对。':
   readOnly?'仅核对远端状态，不修改原 MR。':
-  setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Pi、不重复上传。':
+  setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Agent、不重复上传。':
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
   analyzing?'只读检查目标分支并生成方案。确认前不会修改文件。':
-  failed?'请查看下方诊断信息。':r.message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
+  failed?'请查看下方诊断信息。':message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
  const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。',merged?'原 MR 已合入。':'已推送分支并关联 '+r.id+'。'];
  const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。',readOnly?'正在核对原 MR 状态。':setup?'正在核对并补齐原 MR 配置。':'正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
-  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing?r.message:failed||check?'':running[i];
+  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing?message:failed||check?'':running[i];
   const mark=state==='done'?kcIcon('check'):state==='failed'?kcIcon('close'):state==='uncertain'?'!':i+1;
   return `<div class="it-step ${state}"><span class="it-dot" aria-label="${esc(label)}">${mark}</span>
    <div><div class="it-stage">${esc(name)}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
@@ -1193,7 +1195,7 @@ function list(){
   const field=(label,caption)=>`<button type="button" class="iv-field" data-ix="result" data-id="${id}">${esc(label)}<small>${esc(caption)}</small></button>`;
   const confidence=r=>r?.error?'调用失败':r?.result?.置信度?r.result.置信度+'置信度':'';
   const mod=working(t)&&t.job.module&&!t.manual?.module?field(stages[t.job.stage],''):
-   field(m.name||(cfg.enabled?'待复核':'未启用'),t.manual?.module?'手动修正':biz?.review||!m.name&&cfg.enabled?'待复核':confidence(biz)||m.reason);
+   field(m.name||(cfg.enabled?'待复核':'未启用'),t.manual?.module?'手动修正':biz?.review||!m.name&&cfg.enabled?'待复核':confidence(biz)||agentDisplayText(m.reason));
   const category=working(t)&&t.job.category&&!t.manual?.category?field(t.job.stage==='queued'?'排队中':t.job.stage==='category'?'分类中':'等待分类',''):
    field(categoryOf(t)||(cfg.text&&cfg.category?kind?.error?'分类失败':'待重新推断':'未启用'),t.manual?.category?'手动修正':confidence(kind));
   const reason=changedSuggestion(run||{})&&awaitingPlan(run)?'分支待核对':mrSetupFailed(run||{})?'MR 配置失败':
@@ -1361,7 +1363,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.286 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.287 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1652,7 +1654,7 @@ function analysisPanel(t){
  const {business,category,images}=t.ai||{};
  const mod=working(t)&&t.job.module,kind=working(t)&&t.job.category;
  const b=!mod&&business?.result,c=!kind&&category?.result;
- const trace=(label,record)=>record?`<p>${label} · ${esc([record.model,record.at&&new Date(record.at).toLocaleString()].filter(Boolean).join(' · '))}<br>${esc(record.sources?.join('、'))}${record.error?'<br>推断未完成。':''}</p>${record.error?errorHtml(Error(record.error),label,{id:t.id}):''}`:`<p>${label} · 待重新推断</p>`;
+ const trace=(label,record)=>record?`<p>${label} · ${esc([agentModelName(record.model),record.at&&new Date(record.at).toLocaleString()].filter(Boolean).join(' · '))}<br>${esc(record.sources?.join('、'))}${record.error?'<br>推断未完成。':''}</p>${record.error?errorHtml(Error(record.error),label,{id:t.id}):''}`:`<p>${label} · 待重新推断</p>`;
  const line=(label,value)=>value?.length?`<p><b>${label}</b>　${esc(Array.isArray(value)?value.join('、'):value)}</p>`:'';
  return `<section class="ixtrace"><strong>识别记录</strong>
  ${working(t)?`<p>后台推断 · ${stages[t.job.stage]}，关闭窗口后仍会继续处理。</p>`:t.job?.stage==='interrupted'?'<p>服务重启或配置已变更，推断中断，请重新推断。</p>':''}
@@ -1676,7 +1678,7 @@ function records(t){
  if(!runs.length)return '<p>此问题单暂无解决记录。</p>';
  return runs.map(r=>`<button type="button" class="iv-record" data-fx="${awaitingPlan(r)?'plan':'detail'}" data-seq="${esc(r.seq)}">
   <b>${esc(fixStatus(r))}${r.superseded?' · 已替代':''}</b><span>#${esc(r.seq)}</span>
-  <small>${esc([r.repo,r.branch,r.message].filter(Boolean).join(' · '))}</small></button>`).join('');
+  <small>${esc([r.repo,r.branch,agentDisplayText(r.message)].filter(Boolean).join(' · '))}</small></button>`).join('');
 }
 function operationLog(t){
  const entries=[];
@@ -1688,7 +1690,7 @@ function operationLog(t){
  }
  for(const r of fixRuns.filter(r=>r.id===t.id)){
   add(r.created,'创建解决任务 #'+r.seq);
-  if(r.diagnostic)add(r.diagnostic.at,'任务 #'+r.seq+' · '+[r.diagnostic.stage,r.diagnostic.reason].filter(Boolean).join(' · '));
+  if(r.diagnostic)add(r.diagnostic.at,'任务 #'+r.seq+' · '+[r.diagnostic.stage,r.diagnostic.reason].map(agentDisplayText).filter(Boolean).join(' · '));
  }
  entries.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
  return '<h3>操作记录</h3>'+(entries.length?'<div class="iv-log">'+entries.map(({at,label})=>
@@ -1714,14 +1716,14 @@ function details(t,tab='view'){
  const repos=repoList(t,moduleRepos(t));
  if(tab==='result')return header+common+`
   ${initialInformation(t)}
-  <h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||m.reason)}</h3>
+  <h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||agentDisplayText(m.reason))}</h3>
   <p>问题类型　${esc(categoryOf(t)||'待确认')}</p>
   ${repos}
   ${run?.repo?'<p>任务目标仓库　<b>'+esc(run.repo)+'</b></p>':''}
   ${analysisPanel(t)}
   <details><summary>版本与模块的规则匹配依据</summary>
   <p>${esc([v.stage,v.basis,t.automatic?.version?.raw].filter(Boolean).join(' · '))}</p>
-  <p>${esc(m.reason)}</p>
+  <p>${esc(agentDisplayText(m.reason))}</p>
   ${(m.candidates||[]).map(c=>'<p>'+esc([c.name,c.group,c.owner,...c.evidence].filter(Boolean).join('　'))+'</p>').join('')}
   ${m.hints?.length?'<p>辅助线索　'+esc(m.hints.join('、'))+'</p>':''}</details>`+actions;
  const images=t.ai?.images,shots=issueDiagnostics.screenshots(t.id,images);
@@ -2012,7 +2014,7 @@ root.addEventListener('click',e=>{
   d.innerHTML=`<h2 id="ixhead">重新推断${ticket?'':' · '+targets.length+' 单'}</h2><p>使用已抓取的单据、当前版本规则和知识配置，不重新请求 DTS。${skipped?' 已跳过 '+skipped+' 单（正在处理或有关联任务）。':''}</p>${key==='picked'?names:''}
   ${ticket?`<p>${esc(ticket.id)} · ${esc(auto.title)}</p><p>自动结果　${auto.v.code} · ${esc(auto.m.name||'待复核')}</p>`:''}
   <div class="ixedit"><label><input type="checkbox" id="ixv" checked> 问题版本与建议分支</label><label><input type="checkbox" id="ixm" ${cfg.enabled?'checked':'disabled'}> 业务模块${cfg.enabled?'':'（模块匹配已关闭）'}</label>
-  <label><input type="checkbox" id="ixcategory" ${cfg.text&&cfg.category?'checked':'disabled'}> 问题单类型</label><small>${cfg.text?esc(modelNames.text)+' · 复用已保存的截图摘要，更新截图请重新抓取':'仅规则扫描'} · 版本始终按规则解析</small>
+  <label><input type="checkbox" id="ixcategory" ${cfg.text&&cfg.category?'checked':'disabled'}> 问题单类型</label><small>${cfg.text?esc(agentModelName(modelNames.text)||'Agent')+' · 复用已保存的截图摘要，更新截图请重新抓取':'仅规则扫描'} · 版本始终按规则解析</small>
   <label><input type="checkbox" id="ixoverride"> 覆盖所选字段的手动修正</label></div>${actions('run','确认推断')}`;
  }
  d.oncancel=e=>{if(busy)e.preventDefault();};

@@ -26,7 +26,7 @@ test('默认成果看板展示真实指标与失败原因，执行详情按需�
 
 test('概览聚合三类任务，成果下钻沿用版本与时间范围，记录可按工具筛选',async()=>{
  const now=new Date().toISOString(),old=new Date(Date.now()-40*86400000).toISOString();
- const tasks=[{id:'new',repository:'NewService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:now,governance:{fixedIds:['A#test'],mrState:'MERGED'}},{id:'old',repository:'OldService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:old,governance:{fixedIds:['B#test'],mrState:'MERGED'}},{id:'partial',repository:'PartialService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:now,governance:{classResults:[{target:'DemoTest',status:'FAILED',message:'回归失败'}]}}];
+ const tasks=[{id:'new',repository:'NewService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:now,governance:{fixedIds:['A#test'],mrState:'MERGED'}},{id:'old',repository:'OldService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:old,governance:{fixedIds:['B#test'],mrState:'MERGED'}},{id:'partial',repository:'PartialService',reportVersion:'R27C10',status:'RESOLVED',updatedAt:now,governance:{classResults:[{target:'DemoTest',status:'FAILED',message:'Pi 回归失败'}]}}];
  const config={versions:[{version:'R27C10',baseBranch:'master'}],username:'',ticket:'',workspaceRoot:''};
  const report={id:'report',status:'READY',createdAt:now,config,plan:[],claimed:[],messages:[]};
  const dom=new JSDOM(html,{url:'http://localhost/#/automation',runScripts:'dangerously',beforeParse(w){w.scrollTo=()=>{};w.fetch=async url=>({ok:true,status:200,json:async()=>url==='/api/auto-ut/tasks'?tasks:url.startsWith('/api/auto-ut/governance')?{metrics:{fixedCases:2},records:tasks}:url==='/api/auto-ut/report-settings'?{config}:url==='/api/auto-ut/reports'?[report]:url==='/api/quality/settings'?{url:'http://grafana/api/query'}:url==='/api/quality/jobs'?[{id:'quality',status:'FAILED',createdAt:now,input:{versions:['R27C10']}}]:[]});}});
@@ -34,7 +34,7 @@ test('概览聚合三类任务，成果下钻沿用版本与时间范围，记�
   await pause();const d=dom.window.document;
   assert.ok(d.querySelector('[data-studio-record="quality"]'));
   assert.ok(d.querySelector('[data-studio-record="report"]'));
-  assert.match(d.querySelector('.governance-dashboard').textContent,/DemoTest：回归失败/);
+  assert.match(d.querySelector('.governance-dashboard').textContent,/DemoTest：Agent 回归失败/);
   const days=d.querySelector('#governance-days');days.value='7';days.dispatchEvent(new dom.window.Event('change'));await pause();
   d.querySelector('[data-overview-outcome="fixed"]').click();await pause();
   assert.equal(dom.window.location.hash,'#/automation');

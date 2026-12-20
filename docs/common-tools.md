@@ -70,4 +70,4 @@
 - `POST /api/tools/binlog/parse`：`{code, text, batch?, feature?, revision?}`。
 - `POST /api/tools/binlog/export`：同解析输入，返回 XLSX。页面提交上次解析的修订号以避免静默使用更新配置。
 
-本次验证不涉及真实 SSH、Kubernetes、Helm、Pi、CodeHub 或 Windows 启动环境。
+本次验证不涉及真实 SSH、Kubernetes、Helm、Agent、CodeHub 或 Windows 启动环境。

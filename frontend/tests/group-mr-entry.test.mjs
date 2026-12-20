@@ -66,6 +66,10 @@ test('无需 MR 记录也可查看监听时间、过滤数量和命令失败日�
  assert.ok(doc.querySelector('[aria-label="监听运行状态"]'));assert.match(doc.querySelector('.group-mr-monitor-counts').textContent,/过滤 2 条/)
  doc.querySelector('[data-group-mr-logs]').click();assert.match(doc.querySelector('[role="log"]').textContent,/CLI 未找到/);assert.equal(doc.querySelector('[role="log"] script'),null)
  dom.window.eval('render(false)');assert.ok(doc.querySelector('[role="log"]'));assert.match(doc.querySelector('.group-mr-log-path').textContent,/automation\/group-mr-monitor.jsonl/)
+ dom.window.eval(`Object.assign(groupMrUi.monitor,{command:'welink-cli list · pi --mode rpc',error:'spawn pi ENOENT'});render(false)`)
+ assert.match(doc.querySelector('.group-mr-monitor').textContent,/welink-cli list · Agent/)
+ assert.match(doc.body.textContent,/Agent 启动失败（ENOENT）/)
+ assert.equal(dom.window.eval('groupMrUi.monitor.command'),'welink-cli list · pi --mode rpc')
 })
 
 
@@ -145,11 +149,13 @@ test('快捷合入显示意见闭环及无权限检视跳过',async t=>{
  assert.equal(doc.querySelector('[data-human-review]'),null);assert.match(doc.querySelector('main').textContent,/无需页面人工审核/);
 });
 
-test('Pi 待核对详情显示最终回复和人工解除入口，不重新运行任务',async t=>{
- const row={id:'pi-unknown',repo:'MAE-M/Access/Demo',iid:'1',phase:'INTERRUPTED',stage:'PI',writePending:'Pi 提交检视意见',piOutput:'<b>检视完成</b>',status:'Pi 检视未正常结束',events:[{phase:'PI',message:'Pi 正在全量检视当前提交'}]};
+test('Agent 待核对详情兼容旧输出、最终回复和人工解除入口，不重新运行任务',async t=>{
+ const row={id:'pi-unknown',repo:'MAE-M/Access/Demo',iid:'1',phase:'INTERRUPTED',stage:'PI',writePending:'Pi 提交检视意见',piOutput:'Pi CLI <b>检视完成</b>',status:'Pi 检视未正常结束',events:[{phase:'PI',message:'Pi 正在全量检视当前提交'}],
+  reply:{text:'Pi 未正常退出，请检查 Pi CLI 登录状态',status:'sent'}};
  const {doc,writes}=await fixture(t,{route:'group-mr',history:[row]});
  doc.querySelector('[data-group-mr-tab="history"]').click();await flush();openDetails(doc);
- assert.match(doc.querySelector('.group-mr-detail').textContent,/<b>检视完成<\/b>/);
+ assert.match(doc.querySelector('.group-mr-detail').textContent,/Agent <b>检视完成<\/b>/);
+ assert.match(doc.querySelector('.group-mr-detail').textContent,/Agent 未正常退出，请检查 Agent 登录状态/);
  assert.match(doc.querySelector('.group-mr-detail').textContent,/Agent 提交检视意见结果待核对/);
  assert.match(doc.querySelector('.group-mr-detail').textContent,/Agent 正在全量检视当前提交/);
  assert.doesNotMatch(doc.querySelector('.group-mr-detail').textContent,/Pi/);

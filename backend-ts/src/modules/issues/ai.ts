@@ -152,7 +152,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
   详细描述:withoutAddresses(t.detail),方案设计:withoutAddresses(t.solution),评论:cfg.comments?withoutAddresses(t.comments):undefined,
   关联MR仓库:cfg.mrs?t.projects.filter(p=>/^[\w.-]{1,120}$/.test(p)):undefined,截图分析:images};
  const sources=['单据详情与方案设计',data.评论&&'评论',data.关联MR仓库?.length?'关联 MR':'',images?.length?'截图摘要':''].filter((x):x is string=>!!x);
- const trace=()=>({model:providers.text.active?providers.text.model:'Pi CLI',at:new Date().toISOString(),signature:stamp,sources:[...sources],error:''});
+ const trace=()=>({model:providers.text.active?providers.text.model:'Agent',at:new Date().toISOString(),signature:stamp,sources:[...sources],error:''});
  function references(info:Trace,stage:'模块识别'|'类型判断',modules:string[]){
   if(!store||!modules.length)return {};
   const pool=confirmedLessons(store,{id:t.id,modules,version:data.发送版本.code,stage});

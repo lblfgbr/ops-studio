@@ -217,6 +217,7 @@ test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点�
   }
  }finally{release();}
  assert.doesNotMatch(stream,/private-|thinking|edits|a=1|a=2|src\/main|w00000001/);
+ assert.match(stream,/Agent 开始只读分析/);
  assert.match(stream,/已读取 Demo.java/);
  assert.match(stream,/默认值错误/);assert.match(stream,/使用 2/);
  assert.equal((await wait(seq)).state,'待确认');

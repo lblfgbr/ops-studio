@@ -1,3 +1,4 @@
+import {agentMessage} from '../../infrastructure/agent-display.js';
 import {ReviewRules,buildReviewPrompt,type ReportRef} from './review-rules.js';
 import {fileURLToPath} from 'node:url';
 import {stripVTControlCharacters} from 'node:util';
@@ -850,8 +851,9 @@ export class GroupMrService {
   const receiver=e.notificationReceiver||'',notification={sha:e.sha,receiver,status:'sending',key,kind};
   e.notification=notification;this.store.putRecord('group-mr-manual-notification',key,notification);this.save(e);
   const title=kind==='review'?'手动 MR 检视完成':kind==='merged'?'手动 MR 已合入':kind==='closed'?'手动 MR 已关闭':'手动 MR 处理未完成';
-  const summary=e.piReview?.sha===e.sha?e.piReview.summary:'';
-  const content=`Ops Studio：${title}。${e.url}${e.sha?'，提交 '+e.sha.slice(0,12):''}。${summary&&summary!==e.status?summary+'。':''}${e.status}。请进入自动化空间的 MR 详情查看。`;
+  const summary=e.piReview?.sha===e.sha?(e.piReview.source==='codehub'?agentMessage(e.piReview.summary):e.piReview.summary):'';
+  const status=agentMessage(e.status);
+  const content=`Ops Studio：${title}。${e.url}${e.sha?'，提交 '+e.sha.slice(0,12):''}。${summary&&summary!==status?summary+'。':''}${status}。请进入自动化空间的 MR 详情查看。`;
   try{
    const settings=new WelinkSettings(this.store),client=this.notifier??new WelinkMcp(undefined,undefined,()=>settings.mcpArgs());
    await client.send(receiver,content,settings.token(),this.controller.signal);notification.status='sent';
@@ -889,7 +891,7 @@ export class GroupMrService {
   if(!flag)e.events.push({time:new Date().toISOString(),phase:e.phase,message:'当前 WeLink CLI 未提供原生引用回复参数，群消息将使用原 MR 链接标识来源'});
   // Keep --text single-line for Windows welink-cli.cmd; never weaken batch argument validation.
   const sender=e.sender.replace(/[\r\n\0\u2028\u2029]+/g,' ').trim().slice(0,100)||'未知发送人';
-  const text=`发送人：${sender}；${e.url} —— 【Agent回复】${message.replace(/[\r\n\0\u2028\u2029]+/g,'；')}`.slice(0,1800);
+  const text=`发送人：${sender}；${e.url} —— 【Agent回复】${agentMessage(message).replace(/[\r\n\0\u2028\u2029]+/g,'；')}`.slice(0,1800);
   e.reply={text,mode:flag?'quote':'reference',status:'sending'};e.writePending='群消息回复';this.save(e);
   // Persist before sending: even an unconfirmed send can later appear in group history.
   this.store.putRecord('group-mr-outgoing',replyTextKey(cfg.groupId,text),{entryId:e.id,createdAt:new Date().toISOString()});
@@ -1060,13 +1062,13 @@ export class GroupMrService {
    owned:notes.filter(n=>!n.resolved&&this.owned(e,n)).map(n=>n.id)
   });
   const stream=piReplyStream();const input=JSON.stringify({id:'group-mr-'+e.id,type:'prompt',message:prompt})+'\n';
-  const startedAt=Date.now();this.diagnostic={command:'pi --mode rpc',timeoutMs:60*60_000};this.activeCommand='pi --mode rpc';this.recordLog('info','开始 Agent 检视');
+  const startedAt=Date.now();this.diagnostic={command:'Agent 检视',timeoutMs:60*60_000};this.activeCommand='Agent 检视';this.recordLog('info','开始 Agent 检视');
   e.piExecution={entryId:e.id,sha:e.sha,author,discussionIds:notes.map(n=>n.id)};this.save(e);
   let result;try{result=await this.execute(['pi','--mode','rpc','--tools','read,grep,find,ls,codehub_read','--no-extensions','--extension',fileURLToPath(new URL('../../infrastructure/pi-review-guard.js',import.meta.url)),'--no-session','--no-context-files','--no-prompt-templates','--thinking','medium'],process.cwd(),60*60_000,undefined,stream.line,input,this.controller.signal);}finally{this.activeCommand='';}
   const answer=stream.answer();delete e.reviewAssessment;e.piOutput=answer.replace(/<ops-studio-review-result>[\s\S]*?<\/ops-studio-review-result>/g,'').trim().slice(0,12000);this.save(e);
   this.diagnostic={...this.diagnostic,elapsedMs:Date.now()-startedAt,exitCode:result.exitCode,answerBytes:Buffer.byteLength(answer),terminationReason:result.terminationReason??'unknown',rpc:stream.diagnostic(),response:responseDiagnostic(result.output)};
   this.recordLog(result.exitCode===0&&stream.completed()&&!stream.failed()?'info':'error',result.exitCode===0&&stream.completed()&&!stream.failed()?'Agent 执行结束，待查询 CodeHub 意见':'Agent 检视未完成');
-  if(result.exitCode!==0||stream.failed()||!stream.completed()){const reason=result.exitCode!==0?`进程退出码 ${result.exitCode}`:stream.failed()?`Agent 返回失败（${stream.diagnostic().failureKind}）`:'未收到有效完成事件',detail=stream.errorDetail();throw Error(`Agent 检视未正常结束：${reason}${detail?'；Pi 错误：'+detail:'；Pi 未提供可用错误详情，请查看 group-mr-errors.jsonl'}；本轮未提交新意见，可重新检视`);}
+  if(result.exitCode!==0||stream.failed()||!stream.completed()){const reason=result.exitCode!==0?`进程退出码 ${result.exitCode}`:stream.failed()?`Agent 返回失败（${stream.diagnostic().failureKind}）`:'未收到有效完成事件',detail=stream.errorDetail();throw Error(`Agent 检视未正常结束：${reason}${detail?'；Agent 错误：'+detail:'；Agent 未提供可用错误详情，请查看 group-mr-errors.jsonl'}；本轮未提交新意见，可重新检视`);}
   const resultData=parseAgentResult(answer,e.sha);
   try{this.rules.finish(e.ruleReport,resultData.ruleChecks??[]);}finally{this.save(e);}
   e.reviewAssessment={sha:resultData.sha,assessments:resultData.assessments};this.save(e);
@@ -1077,7 +1079,7 @@ export class GroupMrService {
   if(e.source==='manual')cfg={...cfg,authorizedSender:e.notificationReceiver||cfg.authorizedSender};
   e.pipelineWaiting=false;this.save(e);
   this.currentEntry=e;this.diagnostic={};this.trace=[];this.recordLog('info','开始处理 MR');
-  try{await this.processEntry(e,cfg);}catch(error){const reason=error instanceof Error?error.message:'MR 处理失败';this.errorLog('mr-processing',reason,error);const command=this.diagnostic.command;throw Error(/列表返回格式|检视意见缺少|讨论内容格式|CodeHub.*(?:不完整|分页|截断)/.test(reason)?`${command}：${reason}；详见 group-mr-errors.jsonl`:reason);}
+  try{await this.processEntry(e,cfg);}catch(error){const reason=error instanceof Error?agentMessage(error.message):'MR 处理失败';this.errorLog('mr-processing',reason,error);const command=this.diagnostic.command;throw Error(/列表返回格式|检视意见缺少|讨论内容格式|CodeHub.*(?:不完整|分页|截断)/.test(reason)?`${command}：${reason}；详见 group-mr-errors.jsonl`:reason);}
  }
  private async processEntry(e:Entry,cfg:Configuration){
   const initial=await this.view(e);if(initial.state==='closed'){this.archiveRemote(e,initial);return;}if(initial.state==='merged'){this.mark(e,'DONE','MR 已合并');await this.replyMerged(e,cfg,'MR 已合并，无需重复处理。');return;}if(initial.state!=='opened')throw Error('MR 不处于可处理状态');
@@ -1200,7 +1202,29 @@ export class GroupMrService {
   this.mark(e,'DONE',e.reviewSkipped?'已跳过无权限的检视，审核与合并已完成':'检视、审核与合并已完成');await this.replyMerged(e,cfg,e.shortcut?'已按指令完成审核并合入。':e.reviewSkipped?'审核已通过，MR 已合入。':'检视、审核已通过，MR 已合入。');
  }
 }
+// Only project the system text on API copies. Leave the original write guards,
+// sent replies, comments and review fingerprints available to the workflow.
+function displayEntry(entry:Pick<Entry,'status'|'detail'|'events'|'piReview'|'reviewJob'>){
+ entry.status=agentMessage(entry.status);
+ entry.detail=agentMessage(entry.detail);
+ for(const event of entry.events??[])event.message=agentMessage(event.message);
+ if(entry.piReview?.source==='codehub')entry.piReview.summary=agentMessage(entry.piReview.summary);
+ if(entry.reviewJob?.error)entry.reviewJob.error=agentMessage(entry.reviewJob.error);
+}
+
 export function groupMrRoutes(app:FastifyInstance,service:GroupMrService){
+ function summary(){
+  const result=service.summary();
+  for(const row of [...result.pending,...result.history]){
+   displayEntry(row);
+   for(const attempt of row.attempts)displayEntry(attempt);
+  }
+  const {monitor}=result;
+  monitor.message=agentMessage(monitor.message);
+  monitor.error=agentMessage(monitor.error);
+  for(const log of monitor.logs)log.message=agentMessage(log.message);
+  return result;
+ }
  const path='/api/automation/group-mr/rules';
  app.get(path,async()=>({...service.rules.settings(),repositories:[]}));
  app.get(path+'/skill',async()=>service.rules.skill());
@@ -1219,11 +1243,11 @@ export function groupMrRoutes(app:FastifyInstance,service:GroupMrService){
  app.post('/api/automation/group-mr/records/:id/review-jobs',async(request,reply)=>reply.code(202).send(service.submitReviewJob(z.object({id:z.uuid()}).parse(request.params).id,request.body)));
  app.post('/api/automation/group-mr/records/:id/human-review',async request=>service.submitReview(z.object({id:z.uuid()}).parse(request.params).id,request.body));
  app.post('/api/automation/knowledge/reviews/:id/retry',async request=>service.retryKnowledge(z.object({id:z.uuid()}).parse(request.params).id));
- app.get('/api/automation/group-mr',async()=>{service.refreshRemoteStates();return service.summary();});
- app.get('/api/automation/group-mr/status',async()=>service.summary());
+ app.get('/api/automation/group-mr',async()=>{service.refreshRemoteStates();return summary();});
+ app.get('/api/automation/group-mr/status',async()=>summary());
  app.get('/api/automation/group-mr/config',async()=>service.configuration());
  app.put('/api/automation/group-mr/config',async request=>service.configure(request.body));
- app.get('/api/automation/group-mr/records',async()=>service.visibleList());
+ app.get('/api/automation/group-mr/records',async()=>{const rows=service.visibleList();rows.forEach(displayEntry);return rows;});
  app.post('/api/automation/group-mr/records/:id/acknowledge-pi',async request=>{const {id}=z.object({id:z.string().min(1)}).parse(request.params);z.object({confirmed:z.literal(true)}).strict().parse(request.body);return service.acknowledgePi(id);});
  app.post('/api/automation/group-mr/records/:id/acknowledge-reply',async request=>{const {id}=z.object({id:z.string().min(1)}).parse(request.params);z.object({confirmed:z.literal(true)}).strict().parse(request.body);return service.acknowledgeReply(id);});
  app.post('/api/automation/group-mr/records/:id/acknowledge-approval',async request=>service.acknowledgeApproval(z.object({id:z.uuid()}).parse(request.params).id,request.body));

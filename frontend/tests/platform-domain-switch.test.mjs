@@ -300,14 +300,16 @@ test('Agent过程合并增量并在回复到达时保留用户展开选择', asy
   页面实例.window.close()
 })
 
-test('刷新任务列表后恢复已保存的 Pi 交互记录', async () => {
+test('历史任务的状态和原始日志显示 Agent，保留原有提示词、文件名和命令', async () => {
   const 任务 = {
     id: 'task-history', repository: 'coder', status: 'RESOLVED', nextStage: 'DONE', progress: 100,
-    message: '任务已完成。', repairBranch: 'repair', workspaceRoot: '/configured/ut',
+    message: 'Pi 修复已完成。', repairBranch: 'repair', workspaceRoot: '/configured/ut',
+    history: [{message: 'Pi CLI 正在分析', status: 'REPAIRING'}],
     liveEvents: [
-      {sequence: 1, type: 'prompt', content: '修复两个失败用例', toolCallId: 'attempt-1'},
+      {sequence: 1, type: 'prompt', content: '修复两个失败用例，保留 Pi 常量及 pi --help', toolCallId: 'attempt-1'},
       {sequence: 2, type: 'thinking_delta', content: '检查失败堆栈'},
-      {sequence: 3, type: 'message_delta', content: '修复完成并通过验证'}
+      {sequence: 3, type: 'message_delta', content: '修复完成并通过验证'},
+      {sequence: 4, type: 'status', content: 'Pi 已检查 src/Pi.java 的 API'}
     ]
   }
   const 请求 = async 地址 => 地址 === '/api/auto-ut/tasks'
@@ -325,7 +327,15 @@ test('刷新任务列表后恢复已保存的 Pi 交互记录', async () => {
   assert.match(面板.textContent, /修复两个失败用例/)
   assert.match(面板.textContent, /检查失败堆栈/)
   assert.match(面板.textContent, /修复完成并通过验证/)
+  assert.match(面板.textContent, /Agent 已检查 src\/Pi\.java 的 API/)
+  assert.match(面板.textContent, /Agent 修复已完成/)
   assert.equal(面板.querySelectorAll('.auto-ut-conversation').length, 1)
+  文档.querySelector('[data-auto-ut-detail-tab="history"]').click()
+  const 日志 = 文档.querySelector('[data-auto-ut-live="task-history"]').textContent
+  assert.match(日志, /Agent 正在分析/)
+  assert.match(日志, /Agent 已检查 src\/Pi\.java 的 API/)
+  assert.match(日志, /保留 Pi 常量及 pi --help/)
+  assert.doesNotMatch(日志, /Pi CLI|Agent CLI|Pi 修复|Pi 已检查/)
   await 页面实例.window.loadNavigationPage()
   页面实例.window.close()
 })

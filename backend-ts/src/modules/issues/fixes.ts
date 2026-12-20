@@ -1,3 +1,4 @@
+import {agentMessage} from '../../infrastructure/agent-display.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,realpath} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
@@ -146,7 +147,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  app.get(base,async()=>{
   const repositories=store.records<{url:string}>('auto-ut-repository').map(t=>t.url.split('/').pop()?.replace(/\.git$/,''));
   const username=configuredUser();
-  return {runs:all(),username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
+  const runs=all();
+  for(const run of runs){
+   run.message=agentMessage(run.message);
+   if(run.diagnostic){
+    run.diagnostic.reason=agentMessage(run.diagnostic.reason);
+    if(run.diagnostic.operation)run.diagnostic.operation=agentMessage(run.diagnostic.operation);
+   }
+  }
+  return {runs,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
  });
  app.get(base+'/:seq/input',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
@@ -391,7 +400,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
     const stream=pi?piStream(entry=>events.append(r.seq,version,entry)):undefined;
-    if(pi&&label.startsWith('Pi 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
+    if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
     const collect=(line:string,stderr:boolean)=>{
@@ -426,8 +435,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||pi&&!reply){
      failedCommand={tool,operation,exitCode:outcome.exitCode,timedOut:outcome.timedOut,...(outcome.hint?{hint:outcome.hint}:{})};
     }else if(operation!=='核对已有MR')failedCommand=undefined;
-    if(pi&&result.outputTruncated)throw new FixError('Pi 输出超过 60 万字符，请缩小修复范围');
-    if(pi&&result.terminationReason==='timeout')throw new FixError('Pi 分析超过 30 分钟，请缩小修复范围');
+    if(pi&&result.outputTruncated)throw new FixError('Agent 输出超过 60 万字符，请缩小修复范围');
+    if(pi&&result.terminationReason==='timeout')throw new FixError('Agent 分析超过 30 分钟，请缩小修复范围');
     if(result.exitCode!==0&&args[0]==='codehub-cli'&&/^配置MR(reviewers|approvers|assignees)$/.test(label)&&!outcome.timedOut&&!outcome.truncated)
      throw new MrRoleFailure(normalized+'失败，退出码 '+result.exitCode,result.output);
     if(result.exitCode!==0||outcome.timedOut||result.outputTruncated&&['pi','git','codehub-cli'].includes(args[0]!))
@@ -495,7 +504,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     };
     const search=action.type==='start'&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;
-    stage('Pi 开始只读分析',action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
+    stage('Agent 开始只读分析',action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
      names.length>1?'我会对照 '+names.length+' 个仓库的代码，检查调用关系，确认问题出在哪个仓库。':
      '我会结合问题描述和目标分支的代码，查找原因和需要修改的位置。');
     const analysis=await withKnowledgeChannel(search,signal,async env=>sources.length>1?

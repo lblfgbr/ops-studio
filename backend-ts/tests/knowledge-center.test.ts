@@ -125,6 +125,7 @@ test('model settings are local only and hide secrets in responses',async()=>{
  const {knowledgeCenterRoutes}=await import('../src/modules/knowledge/knowledge.js');
  const store=new TaskStore(':memory:');const app=Fastify();knowledgeCenterRoutes(app,store);
  try{
+  assert.equal((await app.inject('/api/knowledge/capabilities')).json().text,'Agent');
   const url='/api/models';
   assert.equal((await app.inject({url:'/api/models/test',method:'POST',headers:{'x-kc-remote':'1'},payload:{kind:'pi'}})).statusCode,403);
   assert.equal((await app.inject({url,headers:{'x-kc-remote':'1'}})).statusCode,403);

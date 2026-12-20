@@ -537,3 +537,18 @@ test('内嵌截图只交给视觉模型，按单号读取原图并保留识别�
   assert.equal((await get(next)).statusCode,404);
  }finally{await app.close();store.close();}
 });
+
+test('Agent 默认模型兼容旧识别记录，保留问题单内容和签名输入',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS12345';
+ t.after(async()=>{await app.close();store.close();});
+ issueRoutes(app,store);
+ store.putRecord('issue-settings','main',{text:true,category:true});
+ assert.equal((await app.inject('/api/issues/settings')).json().modelNames.text,'Agent');
+ const signature=(await app.inject('/api/issues')).json().legacyRecognitionStamp;
+ const ticket={id,b:'',c:'',title:'Pi CLI 故障',detail:'',feature:'',comments:'',updated:'',projects:[],
+  ai:{category:{signature,model:'Pi CLI',result:null,error:'',sources:[]}}};
+ store.putRecord('issue-data',id,ticket);
+ const view=(await app.inject('/api/issues')).json().items[0];
+ assert.equal(view.ai.category.model,'Agent');assert.equal(view.title,ticket.title);
+ assert.deepEqual(store.getRecord('issue-data',id),ticket);
+});
