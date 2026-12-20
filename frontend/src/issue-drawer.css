@@ -1,0 +1,290 @@
+/* The dialog owns the grip. Size queries follow the drawer even on a wide desktop. */
+.ix #ixdialog:has(.iq-resize){
+ --iq-stroke:var(--kc-line);--iq-dim:#63786f;--iq-ink:var(--kc-text);--iq-green:var(--kc-green);--iq-tint:var(--kc-pale);
+ --it-muted:var(--iq-dim);--it-line:var(--iq-stroke);
+ container:iq-drawer / inline-size;width:var(--drawer-width,min(666px,100vw));overflow:hidden;padding:0;background:var(--kc-card)
+}
+.ix #ixdialog:has([data-drawer=task]){width:var(--drawer-width,min(1160px,94vw))}
+.ix #ixdialog:has(.iq-resize)::backdrop{background:#152d2866}
+.ix #ixdialog .iq-ticket{padding:28px;overflow:auto;height:100%}
+.ix #ixdialog [data-fix-detail]{height:100%}
+.ix #ixdialog .iq-panel{
+ display:flex;flex-direction:column;height:100%;min-width:0;min-height:0;max-width:none;
+ color:var(--iq-ink);overflow-wrap:anywhere;border-radius:inherit;overflow:hidden;--task-pad:clamp(20px,2.2vw,30px)
+}
+.ix #ixdialog .iq-panel :is(button,input,textarea){font-family:inherit;line-height:1.5}
+.ix #ixdialog .iq-panel :is(h2,h3,p,summary){margin:0}
+.ix #ixdialog .iq-panel :is(.iq-file,.iq-inline,.iq-line,.iq-nav,.iq-actions,.iq-subtabs){display:flex;align-items:center;gap:10px;min-width:0}
+.ix #ixdialog .iq-panel .iq-line{justify-content:space-between;font-size:13px;color:var(--iq-dim);margin:0}
+.ix #ixdialog .iq-head{border-bottom:1px solid var(--iq-stroke);flex:none}
+.ix #ixdialog .iq-head h2{font-weight:650;letter-spacing:-.45px;color:var(--iq-ink);outline:none}
+.ix #ixdialog .iq-nav .kc-btn{display:grid;place-items:center;border:0;width:29px;height:29px;min-height:0;padding:4px;color:var(--iq-dim)}
+.ix #ixdialog .iq-nav .kc-btn:hover{background:var(--kc-bg)}
+.ix #ixdialog .iq-nav .ir-nav{gap:5px}
+.ix #ixdialog .iq-sub{color:var(--iq-dim);line-height:1.6}
+.ix #ixdialog .iq-sub .iv-target{font-size:12px;padding:3px 0 3px 4px}
+.ix #ixdialog .iq-subtabs .iv-tabs{margin:0;padding:0;border:0;gap:inherit;flex-wrap:wrap}
+.ix #ixdialog .iq-scroll{overflow:auto;flex:1;min-height:0;scrollbar-width:thin;overscroll-behavior:contain;container-type:size}
+.ix #ixdialog .iq-panel .iq-foot{border-top:1px solid var(--iq-stroke);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;margin:0;max-height:33dvh;overflow:auto;flex:none}
+.ix #ixdialog .iq-panel .iq-actions{margin-left:auto;justify-content:flex-end;flex-wrap:wrap;gap:7px}
+.ix #ixdialog .iq-hint{color:var(--iq-dim);line-height:1.6}
+.ix #ixdialog .iq-hint:empty{display:none}
+.ix #ixdialog .iq-panel .iq-feedback{margin-top:0}
+.ix #ixdialog .iq-feedback textarea{width:100%;margin:8px 0;resize:vertical}
+.ix #ixdialog .iq-source :is([data-fix-input],[data-plan-input]){margin:12px 0 0;border:none;padding:0}
+.ix #ixdialog .iq-source .issue-input-head h3{font-size:15px}
+.ix #ixdialog .iq-source p{font-size:13px;line-height:1.65}
+.ix #ixdialog .iq-source .fxrepos{margin-top:0}
+.ix #ixdialog .iq-review-grid .it-info>dl{font-size:14px;line-height:1.6;grid-template-columns:max-content minmax(0,1fr)}
+.ix #ixdialog .iq-panel .it-track{padding:0}
+.ix #ixdialog .iq-panel .iq-activity details[data-version]>.iq-tool-list{display:flex;flex-direction:column;gap:12px}
+.ix #ixdialog .iq-panel .ir-followup{margin:10px 0 16px}
+.ix #ixdialog .iq-panel .it-callout{display:flex;flex-wrap:wrap;gap:8px;border:0;margin:0 0 18px}
+.ix #ixdialog .iq-panel .it-callout>div{flex:1 1 230px}
+.ix #ixdialog .iq-panel .it-callout p{font-size:14px;line-height:1.65;color:#435b50;margin-top:5px}
+.ix #ixdialog .iq-panel .it-callout:is(.failed,.uncertain){background:var(--it-fill);color:var(--it-tone)}
+.ix #ixdialog .iq-plan-text .iq-change{font-size:13px;margin-top:8px}
+.ix #ixdialog .iq-checks dd{white-space:pre-line}
+.ix #ixdialog .iq-panel .iq-locate summary{color:var(--iq-green)}
+.ix #ixdialog .iq-panel .iq-locate summary code{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ix #ixdialog .iq-panel .iq-locate[open] summary code{white-space:normal}
+.ix #ixdialog .iq-panel :is(.iq-locate,.iq-fold,.iq-tool-group,.iq-hint details)>summary:before{display:none}
+.ix #ixdialog .iq-panel .iq-hint summary{color:var(--iq-dim);font-size:inherit}
+.ix #ixdialog .iq-panel .iq-activity [hidden]{display:none}
+.ix #ixdialog .iq-resize{position:absolute;inset:0 0 0 auto;width:12px;cursor:ew-resize;touch-action:none;z-index:5;display:grid;align-items:center;justify-items:end;user-select:none}
+.ix #ixdialog .iq-resize span{width:9px;height:66px;border:1px solid #afd1c1;border-right:0;border-radius:6px 0 0 6px;background:var(--iq-tint);display:grid;place-items:center}
+.ix #ixdialog .iq-resize span:after{content:"";height:28px;width:4px;border-inline:1px solid var(--iq-green)}
+.ix #ixdialog .iq-resize:is(:hover,:focus-visible),.ix #ixdialog.iq-resizing .iq-resize{box-shadow:inset -3px 0 var(--iq-green)}
+.ix #ixdialog.iq-resizing{user-select:none;cursor:ew-resize}
+.ix #ixdialog .iq-track{display:flex;list-style:none;margin:0 0 19px;padding:0;align-items:center;font-size:13px;color:#778980;line-height:1.4}
+.ix #ixdialog .iq-track li{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.ix #ixdialog .iq-track li:not(:last-child){flex:1}
+.ix #ixdialog .iq-track li:not(:last-child):after{content:"";height:1px;background:var(--iq-stroke);flex:1;min-width:5px;margin:0 11px 0 4px}
+.ix #ixdialog .iq-track li.past:after{background:#9ccdbc}
+.ix #ixdialog .iq-track b{width:22px;height:22px;display:grid;place-items:center;background:#f1f4f2;color:#6c8377;border-radius:50%;font-size:12px}
+.ix #ixdialog .iq-track svg{width:14px;height:14px;stroke-width:2.2}
+.ix #ixdialog .iq-track .past b{background:var(--iq-tint);color:var(--iq-green)}
+.ix #ixdialog .iq-track .current b{background:var(--iq-green);color:white}
+.ix #ixdialog .iq-track :is(.past,.current){color:var(--iq-green)}
+.ix #ixdialog .iq-track .current{font-weight:650}
+.ix #ixdialog .iq-track .err{color:#af4539}
+.ix #ixdialog .iq-track .err b{background:#ffebe6;color:#af4539}
+
+/* Task header, proposal, evidence and the fixed decision bar. */
+.ix #ixdialog .iq-panel .iq-head{padding:15px var(--task-pad) 0;max-height:32dvh;overflow:auto}
+.ix #ixdialog .iq-panel .iq-head h2{font-size:21px;margin:4px 0;line-height:1.45}
+.ix #ixdialog .iq-panel .iq-sub{font-size:13px}
+.ix #ixdialog .iq-panel .iq-subtabs{margin:6px 0 -1px;gap:26px}
+.ix #ixdialog .iq-panel .iq-subtabs button{padding-block:9px 11px}
+.ix #ixdialog .iq-task-seq{font-size:12px;color:var(--iq-dim);border-left:1px solid var(--iq-stroke);padding-left:11px}
+.ix #ixdialog .iq-panel .iq-track{margin:0;padding:15px var(--task-pad);border-bottom:1px solid var(--iq-stroke);background:var(--kc-bg);flex:none}
+.ix #ixdialog .iq-panel .iq-track li:not(:last-child):after{margin-inline:9px 16px}
+.ix #ixdialog .iq-panel .iq-track li.past b{background:#dcefe6}
+.ix #ixdialog .iq-panel .iq-foot{padding:13px var(--task-pad);gap:8px}
+.ix #ixdialog .iq-panel .iq-foot .iq-hint{flex:1 1 200px;font-size:13px}
+.ix #ixdialog .iq-panel .iq-foot button{font-size:13px;min-height:37px;padding:7px 13px}
+.ix #ixdialog .iq-panel .iq-foot .iq-hint.iq-error{color:#aa352a;flex-basis:100%;overflow:auto;max-height:18dvh}
+.ix #ixdialog .iq-review-grid{min-height:100%;display:grid;grid-template-columns:minmax(0,1fr) 40%;grid-template-rows:auto 1fr;align-content:start}
+.ix #ixdialog .iq-review-grid>*{min-width:0;padding:22px var(--task-pad)}
+.ix #ixdialog .iq-review-grid .iq-primary{padding-bottom:0}
+.ix #ixdialog .iq-review-grid .iq-source{padding-top:0}
+.ix #ixdialog .iq-review-grid :is(.iq-plan-text,.iq-activity)>h3,.ix #ixdialog .iq-status h3{
+ display:flex;gap:9px;align-items:center;flex-wrap:wrap;font-size:17px;font-weight:650;line-height:1.5
+}
+.ix #ixdialog .iq-review-grid h3 .kc-icon{color:var(--iq-green)}
+.ix #ixdialog .iq-review-grid .iq-plan-text>h3>span:not(.kc-icon){font-size:12px;color:var(--iq-green);padding:2px 7px;border-radius:5px;background:var(--iq-tint)}
+.ix #ixdialog .iq-review-grid :is(h3,h4,summary) small{font-size:12px;font-weight:400;line-height:1.6;color:var(--iq-dim);margin-left:auto}
+.ix #ixdialog .iq-plan-text section{border-top:1px solid var(--iq-stroke);margin-top:16px}
+.ix #ixdialog .iq-plan-text h4{display:flex;gap:8px;align-items:baseline;margin:15px 0 7px;font-size:15px;line-height:1.5;font-weight:650}
+.ix #ixdialog .iq-panel .iq-plan-text p{font-size:14px;color:#3e564b;line-height:1.75;white-space:pre-wrap}
+.ix #ixdialog .iq-panel .iq-plan-text .iq-lead{margin:9px 0 0;font-size:16px;line-height:1.8;color:var(--iq-ink)}
+.ix #ixdialog .iq-plan-text .iq-file{margin-top:6px;color:#3a554b;gap:8px}
+.ix #ixdialog .iq-plan-text code{font:13px/1.6 ui-monospace,Consolas,monospace;min-width:0;overflow-wrap:anywhere}
+.ix #ixdialog .iq-locate{margin:7px 0 0}
+.ix #ixdialog .iq-locate summary,.ix #ixdialog .iq-fold>summary{display:flex;align-items:center;gap:7px;list-style:none}
+.ix #ixdialog .iq-locate summary::-webkit-details-marker,.ix #ixdialog .iq-fold>summary::-webkit-details-marker{display:none}
+.ix #ixdialog .iq-locate summary:after,.ix #ixdialog .iq-fold>summary:after{content:"";height:6px;width:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 3px 1px}
+.ix #ixdialog :is(.iq-locate,.iq-fold)[open]>summary:after{transform:rotate(225deg);margin-bottom:-3px}
+.ix #ixdialog .iq-locate summary>span:not(.kc-icon){font-size:12px;white-space:nowrap}
+.ix #ixdialog .iq-locate[open] summary>span:not(.kc-icon){display:none}
+.ix #ixdialog .iq-plan-text .iq-locate p{padding:7px 14px;background:var(--kc-bg);font-size:13px}
+.ix #ixdialog .iq-locate p:first-of-type{margin-top:8px}
+.ix #ixdialog .iq-checks{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 15px;margin:0;color:#3e564b;font-size:14px;line-height:1.7}
+.ix #ixdialog .iq-checks dd{margin:0}
+.ix #ixdialog .iq-checks dt{color:var(--iq-dim)}
+.ix #ixdialog .iq-fold{margin:17px 0 0;border-top:1px solid var(--iq-stroke)}
+.ix #ixdialog .iq-fold>summary{padding:14px 0;font-weight:550;font-size:14px;color:var(--iq-green)}
+.ix #ixdialog .iq-feedback{background:var(--kc-bg);border-radius:9px;padding:16px;margin-bottom:18px}
+.ix #ixdialog .iq-feedback textarea{font-size:14px;line-height:1.65}
+.ix #ixdialog .iq-feedback p{color:var(--iq-dim);font-size:13px}
+.ix #ixdialog .iq-status{border-radius:10px;background:var(--iq-tint);padding:17px 19px;margin-bottom:20px;color:var(--iq-green)}
+.ix #ixdialog .iq-status p{margin-top:5px}
+.ix #ixdialog .iq-activity ol{list-style:none;margin:17px 0 0;padding:0}
+.ix #ixdialog .iq-activity li{position:relative;display:grid;grid-template-columns:56px minmax(0,1fr);gap:13px;padding:0 0 19px 21px;line-height:22px}
+.ix #ixdialog .iq-activity li:last-child{padding-bottom:0}
+.ix #ixdialog .iq-activity li:not(:last-child):before{position:absolute;content:"";left:4px;top:13px;height:calc(100% - 4px);width:1px;background:var(--iq-stroke)}
+.ix #ixdialog .iq-activity li:after{position:absolute;content:"";left:1px;top:8px;width:7px;height:7px;border-radius:50%;background:#a3bbae}
+.ix #ixdialog .iq-activity time{color:var(--iq-dim);font-size:12px;font-variant-numeric:tabular-nums}
+.ix #ixdialog .iq-activity b{font-weight:550;font-size:14px}
+.ix #ixdialog .iq-activity p{color:var(--iq-dim);font-size:13px;line-height:1.6;margin-top:3px}
+.ix #ixdialog .iq-activity :is(.live,.latest){color:var(--iq-green)}
+.ix #ixdialog .iq-activity .error{color:#af4539}
+.ix #ixdialog .iq-activity li:is(.live,.latest,.error):after{background:currentColor;box-shadow:0 0 0 4px var(--iq-tint)}
+.ix #ixdialog .iq-activity li.error:after{box-shadow:0 0 0 4px #ffebe6}
+
+/* Pi transcript and stage history. */
+.ix #ixdialog .iq-review-grid .iq-activity{grid-row:1/3;grid-column:2;border-left:1px solid var(--iq-stroke);padding:0 20px 0 18px;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#f8faf9}
+.ix #ixdialog .iq-stage-log{padding-block:15px;overflow:auto;min-height:0;scrollbar-width:thin}
+.ix #ixdialog .iq-stage-log h3{display:flex;align-items:center;gap:7px;font-size:15px}
+.ix #ixdialog .iq-output-bar,.ix #ixdialog .iq-output-tools{display:flex;align-items:center;gap:16px;flex:none}
+.ix #ixdialog .iq-output-bar{border-bottom:1px solid var(--iq-stroke);padding-top:4px}
+.ix #ixdialog .iq-activity button,.ix #ixdialog .iq-subtabs [data-pi=zoom]{border:0;background:none;color:var(--iq-green);font-weight:550;cursor:pointer;font-size:13px;padding:7px 0}
+.ix #ixdialog .iq-output-bar button{border-radius:0;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.ix #ixdialog .iq-output-bar button[aria-pressed]{padding:11px 0 10px;color:var(--iq-dim);font-weight:500;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.ix #ixdialog .iq-output-bar button[aria-pressed=true]{color:var(--iq-green);font-weight:650;border-color:currentColor}
+.ix #ixdialog .iq-output-bar button[data-pi=expand]{margin-left:auto;color:var(--iq-dim)}
+.ix #ixdialog .iq-activity button:hover,.ix #ixdialog .iq-tool-group summary:hover{color:var(--iq-green)}
+.ix #ixdialog .iq-stream{flex:1;display:flex;flex-direction:column;min-height:0}
+.ix #ixdialog [data-output-view=output] .iq-stage-log,.ix #ixdialog [data-output-view=steps] .iq-stream{display:none}
+.ix #ixdialog .iq-output-tools{font-size:12px;color:var(--iq-dim);min-height:42px;border-top:1px solid var(--iq-stroke);gap:12px}
+.ix #ixdialog .iq-pi-status{display:inline-flex;align-items:center;gap:4px;margin-right:auto;white-space:nowrap}
+.ix #ixdialog .iq-pi-status .kc-icon{color:var(--iq-green)}
+.ix #ixdialog .iq-stream button{font-size:12px;color:var(--iq-dim);white-space:nowrap}
+.ix #ixdialog .iq-output{overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;flex:1;min-height:0;scrollbar-width:thin;padding:20px 5px 22px 0}
+.ix #ixdialog .iq-pi-context{display:none;max-width:80%;width:fit-content;white-space:pre-wrap;margin:0 0 26px auto;padding:10px 16px;background:#f1f4f2;border-radius:17px;font-size:14px;line-height:1.7}
+.ix #ixdialog .iq-pi-thread{display:flex;flex-direction:column;gap:13px;font-size:14px;color:#25322d}
+.ix #ixdialog .iq-activity .iq-pi-message p{color:inherit;font-size:inherit;line-height:1.8;white-space:pre-wrap;margin:0}
+.ix #ixdialog .iq-pi-message strong{display:block;margin:3px 0 5px;font-weight:650}
+.ix #ixdialog .iq-pi-error{color:#a03224}
+.ix #ixdialog .iq-pi-break{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--iq-dim);margin-top:6px}
+.ix #ixdialog .iq-pi-break:after{content:"";flex:1;height:1px;background:var(--iq-stroke);margin-left:4px}
+.ix #ixdialog .iq-pi-thread code{font:12px/1.65 ui-monospace,Consolas,monospace;color:#47554f;background:#ebf0ed;padding:1px 5px;border-radius:5px}
+.ix #ixdialog .iq-tool-group{margin:0}
+.ix #ixdialog .iq-tool-group summary{display:flex;align-items:center;gap:7px;list-style:none;line-height:24px;color:var(--iq-dim);width:fit-content}
+.ix #ixdialog .iq-tool-group summary::-webkit-details-marker{display:none}
+.ix #ixdialog .iq-tool-group summary .kc-icon,.ix #ixdialog .iq-tool-group summary svg{width:15px;height:15px;flex:none}
+.ix #ixdialog .iq-tool-group summary .kc-icon:last-child{margin-left:-3px}
+.ix #ixdialog .iq-tool-group[open] summary .kc-icon:last-child{transform:rotate(90deg)}
+.ix #ixdialog .iq-tool-list{border-left:1px solid var(--iq-stroke);padding:3px 0 3px 16px;margin:8px 0 2px 7px}
+.ix #ixdialog .iq-tool-line+.iq-tool-line{margin-top:15px}
+.ix #ixdialog .iq-tool-line>div{display:flex;align-items:center;gap:7px;font-weight:550}
+.ix #ixdialog .iq-tool-line time{margin-left:auto;font-weight:400}
+.ix #ixdialog .iq-tool-line p{margin:4px 0 0;color:var(--iq-dim);font-size:13px}
+.ix #ixdialog .iq-tool-list .iq-pi-file{display:block;width:fit-content;margin-top:7px}
+.ix #ixdialog .iq-pi-working{display:flex;align-items:center;gap:9px;font-size:13px;line-height:24px;color:var(--iq-dim);margin-top:13px}
+.ix #ixdialog .iq-pi-working:empty{display:none}
+.ix #ixdialog .iq-pi-working:before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--iq-green);margin-inline:4px 1px}
+.ix #ixdialog .streaming .iq-output:has(.iq-pi-working:empty) .iq-pi-message:last-child p:after{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;background:currentColor;border-radius:50%;margin-left:4px}
+@media (prefers-reduced-motion:no-preference){
+ .ix #ixdialog .iq-pi-working:before{animation:iq-working 1.3s infinite ease-in-out}
+}
+@keyframes iq-working{0%,100%{opacity:.4}50%{opacity:1;box-shadow:0 0 0 4px var(--iq-tint)}}
+.ix #ixdialog .iq-subtabs [data-pi=zoom]{margin-left:auto;display:none}
+.ix #ixdialog .iq-panel .iq-review-grid[data-pi-wide]{display:block}
+.ix #ixdialog .iq-panel .iq-review-grid[data-pi-wide]>:not(.iq-activity){display:none}
+.ix #ixdialog .iq-panel .iq-review-grid[data-pi-wide]>.iq-activity{display:flex;height:100cqh;border:0;margin:0;background:white;padding:0 max(var(--task-pad),calc((100% - 750px)/2))}
+.ix #ixdialog [data-pi-wide] .iq-pi-context{display:block}
+.ix #ixdialog [data-pi-wide] .iq-pi-thread{gap:15px;font-size:15px}
+.ix #ixdialog [data-pi-wide] .iq-tool-group summary{font-size:14px}
+.ix #ixdialog .iq-panel .iq-output-return{display:none}
+.ix #ixdialog .iq-panel:has([data-pi-wide]) .iq-foot>:not(.iq-output-return){display:none}
+.ix #ixdialog .iq-panel:has([data-pi-wide]) .iq-output-return{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:var(--iq-dim)}
+
+/* Compact and stacked views use the drawer width, not the viewport. */
+@container iq-drawer (min-width:821px){
+ .ix #ixdialog .iq-panel .iq-activity{position:sticky;top:0;align-self:start;height:100cqh}
+}
+.ix #ixdialog .iq-status time{margin-left:auto;font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+.ix #ixdialog .iq-panel .iq-nav{gap:8px}
+@media(max-height:860px){
+ .ix #ixdialog .iq-panel .iq-head{padding-top:11px}
+ .ix #ixdialog .iq-panel .iq-track{padding-block:12px}
+ .ix #ixdialog .iq-review-grid>*{padding-block:16px}
+ .ix #ixdialog .iq-plan-text section{margin-top:13px}
+ .ix #ixdialog .iq-plan-text h4{margin-top:12px}
+ .ix #ixdialog .iq-fold{margin-top:13px}
+ .ix #ixdialog .iq-panel .iq-foot{padding-block:11px}
+}
+@container iq-drawer (max-width:980px){
+ .ix #ixdialog .iq-panel{--task-pad:20px}
+ .ix #ixdialog .iq-activity li{column-gap:9px;padding-left:17px}
+ .ix #ixdialog .iq-panel .iq-foot .iq-hint{font-size:12px}
+ .ix #ixdialog .iq-panel .iq-foot button{padding-inline:10px}
+}
+@container iq-drawer (max-width:820px){
+ .ix #ixdialog .iq-panel .iq-track{padding-block:10px;font-size:12px}
+ .ix #ixdialog .iq-panel .iq-head{padding-top:9px}
+ .ix #ixdialog .iq-panel .iq-head h2{font-size:18px}
+ .ix #ixdialog .iq-panel .iq-subtabs{gap:10px;margin-top:4px}
+ .ix #ixdialog .iq-panel .iq-subtabs button{font-size:13px;padding-block:7px 9px}
+ .ix #ixdialog .iq-review-grid{display:flex;flex-direction:column}
+ .ix #ixdialog .iq-review-grid .iq-activity{background:#fbfcfb;border:0;border-block:1px solid var(--iq-stroke);margin-top:18px}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary{display:contents}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-status{order:-2;margin:15px var(--task-pad) 0}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-plan-text{padding-inline:var(--task-pad)}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-activity{order:-1;margin:14px 0 0}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-fold{margin-inline:var(--task-pad)}
+ .ix #ixdialog .iq-panel[data-stage=running] .iq-primary>.iq-plan-text{margin-top:14px}
+ .ix #ixdialog .iq-source .iq-fold{margin-top:0;border:0}
+ .ix #ixdialog .iq-panel .iq-foot{padding-block:9px}
+ .ix #ixdialog .iq-panel .iq-foot .iq-actions{gap:6px}
+}
+@container iq-drawer (max-width:650px){
+ .ix #ixdialog .iq-panel{--task-pad:15px}
+ .ix #ixdialog .iq-panel .iq-task-seq{display:none}
+ .ix #ixdialog .iq-panel .iq-head>.iq-line:first-child{gap:2px;flex-wrap:wrap}
+ .ix #ixdialog .iq-panel .iq-nav{margin-left:auto}
+ .ix #ixdialog .iq-panel .iq-head :is(.iq-inline,.iq-nav,.ir-nav){gap:3px}
+ .ix #ixdialog .iq-panel .iq-nav .kc-btn{width:26px;height:28px}
+ .ix #ixdialog .iq-panel .iq-head h2{font-size:17px;margin-block:4px 2px}
+ .ix #ixdialog .iq-panel .iq-head .iq-sub{font-size:12px}
+ .ix #ixdialog .iq-panel .iq-track li{flex:1;flex-direction:column;gap:4px}
+ .ix #ixdialog .iq-panel .iq-track li:after{display:none}
+ .ix #ixdialog .iq-panel .iq-track{padding-inline:4px}
+ .ix #ixdialog .iq-panel .iq-foot .iq-hint{flex-basis:100%}
+ .ix #ixdialog .iq-panel .iq-foot .iq-actions{width:100%}
+ .ix #ixdialog .iq-panel .iq-foot .iq-actions:has([data-fx=approve-next]){display:grid;grid-template-columns:1fr 1.4fr}
+ .ix #ixdialog .iq-panel .iq-foot .iq-actions:has([data-fx=approve-next]) [data-fx=adjust]{grid-column:1;grid-row:1}
+ .ix #ixdialog .iq-panel .iq-foot .iq-actions:has([data-fx=approve-next]) [data-fx=approve]{grid-column:2;grid-row:1}
+ .ix #ixdialog .iq-panel .iq-foot button{font-size:13px;padding:6px 9px;min-height:35px}
+ .ix #ixdialog .iq-review-grid :is(.iq-plan-text,.iq-activity)>h3,.ix #ixdialog .iq-status h3{font-size:16px;gap:6px}
+ .ix #ixdialog .iq-panel .iq-plan-text .iq-lead{font-size:15px}
+ .ix #ixdialog .iq-status{padding:13px}
+ .ix #ixdialog .iq-activity li{padding-bottom:12px}
+ .ix #ixdialog .iq-plan-text .iq-file{align-items:flex-start}
+ .ix #ixdialog .iq-plan-text code{font-size:12px}
+ .ix #ixdialog .iq-plan-text section{margin-top:13px}
+ .ix #ixdialog .iq-plan-text h4{margin-top:12px}
+}
+@media(max-height:620px){
+ .ix #ixdialog .iq-panel .iq-head{max-height:25dvh;overflow:auto}
+ .ix #ixdialog .iq-panel .iq-track{padding-block:7px}
+ .ix #ixdialog .iq-panel .iq-foot{max-height:29dvh;overflow:auto}
+ .ix #ixdialog .iq-panel .iq-track:has([aria-current]) li:not([aria-current]){display:none}
+}
+@media(min-width:821px) and (max-height:780px){
+ .ix #ixdialog .iq-panel .iq-subtabs{margin-top:1px}
+ .ix #ixdialog .iq-panel .iq-subtabs button{padding-block:7px 9px}
+ .ix #ixdialog .iq-panel .iq-track{padding-block:10px}
+ .ix #ixdialog .iq-plan-text section{margin-top:10px}
+ .ix #ixdialog .iq-plan-text h4{margin:9px 0 4px}
+ .ix #ixdialog .iq-plan-text .iq-file,.ix #ixdialog .iq-locate{margin-top:4px}
+ .ix #ixdialog .iq-checks{row-gap:4px}
+}
+@container iq-drawer (max-width:820px){
+ .ix #ixdialog .iq-panel .iq-activity{height:max(320px,78cqh);padding:0 var(--task-pad)}
+ .ix #ixdialog .iq-panel .iq-subtabs [data-pi=zoom]{display:block}
+ .ix #ixdialog .iq-panel .iq-subtabs{justify-content:flex-start;gap:14px}
+}
+@container iq-drawer (max-width:530px){
+ .ix #ixdialog .iq-panel .iq-subtabs{gap:7px;justify-content:space-between}
+ .ix #ixdialog .iq-panel .iv-tabs{flex:1;margin-right:5px;justify-content:space-between}
+ .ix #ixdialog .iq-panel .iq-subtabs button{font-size:12px;padding-inline:0}
+ .ix #ixdialog .iq-panel .iq-subtabs [data-pi=zoom]{margin:0}
+ .ix #ixdialog .iq-output-bar{gap:11px}
+}
+@media(max-width:650px){
+ .ix #ixdialog .iq-ticket{padding:16px}
+ .ix #ixdialog .iq-resize{display:none}
+ .ix #ixdialog:has(.iq-resize){width:100vw;border-radius:0}
+}

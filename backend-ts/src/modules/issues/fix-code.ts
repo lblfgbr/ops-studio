@@ -133,7 +133,7 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
   '无法修改时返回 {"edits":[],"reason":"not_found","candidates":[]}，reason 按实际选择 not_found（未找到）、ambiguous_match（多处匹配）、already_fixed（已修复）、insufficient_evidence（证据不足）、multiple_repositories（必须跨仓修改）。candidates 最多列出 5 个实际查看的相关文件，每项含 repository（仓库名）、path（仓库相对路径）及可选的 line（行号）。不要强选仓库。',
   JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],risks:'风险',validation:'计划验证的具体场景'}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})
  ].join('\n');
- const args=['pi','--print','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates',
+ const args=['pi','--print','--mode','json','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates',
   ...(knowledge?['--extension',fileURLToPath(new URL('../../infrastructure/pi-issue-knowledge.js',import.meta.url))]:[]),
   '--tools',knowledge?'read,grep,find,ls,experience_search':'read,grep,find,ls'];
  const first=await parsePlan(dir,await run(args,'Pi 定位并生成修改',dir,prompt(),knowledge),repositories);
