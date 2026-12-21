@@ -1687,7 +1687,109 @@ test('从解决任务打开当前问题详情，后台识图完成后轮询在�
  assert.deepEqual(writes,[]);
 });
 
-test('问题详情查看当前截图，原图切换尺寸和加载失败均保留抽屉，任务使用独立快照',async t=>{
+function openShot(button){
+ const d=button.ownerDocument,w=d.defaultView;
+ w.ResizeObserver=class {observe(){} disconnect(){}};
+ button.focus();button.click();
+ const viewer=d.querySelector('dialog.ix-viewer[open]'),frame=viewer.querySelector('.ix-frame');
+ const lens=key=>viewer.querySelector('[data-lens="'+key+'"]');
+ const image=()=>frame.querySelector('img');
+ // JSDOM 不解码图片也不计算布局，显式模拟画布和原图的像素尺寸。
+ Object.defineProperties(frame,{clientWidth:{value:800},clientHeight:{value:400}});
+ function loaded(img=image()){
+  Object.defineProperties(img,{
+   naturalWidth:{value:1200},naturalHeight:{value:800},
+   width:{get:()=>parseInt(img.style.width)||1200},height:{get:()=>img.width*2/3}
+  });
+  img.dispatchEvent(new w.Event('load'));
+ }
+ function key(key,options={}){
+  const event=new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options});
+  frame.dispatchEvent(event);
+  return event.defaultPrevented;
+ }
+ function close(){
+  lens('close').click();assert.equal(viewer.open,false);
+  viewer.dispatchEvent(new w.Event('close'));
+  assert.equal(viewer.isConnected,false);
+  assert.equal(d.activeElement,button);
+  assert.ok(d.querySelector('#ixdialog[open]'));
+ }
+ return {viewer,frame,lens,image,loaded,key,close};
+}
+
+test('原图加载后以 100% 显示，适应窗口等比缩放，按钮与键盘缩放均可复原',async t=>{
+ const {d,ticket,click,assigned}=await page(t,false);
+ ticket.ai={images:{status:'已识别 1 张',notes:['设备状态'],items:[
+  {state:'recognized',previewId:'941bfbdc-c31a-417b-b62a-80e3eb7841f1'}
+ ]}};
+ assigned.push(ticket);click('refresh');await pause();click('view');
+ const {lens,image,frame,loaded,key,close}=openShot(d.querySelector('#ixdialog [data-shot]'));
+ assert.equal(d.activeElement,frame);
+ assert.ok(lens('prev').hidden&&lens('next').hidden);
+ for(const name of ['percent','fit','in','out'])assert.ok(lens(name).disabled,name);
+ loaded();
+ const size=(percent,width)=>{
+  assert.equal(lens('percent').textContent,percent+'%');
+  assert.equal(image().style.width,width+'px');
+ };
+ size(100,1200);
+ lens('fit').click();size(50,600);assert.equal(lens('fit').textContent,'实际大小');
+ lens('fit').click();size(100,1200);assert.equal(lens('fit').textContent,'适应窗口');
+ lens('in').click();size(125,1500);
+ lens('out').click();size(100,1200);
+ assert.equal(key('+',{ctrlKey:true}),false);size(100,1200);
+ assert.ok(key('-'));size(80,960);
+ assert.ok(key('0'));size(100,1200);
+ assert.ok(key('+'));size(125,1500);
+ lens('percent').click();size(100,1200);
+ for(let i=0;i<10;i++)lens('in').click();
+ size(400,4800);assert.ok(lens('in').disabled);
+ for(let i=0;i<20;i++)lens('out').click();
+ size(10,120);assert.ok(lens('out').disabled);
+ close();
+});
+
+test('原图切换跳过无图项并保留截图序号，快切迟到的加载和错误不影响新图',async t=>{
+ const {w,d,ticket,click,assigned}=await page(t,false);
+ ticket.ai={images:{status:'已识别 1 张 · 已跳过 1 张 · 识别失败 1 张',notes:['设备状态'],items:[
+  {state:'recognized',previewId:'941bfbdc-c31a-417b-b62a-80e3eb7841f1'},
+  {state:'skipped',reason:'无法解码'},
+  {state:'failed',reason:'模型超时',previewId:'61465a27-5054-4560-915c-ef4643667a92'}
+ ]}};
+ assigned.push(ticket);click('refresh');await pause();click('view');
+ const buttons=d.querySelectorAll('#ixdialog [data-shot]');
+ assert.equal(buttons.length,2);
+ const {viewer,frame,lens,image,loaded,key,close}=openShot(buttons[1]);
+ const last=image();
+ assert.equal(last.src,buttons[1].querySelector('img').src);
+ assert.match(viewer.querySelector('header').textContent,/截图\s*3\s*\/\s*3/);
+ assert.ok(lens('next').disabled&&!lens('prev').disabled);
+ assert.ok(key('ArrowLeft'));
+ const first=image();
+ assert.equal(first.src,buttons[0].querySelector('img').src);
+ assert.match(viewer.querySelector('header').textContent,/截图\s*1\s*\/\s*3/);
+ assert.ok(lens('prev').disabled&&!lens('next').disabled);
+ loaded(last);assert.ok(lens('in').disabled);
+ loaded();lens('in').click();assert.equal(lens('percent').textContent,'125%');
+ assert.ok(key('ArrowRight'));
+ assert.equal(d.activeElement,frame);
+ const current=image();loaded();
+ assert.equal(current.src,last.src);
+ assert.equal(lens('percent').textContent,'100%');
+ first.dispatchEvent(new w.Event('error'));
+ assert.equal(image(),current);
+ assert.equal(frame.querySelector('[role=alert]'),null);
+ lens('prev').click();image().dispatchEvent(new w.Event('error'));
+ assert.equal(frame.querySelector('[role=alert]').textContent,'原图加载失败');
+ assert.ok(lens('fit').disabled);
+ lens('next').click();loaded();
+ assert.equal(image().src,last.src);assert.equal(lens('in').disabled,false);
+ assert.equal(frame.querySelector('[role=alert]'),null);
+ close();
+});
+
+test('当前原图加载失败保留抽屉，解决任务的原图预览仅使用历史快照',async t=>{
  const {w,d,ticket,click}=await page(t,true);
  const previewId='941bfbdc-c31a-417b-b62a-80e3eb7841f1';
  ticket.ai={images:{status:'识别失败 1 张',notes:[],items:[{state:'failed',previewId,reason:'模型超时'}]}};
@@ -1696,17 +1798,12 @@ test('问题详情查看当前截图，原图切换尺寸和加载失败均保�
  const drawer=d.querySelector('#ixdialog[open]'),thumb=drawer.querySelector('[data-shot] img');
  assert.equal(drawer.querySelector('.ix-shot-text').textContent,'模型超时');
  assert.equal(thumb.getAttribute('src'),'/api/issues/'+ticket.id+'/screenshots/'+previewId);
- thumb.click();
- const viewer=d.querySelector('dialog.ix-viewer[open]'),image=viewer.querySelector('img');
- const [zoom,close]=viewer.querySelectorAll('button');
- assert.equal(image.src,thumb.src);
- assert.equal(zoom.textContent,'实际大小');
- zoom.click();assert.ok(viewer.querySelector('.ix-frame.full'));assert.equal(zoom.textContent,'适应窗口');
- image.click();assert.equal(zoom.getAttribute('aria-pressed'),'false');
- image.dispatchEvent(new w.Event('error'));
+ const {viewer,image,lens,close}=openShot(thumb.closest('[data-shot]'));
+ assert.equal(image().src,thumb.src);
+ image().dispatchEvent(new w.Event('error'));
  assert.equal(viewer.querySelector('[role=alert]').textContent,'原图加载失败');
- assert.ok(zoom.disabled);
- close.click();assert.equal(viewer.open,false);assert.equal(drawer.open,true);
+ assert.ok(lens('in').disabled);
+ close();
  thumb.dispatchEvent(new w.Event('error'));
  assert.equal(drawer.querySelector('[data-shot]'),null);
  assert.match(drawer.querySelector('.ix-shot').textContent,/模型超时.*原图加载失败/);
@@ -1724,6 +1821,12 @@ test('问题详情查看当前截图，原图切换尺寸和加载失败均保�
  assert.equal(box.querySelector('.ix-shot-text').textContent,'历史截图');
  assert.equal(box.querySelector('[data-shot] img').getAttribute('src'),'/api/issues/'+ticket.id+'/screenshots/'+historic);
  assert.doesNotMatch(box.textContent,/模型超时/);
+ const past=openShot(box.querySelector('[data-shot]'));
+ past.loaded();past.key('ArrowRight');
+ assert.equal(past.image().src,box.querySelector('[data-shot] img').src);
+ assert.notEqual(past.image().src,thumb.src);
+ assert.ok(past.lens('prev').hidden&&past.lens('next').hidden);
+ past.close();
 });
 
 test('读取失败允许手动重试，旧任务只回填当前单据的描述和截图并注明来源',async t=>{

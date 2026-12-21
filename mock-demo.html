@@ -2758,28 +2758,39 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .iq-error .iq-copy-area{margin-top:7px}
 .ix .ix-shots{font-size:13px;line-height:1.55;color:var(--kc-text);white-space:normal;overflow-wrap:anywhere;min-width:0}
 .ix .ix-shots .ix-shot-total{font-size:12px;color:#526d63}
-.ix .ix-shot{display:flex;align-items:flex-start;gap:13px;border-top:1px solid var(--kc-line);margin-top:10px;padding-top:10px}
-.ix .ix-shot>div{min-width:0;flex:1}
+.ix .ix-shot{position:relative;border-top:1px solid var(--kc-line);margin-top:12px;padding-top:13px}
 .ix .ix-shot b{display:inline-block;margin-right:9px;font-size:13px;font-weight:600}
 .ix .ix-shot span{font-size:12px;color:var(--kc-green)}
 .ix .ix-shot span.skipped{color:#8c5c13}
 .ix .ix-shot span.failed{color:#ad453b}
-.ix .ix-shot .ix-shot-text{margin-top:3px;color:#405c51}
-.ix .ix-shot button{padding:0;color:var(--kc-green);background:none;border:none;font-size:12px;cursor:zoom-in;flex:none}
-.ix .ix-shot button:hover{text-decoration:underline}
-.ix .ix-shot img{box-sizing:border-box;display:block;width:104px;height:62px;object-fit:contain;background:#f3f7f5;border:1px solid var(--kc-line);border-radius:6px;margin-bottom:4px}
-.ix dialog.ix-viewer{border:0;border-radius:12px;padding:0;margin:auto;width:min(1080px,94vw);max-width:94vw;max-height:92dvh;color:var(--kc-text);background:white}
-.ix dialog.ix-viewer::backdrop{background:rgba(9,28,23,.60)}
-.ix .ix-viewer header{padding:12px 16px;display:flex;gap:8px;align-items:center}
-.ix .ix-viewer header b{margin-right:auto;font-size:14px}
-.ix .ix-viewer .kc-btn{padding:6px 12px;font-size:13px}
-.ix .ix-viewer .ix-frame{max-height:calc(92dvh - 68px);overflow:auto;overscroll-behavior:contain;background:#edf2ef}
-.ix .ix-frame img{display:block;margin:auto;max-width:100%;max-height:calc(92dvh - 68px);object-fit:contain;cursor:zoom-in}
-.ix .ix-frame.full img{max-width:none;max-height:none;cursor:zoom-out}
-@media(max-width:540px){
- .ix .ix-shot{gap:8px;flex-wrap:wrap}
- .ix .ix-shot img{width:80px;height:52px}
- .ix .ix-viewer header{padding:10px}
+.ix .ix-shot .ix-shot-text{margin-top:4px;color:#405c51}
+.ix .ix-shot button[data-shot]{display:block;width:100%;padding:0;margin-top:9px;color:var(--kc-green);background:#f3f7f5;border:0;border-radius:7px;box-shadow:0 0 0 1px var(--kc-line);cursor:zoom-in}
+.ix .ix-shot button[data-shot]:hover{box-shadow:0 0 0 2px var(--kc-green)}
+.ix .ix-shot button[data-shot]>span{position:absolute;right:0;top:10px;line-height:26px;font-weight:500}
+.ix .ix-shot button[data-shot] img{display:block;width:auto;height:auto;max-width:100%;max-height:min(460px,52dvh);margin:auto;border-radius:7px}
+.ix dialog.ix-viewer{border:0;border-radius:12px;padding:0;margin:auto;width:96vw;max-width:96vw;height:94dvh;max-height:94dvh;color:var(--kc-text);background:white;overflow:hidden}
+.ix dialog.ix-viewer[open]{display:flex;flex-direction:column}
+.ix dialog.ix-viewer::backdrop{background:rgba(9,28,23,.68)}
+.ix .ix-viewer header{height:auto;display:flex;align-items:center;gap:6px;padding:10px 14px;border-bottom:1px solid var(--kc-line);background:#fff;flex:none}
+.ix .ix-viewer header b{font-size:14px;margin:0 5px;white-space:nowrap}
+.ix .ix-viewer .ix-lens{display:flex;align-items:center;gap:3px;margin-left:auto}
+.ix .ix-viewer header button{font-size:13px;line-height:1;cursor:pointer;color:inherit;border:0;background:transparent;padding:0 8px;height:34px;min-width:34px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center}
+.ix .ix-viewer header button:not(:disabled):hover{background:#edf5f1;color:var(--kc-green)}
+.ix .ix-viewer header button:disabled{opacity:.32;cursor:default}
+.ix .ix-viewer header button[hidden]{display:none}
+.ix .ix-viewer header button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ix .ix-viewer header [data-lens=percent]{min-width:58px;font-variant-numeric:tabular-nums;font-weight:600}
+.ix .ix-viewer header [data-lens=fit]{color:var(--kc-green);background:#eef7f3;margin:0 9px}
+.ix .ix-viewer .ix-frame{position:relative;display:flex;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;background:#e9efec;user-select:none}
+.ix .ix-viewer .ix-frame img{display:block;flex:none;margin:auto;max-width:none;max-height:none;height:auto;cursor:grab}
+.ix .ix-viewer .ix-frame img:active{cursor:grabbing}
+.ix .ix-viewer .ix-frame [role=alert]{margin:auto;padding:24px;color:#ad453b}
+@media(max-width:580px){
+ .ix dialog.ix-viewer{border-radius:0;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh}
+ .ix .ix-viewer header{padding:6px 8px;flex-wrap:wrap;gap:1px}
+ .ix .ix-viewer header b{font-size:13px}
+ .ix .ix-viewer .ix-lens{order:1;flex-basis:100%;justify-content:center}
+ .ix .ix-viewer header [data-lens=close]{margin-left:auto}
 }
 .ix .iq .iq-inputs{margin:0 0 19px;border-bottom:1px solid var(--iq-stroke);padding:0 0 16px}
 .ix .iq .iq-inputs .iq-line{gap:8px;flex-wrap:wrap}
@@ -18492,6 +18503,7 @@ function createIssueFlow(){
  function sampleShot(second){
   const c=document.createElement('canvas');c.width=1240;c.height=710;
   const ctx=c.getContext('2d');
+  if(flowParams.get('view')==='wide'){c.width=1860;c.height=1065;ctx.scale(1.5,1.5);}
   function rect(x,y,w,h,color){ctx.fillStyle=color;ctx.fillRect(x,y,w,h)}
   function label(text,x,y,size,color='#203b51'){ctx.fillStyle=color;ctx.font=size+'px sans-serif';ctx.fillText(text,x,y)}
   rect(0,0,1240,710,'#f0f5f9');rect(0,0,1240,70,'#153450');
@@ -18539,23 +18551,87 @@ function createIssueFlow(){
  function shotList(images){
   return '<div class="ix-shots"><div class="ix-shot-total">'+esc(images.status)+'</div>'+shotRows(images).map(s=>{
    if(s.previewId&&!previews.has(s.previewId))previews.set(s.previewId,sampleShot(s.previewId===2));
-   const preview=s.previewId?`<button type="button" data-shot="${s.previewId}" aria-label="查看${s.title}原图"><img src="${previews.get(s.previewId)}" alt="">查看原图</button>`:'';
+   const preview=s.previewId?`<button type="button" data-shot="${s.previewId}" aria-label="查看${s.title}原图"><img src="${previews.get(s.previewId)}" alt=""><span>查看原图 ↗</span></button>`:'';
    return `<div class="ix-shot"><div><b>${s.title}</b><span class="${s.state}">${s.label}</span><div class="ix-shot-text">${esc(s.text)}</div></div>${preview}</div>`;
   }).join('')+'</div>';
  }
  document.addEventListener('click',event=>{
   const button=event.target.closest('#iq-flow [data-shot]');if(!button)return;
+  const group=button.closest('.ix-shots');
+  const buttons=[...group.querySelectorAll('[data-shot]')];
+  const total=group.querySelectorAll('.ix-shot').length;
   const viewer=document.createElement('dialog');
   viewer.className='ix-viewer';viewer.setAttribute('aria-label','原图预览');
-  viewer.innerHTML=`<header><b>${esc(button.closest('.ix-shot').querySelector('b').textContent)} · 原图</b><button type="button" class="kc-btn" aria-pressed="false">实际大小</button><button type="button" class="kc-btn">关闭</button></header><div class="ix-frame"><img alt="截图原图"></div>`;
-  const [zoom,exit]=viewer.querySelectorAll('button'),frame=viewer.querySelector('.ix-frame'),image=viewer.querySelector('img');
-  image.src=button.querySelector('img').src;
-  image.onclick=zoom.onclick=()=>{
-   const full=frame.classList.toggle('full');zoom.textContent=full?'适应窗口':'实际大小';zoom.setAttribute('aria-pressed',String(full));
+  const control=(key,title,path)=>`<button type="button" data-lens="${key}" title="${title}" aria-label="${title}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></button>`;
+  viewer.innerHTML=`<header>${control('prev','上一张','M15 5l-7 7 7 7')}<b aria-live="polite"></b>${control('next','下一张','M9 5l7 7-7 7')}
+   <div class="ix-lens">${control('out','缩小','M5 12h14')}<button type="button" data-lens="percent" title="恢复实际大小">100%</button>${control('in','放大','M5 12h14M12 5v14')}
+   <button type="button" data-lens="fit">适应窗口</button></div>${control('close','关闭','M6 6l12 12M6 18L18 6')}</header><div class="ix-frame" tabindex="0"></div>`;
+  const controls=Object.fromEntries([...viewer.querySelectorAll('[data-lens]')].map(b=>[b.dataset.lens,b]));
+  const frame=viewer.querySelector('.ix-frame');
+  let image,index,scale=1,fit=false,drag;
+  function resize(value,point){
+   if(!image?.naturalWidth)return;
+   const w=image.naturalWidth,h=image.naturalHeight;
+   const x=point?.x??(image.width<=frame.clientWidth ? 0.5 : (frame.scrollLeft+frame.clientWidth/2)/image.width);
+   const y=point?.y??(image.height<=frame.clientHeight ? 0.5 : (frame.scrollTop+frame.clientHeight/2)/image.height);
+   fit=value==='fit';
+   scale=fit?Math.min(1,frame.clientWidth/w,frame.clientHeight/h):Math.max(.1,Math.min(4,value));
+   image.style.width=Math.round(w*scale)+'px';
+   controls.percent.textContent=Math.round(scale*100)+'%';
+   controls.fit.textContent=fit?'实际大小':'适应窗口';
+   if((scale<=.1&&controls.out.matches(':focus'))||(scale>=4&&controls.in.matches(':focus')))frame.focus({preventScroll:true});
+   controls.out.disabled=scale<=.1;controls.in.disabled=scale>=4;
+   frame.scrollLeft=Math.min(1,x)*image.width-frame.clientWidth/2;
+   frame.scrollTop=Math.min(1,y)*image.height-frame.clientHeight/2;
+  }
+  function show(i,point={x:0,y:0}){
+   if(!buttons[i])return;
+   index=i;drag=null;fit=false;
+   frame.focus({preventScroll:true});
+   const current=buttons[i],title=current.closest('.ix-shot').querySelector('b').textContent;
+   viewer.querySelector('b').textContent=title+(total>1?' / '+total:'');
+   controls.prev.hidden=controls.next.hidden=buttons.length===1;
+   controls.prev.disabled=i===0;controls.next.disabled=i===buttons.length-1;
+   for(const b of viewer.querySelectorAll('.ix-lens button'))b.disabled=true;
+   const img=new Image();image=img;img.draggable=false;img.alt=title+'原图';
+   img.onload=()=>{
+    if(image!==img)return;
+    controls.percent.disabled=controls.fit.disabled=false;
+    resize(1,point);
+   };
+   img.onerror=()=>{
+    if(image!==img)return;
+    frame.innerHTML='<div role="alert">原图加载失败</div>';
+   };
+   frame.replaceChildren(img);
+   img.src=current.querySelector('img').src;
+  }
+  controls.close.onclick=()=>viewer.close();
+  controls.prev.onclick=()=>show(index-1);controls.next.onclick=()=>show(index+1);
+  controls.percent.onclick=()=>resize(1);
+  controls.fit.onclick=()=>resize(fit?1:'fit');
+  controls.in.onclick=()=>resize(scale*1.25);
+  controls.out.onclick=()=>resize(scale/1.25);
+  frame.onpointerdown=e=>{
+   if(e.target!==image||e.pointerType==='touch'||e.button!==0)return;
+   frame.setPointerCapture(e.pointerId);
+   drag={id:e.pointerId,x:e.clientX+frame.scrollLeft,y:e.clientY+frame.scrollTop};
   };
-  exit.onclick=()=>viewer.close();
-  viewer.onclose=()=>viewer.remove();
-  host().append(viewer);viewer.showModal();
+  frame.onpointermove=e=>{
+   if(drag?.id===e.pointerId){frame.scrollLeft=drag.x-e.clientX;frame.scrollTop=drag.y-e.clientY;}
+  };
+  frame.onlostpointercapture=()=>{drag=null;};
+  viewer.onkeydown=e=>{
+   if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+   const key={ArrowLeft:'prev',ArrowRight:'next','+':'in','=':'in','-':'out','0':'percent'}[e.key];
+   if(key){e.preventDefault();e.stopPropagation();controls[key].click();}
+  };
+  const observer=new ResizeObserver(()=>{if(fit)resize('fit')});
+  observer.observe(frame);
+  viewer.onclose=()=>{observer.disconnect();viewer.remove();button.focus({preventScroll:true});};
+  const rect=button.querySelector('img').getBoundingClientRect();
+  const point=event.detail&&event.target.tagName==='IMG'?{x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height}:undefined;
+  host().append(viewer);viewer.showModal();show(buttons.indexOf(button),point);
  });
  for(const t of items)if(t.task)captureInputs(t);
  function captureInputs(t){
@@ -20233,7 +20309,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.291 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.292 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -20266,7 +20342,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.291 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.292 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -20299,7 +20375,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.291 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.292 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -20318,7 +20394,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.291 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.292 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -21257,7 +21333,13 @@ function createIssueFlow(){
   if(!item.mine)manuallyAdded.add(item.id);
   if(['heartbeat','mrsetup','mrlegacy'].includes(example))item.heartbeatTimer=setTimeout(()=>resumeSetup(item,'advanceHeartbeat'),60000);
   focus(item);draw();
-  if(example==='screenshots'&&flowParams.get('live')==='1'){
+  if(example==='screenshots'&&flowParams.get('view')==='wide'){
+   ui.view='ticket';
+   item.images={status:'已识别 2 张',notes:['OTDR 探测正在执行，右上角只有刷新入口。','驻波探测也没有停止按钮。'],
+    items:[{state:'recognized',previewId:1},{state:'recognized',previewId:2}]};
+   draw();
+   requestAnimationFrame(()=>host()?.querySelector('.ix-shots')?.closest('section')?.scrollIntoView({block:'start'}));
+  }else if(example==='screenshots'&&flowParams.get('live')==='1'){
    ui.view='ticket';
    item.images=undefined;draw();
    setTimeout(()=>{
@@ -21282,7 +21364,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.291 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.292 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -21735,7 +21817,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.291</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.291</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.292</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.292</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -24079,7 +24161,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.291 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.292 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
