@@ -36,6 +36,40 @@ test('诊断卡使用真实测试统计、阶段、时间和应用版本，预�
  assert.equal(doc.querySelector('details').open,false);
 });
 
+test('多仓基线变化保留实际仓名，诊断卡、诊断复制及排查复制使用同一原因',async t=>{
+ const reason='FMEMateWebsite 远端目标分支已变化，请重新发起分析';
+ const task={...context,state:'失败',step:1,repo:'FMEMateService',repositories:['FMEMateWebsite','FMEMateService'],
+  branch:'master',plan:{version:1},diagnostic:{stage:'修改代码',code:'REPAIR_FAILED',reason}};
+ const {doc,text,button}=render(t,diagnostics.run(task)+diagnostics.inputs(task,{title:'标题'}));
+ assert.equal(doc.querySelector('.issue-diagnostic p').textContent,reason);
+ assert.ok(text.includes('仓库　FMEMateService')&&text.includes('原因　'+reason+'\n'));
+ const copied=[];
+ doc.defaultView.navigator.clipboard={writeText:v=>copied.push(v)};
+ await diagnostics.copy(button);
+ await diagnostics.copyReport(doc.querySelector('[data-issue-report-copy]'));
+ assert.equal(copied[0],text);
+ assert.ok(copied[1].startsWith(text));
+ assert.ok(diagnostics.run({...task,diagnostic:undefined,message:reason}).includes(reason));
+ const message='FMEMateService 工作区有其他改动，请重新发起分析';
+ assert.ok(diagnostics.run({...task,repositories:undefined,diagnostic:undefined,message}).includes(message));
+});
+
+test('仓库错误只接受本任务的固定原因，不放宽一般消息、路径或凭据过滤',()=>{
+ const reason='远端目标分支已变化，请重新发起分析';
+ const task={...context,state:'失败',step:1,repo:'Service',repositories:['Service','Website']};
+ for(const message of ['Other '+reason,'website '+reason,'website '+reason+'，额外信息','Website '+reason+'\n',
+  'Website 其他原因','Website '+reason+' Bearer secret','Website '+reason+'\n原始日志']){
+  assert.match(diagnostics.run({...task,message}),/任务未完成/);
+ }
+ for(const name of ['private-key','w0056789','1234567','demo-token','example/path','a..b','example.']){
+  const failed={...task,repositories:[name,task.repo],message:name+' '+reason};
+  const html=diagnostics.run(failed)+diagnostics.inputs(failed,{title:'标题'});
+  assert.ok(html.includes('原因　'+reason));
+  assert.ok(!html.includes(name));
+ }
+ assert.doesNotMatch(diagnostics.error(Error('Website '+reason),task),/Website/);
+});
+
 test('只读分析的范围错误按实际原因给出建议，复制时不为旧任务补造修改项',async t=>{
  const task={...context,state:'失败',step:1,review:true};
  const reason='修改超出工作区范围',diagnostic={code:'ANALYSIS_FAILED',stage:'只读分析',reason};

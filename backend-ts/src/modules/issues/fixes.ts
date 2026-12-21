@@ -17,6 +17,7 @@ import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type Mr
 import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
+import {remoteBases,reviewReads,type ReviewScope} from './fix-remote.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
@@ -48,7 +49,7 @@ const eventCursor=z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonne
 const removal=z.object({seqs:z.array(runId).min(1)}).strict();
 const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓','等待补充']);
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
-type Draft=Analysis['draft']&{binding:string};
+type Draft=Analysis['draft']&{binding:string;scope?:ReviewScope};
 type Plan=Analysis['summary']&{version:number;baseSha:string};
 type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve'}|
  {type:'mr';origin:string|undefined;operation:Resume};
@@ -94,14 +95,15 @@ function hasOsmuLog(info:WorkInput){
  const log=info.materials?.log;
  return log&&'source' in log&&log.source==='osmu';
 }
-function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
+function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[],scope?:ReviewScope){
  // Only OSMU evidence depends on the incident time and linked environment.
  // Preserve existing bindings for unlinked tickets and other log sources.
  // Before the first plan exists there is no plan.baseSha to pin a single
  // repository. Once it exists, keep the established approval signature.
  const url=r.repositories||!r.plan&&bases.length?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,
-  ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[])])).digest('hex');
+  ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[]),
+  ...(scope?[scope]:[])])).digest('hex');
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store)){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
@@ -548,12 +550,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    log('started',{waitMs:Date.now()-queued});
    if(action.type==='mr')stage('核对已有 MR','检查原合并请求及人员配置。');
    else stage('核对目标分支',checkout?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
+   const reads=reviewReads();
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     signal.throwIfAborted();
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
-    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
-    const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge):undefined;
+    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-tree','merge-base'].includes(args[1]!);
+    const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>reads.observe(cwd,path)):undefined;
     if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
@@ -635,10 +638,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
    }
    if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
-   const bases=await inspectSources(parent,sources,r.branch,run,!checkout);
+   const bases=await inspectSources(parent,sources,r.branch,run);
    signal.throwIfAborted();
    incomplete=undefined;
-   const head=bases.find(base=>base.name===r.repo)?.sha??'';
+   const reviewedHead=bases.find(base=>base.name===r.repo)?.sha??'';
+   let accepted=bases,scope:ReviewScope|undefined;
    let draft:Analysis['draft']|undefined;
    const pinInputs=()=>{
     if(!pin)return;
@@ -650,7 +654,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    };
    if(first){
     if(!checkout&&pin?.binding!==bind(r,sources,info,bases))throw new FixError('分析输入或仓库基线已变化，请重新发起分析');
-    r.step=1;pinInputs();save(r);log('stage',{baseSha:checkedSha(head)});
+    if(!checkout)await remoteBases(parent,bases,r.branch,run);
+    r.step=1;pinInputs();save(r);log('stage',{baseSha:checkedSha(reviewedHead)});
     if(info.selection){
      r.message='读取本次分析资料';save(r);
      stage('读取分析资料','汇总本次选用的问题单资料和仓库信息。');
@@ -659,8 +664,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
    }else{
     const saved=store.getRecord<Draft>(draftDomain,r.seq);
-    if(!saved||saved.binding!==bind(r,sources,info,bases)||!head||r.plan?.baseSha!==head)
+    if(!saved||saved.binding!==bind(r,sources,info,bases,saved.scope)||!reviewedHead||r.plan?.baseSha!==reviewedHead)
      throw new FixError('方案、单据、仓库或基线已变化，请重新发起分析');
+    scope=saved.scope;
+    // A new discussion or revision can widen the original analysis scope.
+    accepted=await remoteBases(parent,bases,r.branch,run,action.type==='approve'&&scope?
+     {scope,repo:r.repo,edits:r.plan.files,citations:[r.plan.cause,r.plan.solution,...r.plan.evidence].join('\n')}:undefined);
     draft=saved;
    }
    if(action.type!=='approve'){
@@ -705,7 +714,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      signal.throwIfAborted();
      stage(result&&'answer' in result?'核对答复':'校验修复方案','核对分析资料、目标仓库和代码基线。');
      checkEvidence(names);
-     const after=await inspectSources(parent,sources,r.branch,run,false);
+     const after=await inspectSources(parent,sources,r.branch,run);
      signal.throwIfAborted();
      if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
      // A supplement may arrive during final validation, after Pi exited,
@@ -744,7 +753,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      next.review=true;
      if(r.plan)next.previousPlan=r.plan;
      next.plan={...analysis.summary,baseSha:selected.sha,version};
-     store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(next,sources,info,bases)});
+     const inputs=reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
+     store.putRecord(draftDomain,r.seq,{...analysis.draft,scope:inputs,binding:bind(next,sources,info,bases,inputs)});
      stage('方案 V'+version+' 已生成','计划修改 '+next.plan.files.length+' 个文件，等待确认。');
      next.state='待确认';next.message='只读分析完成，等待确认方案';
      save(next);
@@ -758,11 +768,22 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!draft||bind(r,sources,info,bases)!==bind(r,resolveSources(store,current.dependencies,r),current,bases))
      throw new FixError('单据或仓库已变化，请重新发起分析');
    }
+   const head=accepted.find(base=>base.name===r.repo)!.sha;
+   const advanced=accepted.filter((base,i)=>base.sha!==bases[i]!.sha);
+   if(advanced.length){
+    await remoteBases(parent,accepted,r.branch,run);
+    log('stage',{baseSha:head,advancedRepositories:advanced.length});
+   }
    const url=sources.find(s=>s.name===r.repo)!.url;
    await checkRemoteBranch();
+   // Remote checks can take minutes. Recheck the signed local inputs last.
+   if(action.type==='approve'&&JSON.stringify(await inspectSources(parent,sources,r.branch,run))!==JSON.stringify(bases))
+    throw new FixError('分析期间工作区已变化，请重新发起分析');
    checkEvidence();
    stage('应用修复方案','切换到修复分支，应用已校验的修改。');
-   await git('switch','-c',r.source);
+   await git('switch','-c',r.source,...(head!==reviewedHead?[head]:[]));
+   if(head!==reviewedHead&&(await git('rev-parse','HEAD')!==head||await git('status','--porcelain','--untracked-files=all','--ignored')))
+    throw new FixError('工作目录已变化，请重新发起分析');
    const changes=await applyReview(r.dir,draft);
    r.files=changes.paths;r.summary=clean(changes.cause+'。'+changes.solution);r.step=2;save(r);
    log('stage',{language:changes.suites.map(s=>s.js?'JS':'Java').join('+')||'text',changedFiles:r.files.length,
@@ -776,11 +797,19 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    r.tests=await verify(r.dir,run,changes,fields=>{reports.push(fields);log('test_report',fields);});
    r.step=3;save(r);log('stage',{tests:r.tests});
    stage('提交代码',r.tests);
-   if(await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==head||await git('write-tree')!==tree||await git('diff','--name-only')||await git('remote','get-url','origin')!==url)throw new FixError('验证期间工作区或分支发生变化');
    const description=clean(changes.solution).slice(0,150).trim();
    if(!description)throw new FixError('缺少有效的修改内容，无法提交');
    const title='['+r.id+'][fix]'+description;
+   if(action.type==='approve'){
+    const local=await inspectSources(parent,sources,r.branch,run,{name:r.repo,branch:r.source});
+    if(local.some(({name,sha},i)=>sha!==(name===r.repo?head:bases[i]!.sha)))
+     throw new FixError('验证期间工作区或分支发生变化');
+    await remoteBases(parent,accepted,r.branch,run);
+   }
    await checkRemoteBranch();
+   if(await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==head||await git('write-tree')!==tree||
+      await git('diff','--name-only')||await git('remote','get-url','--all','origin')!==url||await git('remote','get-url','--push','--all','origin')!==url)
+    throw new FixError('验证期间工作区或分支发生变化');
    checkEvidence();
    await git('commit','-m',title);
    if(await git('rev-parse','HEAD^{tree}')!==tree||await git('rev-parse','HEAD^')!==head)throw new FixError('提交与验证快照不一致');
