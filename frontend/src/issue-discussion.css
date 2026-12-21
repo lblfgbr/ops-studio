@@ -1,0 +1,79 @@
+/* 任务抽屉里的分析输入、消息和方案对比 */
+.ix #ixdialog .cd-history{color:var(--iq-dim);font-size:13px;line-height:1.65;margin:0 0 12px}
+.ix #ixdialog .cd-history .iq-pi-context{margin:8px 0 8px auto}
+.ix #ixdialog .cd-history>summary,.ix #ixdialog .cd-plan summary{display:list-item;color:var(--iq-green);font-size:13px;line-height:1.8}
+.ix #ixdialog :is(.cd-history,.cd-plan details,.cd-trace details)>summary:before{display:none}
+.ix #ixdialog .cd-transcript{display:grid;grid-template-columns:minmax(0,1fr);gap:17px;padding:2px 0}
+.ix #ixdialog .cd-transcript p{margin:4px 0 0;font-size:14px;white-space:pre-wrap;line-height:1.75;overflow-wrap:anywhere;color:var(--iq-ink)}
+.ix #ixdialog .cd-plan{padding:14px 17px;border-radius:11px;border:1px solid #d8e6df;background:#f9fbfa}
+.ix #ixdialog .cd-plan>div,.ix #ixdialog .cd-reply>b{display:flex;align-items:center;gap:9px;color:var(--iq-green);font-size:14px;flex-wrap:wrap}
+.ix #ixdialog .cd-plan span,.ix #ixdialog .cd-own small{font-size:12px;color:var(--iq-dim)}
+.ix #ixdialog .cd-plan details{margin-top:9px}
+.ix #ixdialog .cd-plan details div{font-size:13px;border-left:3px solid #9cafa7;padding:6px 12px;margin-top:6px}
+.ix #ixdialog .cd-plan details .cd-new{border-color:var(--iq-green);background:var(--iq-tint)}
+.ix #ixdialog .cd-own{max-width:92%;justify-self:end;padding:9px 15px 11px;border-radius:15px 15px 3px 15px;background:var(--iq-tint)}
+.ix #ixdialog .cd-own p{margin:0}
+
+/* 每轮独立展开或回放，沿用阶段记录的时间线 */
+.ix #ixdialog .cd-trace{position:relative;padding-top:2px}
+.ix #ixdialog .cd-trace details{margin:0}
+.ix #ixdialog .cd-trace summary{display:flex;align-items:center;gap:7px;color:var(--iq-green);min-height:25px;line-height:1.6;padding-right:68px;list-style:none;flex-wrap:wrap;font-size:14px}
+.ix #ixdialog .cd-trace summary::-webkit-details-marker{display:none}
+.ix #ixdialog .cd-trace summary .kc-icon:last-child{width:14px;height:14px}
+.ix #ixdialog .cd-trace details[open] summary .kc-icon:last-child{transform:rotate(90deg)}
+.ix #ixdialog .cd-trace [data-cd=play]{position:absolute;right:0;top:0;padding:4px 1px;font-size:12px;line-height:1.6;color:var(--iq-green)}
+.ix #ixdialog .cd-events ol{margin:8px 0 0;padding-left:1px}
+.ix #ixdialog .cd-events li{grid-template-columns:18px minmax(0,1fr);gap:10px;padding:0 0 14px;line-height:1.6;color:#27483d;font-size:14px}
+.ix #ixdialog .cd-events li:after{content:none}
+.ix #ixdialog .cd-events li:not(:last-child):before{left:8px;top:18px;height:auto;bottom:-4px;background:#cde2d8}
+.ix #ixdialog .cd-events li>span{z-index:1;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;margin-top:3px;background:#e1f2eb;color:var(--iq-green)}
+.ix #ixdialog .cd-events .kc-icon,.ix #ixdialog .cd-events svg{width:12px;height:12px}
+.ix #ixdialog .cd-events li p{margin:2px 0 0;color:#536d63;font-size:13px;line-height:1.65}
+.ix #ixdialog .cd-events .cd-live{color:var(--iq-green)}
+.ix #ixdialog .cd-events .cd-live>span:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--iq-green)}
+@media (prefers-reduced-motion:no-preference){
+ .ix #ixdialog .cd-events .cd-live>span:after{animation:iq-working 1.3s ease-in-out infinite}
+}
+.ix #ixdialog .cd-transcript .cd-interrupted{font-size:13px;color:var(--iq-dim);padding-left:28px}
+.ix #ixdialog .iq-stream .cd-feedback{font-size:13px;line-height:1.6;color:#aa352a;overflow-wrap:anywhere}
+.ix #ixdialog .cd-transcript [data-cd=retry]{padding:4px 0;color:var(--iq-green);font-size:13px}
+.ix #ixdialog .cd-transcript [data-cd]:enabled:hover{text-decoration:underline}
+.ix #ixdialog .iq-output:has(.cd-transcript):focus-visible,.ix #ixdialog .iq-output:has(.cd-transcript) :is(summary,button):focus-visible{outline:2px solid var(--iq-green);outline-offset:-2px}
+
+/* 输入栏在输出滚动区外。分析中有新消息时，停止按钮切换为发送。 */
+.ix #ixdialog .cd-composer{flex:none;background:var(--kc-card);padding:9px 1px 13px}
+.ix #ixdialog .cd-box{border:1px solid #b7cec2;border-radius:14px;padding:10px 12px;box-shadow:0 2px 9px #0b302309}
+.ix #ixdialog .cd-box:focus-within{border-color:var(--iq-green);box-shadow:0 0 0 3px #18776010}
+.ix #ixdialog .cd-box textarea{display:block;resize:none;border:0;box-shadow:none;outline:0;line-height:1.65;font-size:14px;color:var(--iq-ink);padding:0 2px 5px;width:100%;height:54px;min-height:0;background:transparent}
+.ix #ixdialog .cd-box .cd-feedback:not(:empty){margin:0 0 6px;max-height:4.8em;overflow:auto}
+.ix #ixdialog .cd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.ix #ixdialog .cd-actions span{font-size:12px;color:var(--iq-dim);margin-right:auto;min-width:0}
+.ix #ixdialog .cd-actions button{font-size:13px;padding:6px 19px;border:1px solid var(--iq-stroke);border-radius:8px}
+.ix #ixdialog .cd-actions button[data-cd=send]{color:white;background:var(--iq-green);border-color:var(--iq-green)}
+.ix #ixdialog .cd-actions button[data-cd=stop]{background:var(--kc-card);color:var(--iq-ink);display:inline-flex;align-items:center;gap:7px}
+.ix #ixdialog .cd-actions [data-cd=stop]:before{content:"";width:10px;height:10px;border-radius:2px;background:currentColor}
+.ix #ixdialog .cd-actions [data-cd=stop]:enabled:hover{background:var(--kc-bg)}
+.ix #ixdialog .cd-actions button:disabled{opacity:.48;cursor:default}
+.ix #ixdialog .cd-actions button:enabled:hover{box-shadow:0 0 0 3px #18776020}
+.ix #ixdialog .iq-panel:has(.cd-composer:not([hidden])) .iq-output-return{max-width:750px;margin:auto}
+.ix #ixdialog .iq-output-return [data-cd=jump]{display:none}
+@container iq-drawer (max-width:820px){
+ .ix #ixdialog .iq-panel:has([data-output-view=output]) .iq-output-return [data-cd=jump]:not([hidden]){display:block;padding:6px 0;color:var(--iq-green);min-width:auto}
+ .ix #ixdialog .iq-panel:has([data-output-view=output]) .iq-output-return [data-cd=jump]:not([hidden])+span{display:none}
+}
+@container iq-drawer (max-width:650px){
+ .ix #ixdialog .iq-actions:has([data-fx=approve-next]) [data-cd=open]{grid-column:1;grid-row:1}
+}
+@container iq-drawer (max-width:540px){
+ .ix #ixdialog .cd-composer{padding:6px 0 8px}
+ .ix #ixdialog .cd-actions{gap:5px}
+ .ix #ixdialog .cd-actions span{font-size:11px}
+ .ix #ixdialog .cd-actions button{padding:6px 16px}
+ .ix #ixdialog .cd-box{padding:8px}
+ .ix #ixdialog .cd-plan{padding:10px 12px}
+}
+@container (max-height:320px){
+ .ix #ixdialog .iq-activity[data-output-view=output]:has(.cd-composer:not([hidden])){min-height:280px}
+ .ix #ixdialog .cd-composer{padding-block:5px}
+ .ix #ixdialog .cd-box textarea{height:33px}
+}

@@ -32,7 +32,7 @@ type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|{
  source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
 };
 type Receipt={key:string;expires:number;log:LogSummary};
-type Prepared={lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
+type Prepared={scopeId:string;lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
  options:Settings;log?:LogSummary;key:string;osmuKey:string};
 const target=z.object({
  id:z.string().regex(/^DTS\d{5,24}$/),branch:z.string().trim().max(200),
@@ -169,7 +169,8 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   // A ticket-level link is a local default, independent of the log gateway.
   // Moving to another environment invalidates prior OSMU jobs and receipts.
   const osmuKey=ticket.environmentLink?.id?key+':'+ticket.environmentLink.id:key;
-  const result:Prepared={moduleName,version,query,services,available,documents,lessons,options,key,osmuKey};
+  const scopeId=createHash('sha256').update(JSON.stringify([[...pinned],[...eligible]])).digest('hex');
+  const result:Prepared={scopeId,moduleName,version,query,services,available,documents,lessons,options,key,osmuKey};
   if(item.materials?.logId){
    const receipt=store.getRecord<Receipt>(receipts,item.materials.logId);
    const allowed=receipt&&('source' in receipt.log?osmu:providers.logs);
@@ -186,15 +187,15 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const allowed=plan.documents();
   return hits.filter(d=>allowed.some(a=>a.id===d.documentId&&a.updatedAt===d.updatedAt));
  }
- async function collect(plan:Prepared,checkout?:RepositoryCheckout){
+ async function collect(plan:Prepared,checkout?:RepositoryCheckout,stop=signal){
   const {moduleName,version,services,options,log}=plan;
-  const repositories=options.repository&&checkout?await providers.repository({...checkout,query:plan.query,signal}):[];
+  const repositories=options.repository&&checkout?await providers.repository({...checkout,query:plan.query,signal:stop}):[];
   let knowledge:Awaited<ReturnType<typeof searchKnowledge>>=[],knowledgeStatus='已停用';
   if(options.knowledge){
    try{
-    knowledge=(await retrieve(plan,AbortSignal.any([signal,AbortSignal.timeout(20000)]))).slice(0,4);
+    knowledge=(await retrieve(plan,AbortSignal.any([stop,AbortSignal.timeout(20000)]))).slice(0,4);
     knowledgeStatus=knowledge.length?'命中 '+knowledge.length+' 条':'没有匹配的补充资料';
-   }catch{signal.throwIfAborted();knowledgeStatus='检索暂不可用，已跳过';}
+   }catch{stop.throwIfAborted();knowledgeStatus='检索暂不可用，已跳过';}
   }
   const hits=rankLessons(plan.lessons(),plan.query).slice(0,3);
   if(hits.length){

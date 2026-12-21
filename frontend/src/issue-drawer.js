@@ -58,9 +58,10 @@ function edge(key){
  return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
 }
 
-export function createIssueDrawer({root,esc,icon}){
+export function createIssueDrawer(options){
+ const {root,esc,icon}=options;
  const inputs=createAgentInput({esc,icon});
- const pi=createIssuePi({root,esc,icon}),size=drawerResize(root);
+ const pi=createIssuePi(options),size=drawerResize(root);
  function track(r,stage,setup){
   const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
    stage==='review'?1:setup||r.step>=3?4:r.step===2?3:2;
@@ -92,6 +93,7 @@ export function createIssueDrawer({root,esc,icon}){
  function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer}){
   const review=stage==='review',failed=stage==='failed';
   const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
+  const outputHint=r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
   const label=r.state==='待确认'?'待审方案':r.state;
   const tone=review?'warm':failed?'error':stage==='done'?'good':'live';
   return `<div class="iq-panel ${review?'ip-review':'it-view'}" data-stage="${stage}">
@@ -116,7 +118,7 @@ export function createIssueDrawer({root,esc,icon}){
     </details></div>
    </div></div>
    <div class="iq-foot${review?' ip-decision':''}">
-    <div class="iq-output-return"><span>${review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在生成方案，确认前不会修改文件。':esc(label)}</span>
+    <div class="iq-output-return">${r.discussion?.canSend?'<button type="button" class="kc-btn quiet" data-cd="jump">↑ 本轮过程</button>':''}<span>${outputHint}</span>
      <button type="button" class="kc-btn primary" data-pi="back">${review?'返回审阅方案':'返回任务详情'}</button></div>
     ${footer}
    </div>
@@ -134,5 +136,5 @@ export function createIssueDrawer({root,esc,icon}){
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,input:inputs.input,stop:pi.stop};
+ return {panel,plan,mount,ticket,input:inputs.input,stop:pi.stop,canDecide:pi.canDecide};
 }

@@ -1163,6 +1163,267 @@ test('仅在当前任务结束只读分析时自动打开方案，其他任务�
  click('close');
 });
 
+const discussionPlan=version=>({version,repo:'Demo',baseSha:'1234567890',cause:'入口未校验',
+ solution:version===1?'限制前端入口':'后端校验授权',files:['Demo.java'],evidence:['Demo.java · 第 1 行']});
+function discussionTurn(id,version,status,fields={}){
+ const turn={id,version,status,message:'',start:id*2-1,startedAt:'2026-12-18T01:02:03Z',...fields};
+ if(status!=='running')Object.assign(turn,{end:id*2,endedAt:'2026-12-18T01:02:06Z'});
+ return turn;
+}
+
+// Supply the server's state explicitly. Only a later GET can expose the next plan.
+async function discussionPage(t,...histories){
+ const {w,d,ticket,assigned,click}=await page(t,false);
+ const original=w.fetch,base='/api/issues/runs',writes=[],sources=[],api={};
+ const runs=histories.map((_,i)=>{
+  const id='DTS'+(10000+i),seq=String(i+1).padStart(12,'0'),title='问题 '+id;
+  assigned.push({...ticket,id,title,module:{...ticket.module,name:'探测'},ai:{category:{result:{分类:'功能单'}}}});
+  return {id,seq,title,step:1,review:true,repo:'Demo',repositories:['Demo'],branch:'master',files:[]};
+ });
+ const transcripts=[];
+ function set(i,state,turns,plan=turns.findLast(row=>row.plan)?.plan){
+  transcripts[i]=turns;
+  Object.assign(runs[i],{state,plan,discussion:{turn:turns.at(-1)?.id??0,canSend:true,canStop:state==='分析中'}});
+ }
+ histories.forEach(({state,turns,plan},i)=>set(i,state,turns,plan));
+ let poll;
+ const timer=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>{
+  if(ms===2000){poll=fn;return 0;}
+  return timer(fn,ms,...args);
+ };
+ w.EventSource=class extends w.EventTarget{
+  constructor(url){super();this.url=url;sources.push(this)}
+  close(){this.closed=true}
+  emit(sequence,title,body){
+   const row={sequence,title,body,time:'2026-12-18T01:02:04Z',version:1,kind:'tool',tool:'read'};
+   this.onmessage({data:JSON.stringify(row)});
+  }
+ };
+ w.fetch=async(url,options={})=>{
+  if(!url.startsWith(base))return original(url,options);
+  if(url===base){await api.list?.();return Response.json({runs,repositories:['Demo']});}
+  const i=runs.findIndex(r=>url.startsWith(base+'/'+r.seq+'/')),run=runs[i];
+  if(options.method==='POST'){
+   writes.push([url,JSON.parse(options.body)]);
+   await api.post?.();
+   return Response.json({ids:[run.seq]});
+  }
+  if(url.endsWith('/input'))return Response.json({input:{title:run.title,detail:'原始描述',note:''}});
+  if(url.endsWith('/discussion')){
+   const response=Response.json({...run.discussion,turns:transcripts[i]});
+   await api.read?.(i);
+   return response;
+  }
+  return original(url,options);
+ };
+ click('refresh');await pause();
+ d.querySelector('[data-fx=runs]').click();await pause();
+ const get=selector=>d.querySelector('#ixdialog[open] '+selector);
+ const field=()=>get('.cd-box textarea');
+ const type=text=>input(w,field(),text);
+ const open=async()=>{
+  d.querySelector('#fxrows .ir-title').click();await pause();
+  get('[data-cd=open]').click();await pause();
+ };
+ return {w,d,api,runs,set,sources,writes,get,open,field,type,poll:async()=>{await poll();await pause()},
+  path:base+'/'+runs[0].seq,send:()=>get('.cd-box [data-cd=send]'),stop:()=>get('.cd-box [data-cd=stop]')};
+}
+
+test('分析中仅一个发送或停止按钮，停止后等待补充，插话替换旧轮次，首版转审阅保留草稿',async t=>{
+ const first=discussionTurn(1,0,'running');
+ const {api,d,set,get,open,field,type,send,stop,poll,writes,path}=await discussionPage(t,{state:'分析中',turns:[first]});
+ await open();
+ assert.equal(get('.cd-box').querySelectorAll('button').length,1);
+ assert.equal(stop().textContent.trim(),'停止');
+ assert.ok(!field().disabled&&!field().readOnly);
+ type('临时要求');assert.equal(send().textContent.trim(),'发送');
+ type(' \n ');assert.ok(stop());
+ const gate=Promise.withResolvers();
+ api.post=()=>gate.promise;
+ const button=stop();button.click();button.click();
+ assert.deepEqual(writes,[[path+'/stop',{turn:1,version:0}]]);
+ const stopped=discussionTurn(1,0,'stopped');
+ set(0,'等待补充',[stopped]);gate.resolve();await pause();
+ assert.match(get('.iq-panel').textContent,/已停止|等待补充/);
+ assert.equal(get('.cd-plan'),null);
+ assert.equal(get('[data-fx=approve]'),null);
+ assert.ok(send().disabled);
+ const message='只改前端',next='改为后端统一校验授权';
+ const running=discussionTurn(2,0,'running',{message});
+ api.post=()=>set(0,'分析中',[stopped,running]);
+ type(message);send().click();await pause();
+ assert.ok(stop());assert.equal(field().value,'');
+ const interrupted=discussionTurn(2,0,'interrupted',{message});
+ const replacement=discussionTurn(3,0,'running',{message:next});
+ api.post=()=>set(0,'分析中',[stopped,interrupted,replacement]);
+ type(next);send().click();await pause();
+ assert.deepEqual(writes.slice(1),[
+  [path+'/discussion',{turn:1,version:0,message}],
+  [path+'/discussion',{turn:2,version:0,message:next}]
+ ]);
+ assert.match(get('.cd-trace[data-trace="2"]').textContent,/打断|中断/);
+ assert.equal(get('.cd-plan'),null);
+ field().focus();type('尚未发送的追问');field().setSelectionRange(2,4);
+ const plan={...discussionPlan(1),solution:'后端统一校验授权'};
+ set(0,'待确认',[stopped,interrupted,discussionTurn(3,0,'planned',{message:next,plan})]);
+ await poll();
+ assert.ok(get('.ip-review [data-pi-wide]'));
+ assert.equal(get('.iq-panel').querySelectorAll('.cd-plan').length,1);
+ assert.match(get('.cd-plan').textContent,/V1.*后端统一校验授权/s);
+ assert.doesNotMatch(get('.iq-panel').textContent,/方案 V0|方案 V2/);
+ assert.equal(field().value,'尚未发送的追问');
+ assert.equal(d.activeElement,field());
+ assert.deepEqual([field().selectionStart,field().selectionEnd],[2,4]);
+ get('[data-pi=back]').click();
+ assert.equal(get('[data-fx=approve]').disabled,false);
+ assert.equal(writes.length,3);
+});
+
+test('追问不自动批准或升版，更新后只可批准最新方案，消息和回复均按纯文本展示',async t=>{
+ const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
+ const {api,get,open,type,send,writes,set,path}=await discussionPage(t,{state:'待确认',turns:[first]});
+ await open();
+ type('  \n');assert.ok(send().disabled);send().click();assert.equal(writes.length,0);
+ const gate=Promise.withResolvers(),message='为什么只改前端？<img src=x>',reply='接口仍可调用 <script>demo</script>';
+ api.post=()=>gate.promise;
+ type(message);
+ const button=send();button.click();button.click();
+ assert.ok(get('[data-fx=approve]').disabled);
+ get('[data-fx=approve]').click();
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:1,message}]]);
+ const answer=discussionTurn(2,1,'answered',{message,reply});
+ set(0,'待确认',[first,answer]);gate.resolve();await pause();
+ assert.ok(get('.cd-own').textContent.includes(message));
+ assert.ok(get('.cd-reply').textContent.includes(reply));
+ assert.equal(get('.cd-own img'),null);assert.equal(get('.cd-reply script'),null);
+ assert.equal(get('.iq-panel').querySelectorAll('.cd-plan').length,1);
+ const change='改为后端统一校验授权';
+ const revised=discussionTurn(3,1,'planned',{message:change,plan:discussionPlan(2)});
+ api.post=()=>set(0,'待确认',[first,answer,revised]);
+ type(change);send().click();await pause();
+ assert.deepEqual(writes[1],[path+'/discussion',{turn:2,version:1,message:change}]);
+ const plans=get('.iq-panel').querySelectorAll('.cd-plan');
+ assert.equal(plans.length,2);
+ assert.match(plans[1].textContent,/对比 V1 和 V2/);
+ assert.equal(writes.length,2);
+ get('[data-pi=back]').click();
+ assert.match(get('.ip-review .iq-plan-text').textContent,/后端校验授权/);
+ api.post=()=>set(0,'执行中',[first,answer,revised]);
+ get('[data-fx=approve]').click();await pause();
+ assert.deepEqual(writes.slice(2),[[path+'/approve',{version:2}]]);
+});
+
+test('已有旧方案从第零轮开始讨论，停止更新后保留原方案版本和暂缓状态',async t=>{
+ const plan=discussionPlan(3),message='补充续期校验';
+ const {open,get,api,set,type,send,stop,path,writes}=await discussionPage(t,{state:'已暂缓',turns:[],plan});
+ await open();
+ api.post=()=>set(0,'分析中',[discussionTurn(1,3,'running',{message})],plan);
+ type(message);send().click();await pause();
+ assert.deepEqual(writes,[[path+'/discussion',{turn:0,version:3,message}]]);
+ assert.ok(!get('[data-fx=approve]')||get('[data-fx=approve]').disabled);
+ api.post=()=>set(0,'已暂缓',[discussionTurn(1,3,'stopped',{message})],plan);
+ stop().click();await pause();
+ assert.deepEqual(writes.slice(1),[[path+'/stop',{turn:1,version:3}]]);
+ assert.match(get('.ip-review .iq-head').textContent,/已暂缓/);
+ assert.match(get('.ip-review .iq-plan-text').textContent,/V3/);
+ assert.doesNotMatch(get('.iq-panel').textContent,/方案 V4/);
+ assert.equal(get('[data-fx=approve]').disabled,false);
+});
+
+test('按轮次区间展示同版本分析过程，回放不重开事件流或发起写请求',async t=>{
+ const turns=[discussionTurn(1,0,'planned',{plan:discussionPlan(1)}),
+  discussionTurn(2,1,'answered',{message:'为什么？',reply:'已核对'})];
+ const {open,get,sources,writes}=await discussionPage(t,{state:'待确认',turns});
+ await open();
+ const stream=sources.at(-1);
+ stream.emit(1,'读取入口','核对前端入口');
+ stream.emit(2,'查看组件','组件检查结束');
+ stream.emit(3,'查看接口','服务端授权');
+ stream.emit(4,'读取授权','授权检查结束');
+ stream.emit(4,'重复记录','重复内容');
+ await pause();
+ const first=get('.cd-trace[data-trace="1"]'),second=get('.cd-trace[data-trace="2"]');
+ assert.match(first.textContent,/入口/);
+ assert.doesNotMatch(first.textContent,/授权/);
+ assert.match(second.textContent,/授权/);
+ assert.doesNotMatch(second.textContent,/入口|重复/);
+ const count=sources.length;
+ const replay=second.querySelector('[data-cd=play]');
+ replay.click();
+ assert.match(second.textContent,/结束回放/);
+ second.querySelector('[data-cd=play]').click();await pause();
+ assert.match(get('.cd-trace[data-trace="2"]').textContent,/授权/);
+ assert.equal(sources.length,count);
+ assert.deepEqual(writes,[]);
+});
+
+test('切换解决任务后旧对话迟到不串单，草稿仅随当前任务返回审阅再打开',async t=>{
+ const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1),reply:'第一单迟到的回复'});
+ const other=discussionTurn(1,0,'planned',{plan:discussionPlan(1),reply:'第二单独立回复'});
+ const {d,get,api,runs,field,type,writes}=await discussionPage(t,{state:'待确认',turns:[first]},{state:'已暂缓',turns:[other]});
+ const pending=Promise.withResolvers(),reads=[];
+ api.read=i=>{reads.push(i);if(i===0)return pending.promise};
+ d.querySelector('#fxrows .ir-title').click();await pause();
+ get('[data-cd=open]').click();await pause();
+ assert.ok(reads.includes(0));
+ get('[data-neighbor="'+runs[1].seq+'"]').click();await pause();
+ get('[data-cd=open]').click();await pause();
+ type('第二单尚未发送的要求');
+ pending.resolve();await pause();
+ assert.match(get('.iq-activity').textContent,/第二单独立回复/);
+ assert.doesNotMatch(get('.iq-activity').textContent,/第一单迟到的回复/);
+ assert.equal(field().value,'第二单尚未发送的要求');
+ get('[data-pi=back]').click();get('[data-cd=open]').click();await pause();
+ assert.equal(field().value,'第二单尚未发送的要求');
+ get('[data-neighbor="'+runs[0].seq+'"]').click();await pause();
+ get('[data-cd=open]').click();await pause();
+ assert.equal(field().value,'');
+ assert.match(get('.iq-activity').textContent,/第一单迟到的回复/);
+ assert.doesNotMatch(get('.iq-activity').textContent,/第二单独立回复/);
+ assert.deepEqual(writes,[]);
+});
+
+test('对话读取失败可手动重试，发送断线保留输入且不自动重发或审批',async t=>{
+ const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
+ const {open,api,get,field,type,send,writes,path}=await discussionPage(t,{state:'待确认',turns:[first]});
+ let reads=0;
+ api.read=()=>{if(++reads===1)throw Error('读取中断')};
+ await open();
+ assert.ok(get('[data-fx=approve]').disabled);
+ assert.ok(get('.cd-feedback[role=alert]'));
+ get('[data-cd=retry]').click();await pause();
+ assert.equal(reads,2);assert.equal(get('[data-fx=approve]').disabled,false);
+ const message='补充续期测试';
+ api.post=()=>{throw Error('连接中断')};
+ type(message);send().click();await pause();
+ assert.ok(get('.cd-feedback[role=alert]').textContent.trim());
+ assert.equal(field().value,message);
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:1,message}]]);
+});
+
+test('修改要求已受理但列表刷新失败，冻结旧版审批，手动重读不重复发送',async t=>{
+ const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
+ const {api,set,open,get,type,send,stop,path,writes}=await discussionPage(t,{state:'待确认',turns:[first]});
+ await open();
+ assert.equal(get('[data-fx=approve]').disabled,false);
+ const message='更新后端授权有效期校验';
+ api.post=()=>set(0,'分析中',[first,discussionTurn(2,1,'running',{message})]);
+ let reads=0;
+ api.list=()=>{if(++reads===1)throw Error('列表刷新中断')};
+ type(message);send().click();await pause();
+ assert.equal(reads,1);
+ assert.ok(get('[data-fx=approve]').disabled);
+ assert.ok(get('[data-fx=hold]').disabled);
+ type('另一条新要求');assert.ok(send().disabled);
+ type('');
+ get('[data-cd=retry]').click();await pause();
+ assert.ok(reads>=2);
+ assert.equal(stop().disabled,false);
+ assert.equal(get('[data-fx=approve]'),null);
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:1,message}]]);
+});
+
 test('Agent 详情按原序号展示逐图摘要，发送内容只展示本次请求节选并转义所有输入',async t=>{
  const {w,d,data,action}=await runList(t,['分析中']);
  const run=data.runs[0],original=w.fetch,reads=[];

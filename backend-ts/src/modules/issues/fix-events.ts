@@ -15,7 +15,7 @@ const pageSize=128;
 
 // Only call this for validated, public plan fields. Neither the original
 // assistant message nor the edit proposal belongs in the replay history.
-function summary(value:string){
+export function publicSummary(value:string){
  const text=redactDiagnostic(value);
  if(/\[REDACTED\]|["'](?:edits|before|after)["']\s*:|\b(?:password|access[_-]?token|api[_-]?key|secret|credential|cookie|authorization)\b\s*[:=：]|(?:密码|密钥|口令|令牌)\s*[:=：]|[a-z]:[\\/]|(?:^|\s)\/(?:Users|home|root|private|var|tmp|etc)\//i.test(text))
   return '详情已隐藏，请在方案中核对。';
@@ -38,10 +38,11 @@ export function fixEvents(store:TaskStore){
  `);
  const insert=db.prepare(`INSERT INTO issue_fix_events(run,sequence,payload)
   SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM issue_fix_events WHERE run=?`);
+ const last=db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM issue_fix_events WHERE run=?');
  const select=db.prepare('SELECT sequence,payload FROM issue_fix_events WHERE run=? AND sequence>? ORDER BY sequence LIMIT ?');
  function append(seq:string,version:number,entry:Activity){
   try{
-   const body=entry.kind==='result'?summary(entry.body):entry.body;
+   const body=entry.kind==='result'?publicSummary(entry.body):entry.body;
    const value=payload.parse({...entry,body,time:new Date().toISOString(),version});
    insert.run(seq,JSON.stringify(value),seq);
   }catch{
@@ -64,5 +65,5 @@ export function fixEvents(store:TaskStore){
   });
   return {events,more};
  }
- return {append,page,after:(seq:string,cursor:number)=>page(seq,cursor).events};
+ return {append,page,latest:(seq:string)=>Number(last.get(seq)?.cursor??0),after:(seq:string,cursor:number)=>page(seq,cursor).events};
 }
