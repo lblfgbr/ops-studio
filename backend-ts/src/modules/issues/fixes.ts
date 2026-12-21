@@ -1,4 +1,4 @@
-import {discussionHistory,publicPlan} from './fix-discussion.js';
+import {discussionHistory,discussionInbox,publicPlan,publicAnalysis} from './fix-discussion.js';
 import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
 import {agentMessage} from '../../infrastructure/agent-display.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -20,7 +20,7 @@ import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline}
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
-import {applyReview,discussCode,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {applyReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
@@ -82,7 +82,8 @@ const analysisInput=z.object({
 export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Round={
- controller:AbortController;restore:string;intent?:'stopped'|'interrupted';done?:Promise<void>;reply?:string;
+ run:Run;controller:AbortController;restore:string;intent?:'stopped';done?:Promise<void>;reply?:string;
+ inbox?:ReturnType<typeof discussionInbox>;
 };
 type Runner=typeof runProcess;
 function fingerprint(plan:NonNullable<WorkInput['selection']>){
@@ -261,7 +262,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   let slot:Round|undefined;
   if(r.review&&(action.type==='start'||action.type==='revise'||action.type==='discuss')){
    const held=r.state==='已暂缓'||action.type==='revise'&&action.held;
-   slot={controller:new AbortController(),restore:r.plan?(held?'已暂缓':'待确认'):'等待补充'};
+   slot={run:r,controller:new AbortController(),restore:r.plan?(held?'已暂缓':'待确认'):'等待补充'};
    transaction(()=>{
     history.start(r,action.type==='discuss'?action.message:action.type==='revise'?action.note:'',held);
     r.state='排队中';
@@ -324,17 +325,22 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     throw fail('任务状态、讨论轮次或方案版本已改变，请刷新后重试');
    const slot=live.get(seq);
    const message='message' in body.data&&typeof body.data.message==='string'?body.data.message:undefined;
-   if(slot){
-    slot.intent=message?'interrupted':'stopped';
+   if(slot&&message){
+    // Commit the boundary before steering. The scheduler keeps the same
+    // queue position, checkout, evidence, controller and live SSE sequence.
+    const current=slot.run,next={...current};
+    transaction(()=>{
+     history.finish(next,'continued');
+     history.start(next,message,slot.restore==='已暂缓');
+     save(next);
+     events.append(seq,next.plan?.version??1,{kind:'stage',title:'收到补充',body:'将结合新消息接着分析。'});
+    });
+    Object.assign(current,next);
+    slot.inbox?.append(message);
+   }else if(slot){
+    slot.intent='stopped';
     slot.controller.abort();
-    // Wait for child exit and durable completion before accepting a replacement.
-    // An unacknowledged request remains in the editor if handover fails.
     await slot.done;
-    if(message){
-     const next=store.getRecord<Run>(domain,seq);
-     if(!next||next.discussionTurn!==turn||!controls(next).canSend)throw fail('任务状态已改变，请刷新后重试');
-     discuss(next,message);
-    }
    }else if(message)discuss(r,message);
    return {ids:[seq]};
   });
@@ -517,6 +523,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  });
  async function work(r:Run,sources:Source[],info:WorkInput|undefined,action:Action,slot?:Round){
   const previous=action.type==='start'?action.previous:undefined;
+  const initialTurn=r.discussionTurn;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
   let incomplete:string|undefined,planned=false;
@@ -546,7 +553,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
-    const stream=pi?piStream(entry=>events.append(r.seq,version,entry)):undefined;
+    const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge):undefined;
     if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
@@ -635,9 +642,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    let draft:Analysis['draft']|undefined;
    const pinInputs=()=>{
     if(!pin)return;
-    pin.binding=bind(r,sources,info,bases);
-    if(info.materials)delete pin.scope;
-    history.write(r.seq,pin);
+    // Checkout and evidence collection may span several inline messages.
+    const current=history.read(r.seq);
+    current.binding=bind(r,sources,info,bases);
+    if(info.materials)delete current.scope;
+    history.write(r.seq,current);
    };
    if(first){
     if(!checkout&&pin?.binding!==bind(r,sources,info,bases))throw new FixError('分析输入或仓库基线已变化，请重新发起分析');
@@ -656,34 +665,57 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    if(action.type!=='approve'){
     const names=sources.map(s=>s.name);
-    const discussion=action.type==='discuss'?history.context(r.seq,action.message):undefined;
-    const instruction=discussion?.接续要求??discussion?.本轮消息;
     const evidence=agentInput(info,action.type==='revise'?action.note:r.note);
-    const context=()=>{
-     signal.throwIfAborted();checkEvidence(names);
-     // Capture the excerpt only when building a request, never at queue time.
-     if(!info.agent&&first){
-      info.agent=evidence.preview;
-      saveInput(r,info);
-     }
-     return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion});
-    };
     const search=first&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>{signal.throwIfAborted();pinInputs();saveInput(r,info);}):undefined;
-    stage('Agent 开始只读分析',discussion?'我会结合本轮消息和已有资料，核对相关代码。':action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
+    stage('Agent 开始只读分析',action.type==='discuss'?'我会结合本轮消息和已有资料，核对相关代码。':action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
      names.length>1?'我会对照 '+names.length+' 个仓库的代码，检查调用关系，确认问题出在哪个仓库。':
      '我会结合问题描述和目标分支的代码，查找原因和需要修改的位置。');
-    const resume=first&&discussion&&instruction==='';
-    const analysis=await withKnowledgeChannel(search,signal,async env=>{
-     if(discussion&&!resume)return discussCode(sources.length>1?parent:r.dir,run,context,names,env);
-     return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
-    });
-    signal.throwIfAborted();
-    stage('answer' in analysis?'核对答复':'校验修复方案','核对分析资料、目标仓库和代码基线。');
-    checkEvidence(names);
-    const after=await inspectSources(parent,sources,r.branch,run,false);
-    signal.throwIfAborted();
-    if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
+    const dir=sources.length>1?parent:r.dir;
+    const discussionContext=()=>action.type==='discuss'||r.discussionTurn!==initialTurn?history.context(r.seq):undefined;
+    let partial:{answer:string}|(ReturnType<typeof publicAnalysis>&{repo:string})|undefined;
+    let analysis:Awaited<ReturnType<typeof discussCode>>;
+    for(;;){
+     signal.throwIfAborted();
+     const discussion=discussionContext();
+     const resume=first&&discussion?.接续要求==='';
+     const context=()=>{
+      signal.throwIfAborted();checkEvidence(names);
+      if(!info.agent&&first){
+       info.agent=evidence.preview;
+       saveInput(r,info);
+      }
+      return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,
+       上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&action.type!=='discuss'?true:undefined});
+     };
+     const inbox=slot?discussionInbox():undefined;
+     if(slot&&inbox)slot.inbox=inbox;
+     let result:typeof analysis|undefined;
+     try{
+      result=await withKnowledgeChannel(search,signal,async env=>{
+       if(discussion&&!resume)return discussCode(dir,run,context,names,env);
+       if(inbox)return liveReview(dir,run,context,names,env,inbox);
+       return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
+      },inbox?.subscribe);
+     }catch(error){
+      // An obsolete, malformed reply must not consume a newer request.
+      // Never replay a failed command, cancelled task or invalid workspace.
+      if(!inbox?.pending()||signal.aborted||failedCommand||!(error instanceof FixError))throw error;
+     }
+     signal.throwIfAborted();
+     stage(result&&'answer' in result?'核对答复':'校验修复方案','核对分析资料、目标仓库和代码基线。');
+     checkEvidence(names);
+     const after=await inspectSources(parent,sources,r.branch,run,false);
+     signal.throwIfAborted();
+     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
+     // A supplement may arrive during final validation, after Pi exited,
+     // or on a CLI without steering. Fold only the public summary forward.
+     if(result&&!inbox?.pending()){analysis=result;break;}
+     if(result)partial='answer' in result?result:{repo:result.repo,...publicAnalysis(result.summary)};
+     stage('接续分析','已保留前面核实的资料，正在结合补充消息分析。');
+    }
+    const current=discussionContext();
+    const instruction=current?.接续要求??current?.本轮消息;
     if('answer' in analysis){
      if(!slot)throw new FixError('缺少讨论轮次');
      slot.reply=analysis.answer;
@@ -695,11 +727,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
     version=(r.plan?.version??0)+1;
     const next:Run={...r,repo:selected.name,dir:resolve(parent,selected.name)};
-    if(action.type==='revise')next.note=action.note;
-    else if(instruction){
-     const updated=[r.note,instruction].filter(Boolean).join('\n');
-     next.note=updated.length<=4000?updated:instruction;
-    }
+    if(instruction){
+     const updated=[action.type==='revise'?'':r.note,instruction].filter(Boolean).join('\n');
+     // The input summary field has a 4,000 character limit. Full messages
+     // remain in the discussion, even when several long inputs are combined.
+     next.note=Array.from(updated).slice(-4000).join('');
+    }else if(action.type==='revise')next.note=action.note;
     // Publish the plan, matching draft, input snapshot and completed turn
     // together. A restart must never pair V1 with V2's edit proposal.
     transaction(()=>{
@@ -707,7 +740,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      events.append(r.seq,version,{kind:'result',title:'定位结果',body:analysis.summary.cause});
      events.append(r.seq,version,{kind:'result',title:'建议修改',body:analysis.summary.solution});
      if(!next.review&&analysis.automatic)return;
-     if(action.type==='revise'||action.type==='discuss')saveInput(next,{...info,agent:evidence.preview});
+     if(action.type==='revise'||current)saveInput(next,{...info,agent:evidence.preview});
      next.review=true;
      if(r.plan)next.previousPlan=r.plan;
      next.plan={...analysis.summary,baseSha:selected.sha,version};
@@ -763,16 +796,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     catch{app.log.warn('未完成的检出目录无法移开，后续拉取将拒绝复用。');}
    }
    if(slot?.intent){
-    const interrupted=slot.intent==='interrupted';
     r.state=slot.restore;
-    r.message=interrupted?'已打断本轮分析，等待处理新消息':r.plan?'本轮已停止，保留原方案':'本轮已停止，可发送消息继续';
-    stage(interrupted?'本轮已打断':'本轮已停止',r.message);return;
+    r.message=r.plan?'本轮已停止，保留原方案':'本轮已停止，可发送消息继续';
+    stage('本轮已停止',r.message);return;
    }
    reason=failureReason(error,signal.aborted);
    // A stale baseline cannot be fixed by resending a chat message. Keep the
    // original history, but expose the existing manual reanalysis action.
    const changed=action.type==='discuss'&&!r.plan&&error instanceof FixError&&/已变化|已变更|工作区有其他改动/.test(error.message);
-   if(slot&&!changed&&(action.type==='discuss'||signal.aborted&&r.plan)){
+   if(slot&&!changed&&(action.type==='discuss'||r.plan&&(signal.aborted||r.discussionTurn!==initialTurn))){
     r.state=slot.restore;
     r.message=signal.aborted?'服务关闭，本轮讨论已中断':'本轮讨论失败，'+reason;
     return;

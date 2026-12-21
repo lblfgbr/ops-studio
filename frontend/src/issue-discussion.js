@@ -1,6 +1,6 @@
 // Turns reference the execution stream by sequence. Only the task drawer owns
 // a stream; expanding a trace or playing it back never contacts the server.
-const statuses={running:'正在分析',stopped:'已停止',interrupted:'已打断',answered:'分析过程',planned:'分析过程',failed:'分析失败'};
+const statuses={running:'正在分析',continued:'分析过程',stopped:'已停止',interrupted:'已打断',answered:'分析过程',planned:'分析过程',failed:'分析失败'};
 const stamp=r=>[r.discussion.turn,r.discussion.canSend,r.discussion.canStop,r.plan?.version,r.state].join('/');
 const version=r=>r.plan?.version??0;
 const editable=r=>!r.superseded&&['排队中','分析中','等待补充','待确认','已暂缓'].includes(r.state)&&r.discussion?.canSend;
@@ -34,6 +34,8 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   return (partial?'仅保留最近的记录'+(count?' · '+count+' 步':''):count+' 步')+duration(turn);
  }
  function trace(c,turn,last){
+  // A message can arrive before the first event in this segment.
+  if(turn.status==='continued'&&turn.end<turn.start)return '';
   const events=traceRows(c,turn),live=turn.status==='running';
   const stopped=turn.status==='stopped'||turn.status==='interrupted';
   return `<section class="cd-trace" data-trace="${turn.id}" data-status="${turn.status}">
@@ -138,9 +140,13 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   const {s,field,composer}=c,r=s.run;
   const busy=stoppable(r),text=field.value.trim(),stop=busy&&!text;
   const action=composer.querySelector('.cd-actions button');
-  composer.hidden=!s.wide||!editable(r);
-  field.placeholder=busy?'输入新要求并发送，打断本轮分析…':r.state==='等待补充'?'补充要求，或发送“继续”重新分析…':'问问 Agent，或告诉它哪里需要调整…';
-  composer.querySelector('.cd-actions span').textContent=busy?(text?'发送将打断本轮分析':'分析中 · 可随时打断'):'确认前不会修改代码';
+  const waiting=r.state==='等待补充';
+  composer.hidden=!editable(r);
+  field.parentElement.toggleAttribute('data-busy',busy);
+  field.placeholder=s.wide?
+   busy?'补充要求或追问，Agent 会接着分析…':waiting?'补充要求，或发送“继续”…':'问问 Agent，或告诉它哪里需要调整…':
+   busy?'补充要求或追问…':waiting?'补充要求或发送“继续”…':'追问或调整方案…';
+  composer.querySelector('.cd-actions span').textContent=busy?(text?'发送后接着分析':'分析中 · 可随时补充'):'确认前不会修改代码';
   action.dataset.cd=stop?'stop':'send';action.textContent=stop?'停止':'发送';
   action.disabled=!c.ready||c.posting||!editable(r)||!stop&&!text;
   const panel=s.area.closest('.iq-panel');
@@ -192,6 +198,8 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    field.oninput=()=>{
     if(field.value)drafts.set(s.run.seq,field.value);else drafts.delete(s.run.seq);
     controls(c);
+    // A second line or the send hint can reduce the inline output height.
+    if(s.follow)s.box.scrollTop=s.box.scrollHeight;
    };
   }
   const c=current;
@@ -215,11 +223,13 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    context.before(fold);fold.append(context);
    fold.ontoggle=()=>{c.inputs=fold.open};
   }else if(!s.wide&&history)history.replaceWith(context);
-  s.area.querySelector('.iq-output-tools').hidden=s.wide&&editable(s.run);
+  s.area.querySelector('.iq-output-tools').hidden=editable(s.run);
   controls(c);
  }
  function focus(s){
-  if(current?.s===s&&editable(s.run))current.field.focus({preventScroll:true});
+  if(current?.s!==s||!editable(s.run))return;
+  current.composer.scrollIntoView?.({block:'nearest'});
+  current.field.focus({preventScroll:true});
  }
  function stop(){
   if(!current)return;
@@ -234,12 +244,14 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   feedback.textContent='';
   endReplay(c);
   c.posting=true;controls(c);
+  if(!stop)focus(s);
   try{
    await submitDiscussion(run,stop?'stop':'discussion',body,()=>{
     if(!stop&&field.value.trim()===message){
      field.value='';drafts.delete(run.seq);
     }
     s.follow=true;s.top=0;
+    if(s.wide)s.previousOutput={top:0,follow:true};
    });
   }catch(e){
    if(!connected(c))return;

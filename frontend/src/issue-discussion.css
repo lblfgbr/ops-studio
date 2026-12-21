@@ -30,6 +30,8 @@
 .ix #ixdialog .cd-events .kc-icon,.ix #ixdialog .cd-events svg{width:12px;height:12px}
 .ix #ixdialog .cd-events li p{margin:2px 0 0;color:#536d63;font-size:13px;line-height:1.65}
 .ix #ixdialog .cd-events .cd-live{color:var(--iq-green)}
+.ix #ixdialog .cd-trace[data-status=failed] summary,.ix #ixdialog .cd-events .cd-error{color:#aa352a}
+.ix #ixdialog .cd-events .cd-error>span{background:#ffebe6;color:inherit}
 .ix #ixdialog .cd-events .cd-live>span:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--iq-green)}
 @media (prefers-reduced-motion:no-preference){
  .ix #ixdialog .cd-events .cd-live>span:after{animation:iq-working 1.3s ease-in-out infinite}
@@ -55,9 +57,42 @@
 .ix #ixdialog .cd-actions [data-cd=stop]:enabled:hover{background:var(--kc-bg)}
 .ix #ixdialog .cd-actions button:disabled{opacity:.48;cursor:default}
 .ix #ixdialog .cd-actions button:enabled:hover{box-shadow:0 0 0 3px #18776020}
+.ix #ixdialog .iq-stream:has(.cd-composer:not([hidden])) .iq-output{padding-bottom:10px}
 .ix #ixdialog .iq-panel:has(.cd-composer:not([hidden])) .iq-output-return{max-width:750px;margin:auto}
 .ix #ixdialog .iq-output-return [data-cd=jump]{display:none}
+
+/* 普通视图在执行面板底部并排放置输入和操作，反馈单独占一行。 */
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-composer{background:transparent;padding:8px 2px 13px}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box{
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:5px 10px;
+ padding:7px 8px 7px 12px;background:var(--kc-card);border-radius:12px
+}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box textarea{
+ grid-area:1/1;line-height:22px;min-height:34px;height:34px;max-height:98px;padding:6px 0;scrollbar-width:thin
+}
+@supports (field-sizing:content){
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box textarea{field-sizing:content;height:auto}
+}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-actions{display:contents}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-actions button{grid-area:1/2;padding:6px 15px;min-height:34px}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-actions span{display:none}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box .cd-feedback:empty{grid-area:1/1}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box .cd-feedback:not(:empty){grid-column:1/-1;margin:0}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box[data-busy] .cd-feedback:empty+.cd-actions:has([data-cd=send]) span{display:block;grid-column:1/-1;font-size:12px}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-transcript{padding-top:3px}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-plan{padding:10px 12px}
+.ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-trace summary{gap:5px}
+@media (max-height:700px){
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box textarea{max-height:56px}
+}
+@container iq-drawer (min-width:821px){
+ .ix #ixdialog .iq-activity[data-output-view=output]:has(.cd-composer){min-height:280px}
+ .ix #ixdialog .iq-panel:has([data-output-view=output] .cd-composer:not([hidden])) .iq-foot [data-cd=open]{display:none}
+}
 @container iq-drawer (max-width:820px){
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .iq-activity:has(.cd-composer){height:clamp(275px,80cqh,600px);flex:none}
+ .ix #ixdialog .iq-panel[data-stage=analysis] .iq-review-grid:not([data-pi-wide]) .iq-activity:has(.cd-composer){height:clamp(190px,100cqh - 145px,620px)}
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-composer{padding-block:6px 9px}
  .ix #ixdialog .iq-panel:has([data-output-view=output]) .iq-output-return [data-cd=jump]:not([hidden]){display:block;padding:6px 0;color:var(--iq-green);min-width:auto}
  .ix #ixdialog .iq-panel:has([data-output-view=output]) .iq-output-return [data-cd=jump]:not([hidden])+span{display:none}
 }
@@ -72,8 +107,13 @@
  .ix #ixdialog .cd-box{padding:8px}
  .ix #ixdialog .cd-plan{padding:10px 12px}
 }
+@container (max-height:390px){
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box textarea{max-height:56px}
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box:has(.cd-feedback:not(:empty)) textarea{max-height:34px}
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide]) .cd-box .cd-feedback:not(:empty){max-height:3.2em}
+}
 @container (max-height:320px){
- .ix #ixdialog .iq-activity[data-output-view=output]:has(.cd-composer:not([hidden])){min-height:280px}
+ .ix #ixdialog [data-pi-wide] .iq-activity[data-output-view=output]:has(.cd-composer:not([hidden])){min-height:280px}
  .ix #ixdialog .cd-composer{padding-block:5px}
  .ix #ixdialog .cd-box textarea{height:33px}
 }

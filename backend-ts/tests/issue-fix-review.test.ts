@@ -10,7 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
-import {runProcess,type ProcessResult} from '../src/infrastructure/process.js';
+import {runProcess,type PiKnowledgeEnv,type ProcessResult} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {agentInput} from '../src/modules/issues/agent-input.js';
@@ -47,7 +47,7 @@ async function git(cwd:string,...args:string[]){
 
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
  occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
-type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>,signal:AbortSignal,input:string)=>Promise<ProcessResult>;
+type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>,signal:AbortSignal,input:string,env?:PiKnowledgeEnv)=>Promise<ProcessResult>;
 async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture,pi?:PiFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
@@ -115,18 +115,23 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
    assert.equal(args[args.indexOf('--mode')+1],'json');
    const tools=args[args.indexOf('--tools')+1],extension=args.indexOf('--extension');
    if(port||token){
-    assert.ok(materials?.search&&port&&token);
+    assert.ok(port&&token);
     assert.match(port,/^\d{1,5}$/);
     assert.ok(extension>=0);
     assert.match(args[extension+1]!,/[\\/]pi-issue-knowledge\.js$/);
-    assert.equal(tools,'read,grep,find,ls,experience_search');
     assert.ok(!args.join(' ').includes(token)&&!input?.includes(token));
-    await materials.search(port,token);
+    if(env?.OPS_ISSUE_STEER==='only'){
+     assert.equal(tools,'read,grep,find,ls');
+    }else{
+     assert.ok(materials?.search);
+     assert.equal(tools,'read,grep,find,ls,experience_search');
+     await materials.search(port,token);
+    }
    }else{
     assert.equal(extension,-1);
     assert.equal(tools,'read,grep,find,ls');
    }
-   if(pi){assert.ok(_line&&_signal);return pi(_line,_signal,input??'');}
+   if(pi){assert.ok(_line&&_signal);return pi(_line,_signal,input??'',env);}
    if(customPlan)return ok(typeof customPlan==='function'?customPlan(state.analyses):customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
@@ -843,7 +848,7 @@ test('只读分析初次未命中时 Pi 可按新线索连续检索，调整复�
  assert.ok(!publicData.includes(token)&&!JSON.stringify(saved).includes(token));
 });
 
-test('知识中心停用或经验均已撤回时 Pi 不加载检索扩展且无检索令牌',async t=>{
+test('知识中心停用或经验均已撤回时 Pi 不提供检索工具',async t=>{
  const {app,begin,post,store,documents,state}=await knowledgeFixture(t,async()=>assert.fail('不应提供检索工具'));
  const enable=(knowledge:boolean)=>app.inject({method:'PUT',url:'/api/issues/analysis',payload:{repository:true,knowledge,logs:false}});
  assert.equal((await enable(false)).statusCode,200);
@@ -1189,19 +1194,37 @@ async function waitSignal(read:()=>AbortSignal|undefined){
  assert.ok(signal,'等待只读任务进入外部调用超时');
  return signal;
 }
+function analysisGate(){
+ let release=()=>{};
+ const ready=new Promise<void>(resolve=>{release=resolve;});
+ async function wait(signal:AbortSignal){
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
+  stop.throwIfAborted();
+  await Promise.race([ready,once(stop,'abort')]);
+  stop.throwIfAborted();
+ }
+ return {release,wait};
+}
 function proposal(value:number){
  return {cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'验证默认值',edits:[
   {path:src,before:'a=1',after:'a='+value},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
  ]};
 }
-async function discussionFixture(t:TestContext,...replies:(object|'delay'|'fail')[]){
+async function discussionFixture(t:TestContext,...replies:(object|'until-stop'|'fail')[]){
  const calls:{signal:AbortSignal;input:string}[]=[];
+ const gates=new Map<number,ReturnType<typeof analysisGate>>();
+ function holdPi(n:number){
+  const gate=analysisGate();
+  gates.set(n,gate);
+  return gate.release;
+ }
  const f=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts:[]},async(line,signal,input)=>{
   const reply=replies[calls.length];
   calls.push({signal,input});
   assert.ok(reply,'不应额外调用 Agent');
+  await gates.get(calls.length)?.wait(signal);
   if(reply==='fail')return {exitCode:1,output:'private-error'};
-  if(reply==='delay'){
+  if(reply==='until-stop'){
    // Model a worker which has already buffered a tool event and a valid plan when it is stopped.
    if(!signal.aborted)await once(signal,'abort',{signal:AbortSignal.timeout(10000)});
    await delay(20);
@@ -1225,7 +1248,7 @@ async function discussionFixture(t:TestContext,...replies:(object|'delay'|'fail'
   assert.equal(response.statusCode,expected,response.body);
   if(expected===200)assert.deepEqual(response.json(),{ids:[seq]});
  }
- return {...f,calls,entered,history,request};
+ return {...f,calls,entered,history,request,holdPi};
 }
 
 test('方案对话只追问保留 V1，调整生成 V2，历史与实际输入对应且不泄露凭据',async t=>{
@@ -1308,7 +1331,7 @@ test('方案对话历史和追问上下文不复用初版说明中的凭据或�
 });
 
 test('方案对话暂停后单仓本地和远端一起切到新提交也不能套用旧资料',async t=>{
- const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'delay',proposal(2));
+ const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'until-stop',proposal(2));
  const start=await post('',{items:[item],review:true});
  const seq=start.json<{ids:[string]}>().ids[0];
  await entered(1);
@@ -1326,7 +1349,7 @@ test('方案对话暂停后单仓本地和远端一起切到新提交也不能�
 });
 
 test('方案对话暂停后识别配置失效可保留历史并重新发起',async t=>{
- const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'delay',proposal(2));
+ const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'until-stop',proposal(2));
  const start=await post('',{items:[item],review:true});
  const seq=start.json<{ids:[string]}>().ids[0];
  await entered(1);
@@ -1339,7 +1362,7 @@ test('方案对话暂停后识别配置失效可保留历史并重新发起',asy
 });
 
 test('方案对话停止初次定位后等待补充，忽略迟到结果，继续仍从 V1 审阅',async t=>{
- const {app,post,wait,history,request,entered,state,store}=await discussionFixture(t,'delay',proposal(2));
+ const {app,post,wait,history,request,entered,state,store}=await discussionFixture(t,'until-stop',proposal(2));
  const started=await post('',{items:[item],review:true});
  const seq=started.json<{ids:[string]}>().ids[0],signal=await entered(1);
  const live=await history(seq);
@@ -1407,29 +1430,35 @@ test('方案对话中止拉取后继续，首次重拉失败仍可再次继续�
  assert.deepEqual(contents.sort(),['failed','interrupted']);
 });
 
-test('多仓方案对话打断拉取后按所选服务接续，切换修复仓仍复用同一份资料',async t=>{
+test('多仓方案对话在检出期间补充消息不重拉代码，切换修复仓仍复用所选服务和资料',async t=>{
  const {post,wait,history,request,hooks,dependencies,state,store,calls}=await discussionFixture(t,
   {answer:'先检查配置。'},{...proposal(2),repository:'Other'},{...proposal(3),repository:'Demo'});
  dependencies.push({name:'Demo',url:'https://szv.codehub.huawei.com/o/Demo.git',role:'',shared:false});
  const repositories=['Other','Demo'],services=['指定服务'];
  store.putRecord('issue-analysis-links','故障助手',{moduleName:'故障助手',scopes:['指定服务','未选服务'].map(service=>
   ({service,repositories,folders:[],documents:[]}))});
- const clones:AbortSignal[]=[];
+ const clones:AbortSignal[]=[],gate=analysisGate();
  hooks.beforeClone=async(_,signal)=>{
   clones.push(signal);
-  if(clones.length===2){
-   await once(signal,'abort',{signal:AbortSignal.timeout(10000)});
-   signal.throwIfAborted();
-  }
+  if(clones.length===2)await gate.wait(signal);
  };
  const response=await post('',{items:[{id:item.id,branch:item.branch,repositories,materials:{services}}],review:true});
  assert.equal(response.statusCode,200,response.body);
  const seq=response.json<{ids:[string]}>().ids[0],signal=await waitSignal(()=>clones[1]);
- await request(seq,1,0,'先解释如何检查');
+ try{
+  await request(seq,1,0,'先解释如何检查');
+  const live=await history(seq);
+  assert.equal(live.turn,2);
+  assert.deepEqual(live.turns.map(t=>t.status),['continued','running']);
+  assert.ok(!signal.aborted);
+  assert.equal(calls.length,0);
+ }finally{gate.release();}
  const paused=await wait(seq);
- assert.ok(signal.aborted);
+ assert.ok(!signal.aborted);
+ assert.equal(calls.length,1);
+ assert.ok(calls[0]!.input.includes('"本轮消息":"先解释如何检查"'));
  assert.equal(paused.state,'等待补充',paused.message);
- assert.deepEqual((await history(seq)).turns.map(t=>t.status),['interrupted','answered']);
+ assert.deepEqual((await history(seq)).turns.map(t=>t.status),['continued','answered']);
  const snapshot=()=>store.getRecord<{materials:Materials}>('issue-fix-input',seq)?.materials;
  const materials=snapshot();
  assert.ok(materials);
@@ -1449,7 +1478,7 @@ test('多仓方案对话打断拉取后按所选服务接续，切换修复仓�
  assert.deepEqual((await history(seq)).turns.slice(-2).map(row=>row.plan?.repo),repositories);
  assert.equal(await git(first.dir,'status','--porcelain'),'');
  assert.equal(await git(second.dir,'status','--porcelain'),'');
- assert.deepEqual([clones.length,state.analyses,state.uploads],[4,3,0]);
+ assert.deepEqual([clones.length,state.analyses,state.uploads],[2,3,0]);
  assert.equal((await post('/'+seq+'/approve',{version:2})).statusCode,200);
  const approved=await wait(seq);
  assert.equal(approved.state,'已创建 MR',approved.message);
@@ -1458,75 +1487,210 @@ test('多仓方案对话打断拉取后按所选服务接续，切换修复仓�
  assert.equal(state.uploads,1);
 });
 
-test('方案对话停止队列中的第三个任务，不打断两个正在检出的任务或占用队列位置',async t=>{
- const {post,wait,history,request,hooks,state}=await discussionFixture(t,proposal(2),proposal(2),proposal(3));
- const clones:AbortSignal[]=[];
- let release=()=>{};
- const gate=new Promise<void>(resolve=>{release=resolve;});
- hooks.beforeClone=async(_,signal)=>{clones.push(signal);await gate;};
- const items=['DTS10001','DTS10002','DTS10003'].map(id=>({...item,id}));
+test('方案对话排队中接收补充只检出和分析一次，停止另一个任务不影响队列',async t=>{
+ const {app,post,wait,history,request,hooks,state,calls}=await discussionFixture(t,proposal(2),proposal(2),proposal(4),proposal(3));
+ const clones:AbortSignal[]=[],gate=analysisGate();
+ hooks.beforeClone=async(_,signal)=>{clones.push(signal);await gate.wait(signal);};
+ const items=['DTS10001','DTS10002','DTS10003','DTS10004'].map(id=>({...item,id}));
  const response=await post('',{items,review:true});
- const [a,b,c]=response.json<{ids:[string,string,string]}>().ids;
+ const [a,b,c,d]=response.json<{ids:[string,string,string,string]}>().ids;
  try{
   await waitSignal(()=>clones[1]);
+  await request(d,1,0,'请考虑授权边界');
+  const queued=(await app.inject(base)).json<{runs:Run[]}>().runs.find(row=>row.seq===d);
+  assert.equal(queued?.state,'排队中');
+  assert.deepEqual(queued.discussion,{turn:2,canSend:true,canStop:true});
+  assert.deepEqual((await history(d)).turns.map(row=>row.status),['continued','running']);
   assert.equal((await history(c)).canStop,true);
   await request(c,1,0);
   assert.equal((await wait(c)).state,'等待补充');
   assert.equal(clones.length,2);
+  assert.equal(calls.length,0);
   assert.ok(clones.every(signal=>!signal.aborted));
- }finally{release();}
- for(const seq of [a,b])assert.equal((await wait(seq)).state,'待确认');
- assert.equal(clones.length,2);
+ }finally{gate.release();}
+ for(const seq of [a,b,d])assert.equal((await wait(seq)).state,'待确认');
+ assert.deepEqual((await history(d)).turns.map(row=>row.status),['continued','planned']);
+ assert.equal(calls.filter(c=>c.input.includes('"本轮消息":"请考虑授权边界"')).length,1);
+ assert.deepEqual([clones.length,state.analyses],[3,3]);
  await request(c,1,0,'继续');
  assert.equal((await wait(c)).state,'待确认');
- assert.deepEqual([clones.length,state.analyses,state.uploads],[3,3,0]);
+ assert.deepEqual([clones.length,state.analyses,state.uploads],[4,4,0]);
 });
 
-test('方案对话插话打断当前轮，旧请求不能停止新轮、覆盖 V2 或同时批准',async t=>{
- const {app,begin,post,wait,history,request,entered,state}=await discussionFixture(t,proposal(2),'delay',proposal(4));
- const {seq}=await begin();
- await request(seq,1,1,'把数值改大');
- const signal=await entered(2);
- const live=await history(seq);
- assert.equal(live.turn,2);assert.ok(live.canStop&&live.canSend);
- assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
- assert.equal((await post('/remove',{seqs:[seq]})).statusCode,409);
- await request(seq,1,1,'过期插话',409);
- await request(seq,1,1,undefined,409);
+for(const matched of [true,false])test('方案对话原 Pi 进程收到补充，'+(matched?'确认后直接采用答复':'确认内容不匹配时自动接续'),async t=>{
+ let connected:AbortSignal|undefined,received='',calls=0;
+ const {app,post,wait,store,mr}=await fixture(t,undefined,{},undefined,async(line,signal,input,env)=>{
+  if(++calls===2){
+   assert.ok(!matched&&input.includes('"本轮消息":"改为 6"'));
+   return {exitCode:0,output:JSON.stringify(proposal(6))};
+  }
+  assert.equal(calls,1);
+  assert.equal(env?.OPS_ISSUE_STEER,'only');
+  const response=await fetch('http://127.0.0.1:'+env.OPS_ISSUE_KNOWLEDGE_PORT+'/steer',{
+   headers:{authorization:'Bearer '+env.OPS_ISSUE_KNOWLEDGE_TOKEN},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])
+  });
+  assert.equal(response.status,200);
+  assert.ok(response.body);
+  connected=signal;
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let data='';
+  try{
+   while(!data.includes('\n')){
+    const {done,value}=await reader.read();
+    assert.ok(!done);
+    data+=decoder.decode(value,{stream:true});
+   }
+   received=z.string().parse(JSON.parse(data));
+   const send=(role:string,text:string)=>line(JSON.stringify({type:'message_end',message:{role,content:[{type:'text',text}]}}),false);
+   send('user',matched?received:received+'（其他消息）');
+   send('assistant',JSON.stringify(proposal(matched?6:8)));
+   return {exitCode:0,output:''};
+  }finally{await reader.cancel();}
+ });
+ const started=await post('',{items:[item],review:true});
+ const seq=started.json<{ids:[string]}>().ids[0],signal=await waitSignal(()=>connected);
+ const response=await post('/'+seq+'/discussion',{version:0,turn:1,message:'改为 6 token=private-extra'});
+ assert.equal(response.statusCode,200,response.body);
+ const run=await wait(seq);
+ assert.equal(run.state,'待确认',run.message);
  assert.ok(!signal.aborted);
- await request(seq,2,1,'只改为 4');
- await request(seq,2,1,undefined,409);
+ assert.equal(calls,matched?1:2);
+ assert.ok(received.includes('"本轮补充":"改为 6"'));
+ assert.equal(run.plan?.solution,'使用 6');
+ assert.equal(run.plan.version,1);
+ const record=(await app.inject(base+'/'+seq+'/discussion')).json<Discussion>();
+ assert.deepEqual(record.turns.map(row=>row.status),['continued','planned']);
+ const progress=(await app.inject(base+'/'+seq+'/progress')).body;
+ assert.doesNotMatch(JSON.stringify([record,progress,mr.events,store.getRecord('issue-fix-discussion',seq)]),/消息编号|private-extra|使用 8/);
+});
+
+test('方案对话初次定位已发出时补充要求，沿用检出和截图摘要，最终只产生 V1',async t=>{
+ const {app,post,request,history,holdPi,entered,calls,wait,mr,store}=await discussionFixture(t,proposal(9),proposal(5));
+ const release=holdPi(1);
+ const response=await post('',{items:[item],review:true,note:'保留已有行为'});
+ const seq=response.json<{ids:[string]}>().ids[0],signal=await entered(1);
+ try{
+  assert.ok(calls[0]!.input.includes('"要求":"保留已有行为"'));
+  assert.ok(!calls[0]!.input.includes('请改为 5'));
+  await request(seq,1,0,'请改为 5');
+  assert.ok(!signal.aborted);
+  assert.equal(calls.length,1);
+  assert.deepEqual((await history(seq)).turns.map(row=>row.status),['continued','running']);
+  assert.equal(store.getRecord('issue-fix-draft',seq),undefined);
+ }finally{release();}
+ const finished=await wait(seq);
+ assert.equal(finished.state,'待确认',finished.message);
+ assert.equal(finished.plan?.version,1);
+ assert.equal(finished.plan.solution,'使用 5');
+ assert.equal(finished.previousPlan,undefined);
+ assert.equal(mr.calls.filter(c=>c==='git clone').length,1);
+ assert.equal(calls.length,2);
+ for(const text of ['"要求":"保留已有行为"','请改为 5','摘要一','摘要二','使用 9'])assert.ok(calls[1]!.input.includes(text),text);
+ const saved=(await app.inject(base+'/'+seq+'/input')).json<{input:{note:string}}>();
+ assert.equal(saved.input.note,'保留已有行为\n请改为 5');
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['continued','planned']);
+});
+
+test('方案对话连续补充不终止正在分析的 Pi，未送达的要求合并接续且只发布最终 V2',async t=>{
+ const partial={...proposal(99),solution:'使用 99 token=private-partial'};
+ const {app,begin,post,wait,history,request,entered,state,store,calls,holdPi}=await discussionFixture(t,proposal(2),partial,proposal(4));
+ const first=await begin(),{seq}=first,draft=store.getRecord('issue-fix-draft',seq);
+ const release=holdPi(2),finish=holdPi(3);
+ await request(seq,1,1,'把数值改大');
+ const signal=await entered(2),messages=['保留现有接口','只改为 4'] as const;
+ try{
+  const live=await history(seq);
+  assert.equal(live.turn,2);assert.ok(live.canStop&&live.canSend);
+  assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+  assert.equal((await post('/remove',{seqs:[seq]})).statusCode,409);
+  await request(seq,2,1,messages[0]+' token=private-extra');
+  await request(seq,2,1,'过期插话',409);
+  await request(seq,2,1,undefined,409);
+  await request(seq,3,1,messages[1]);
+  const pending=await history(seq);
+  assert.equal(pending.turn,4);
+  assert.deepEqual(pending.turns.map(r=>r.status),['planned','continued','continued','running']);
+  assert.deepEqual(pending.turns.slice(2).map(r=>r.message),messages);
+  assert.ok(!signal.aborted);
+  assert.equal(calls.length,2);
+ }finally{release();}
+ try{
+  await entered(3);
+  assert.ok(!signal.aborted);
+  const line=calls[2]!.input.split('\n').find(s=>s.startsWith('{')&&s.includes('"前序分析":'));
+  assert.ok(line);
+  const next=z.object({本轮消息:z.string(),前序分析:z.object({solution:z.string()})}).parse(JSON.parse(line));
+  assert.equal(next.本轮消息,['把数值改大',...messages].join('\n'));
+  assert.equal(next.前序分析.solution,'使用 99');
+  assert.doesNotMatch(line,/private-(partial|extra)|assertEquals|过期插话/);
+  assert.deepEqual(store.getRecord('issue-fix-draft',seq),draft);
+  assert.deepEqual(store.getRecord<Run>('issue-fix',seq)?.plan,first.plan);
+  assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+ }finally{finish();}
  const revised=await wait(seq);
- assert.ok(signal.aborted);
  assert.equal(revised.state,'待确认',revised.message);
  assert.equal(revised.plan?.version,2);assert.equal(revised.plan.solution,'使用 4');
+ assert.deepEqual(revised.previousPlan,first.plan);
  const record=await history(seq);
- assert.deepEqual(record.turns.map(r=>r.status),['planned','interrupted','planned']);
- assert.equal(record.turns[1]?.plan,undefined);
- assert.equal(record.turns[2]?.message,'只改为 4');
- assert.doesNotMatch(JSON.stringify(record)+(await app.inject(base+'/'+seq+'/progress')).body,/Obsolete|使用 99/);
+ assert.deepEqual(record.turns.map(r=>r.status),['planned','continued','continued','planned']);
+ assert.deepEqual(record.turns.flatMap(r=>r.plan?[r.plan.version]:[]),[1,2]);
+ const progress=(await app.inject(base+'/'+seq+'/progress')).body;
+ assert.doesNotMatch(JSON.stringify(record)+progress,/使用 99|private-(partial|extra)/);
+ assert.equal(progress.match(/方案 V2 已生成/g)?.length,1);
  assert.deepEqual([state.analyses,state.tests,state.uploads],[3,0,0]);
 });
 
-test('方案对话暂缓后停止或调用失败保留原草稿，追问后仍可批准 V1',async t=>{
- const {begin,wait,post,history,request,entered,store,state,calls}=await discussionFixture(t,proposal(2),'delay','fail',{answer:'测试需要覆盖初始化。'});
+test('方案对话补充追问后将前次未发布的答复交给新请求，只展示最终解释',async t=>{
+ const {begin,request,entered,holdPi,calls,wait,history,app}=await discussionFixture(t,proposal(2),
+  {answer:'前次分析的线索 token=private-answer'},{answer:'只在首次初始化时读取。'},{answer:'请查看构造函数。'});
+ const first=await begin(),{seq}=first,release=holdPi(2);
+ try{
+  await request(seq,1,1,'默认值是如何读取的？');
+  const signal=await entered(2);
+  await request(seq,2,1,'每次调用都读取吗？');
+  assert.ok(!signal.aborted);
+  assert.equal(calls.length,2);
+ }finally{release();}
+ assert.deepEqual((await wait(seq)).plan,first.plan);
+ assert.equal(calls.length,3);
+ const next=calls[2]!.input;
+ assert.match(next,/"前序分析":.*前次分析的线索/);
+ assert.ok(next.includes('"本轮消息":"默认值是如何读取的？\\n每次调用都读取吗？"'));
+ assert.doesNotMatch(next,/private-answer/);
+ const record=await history(seq);
+ assert.deepEqual(record.turns.map(r=>r.status),['planned','continued','answered']);
+ assert.equal(record.turns[2]?.reply,'只在首次初始化时读取。');
+ assert.doesNotMatch(JSON.stringify(record)+(await app.inject(base+'/'+seq+'/progress')).body,/前次分析的线索|private-answer/);
+ await request(seq,3,1,'在哪里核实？');
+ assert.deepEqual((await wait(seq)).plan,first.plan);
+ const line=calls[3]!.input.split('\n').find(s=>s.startsWith('{')&&s.includes('"历史对话":'));
+ assert.ok(line);
+ const prior=JSON.stringify(z.object({历史对话:z.array(z.unknown())}).parse(JSON.parse(line)).历史对话);
+ for(const text of ['默认值是如何读取的？','每次调用都读取吗？','只在首次初始化时读取。'])assert.ok(prior.includes(text),text);
+ assert.doesNotMatch(prior,/前次分析的线索|在哪里核实/);
+});
+
+test('方案对话补充后手动停止才取消，继续时保留全部未完成要求，失败回退到暂缓草稿',async t=>{
+ const {begin,wait,post,history,request,entered,store,state,calls}=await discussionFixture(t,proposal(2),'until-stop','fail',{answer:'测试需要覆盖初始化。'});
  const first=await begin(),{seq}=first,draft=store.getRecord('issue-fix-draft',seq);
  assert.equal((await post('/'+seq+'/hold',{version:1})).statusCode,200);
  await request(seq,1,1,'再调整一下');
  const signal=await entered(2);
- await request(seq,2,1);
+ await request(seq,2,1,'不要改接口');
+ assert.ok(!signal.aborted);
+ await request(seq,3,1);
  assert.equal((await wait(seq)).state,'已暂缓');
  assert.ok(signal.aborted);
- await request(seq,2,1,'继续');
+ await request(seq,3,1,'继续');
  const failed=await wait(seq);
- assert.ok(calls[2]?.input.includes('"接续要求":"再调整一下"'));
+ assert.ok(calls[2]?.input.includes('"接续要求":"再调整一下\\n不要改接口"'));
  assert.equal(failed.state,'已暂缓',failed.message);
  assert.deepEqual(failed.plan,first.plan);
  assert.deepEqual(store.getRecord('issue-fix-draft',seq),draft);
- await request(seq,3,1,'需要补什么测试？');
+ await request(seq,4,1,'需要补什么测试？');
  const answered=await wait(seq);
  assert.deepEqual(answered.plan,first.plan);
- assert.deepEqual((await history(seq)).turns.map(row=>row.status),['planned','stopped','failed','answered']);
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['planned','continued','stopped','failed','answered']);
  assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
  const done=await wait(seq);
  assert.equal(done.state,'已创建 MR',done.message);
@@ -1552,7 +1716,7 @@ test('方案对话写入新草稿失败时回滚本轮方案和分析输入，�
 });
 
 test('方案对话中重启仅标记本轮中断，恢复暂缓方案和草稿，不自动重放',async t=>{
- const {begin,post,request,entered,store}=await discussionFixture(t,proposal(2),'delay');
+ const {begin,post,request,entered,store}=await discussionFixture(t,proposal(2),'until-stop');
  const first=await begin(),{seq}=first;
  assert.equal((await post('/'+seq+'/hold',{version:1})).statusCode,200);
  await request(seq,1,1,'请补充验证计划');
