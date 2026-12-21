@@ -53,6 +53,68 @@ test('分类读取最终回答并规范化列表和来源，保留方案及截�
  assert.equal(reviewed.category?.result?.分类,'易用性');
 });
 
+test('分类和独立复核局部修正 JSON 分隔符及裸换行，不改写引文、转义字符和信息初判',async t=>{
+ const quote='标题：缺少“阶段日志”，原文有 ,} 和 ,] 以及 "引号" 与 \\n';
+ const reply='{"分类"："易用性"，"置信度":"高","理由":"难以排障","分析依据":['+JSON.stringify(quote)+',],'+
+  '"方案":"补充日志\n记录\t阶段","信息初判":{"问题描述":{"状态":"清晰","说明":"标题已说明排障困难"}},}';
+ const {requests}=mockModels(t,[reply,other,reply]);
+ for(const total of [1,3]){
+  const ai=await run();
+  assert.equal(requests.length,total);
+  const result=ai.category?.result;
+  assert.equal(result?.分类,'易用性');
+  assert.deepEqual(result.分析依据,[quote]);
+  assert.equal(result.方案,'补充日志\n记录\t阶段');
+  assert.equal(result.信息初判?.问题描述.状态,'清晰');
+ }
+ assert.match(requests[2]!,/独立复核/);
+});
+
+const compactAnswer=['【分类开始】','分类：易用性','置信度：高','理由：难以排障','依据一：标题：缺少阶段日志',
+ '依据二：标题：建议补充记录','方案：补充记录','【分类结束】'].join('\n');
+const brokenAnswer='{"分类":"功能单","理由":"引用"private-reply"失败"}';
+
+test('分类语法错误或截断时仅用原单据纠正一次，短格式保留证据检查，也可接收完整 JSON',async t=>{
+ const missingImage=compactAnswer.replace('标题：建议补充记录','截图：缺少记录');
+ const {requests}=mockModels(t,[brokenAnswer,compactAnswer,'{"分类":"功能单"',missingImage,brokenAnswer,kind]);
+ const corrected=await run();
+ assert.equal(requests.length,2);
+ const [first,retry]=requests.map(body=>JSON.parse(body).messages);
+ assert.match(retry[0].content,/【分类开始】[\s\S]*【分类结束】/);
+ assert.deepEqual(retry[1],first[1]);
+ assert.ok(retry[1].content.includes(ticket.title));
+ assert.doesNotMatch(requests[1]!+JSON.stringify(corrected),/private-reply/);
+ const result=corrected.category?.result;
+ assert.equal(result?.分类,'易用性');
+ assert.equal(result.置信度,'高');
+ assert.deepEqual(result.分析依据,['标题：缺少阶段日志','标题：建议补充记录']);
+ assert.equal(result.方案,'补充记录');
+ assert.ok(result.信息初判);
+ const uncertain=await run();
+ assert.equal(requests.length,4);
+ assert.match(requests[3]!,/【分类开始】/);
+ assert.equal(uncertain.category?.result?.置信度,'低');
+ assert.ok(uncertain.category.sources.includes('引用了未提供的截图'));
+ assert.equal((await run()).category?.result?.分类,'易用性');
+ assert.equal(requests.length,6);
+});
+
+test('短格式仅在纠正时有效，拒绝缺行、不完整及冲突的回答和重复分类键',async t=>{
+ const duplicate='{"\\u5206\\u7c7b":"性能单",'+JSON.stringify(kind).slice(1);
+ const invalid=[compactAnswer.replace('依据二：标题：建议补充记录\n',''),compactAnswer.replace('【分类结束】',''),
+  compactAnswer.replace('置信度：高','分类：性能单\n置信度：高'),JSON.stringify(kind)+'\n'+compactAnswer,duplicate];
+ const {requests}=mockModels(t,[compactAnswer,kind,...invalid.flatMap(answer=>[brokenAnswer,answer])]);
+ assert.equal((await run()).category?.result?.分类,'易用性');
+ assert.equal(requests.length,2);
+ for(const answer of invalid){
+  const ai=await run();
+  assert.equal(ai.category?.result,null,answer);
+  assert.ok(ai.category.error);
+  assert.doesNotMatch(ai.category.error,/private-reply/);
+ }
+ assert.equal(requests.length,2+2*invalid.length);
+});
+
 test('分类纠正只传安全的字段提示，不转发无效回答，也不采纳思考过程或冲突结论',async t=>{
  const bad={...kind,分析依据:[{来源:'标题',内容:'private-reply',其他:'不可接受'}]};
  const {requests}=mockModels(t,[bad,kind,'<think>'+JSON.stringify(kind),JSON.stringify(kind)+JSON.stringify(other)]);

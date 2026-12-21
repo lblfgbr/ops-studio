@@ -7,7 +7,8 @@ import {z} from 'zod';
 import {issueCategories as labels} from '../../../../shared/issue-categories.js';
 import {runProcess} from '../../infrastructure/process.js';
 import {complete,completeWithStatus,Models} from '../models/models.js';
-import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
+import {categoryJson,compactCategory} from './category-reply.js';
+import {businessPrompt,categoryCorrectionPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
 import {assessInformation,type InformationAssessment} from './issue-information.js';
 import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
 
@@ -93,22 +94,30 @@ async function ask(provider:Providers['text'],system:string,context:string,signa
  return {content:result.output,truncated:false};
 }
 class ResponseFormatError extends Error{}
-class OutputLimitError extends ResponseFormatError{}
-function parseReply<T>(schema:z.ZodType<T>,reply:string){
+class JsonReplyError extends ResponseFormatError{}
+class OutputLimitError extends JsonReplyError{}
+function readReply(reply:string,classifying:boolean,compact:boolean):unknown{
  // Only the final answer can supply evidence, even if a reasoning block contains valid JSON.
  let text=reply.trim();
  while(/^[^{]*?<think>/i.test(text)){
   const end=text.search(/<\/think>/i);
-  if(end<0)throw new ResponseFormatError('未收到思考过程后的最终 JSON 对象');
+  if(end<0)throw new JsonReplyError('未收到思考过程后的最终 JSON 对象');
   text=text.slice(end+'</think>'.length).trim();
+ }
+ if(compact&&(!text.includes('{')||/^【分类(?:开始|结束)】/m.test(text))){
+  const result=compactCategory(text);
+  if(!result)throw new ResponseFormatError('未收到完整的分类结果，请重新推断或手动确认问题类型');
+  return result;
  }
  const start=text.indexOf('{'),end=text.lastIndexOf('}');
  if(start<0||end<start||/[{\[]|<\/?think>/i.test(text.slice(end+1))){
-  throw new ResponseFormatError('未返回完整的 JSON 对象');
+  throw new JsonReplyError('未返回完整的 JSON 对象');
  }
- let value:unknown;
- try{value=JSON.parse(text.slice(start,end+1));}
- catch{throw new ResponseFormatError('未返回单个有效的 JSON 对象');}
+ const object=text.slice(start,end+1);
+ try{return classifying?categoryJson(object):JSON.parse(object);}
+ catch{throw new JsonReplyError('未返回单个有效的 JSON 对象');}
+}
+function validateReply<T>(schema:z.ZodType<T>,value:unknown){
  const parsed=schema.safeParse(value);
  if(parsed.success)return parsed.data;
  // Only fixed schema fields and limits may reach the retry prompt or the saved diagnostic.
@@ -122,17 +131,20 @@ function parseReply<T>(schema:z.ZodType<T>,reply:string){
  });
  throw new ResponseFormatError(problems.join('，'));
 }
-async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,attempts=2){
- let correction='';
+async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,{classify=false,attempts=2}={}){
+ let prompt=system,compact=false;
  for(let attempt=0;attempt<attempts;attempt++){
   signal.throwIfAborted();
-  const reply=await ask(provider,system+correction,context,signal);
+  const reply=await ask(provider,prompt,context,signal);
   try{
    if(reply.truncated)throw new OutputLimitError('模型输出达到长度上限');
-   return parseReply(schema,reply.content);
+   return validateReply(schema,readReply(reply.content,classify,compact));
   }catch(error){
    if(!(error instanceof ResponseFormatError)||attempt+1===attempts)throw error;
-   correction='\n上次回答未通过校验，'+error.message+'。请精简内容，按要求仅返回一个完整的 JSON 对象，不输出思考过程。';
+   compact=classify&&error instanceof JsonReplyError;
+   const hint='\n上次回答未通过校验，'+error.message+'。请精简内容，';
+   prompt=compact?categoryCorrectionPrompt+hint+'严格按八行格式作答。':
+    system+hint+'按要求仅返回一个完整的 JSON 对象，不输出思考过程。';
   }
  }
  throw Error();
@@ -237,11 +249,11 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
   try{
    const moduleName=t.manual?.module||ai.business?.result?.业务||ruleScan(t,cfg,kb).name;
    const context=JSON.stringify({...data,...references(info,'类型判断',moduleName?[moduleName]:[])});
-   let result=await structured(category,providers.text,categoryPrompt,context,signal);
+   let result=await structured(category,providers.text,categoryPrompt,context,signal,{classify:true});
    if(result.分类==='其它'){
     try{
      // One independent pass over the original evidence, with no first answer or format retries.
-     const second=await structured(category,providers.text,categoryReviewPrompt,context,signal,1);
+     const second=await structured(category,providers.text,categoryReviewPrompt,context,signal,{classify:true,attempts:1});
      if(evidenceProblem(second.分析依据,hasImages,second.理由))throw Error('invalid-evidence');
      result=second;
      info.sources.push('初判其它，已独立复核');
