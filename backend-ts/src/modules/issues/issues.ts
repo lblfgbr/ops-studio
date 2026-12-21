@@ -483,8 +483,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
    const titleChanged=row.briefDesc!==undefined&&t.title!==fresh.title;
    const hadImages=t.hasScreenshots??!!(t.ai?.images?.items?.length||t.ai?.images?.notes.length);
-   const detailChanged=fresh.hasScreenshots!==undefined&&(fresh.detail!==t.detail||fresh.hasScreenshots!==hadImages||
-    t.imageSourceKey!==undefined&&fresh.imageSourceKey!==t.imageSourceKey);
+   const textChanged=fresh.hasScreenshots!==undefined&&fresh.detail!==t.detail;
+   // A text edit does not invalidate matching screenshots. For older records
+   // without a fingerprint keep the previous conservative invalidation rule.
+   const imagesChanged=fresh.hasScreenshots!==undefined&&(fresh.hasScreenshots!==hadImages||
+    (t.imageSourceKey!==undefined?fresh.imageSourceKey!==t.imageSourceKey:hadImages&&textChanged));
    const recovered=fresh.hasScreenshots!==undefined&&t.warnings?.includes('详情未更新');
    // Preserve the account snapshot and manual source while updating DTS status.
    t.status=fresh.status;t.statusCode=fresh.statusCode;
@@ -501,26 +504,28 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     else delete t.imageSourceKey;
     if(recovered)t.warnings=t.warnings.filter(w=>w!=='详情未更新');
    }
-   if(titleChanged||detailChanged||recovered)delete t.ai?.category?.result?.信息初判;
-   // A late vision or text result must not reattach the previous detail's images.
-   const interrupt=detailChanged&&active(t.job);
+   if(titleChanged||textChanged||imagesChanged||recovered)delete t.ai?.category?.result?.信息初判;
+   // Images are read before the text stages, which re-read the current ticket.
+   // Cancel stale text inference, but let the same images finish downloading.
+   const readingText=t.job?.stage==='module'||t.job?.stage==='category';
+   const interrupt=imagesChanged&&active(t.job)||textChanged&&readingText;
    if(interrupt&&t.job)t.job.stage='interrupted';
-   if(detailChanged)delete t.ai?.images;
+   if(imagesChanged)delete t.ai?.images;
    if(row.sSolutionDesign!==undefined)t.solution=fresh.solution;
    if(row.sProdBNoName!==undefined)t.b=fresh.b;
    if(row.sProdCNoName!==undefined)t.c=fresh.c;
    if(JSON.stringify(t)!==before){
     delete t.syncKey;
     // Release only the ticket's references. Historical analyses own their previews.
-    if(detailChanged){
+    if(imagesChanged){
      store.db.exec('BEGIN IMMEDIATE');
      try{
       screenshots.replace(id,[]);
       store.putRecord('issue-data',id,t);
       store.db.exec('COMMIT');
      }catch(error){store.db.exec('ROLLBACK');throw error;}
-     if(interrupt)queue.cancel(id);
     }else store.putRecord('issue-data',id,t);
+    if(interrupt)queue.cancel(id);
     queue.changed();
    }
   }

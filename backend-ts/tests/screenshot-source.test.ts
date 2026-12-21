@@ -86,6 +86,42 @@ test('可信 HTTP 地址只用 HTTPS 读取，保留签名、去重，禁止明�
  assert.ok(results[1]&&'state' in results[1]&&results[1].state==='failed');
 });
 
+test('内网图片服务仅原始 HTTP 80 保留明文，HTTPS 不降级，非默认端口和近似域名无权访问',async t=>{
+ const host='s3-kp-szv-gen.hics.huawei.com',calls:string[]=[];
+ const hosts=process.env.OPS_DTS_IMAGE_HOSTS;
+ process.env.OPS_DTS_IMAGE_HOSTS='files.example,'+host+':8443';
+ t.after(()=>{if(hosts===undefined)delete process.env.OPS_DTS_IMAGE_HOSTS;else process.env.OPS_DTS_IMAGE_HOSTS=hosts;});
+ t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+  calls.push(url);
+  assert.equal(options.redirect,'manual');
+  assert.equal(options.credentials,'omit');
+  assert.equal(options.referrerPolicy,'no-referrer');
+  assert.equal(options.headers,undefined);
+  if(url.endsWith('/redirect'))return new Response(null,{status:302,headers:{Location:'http://'+host+'/private'}});
+  if(url.endsWith('/error'))throw Error('private');
+  return new Response(png);
+ });
+ const links=['http://'+host+':80/a?Signature=v%2B%2F&amp;Expires=1','https://'+host+'/b','http://'+host+':8443/c','http://files.example/d'];
+ const results=await run(links.map(url=>'<img src="'+url+'">').join(''));
+ assert.deepEqual(calls.sort(),['http://'+host+'/a?Signature=v%2B%2F&Expires=1','https://'+host+'/b',
+  'https://'+host+':8443/c','https://files.example/d'].sort());
+ assert.equal(results.filter(r=>'data' in r).length,4);
+ calls.length=0;
+ const denied=[host+':8080',host+'.invalid','other.hics.huawei.com','private@'+host,'sub.'+host,host+'.'];
+ for(const name of denied){
+  const [result]=await run('<img src="http://'+name+'/private">');
+  assert.ok(result&&'state' in result&&result.state==='skipped');
+  assert.doesNotMatch(result.reason,/private|huawei/);
+ }
+ assert.deepEqual(calls,[]);
+ const blocked=await run('<img src="https://'+host+'/redirect"><img src="https://'+host+'/error">');
+ assert.deepEqual(calls.sort(),['https://'+host+'/error','https://'+host+'/redirect']);
+ for(const r of blocked){
+  assert.ok('reason' in r&&r.state==='failed');
+  assert.doesNotMatch(r.reason,/private|huawei/);
+ }
+});
+
 test('仅逐跳读取可信 HTTPS 地址，独立授权非默认端口，保留目标签名，不转发请求头',async t=>{
  const hosts=process.env.OPS_DTS_IMAGE_HOSTS;
  process.env.OPS_DTS_IMAGE_HOSTS=' files.example:8443, cdn.example ';

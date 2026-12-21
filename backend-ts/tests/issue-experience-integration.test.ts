@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import {z} from 'zod';
 import {issueRoutes} from '../src/modules/issues/issues.js';
 import {ScreenshotStore} from '../src/modules/issues/screenshot-store.js';
+import {Models} from '../src/modules/models/models.js';
 import {TaskStore} from '../src/platform/store.js';
 
 const id='DTS2026121600012',base='/api/issues',path=base+'/experience';
@@ -104,7 +105,47 @@ test('转出我的待处理后按单号跟踪，保留人工修正，仅实际�
  assert.equal(list.items[0].manual.category,'功能单');
 });
 
-test('经验回查只在资料变化时清除旧初判，详情变化释放单据截图但保留任务快照',async t=>{
+test('定时回查仅改正文时清除旧初判，保留已完成识别的截图编号、摘要和原图',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const {app,store,state,post,absent}=await fixture(t);
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'text'};
+ new Models(store).save({text,vision:{...text,model:'vision',images:true,docs:false}});
+ const payload={text:true,vision:true,mrs:false};
+ assert.equal((await app.inject({method:'PUT',url:base+'/settings',payload})).statusCode,200);
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ const tag='<img src="data:image/png;base64,'+png+'">';
+ const summary='告警列表缺少最近一条记录';
+ const answer={分类:'功能单',置信度:'高',理由:'告警展示不完整',分析依据:['详细描述'],方案:'检查告警查询'};
+ const model=t.mock.method(globalThis,'fetch',async(_url:string,options:RequestInit)=>{
+  const content=String(options.body).includes('image_url')?summary:JSON.stringify(answer);
+  return Response.json({choices:[{message:{content}}]});
+ });
+ state.remote.detailDesc+=tag;
+ await post(base+'/fetch',{ids:[id]});
+ const ticket=async()=>(await app.inject(base)).json().items[0];
+ let before=await ticket();
+ for(let i=0;i<100&&before.job.stage!=='done';i++){await delay(5);before=await ticket();}
+ assert.equal(before.job.stage,'done');
+ assert.ok(before.ai.category.result.信息初判);
+ assert.deepEqual(before.ai.images.notes,[summary]);
+ assert.equal(before.ai.images.status,'已识别 1 张');
+ const key=z.uuidv4().parse(before.ai.images.items[0].previewId);
+ state.remote.detailDesc='补充说明，仅最近一条告警缺失'+tag;
+ t.mock.timers.tick(5*60_000);
+ await absent();
+ const after=await ticket();
+ assert.equal(after.detail,'补充说明，仅最近一条告警缺失');
+ assert.equal(after.hasScreenshots,true);
+ assert.deepEqual(after.job,before.job);
+ assert.equal(after.ai.category.result.信息初判,undefined);
+ assert.deepEqual(after.ai.images,before.ai.images);
+ assert.equal(model.mock.callCount(),2);
+ const image=await app.inject(base+'/'+id+'/screenshots/'+key);
+ assert.equal(image.statusCode,200);
+ assert.deepEqual(image.rawPayload,Buffer.from(png,'base64'));
+});
+
+test('经验回查只在资料变化时清除旧初判，换图释放单据截图但保留任务快照',async t=>{
  const {app,store,state,post,absent}=await fixture(t);
  const screenshots=new ScreenshotStore(store);
  const previews=[1,2].map(n=>({id:randomUUID(),mime:'image/png' as const,data:Buffer.from([n])}));
@@ -184,7 +225,7 @@ test('经验回查忽略已知签名轮换，资源路径或业务参数变更�
  await compare('/download?Signature=one&Expires=1','/download?Signature=two&Expires=2',false);
 });
 
-test('识图期间回查，签名轮换继续下载，换图后旧任务不得将截图写回新详情',async t=>{
+test('识图期间回查，签名轮换或修改正文继续下载，换图后旧任务不得将截图写回新详情',async t=>{
  const {app,store,state,post,absent}=await fixture(t);
  const settings={text:true,vision:true,enabled:false,category:false,mrs:false};
  assert.equal((await app.inject({method:'PUT',url:base+'/settings',payload:settings})).statusCode,200);
@@ -202,6 +243,11 @@ test('识图期间回查，签名轮换继续下载，换图后旧任务不得�
  await post(path+'/refresh',{id});
  await absent();
  assert.equal(signal.aborted,false);
+ state.remote.detailDesc='补充操作步骤'+state.remote.detailDesc;
+ await post(path+'/refresh',{id});
+ await absent();
+ assert.equal(signal.aborted,false);
+ assert.equal((await app.inject(base)).json().items[0].detail,'补充操作步骤');
  state.remote.detailDesc='<img src="/b.png?Signature=third&amp;Expires=3">';
  await post(path+'/refresh',{id});
  await absent();
