@@ -11,6 +11,7 @@ const payload=z.object({
  body:z.string().max(4000),tool:z.string().max(32).optional()
 });
 const retained=512;
+const pageSize=128;
 
 // Only call this for validated, public plan fields. Neither the original
 // assistant message nor the edit proposal belongs in the replay history.
@@ -37,7 +38,7 @@ export function fixEvents(store:TaskStore){
  `);
  const insert=db.prepare(`INSERT INTO issue_fix_events(run,sequence,payload)
   SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM issue_fix_events WHERE run=?`);
- const select=db.prepare('SELECT sequence,payload FROM issue_fix_events WHERE run=? AND sequence>? ORDER BY sequence LIMIT 128');
+ const select=db.prepare('SELECT sequence,payload FROM issue_fix_events WHERE run=? AND sequence>? ORDER BY sequence LIMIT ?');
  function append(seq:string,version:number,entry:Activity){
   try{
    const body=entry.kind==='result'?summary(entry.body):entry.body;
@@ -49,8 +50,11 @@ export function fixEvents(store:TaskStore){
    process.stderr.write('[issues] 解决任务进度保存失败。\n');
   }
  }
- function after(seq:string,cursor:number){
-  return select.all(seq,cursor).map(row=>{
+ function page(seq:string,cursor:number){
+  const rows=select.all(seq,cursor,pageSize+1);
+  const more=rows.length>pageSize;
+  if(more)rows.pop();
+  const events=rows.map(row=>{
    const entry=payload.parse(JSON.parse(String(row.payload)));
    if(entry.kind==='stage'||entry.kind==='error'){
     entry.title=agentMessage(entry.title);
@@ -58,6 +62,7 @@ export function fixEvents(store:TaskStore){
    }
    return {sequence:Number(row.sequence),...entry};
   });
+  return {events,more};
  }
- return {append,after};
+ return {append,page,after:(seq:string,cursor:number)=>page(seq,cursor).events};
 }

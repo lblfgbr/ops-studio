@@ -178,6 +178,17 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    return !run||!active(run);
   },Math.max(header.data,query.data.after),query.data.tail==='1');
  });
+ // A bounded read of the same public events for clients that cannot stream SSE.
+ app.get(base+'/:seq/progress',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const params=z.object({seq:runId}).safeParse(req.params);
+  const query=z.object({after:eventCursor}).safeParse(req.query);
+  if(!params.success||!query.success)return reply.code(400).send({message:'请核对任务编号和事件序号'});
+  const {seq}=params.data,run=store.getRecord<Run>(domain,seq);
+  if(!run)return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+  const page=events.page(seq,query.data.after);
+  return {...page,ended:!page.more&&!active(run)};
+ });
  function workspace(){
   return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
  }
