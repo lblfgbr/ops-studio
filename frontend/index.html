@@ -1066,7 +1066,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}${navItem('logs','日志采集','tasks')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.294</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.294</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.295</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.295</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -1366,9 +1366,9 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     async function loadQuality(){try{const [connection,history]=await Promise.all([autoUtCall('/api/quality/settings'),autoUtCall('/api/quality/jobs')]);if(!connection?.url||!Array.isArray(history)) throw new Error('质量检查配置加载失败');if(!workspaceUi.connectionDirty&&workspaceUi.drawer?.type!=='connection')qualityUi.connection=connection;qualityUi.history=history;render(false);}catch(e){showToast(e.message);}}
     async function qualityFetch(){qualityUi.busy=true;render(false);try{qualityUi.job=await autoUtCall('/api/quality/jobs',jsonOptions('POST',{versions:commaList(qualityUi.versions),date:qualityUi.date,teams:commaList(qualityUi.teams),domain:qualityUi.domain,kinds:qualityUi.kinds}));qualityUi.history=[qualityUi.job,...qualityUi.history.filter(j=>j.id!==qualityUi.job.id)];qualityUi.version='';workspaceUi.qualityPage=1;pollQuality();}catch(e){showToast(e.message);}finally{qualityUi.busy=false;render(false);}}
     function pollQuality(){clearTimeout(qualityPoll);if(qualityUi.job?.status!=='RUNNING')return;const id=qualityUi.job.id;qualityPoll=setTimeout(async()=>{try{const job=await autoUtCall('/api/quality/jobs/'+id);if(qualityUi.job?.id!==id)return;qualityUi.job=job;qualityUi.history=[job,...qualityUi.history.filter(item=>item.id!==job.id)];if(state.platformDomain==='automation')render(false);pollQuality();}catch(e){showToast(e.message);}},1200);}
-    async function loadReportSettings(){try{const saved=await autoUtCall('/api/auto-ut/report-settings');if(!saved?.config?.versions) throw new Error('报告配置加载失败');if(!workspaceUi.reportDirty&&!workspaceUi.drawer){reportUi.config=saved.config;state.autoUtUsername=saved.config.username;syncVersionTicket();state.autoUtWorkspace=saved.config.workspaceRoot;}reportUi.nextRunAt=saved.nextRunAt;await loadUtTickets();reportUi.history=await autoUtCall('/api/auto-ut/reports');if(reportUi.history.length)applyReportRun(reportUi.history[0]);else{reportUi.run=null;state.autoUtPlan=[];reportUi.selected.clear();}render(false);pollReport();}catch(e){showToast(e.message);}}
+    async function loadReportSettings(){const request=++sharedExecutionUi.request;try{const saved=await autoUtCall('/api/auto-ut/report-settings');if(!saved?.config?.versions) throw new Error('报告配置加载失败');if(request===sharedExecutionUi.request&&!workspaceUi.reportDirty&&!workspaceUi.drawer)applySharedExecution(saved.config);reportUi.nextRunAt=saved.nextRunAt;await loadUtTickets();reportUi.history=await autoUtCall('/api/auto-ut/reports');if(reportUi.history.length)applyReportRun(reportUi.history[0]);else{reportUi.run=null;state.autoUtPlan=[];reportUi.selected.clear();}render(false);pollReport();}catch(e){showToast(e.message);}}
     function applyReportRun(run){const changed=reportUi.run?.id!==run.id||reportUi.run?.status==='FETCHING';reportUi.run=run;reportUi.history=[run,...reportUi.history.filter(j=>j.id!==run.id)];state.autoUtPlan=reportUi.config.versions.flatMap(v=>utVersionPlans(v.version));if(changed)reportUi.selected=new Set(state.autoUtPlan.filter(qwSelectable).map(p=>qwPlanKey(p)));}
-    async function saveReportSettings(){captureAutoUtInputs();reportUi.config.username=state.autoUtUsername;reportUi.config.ticket=state.autoUtTicket;reportUi.config.workspaceRoot=state.autoUtWorkspace;const saved=await autoUtCall('/api/auto-ut/report-settings',jsonOptions('PUT',{...reportUi.config,managedSchedules:true}));reportUi.config=saved.config;syncVersionTicket();reportUi.nextRunAt=saved.nextRunAt;return saved;}
+    async function saveReportSettings(){captureAutoUtInputs();reportUi.config.username=state.autoUtUsername;reportUi.config.ticket=state.autoUtTicket;reportUi.config.workspaceRoot=state.autoUtWorkspace;const saved=await autoUtCall('/api/auto-ut/report-settings',jsonOptions('PUT',{...reportUi.config,managedSchedules:true}));++sharedExecutionUi.request;reportUi.config=saved.config;syncVersionTicket();reportUi.nextRunAt=saved.nextRunAt;return saved;}
     async function fetchUtReport(versions){if(!Array.isArray(versions))versions=reportUi.config.versions.filter(v=>!utVersionLocked(v.version)).map(v=>v.version);if(!versions.length)return;reportUi.busy=true;try{await saveReportSettings();applyReportRun(await autoUtCall('/api/auto-ut/reports',jsonOptions('POST',{versions})));pollReport();}catch(e){showToast(e.message);}finally{reportUi.busy=false;render(false);}}
     function pollReport(){clearTimeout(reportPoll);if(reportUi.run?.status!=='FETCHING')return;const id=reportUi.run.id;reportPoll=setTimeout(async()=>{try{const run=await autoUtCall('/api/auto-ut/reports/'+id);if(reportUi.run?.id!==id)return;applyReportRun(run);if(state.platformDomain==='automation')render(false);pollReport();}catch(e){showToast(e.message);}},1200);}
     async function startReportTasks(onlyVersion){const items=state.autoUtPlan.filter(p=>qwSelectable(p)&&(typeof onlyVersion==='string'?p.version===onlyVersion:reportUi.selected.has(qwPlanKey(p))));if(!items.length)return showToast('请选择已配置单号且尚未启动的仓库');state.autoUtBusy=true;render(false);try{await saveReportSettings();const groups=new Map();for(const p of items){const id=utVersionRun(p.version).id;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(qwPlanKey(p));}for(const [id,selected] of groups)applyReportRun(await autoUtCall('/api/auto-ut/reports/'+id+'/tasks',jsonOptions('POST',{mode:'AUTOMATIC',selected})));reportUi.selected.clear();workspaceUi.selectedTaskId='';await loadAutoUtTasks();showToast('已进入全自动修复流程，可在列表查看进度');}catch(e){utError(e.message);showToast(e.message);}finally{state.autoUtBusy=false;render(false);}}
@@ -2313,14 +2313,82 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const c=reportUi.config;
       return {username:state.autoUtUsername||'',workspaceRoot:state.autoUtWorkspace||'',hasTickets:!!(c.ticket||c.versions.some(v=>v.ticket))};
     }
-    async function loadSharedExecution(){
+    const sharedExecutionUi={request:0,status:'读取中…'};
+    function onSharedSettings(){
+      return state.platformDomain==='portal'&&state.portalPage==='settings';
+    }
+    function sharedSummary(){
+      const {username,workspaceRoot}=sharedExecution(),pending=sharedExecutionUi.status;
+      return {
+        description:pending?'用于问题单修复、UT 治理和新建定时计划。':(username||'未填写工号')+'　·　'+(workspaceRoot||'系统默认目录'),
+        status:pending||(!username?'待填工号':!workspaceRoot?'待选目录':'已配置')
+      };
+    }
+    function applySharedExecution(config){
+      const {username,workspaceRoot}=config;
+      const changed=state.autoUtUsername!==username;
+      state.autoUtUsername=username;state.autoUtWorkspace=workspaceRoot;
+      if(changed)dtsTicketResult=null;
+      if(workspaceUi.reportDirty){
+        // Preserve the unsaved UT scope, but never transfer tickets between users.
+        Object.assign(reportUi.config,{username,workspaceRoot});
+        if(changed){
+          reportUi.config.ticket=config.ticket||'';
+          for(const v of reportUi.config.versions)v.ticket=reportVersionTicket(config,v.version)||'';
+        }
+      }else reportUi.config=config;
+      syncVersionTicket();
+      sharedExecutionUi.status='';
+    }
+    function fillSharedDrawer(drawer){
+      const current=sharedExecution();
+      Object.assign(drawer,current,{pending:false,originalUsername:current.username,originalWorkspace:current.workspaceRoot});
+    }
+    function updateSharedSummary(){
+      const row=document.querySelector('[data-qw-drawer="shared-execution"]')?.closest('.sc-row');
+      if(!row)return;
+      const summary=sharedSummary(),badge=row.querySelector('.sc-state');
+      row.querySelector('.sc-identity').textContent=summary.description;
+      badge.textContent=summary.status;
+      badge.toggleAttribute('data-off',summary.status!=='已配置');
+    }
+    async function loadSharedExecution(background=false){
+      const request=++sharedExecutionUi.request;
+      if(!background){
+        sharedExecutionUi.status='读取中…';
+        updateSharedSummary();
+      }
       try{
         const {config}=await autoUtCall('/api/auto-ut/report-settings');
-        if(!config?.versions||workspaceUi.reportDirty||workspaceUi.drawer)return;
-        reportUi.config=config;state.autoUtUsername=config.username;state.autoUtWorkspace=config.workspaceRoot;
-        syncVersionTicket();render(false);
-      }catch(e){showToast(e.message);}
+        if(request!==sharedExecutionUi.request||!onSharedSettings())return;
+        if(!Array.isArray(config?.versions)||typeof config.username!=='string'||typeof config.workspaceRoot!=='string')throw Error();
+        applySharedExecution(config);
+      }catch{
+        if(request!==sharedExecutionUi.request||!onSharedSettings())return;
+        sharedExecutionUi.status='读取失败';
+      }
+      // Update the row in place. Other open drawers own their inputs and focus.
+      updateSharedSummary();
+      const drawer=workspaceUi.drawer;
+      if(drawer?.type==='shared-execution'&&drawer.pending){
+        if(!sharedExecutionUi.status)fillSharedDrawer(drawer);
+        render(false);
+        document.getElementById('sc-employee')?.focus();
+      }
     }
+    let sharedRefreshTimer;
+    function scheduleSharedRefresh(){
+      clearTimeout(sharedRefreshTimer);
+      if(!onSharedSettings()||document.hidden)return;
+      sharedRefreshTimer=setTimeout(()=>{
+        if(!onSharedSettings()||document.hidden||workspaceUi.drawerBusy)return;
+        void loadSharedExecution(true);
+        const drawer=workspaceUi.drawer;
+        if(drawer?.type!=='shared-version'||drawer.active!==undefined)void loadDevelopmentVersion();
+      },40);
+    }
+    window.addEventListener('focus',scheduleSharedRefresh);
+    document.addEventListener('visibilitychange',scheduleSharedRefresh);
     const developmentVersionPath='/api/automation/development-version';
     const developmentVersionUi={state:'读取中…',request:0};
     const versionPattern=/^(?:\d{1,3}[AB])?$/;
@@ -2371,6 +2439,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       if(typeof previous!=='string'||typeof active!=='string'||!versionPattern.test(active))throw Error('请检查在研版本。');
       const saved=await autoUtCall(developmentVersionPath,jsonOptions('PUT',{active,previous}));
       if(saved?.active!==active)throw Error('在研版本保存结果异常，请重新打开配置核对。');
+      ++developmentVersionUi.request;
       developmentVersionUi.state=active||'自动推断';
     }
     function sharedExecutionFields(d){
@@ -2390,29 +2459,26 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     async function saveSharedExecution(d){
       const {config}=await autoUtCall('/api/auto-ut/report-settings');
       if(config.username!==d.originalUsername||config.workspaceRoot!==d.originalWorkspace){
+        ++sharedExecutionUi.request;
+        applySharedExecution(config);
         throw Error('公共参数已更新，请关闭并刷新页面后再编辑。');
       }
       if(d.username.trim()!==config.username){
         config.ticket='';config.versions.forEach(v=>v.ticket='');
       }
       const {config:saved}=await autoUtCall('/api/auto-ut/report-settings',jsonOptions('PUT',{...config,username:d.username.trim(),workspaceRoot:d.workspaceRoot.trim(),managedSchedules:true}));
-      state.autoUtUsername=saved.username;state.autoUtWorkspace=saved.workspaceRoot;
-      if(workspaceUi.reportDirty){
-        Object.assign(reportUi.config,{username:saved.username,workspaceRoot:saved.workspaceRoot});
-        if(saved.username!==d.originalUsername){
-          reportUi.config.ticket='';reportUi.config.versions.forEach(v=>v.ticket='');
-        }
-      }else reportUi.config=saved;
-      syncVersionTicket();dtsTicketResult=null;
+      ++sharedExecutionUi.request;
+      applySharedExecution(saved);
+      dtsTicketResult=null;
     }
     function sharedSettings(){
       if(!connectionOverview.loaded&&!connectionOverview.loading)void loadConnectionOverview();
       const entry=(key,title,desc,icon)=>`<div class="sc-row"><span class="sc-icon">${navIcon(icon)}</span><div><h3>${title}</h3><p>${desc}</p></div><span class="sc-state" data-connection-status="${key}" ${connectionOverview.values[key]==='已配置'?'':'data-off'}>${escapeHtml(connectionOverview.values[key]||'读取中…')}</span><button class="button" data-qw-drawer="${key}" aria-label="配置${title}">配置</button></div>`;
-      const shared=sharedExecution();
+      const shared=sharedSummary();
       return centerPage('settings',`
       <section><h2>公共参数</h2>
-      <div class="sc-row"><span class="sc-icon">${navIcon('resources')}</span><div><h3>使用者与工作目录</h3><p class="sc-identity">${escapeHtml(shared.username||'未填写工号')}　·　${escapeHtml(shared.workspaceRoot||'系统默认目录')}</p></div>
-      <span class="sc-state" ${shared.username&&shared.workspaceRoot?'':'data-off'}>${!shared.username?'待填工号':!shared.workspaceRoot?'待选目录':'已配置'}</span>
+      <div class="sc-row"><span class="sc-icon">${navIcon('resources')}</span><div><h3>使用者与工作目录</h3><p class="sc-identity">${escapeHtml(shared.description)}</p></div>
+      <span class="sc-state" ${shared.status==='已配置'?'':'data-off'}>${shared.status}</span>
       <button class="button" data-qw-drawer="shared-execution" aria-label="配置使用者与工作目录">配置</button></div>
       <div class="sc-row"><span class="sc-icon">${navIcon('schedules')}</span><div><h3>在研版本</h3><p>在研版本默认使用 master，维护版本使用对应的 release 分支。</p></div>
       <span class="sc-state" id="sc-version-state" ${developmentVersionUi.state==='读取失败'?'data-off':''}>${escapeHtml(developmentVersionUi.state)}</span>
@@ -2455,7 +2521,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
     function qualityConnectionPanel(){const c=qualityUi.connection;return `<div class="qw-tip">质量检查与 UT 治理 共用此连接配置。</div><label class="qw-field"><span>Grafana 查询接口</span><input data-q-connection="url" value="${escapeHtml(c.url)}" required type="url"></label><div class="qw-two">${[['datasourceId','数据源 ID',1,999999],['timeoutSeconds','单次查询超时（秒，最多重试 3 次）',5,30],['parallel','并发查询数',1,4]].map(([k,n,min,max])=>`<label class="qw-field"><span>${n}</span><input type="number" min="${min}" max="${max}" required data-q-connection="${k}" value="${c[k]}"></label>`).join('')}<label class="qw-field"><span>认证方式</span><select data-q-connection="auth"><option value="none" ${c.auth==='none'?'selected':''}>无认证</option><option value="token" ${c.auth==='token'?'selected':''}>后端 Token</option></select></label></div><p class="qw-muted">使用 Token 时，在后端配置 QUALITY_GRAFANA_TOKEN；页面不保存或回显凭据。</p>`;}
     function qwDrawer(){const d=workspaceUi.drawer;if(!d)return '';let title='',sub='',body='',save=false;
       if(d.type==='shared-version'){title='在研版本';sub='公共参数';body=sharedVersionFields(d);save=d.active!==undefined;}
-      if(d.type==='shared-execution'){title='使用者与工作目录';sub='问题单修复、UT 治理与新建定时计划';body=sharedExecutionFields(d);save=true;}
+      if(d.type==='shared-execution'){title='使用者与工作目录';sub='问题单修复、UT 治理与新建定时计划';body=d.pending?sharedExecutionUi.status:sharedExecutionFields(d);save=!d.pending;}
       if(d.type==='mr-settings'){title=d.tracking?'UT 跟踪与通知':'MR 默认规则';sub=d.tracking?'仅用于 UT 治理任务':'问题单修复与 UT 治理共用';body=mrSettingsForm(d.tracking);save=!!mrUi.draft;}
       if(d.type==='connection'){title='Grafana';sub='质量检查与 UT 治理共用';body=workspaceUi.connectionLoading?'正在读取 Grafana 配置…':workspaceUi.connectionLoaded?qualityConnectionPanel():'';save=!!workspaceUi.connectionLoaded&&!workspaceUi.connectionLoading;}
       if(d.type==='codehub'){title='CodeHub';sub='W3 认证与 WeLink 认证独立';body=codehubConnectionPanel();}
@@ -2480,14 +2546,27 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       if(drawer.type==='dts'){stopDtsPolling();dtsRefresh=undefined;dtsConfigured=null;}
       if(drawer.type==='ut-tracking'){drawer.type='mr-settings';drawer.tracking=true;}
       if(drawer.type==='shared-execution'){
-        const current=sharedExecution();
-        Object.assign(drawer,current,{originalUsername:current.username,originalWorkspace:current.workspaceRoot});
+        if(sharedExecutionUi.status==='读取失败')void loadSharedExecution();
+        if(sharedExecutionUi.status)drawer.pending=true;
+        else fillSharedDrawer(drawer);
       }
       if(drawer.type==='connection'){workspaceUi.connectionLoading=true;workspaceUi.connectionLoaded=false;}if(drawer.type==='java-settings'){javaSettingsUi.draft=null;}if(drawer.type==='mr-settings'){mrUi.draft=null;void loadMrSettings();}captureAutoUtInputs();workspaceUi.snapshot={config:JSON.parse(JSON.stringify(reportUi.config)),connection:JSON.parse(JSON.stringify(qualityUi.connection)),username:state.autoUtUsername,ticket:state.autoUtTicket,workspace:state.autoUtWorkspace,reportDirty:workspaceUi.reportDirty,connectionDirty:workspaceUi.connectionDirty};if(drawer.type==='ut-errors'&&workspaceUi.drawerError)utError(workspaceUi.drawerError);workspaceUi.drawer=drawer;workspaceUi.drawerError='';render(false);if(drawer.type==='connection')void loadGrafanaConnection(drawer);if(drawer.type==='dts'){void loadDtsSettings();void readDtsRefresh();}if(drawer.type==='codehub')void loadCodehubSettings();if(drawer.type==='welink')void loadWelinkSettings();if(drawer.type==='shared-version')void loadDevelopmentVersion(drawer);if(drawer.type==='java-settings')void loadJavaSettings();(document.querySelector('.qw-drawer-body input,.qw-drawer-body select,.qw-drawer-body textarea')||document.querySelector('[data-qw-close]'))?.focus();}
     function qwClose(saved=false){
       if(workspaceUi.drawerBusy)return;
       if(workspaceUi.drawer?.type==='dts')stopDtsPolling();
-      connectionOverview.loaded=false;if(!saved&&workspaceUi.snapshot){const s=workspaceUi.snapshot;reportUi.config=s.config;qualityUi.connection=s.connection;state.autoUtUsername=s.username;state.autoUtTicket=s.ticket;state.autoUtWorkspace=s.workspace;workspaceUi.reportDirty=s.reportDirty;workspaceUi.connectionDirty=s.connectionDirty;}workspaceUi.drawer=null;workspaceUi.snapshot=null;syncVersionTicket();render(false);document.querySelector('[data-qw-drawer]')?.focus();}
+      connectionOverview.loaded=false;
+      if(!saved&&workspaceUi.snapshot){
+        const s=workspaceUi.snapshot;
+        // Portal drawers edit their own drafts. Their snapshots can predate a fresh read.
+        if(!onSharedSettings()){
+          reportUi.config=s.config;state.autoUtUsername=s.username;state.autoUtTicket=s.ticket;
+          state.autoUtWorkspace=s.workspace;workspaceUi.reportDirty=s.reportDirty;
+        }
+        qualityUi.connection=s.connection;workspaceUi.connectionDirty=s.connectionDirty;
+      }
+      workspaceUi.drawer=null;workspaceUi.snapshot=null;syncVersionTicket();render(false);
+      document.querySelector('[data-qw-drawer]')?.focus();
+    }
     async function loadGrafanaConnection(drawer){
       try{const value=await autoUtCall('/api/quality/settings');if(workspaceUi.drawer!==drawer)return;if(typeof value?.url!=='string'||!value.url)throw Error('Grafana 配置读取失败，请重新打开');qualityUi.connection=value;workspaceUi.snapshot.connection=JSON.parse(JSON.stringify(value));workspaceUi.connectionDirty=false;workspaceUi.snapshot.connectionDirty=false;workspaceUi.connectionLoaded=true;}
       catch(error){if(workspaceUi.drawer===drawer)workspaceUi.drawerError=error.message;}
@@ -2903,7 +2982,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       void loadApplications();
       if(state.applicationId||state.platformDomain==='applications')return loadApplications();
       if(state.platformDomain==='tools')return toolUi.page==='binlog'?loadToolCommands():Promise.resolve();
-      if(state.platformDomain==='portal'&&state.portalPage==='settings')return Promise.all([loadSharedExecution(),loadDevelopmentVersion()]);
+      if(onSharedSettings())return Promise.all([loadSharedExecution(),loadDevelopmentVersion()]);
       if(state.platformDomain==='portal')return state.portalPage==='overview'?loadPlatformOverview():loadApplications();
       const key=appRoute();if(navUi.loads.has(key))return navUi.loads.get(key);if(navUi.loaded.has(key))return Promise.resolve();navUi.loaded.add(key);let work=Promise.resolve();if(state.platformDomain==='automation'){
         work=Promise.all([loadAutoUtTasks(),loadReportSettings(),loadQuality(),loadSchedules(),loadGroupMr(),loadReviewData()]);

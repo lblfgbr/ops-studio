@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const config={versions:[{version:'R27C10',baseBranch:'release/27',ticket:'DTS1'},{version:'R27C00',baseBranch:'release/26',ticket:'DTS2'}],dateMode:'yesterday',username:'tester',ticket:'DTS1',workspaceRoot:'/tmp',schedule:{enabled:false,frequency:'weekdays',weekday:1,time:'09:00',timezone:'Asia/Shanghai',action:'FETCH'}};
-const settings={url:'http://grafana/api/tsdb/query',datasourceId:4,timeoutSeconds:60,parallel:2,auth:'none'};
+const settings={url:'http://grafana.example.invalid/api/tsdb/query',datasourceId:4,timeoutSeconds:60,parallel:2,auth:'none'};
 const pause=()=>new Promise(r=>setTimeout(r,10));
 function page(extra,url='http://localhost/#/automation'){return new JSDOM(html,{runScripts:'dangerously',url,beforeParse(w){w.scrollTo=()=>{};w.fetch=async(path,options)=>({ok:true,status:200,json:async()=>{const result=extra?.(path,options);if(result!==undefined)return result;if(path==='/api/auto-ut/report-settings')return{config:options?.method==='PUT'?JSON.parse(options.body):structuredClone(config),nextRunAt:null};if(path==='/api/quality/settings')return settings;if(path==='/api/auto-ut/schedule')return null;return[];}});}});}
 function open(dom,name){const d=dom.window.document;d.querySelector('[data-platform-domain="automation"]').click();d.querySelector('[data-automation-nav="tools"]').click();d.querySelector(`[data-automation-capability="${name}"]`).click();return d;}
@@ -44,7 +44,7 @@ test('设置以抽屉呈现；取消恢复配置，保存持久化多版本映�
  }finally{await pause();dom.window.close();}
 });
 test('轮询刷新保持输入焦点、光标和抽屉滚动；Escape 取消编辑',async()=>{
- const dom=page();try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-automation-nav="settings"]').click();d.querySelector('[data-open-shared="shared-execution"]').click();let input=d.querySelector('#sc-employee');input.focus();input.value='tester-edit';input.dispatchEvent(new dom.window.Event('input'));input.setSelectionRange(3,3);d.querySelector('.qw-drawer-body').scrollTop=77;dom.window.render(false);input=d.querySelector('#sc-employee');assert.equal(d.activeElement,input);assert.equal(input.value,'tester-edit');assert.equal(input.selectionStart,3);assert.equal(d.querySelector('.qw-drawer-body').scrollTop,77);d.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape'}));assert.equal(d.querySelector('[role=dialog]'),null);d.querySelector('[data-qw-drawer="shared-execution"]').click();assert.equal(d.querySelector('#sc-employee').value,'tester');}finally{await pause();dom.window.close();}
+ const dom=page();try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-automation-nav="settings"]').click();d.querySelector('[data-open-shared="shared-execution"]').click();await pause();let input=d.querySelector('#sc-employee');input.focus();input.value='tester-edit';input.dispatchEvent(new dom.window.Event('input'));input.setSelectionRange(3,3);d.querySelector('.qw-drawer-body').scrollTop=77;dom.window.render(false);input=d.querySelector('#sc-employee');assert.equal(d.activeElement,input);assert.equal(input.value,'tester-edit');assert.equal(input.selectionStart,3);assert.equal(d.querySelector('.qw-drawer-body').scrollTop,77);d.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape'}));assert.equal(d.querySelector('[role=dialog]'),null);d.querySelector('[data-qw-drawer="shared-execution"]').click();assert.equal(d.querySelector('#sc-employee').value,'tester');}finally{await pause();dom.window.close();}
 });
 test('多选版本控件保持展开；检查类型可直接选择',async()=>{
  const dom=page();try{const d=open(dom,'quality');await pause();const picker=d.querySelector('[data-qw-open="picker-versions"]');picker.open=true;const selected=d.querySelector('[data-qw-pick="versions"][value="R26C10"]');selected.checked=true;selected.dispatchEvent(new dom.window.Event('change'));assert.equal(d.querySelector('[data-qw-open="picker-versions"]').open,true);assert.match(d.querySelector('[data-qw-open="picker-versions"] summary').textContent,/3/);d.querySelector('[data-q-kind="api"]').click();assert.equal(d.querySelector('[data-q-kind="api"]').checked,false);}finally{await pause();dom.window.close();}
@@ -120,7 +120,11 @@ test('DTS 深链打开设置，未配置后台授权时只读检查且可关闭�
  },'http://localhost/#/home/settings?dts');
  try{
   await pause();const d=dom.window.document,link=d.querySelector('a[data-dts-sso]');
-  assert.equal(link.href,'https://ssoproxysvr.cd-cloud-ssoproxysvr.szv.dragon.tools.huawei.com/ssoproxysvr/v2/tokens');
+  // 与后端登录地址逐字核对，测试里不再维护另一份服务地址。
+  const sso=await readFile(new URL('../../backend-ts/src/modules/autout/dts-sso.ts',import.meta.url),'utf8');
+  const endpoint=/export const endpoint\s*=\s*['"](https:\/\/[^'"]+)['"]/.exec(sso)?.[1];
+  assert.ok(endpoint);
+  assert.equal(link.href,endpoint);
   assert.equal(link.target,'_blank');assert.ok(link.relList.contains('noopener')&&link.relList.contains('noreferrer'));
   assert.match(d.querySelector('#ixrenew [role=status]').textContent,/未配置.*暂停.*保留原 Token/);
   assert.equal(d.querySelector('#ixhour').checked,true);assert.equal(d.querySelector('#ixhour').disabled,false);
@@ -595,8 +599,8 @@ test('删除未完成治理任务后刷新报告，同一页面立即解除已�
 });
 
 test('克隆失败无报告时也能修改仓库地址，保存并重试只提交一次且使用填写地址',async()=>{
- const id='clone-failed',old='ssh://git@szv-y.codehub.huawei.com:2222/MAE-M/Access/FMEMateWebsite.git',custom='ssh://git@szv-y.codehub.huawei.com:2222/MAE-M/FMEMate/FMEMateWebsite.git';let task={id,repository:'FMEMateWebsite',repositoryUrl:old,status:'WAITING_EXTERNAL',nextStage:'PREPARE',progress:10,message:'克隆仓库失败'};const writes=[];
- const dom=page((path,o)=>{if(path==='/api/auto-ut/tasks')return[task];if(o?.method){writes.push(path);if(path==='/api/auto-ut/repositories/FMEMateWebsite'){assert.equal(JSON.parse(o.body).url,custom);task={...task,repositoryUrl:custom,repositoryCustomized:true};return{url:custom};}if(path==='/api/auto-ut/tasks/'+id+'/continuation')return task;}});
- try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-automation-nav="tasks"]').click();d.querySelector('[data-governance-detail="'+id+'"]').click();d.querySelector('[data-repository-task]').click();const input=d.querySelector('[data-auto-ut-repository-url]');assert.equal(input.value,old);input.value=custom;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));d.querySelector('[data-repository-retry-id]').click();await pause();await pause();assert.deepEqual(writes,['/api/auto-ut/repositories/FMEMateWebsite','/api/auto-ut/tasks/'+id+'/continuation']);assert.equal(d.querySelector('[data-repository-retry-id]'),null);
+ const id='clone-failed',old='ssh://git@code.example.invalid:2222/demo/old/DemoWebsite.git',custom='ssh://git@code.example.invalid:2222/demo/new/DemoWebsite.git';let task={id,repository:'DemoWebsite',repositoryUrl:old,status:'WAITING_EXTERNAL',nextStage:'PREPARE',progress:10,message:'克隆仓库失败'};const writes=[];
+ const dom=page((path,o)=>{if(path==='/api/auto-ut/tasks')return[task];if(o?.method){writes.push(path);if(path==='/api/auto-ut/repositories/DemoWebsite'){assert.equal(JSON.parse(o.body).url,custom);task={...task,repositoryUrl:custom,repositoryCustomized:true};return{url:custom};}if(path==='/api/auto-ut/tasks/'+id+'/continuation')return task;}});
+ try{const d=open(dom,'auto-ut');await pause();d.querySelector('[data-automation-nav="tasks"]').click();d.querySelector('[data-governance-detail="'+id+'"]').click();d.querySelector('[data-repository-task]').click();const input=d.querySelector('[data-auto-ut-repository-url]');assert.equal(input.value,old);input.value=custom;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));d.querySelector('[data-repository-retry-id]').click();await pause();await pause();assert.deepEqual(writes,['/api/auto-ut/repositories/DemoWebsite','/api/auto-ut/tasks/'+id+'/continuation']);assert.equal(d.querySelector('[data-repository-retry-id]'),null);
  }finally{dom.window.close();}
 });
