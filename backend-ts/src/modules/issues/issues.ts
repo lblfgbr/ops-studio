@@ -210,7 +210,7 @@ type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
-function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void){
+function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,logs?:LogSink){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
@@ -313,7 +313,9 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
      if(job.category){
       t=patch('category');
       if(!t)return;
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,undefined,store);
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{
+       module:false,category:true,log:logs&&{logs,batch,source:call?'fetch':'infer'}
+      },t.ai,undefined,store);
       failed||=!!ai.category?.error;
       patch('category',(row,j)=>{
        row.ai=ai;j.category=false;
@@ -460,7 +462,7 @@ function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issu
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
  const screenshots=new ScreenshotStore(store);
- const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id));
+ const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),logs);
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
@@ -651,7 +653,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     // An explicit trial can reuse cached image notes. Never fetch DTS, enqueue or mutate a ticket.
     const providers=models.current();
     ai=await predict(t,cfg,kb,providers,signature(cfg,providers,kb),AbortSignal.timeout(240000),
-     {module:true,category:true},t.ai?.images?{images:t.ai.images}:{},undefined,store);
+     {module:true,category:true,log:logs&&{logs,batch:randomUUID(),source:'preview'}},t.ai?.images?{images:t.ai.images}:{},undefined,store);
    }finally{trials.delete(id);}
   }
   const name=useModel?ai.business?.result?.业务||'':scan.name;

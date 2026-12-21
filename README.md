@@ -466,10 +466,29 @@ SQLite 默认写入 `data/platform/tasks.sqlite`。数据库使用进程独占�
 - `deployment/{taskId}.jsonl`：分析、编辑、渲染和部署输出
 - `automation/group-mr-monitor.jsonl`：群组 MR 监听轮询、过滤数量、命令状态和错误（不记录群消息正文）；页面“群组 MR 检视 → 监听日志”展示最近 100 条
 - `issues/solutions.jsonl` 汇总问题单解决任务从排队到创建 MR 的诊断事件
+- `issues/classification.jsonl` 记录问题单类型判断失败时的模型信息及脱敏回答
 - `auto-ut/{taskId}.jsonl`：Auto-UT 阶段与实时事件
 - `auto-ut/details/{taskId}/*.log`：Git、Maven、npm/Jest、Agent 和 CodeHub 命令的完整输出
 
 JSON 日志会按敏感字段名脱敏。诊断时优先发送对应任务 ID 的日志文件，不要发送包含环境密码的 `data/platform/tasks.sqlite`。
+
+### 排查问题单分类失败
+
+首次分类失败时就会写入本地日志，即使随后纠正成功也保留这条记录。记录日志不调用模型，成功的回答不会写入这份文件。旧版本未记录的回答无法补回。请在再次运行 `start.bat` 前查看或保留相关行。在项目根目录的 PowerShell 中执行以下命令，将示例单号替换为要查询的单号。
+
+```powershell
+$id = 'DTS12345'
+$root = if ($env:PLATFORM_LOG_DIR) { $env:PLATFORM_LOG_DIR } else { '.\data\logs' }
+Get-Content (Join-Path $root 'issues\classification.jsonl') -Encoding UTF8 |
+  ForEach-Object { $_ | ConvertFrom-Json } |
+  Where-Object id -eq $id | Select-Object -Last 4 | Format-List
+```
+
+按单号和 `batch` 对照同一批次的记录。抓取、重新推断和试识别分别标为 `fetch`、`infer`、`preview`。阶段 `phase` 区分初判 `initial`、自动纠正 `correction` 和“其它”的独立复核 `review`。每条记录包含本次耗时 `durationMs` 和失败原因 `reason`。
+
+- `requestedModel` 是请求中的模型名，`model` 取自网关或本机 Agent 的最终回复。未上报的字段为 `null`，疑似凭据的模型名会隐藏。可结合 `finishReason`、输出上限 `outputLimit` 和已用输出 Token 数 `outputUsed` 判断模型是否耗尽输出额度。
+- `response` 从解析前的回答脱敏，保留分类字段名、规定的类别、置信度、引号、换行和分隔符。自由文本用星号遮盖，思考内容移除。不会写入提示词、请求体、截图、工具调用、HTTP 错误正文或标准错误输出。没有可用回答时为 `null`。
+- `responseChars` 是原回答长度。脱敏后超过 16,384 个字符时仅保留首尾各 8,192 个字符，`logTruncated` 为真。模型自身的输出截断由 `failure` 为 `output_limit` 标识。
 
 H2 数据迁移由 `scripts/migrate-legacy-h2.mjs` 提供；构建、部署和 Auto-UT 的实际执行约束以对应模块的校验逻辑为准。
 

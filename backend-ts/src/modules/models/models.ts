@@ -51,8 +51,9 @@ function resolveProvider<T extends Provider>(next:T,old:Provider):T{
 }
 const answer=z.string().trim().min(1);
 // Some vision gateways return content parts. Never include reasoning or tool parts.
-const visionAnswer=z.union([answer,z.array(z.object({type:z.string().optional(),text:z.string().optional()}))
- .transform(parts=>parts.filter(p=>!p.type||p.type==='text'||p.type==='output_text').map(p=>p.text??'').join('')).pipe(answer)]);
+const contentParts=z.array(z.object({type:z.string().optional(),text:z.string().optional()}))
+ .transform(parts=>parts.filter(p=>!p.type||p.type==='text'||p.type==='output_text').map(p=>p.text??'').join(''));
+const visionAnswer=z.union([answer,contentParts.pipe(answer)]);
 const responseSchema=(content:typeof answer|typeof visionAnswer)=>z.object({choices:z.array(z.object({message:z.object({content})})).min(1)});
 const textResponse=responseSchema(answer),imageResponse=responseSchema(visionAnswer);
 const limitedResponse=z.object({choices:z.tuple([z.object({finish_reason:z.enum(['length','max_tokens'])})]).rest(z.unknown())});
@@ -70,7 +71,18 @@ export async function complete(provider:Provider,prompt:string,signal:AbortSigna
  if(!reply.content)throw modelFailure();
  return reply.content;
 }
-export async function completeWithStatus(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer,system?:string){
+// Optional, per-call diagnostics. Only the assistant's text may be inspected,
+// never HTTP error bodies, reasoning, tool arguments or request headers.
+export type CompletionDetails={status?:number;model?:string;finishReason?:string;content?:string;outputUsed?:number;segmented?:boolean};
+const responseDetails=z.object({
+ model:z.string().optional().catch(undefined),
+ usage:z.object({completion_tokens:z.number().int().nonnegative()}).optional().catch(undefined),
+ choices:z.tuple([z.object({
+  finish_reason:z.string().optional().catch(undefined),
+  message:z.object({role:z.literal('assistant').optional(),content:z.unknown()}).optional().catch(undefined)
+ })]).rest(z.unknown()).optional().catch(undefined)
+});
+export async function completeWithStatus(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer,system?:string,details?:CompletionDetails){
  if(!provider.active)throw invalid('模型未启用');
  const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageData(image)}}]:prompt;
  checkInput(provider,system?system+'\n'+prompt:prompt,image);
@@ -81,6 +93,7 @@ export async function completeWithStatus(provider:Provider,prompt:string,signal:
    headers:{'Content-Type':'application/json',...(provider.key?{Authorization:'Bearer '+provider.key}:{})},
    body:JSON.stringify({model:provider.model,max_tokens:provider.maxOutputTokens,stream:false,messages:[...(system?[{role:'system',content:system}]:[]),{role:'user',content}]})
   });
+  if(details)details.status=res.status;
   if(!res.ok||!res.body)throw Error();
   const chunks:Uint8Array[]=[];
   let size=0;
@@ -90,6 +103,19 @@ export async function completeWithStatus(provider:Provider,prompt:string,signal:
    chunks.push(chunk);
   }
   const body:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if(details){
+   const metadata=responseDetails.safeParse(body).data,choice=metadata?.choices?.[0];
+   if(metadata?.model)details.model=metadata.model;
+   if(metadata?.usage)details.outputUsed=metadata.usage.completion_tokens;
+   if(choice?.finish_reason)details.finishReason=choice.finish_reason;
+   const raw=choice?.message?.content;
+   if(typeof raw==='string')details.content=raw;
+   else if(Array.isArray(raw)){
+    details.segmented=true;
+    const parts=contentParts.safeParse(raw).data;
+    if(parts)details.content=parts;
+   }
+  }
   const truncated=limitedResponse.safeParse(body).success;
   const response=(image?imageResponse:textResponse).safeParse(body);
   // A reasoning model can exhaust its output budget before emitting any text.

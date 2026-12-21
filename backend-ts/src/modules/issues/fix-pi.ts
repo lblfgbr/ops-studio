@@ -1,6 +1,7 @@
 import {redactDiagnostic} from '../autout/diagnostics.js';
 
 export type PiActivity={kind:'text'|'tool';title:string;body:string;tool?:string};
+type Completion={model?:string;finishReason?:string;content?:string};
 const tools=new Map([
  ['ls','查看仓库目录'],['find','查找相关文件'],['grep','搜索相关内容'],
  ['read','读取相关代码'],['experience_search','补查已确认经验']
@@ -26,8 +27,7 @@ function readTarget(args:unknown){
  return name+(typeof offset==='number'&&Number.isSafeInteger(offset)&&offset>0&&offset<=10000000?'（从第 '+offset+' 行开始）':'');
 }
 
-function assistantText(message:unknown){
- if(!record(message)||message.role!=='assistant'||message.stopReason!==undefined&&message.stopReason!=='stop')return '';
+function assistantText(message:Record<string,unknown>){
  if(typeof message.content==='string')return message.content.slice(0,limit);
  let answer='';
  if(Array.isArray(message.content))for(const part of message.content){
@@ -43,6 +43,21 @@ function assistantText(message:unknown){
 export function piStream(emit:(activity:PiActivity)=>void){
  const pending=new Map<string,{tool:string;action:string}>();
  let plain='',streaming=false,answer='',awaitingText=false;
+ let latest:Completion={};
+ function take(message:unknown){
+  answer='';latest={};
+  if(!record(message)||message.role!=='assistant')return;
+  if(typeof message.model==='string'&&message.model)latest.model=message.model;
+  if(typeof message.stopReason==='string')latest.finishReason=message.stopReason;
+  if(message.stopReason!==undefined&&message.stopReason!=='stop'&&message.stopReason!=='length')return;
+  const text=assistantText(message);
+  if(text)latest.content=text;
+  // Classification can diagnose a truncated reply, but edits require a complete answer.
+  if(message.stopReason!=='length')answer=text;
+ }
+ function completion():Completion{
+  return streaming?{...latest}:plain?{content:plain}:{};
+ }
  function line(raw:string){
   let event:unknown;
   try{event=JSON.parse(raw);}catch{event=undefined;}
@@ -55,11 +70,12 @@ export function piStream(emit:(activity:PiActivity)=>void){
   switch(event.type){
    case 'agent_start':
    case 'turn_start':
-    awaitingText=false;answer='';return;
+    awaitingText=false;answer='';latest={};return;
    case 'message_start':
     awaitingText=record(event.message)&&event.message.role==='assistant';
-    answer='';return;
+    answer='';latest={};return;
    case 'message_update':{
+    latest={};
     const delta=event.assistantMessageEvent;
     // Signal progress once, without forwarding a fragment of an unverified
     // JSON plan (which can contain source code or an entire replacement).
@@ -70,16 +86,19 @@ export function piStream(emit:(activity:PiActivity)=>void){
     return;
    }
    case 'message_end':
-    awaitingText=false;answer=assistantText(event.message);return;
+    awaitingText=false;take(event.message);return;
    case 'agent_end':
-    if(event.willRetry)answer='';
-    else if(Array.isArray(event.messages)&&event.messages.length)answer=assistantText(event.messages.at(-1));
+    if(event.willRetry){answer='';latest={};}
+    else if(Array.isArray(event.messages)&&event.messages.length)take(event.messages.at(-1));
+    else if(event.messages!==undefined)latest={};
+    if(event.aborted)latest={};
     pending.clear();return;
    case 'agent_settled':
-    if(event.aborted)answer='';
+    if(event.aborted){answer='';latest={};}
     return;
+   case 'auto_retry_start':latest={};return;
    case 'tool_execution_start':
-   case 'tool_execution_end':break;
+   case 'tool_execution_end':latest={};break;
    default:return;
   }
   const {toolName:tool,toolCallId:id}=event;
@@ -101,5 +120,5 @@ export function piStream(emit:(activity:PiActivity)=>void){
    emit({kind:'tool',tool,title,body:(event.isError?action+'未成功':'已'+action)+duration});
   }
  }
- return {line,finish:()=>streaming?answer:plain};
+ return {line,finish:()=>streaming?answer:plain,completion};
 }

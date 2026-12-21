@@ -1,8 +1,9 @@
 import {strict as assert} from 'node:assert';
 import test from 'node:test';
 import Fastify from 'fastify';
-import {ZodError} from 'zod';
+import {z,ZodError} from 'zod';
 import {issueCategories} from '../../shared/issue-categories.js';
+import type {LogSink} from '../src/infrastructure/file-logs.js';
 import {TaskStore} from '../src/platform/store.js';
 import {Models} from '../src/modules/models/models.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
@@ -25,7 +26,7 @@ const ticket={id,title:'设备告警',detail:'无法展示',severity:'',status:'
  b:'MAE-MIE V100R027C10B041',c:'',manual:{raw:'MAE-NEM V100R027C00SPC100',module:'手工业务',category:'规格单'},targetBranch:'custom',
  ai:{images:{model:'vision',notes:['缓存的截图摘要内容'],status:'已识别 1 张'}}};
 const settings={enabled:true,text:true,category:true,vision:true,documents:[doc],comments:false,mrs:false};
-function setup(){
+function setup(logs?:LogSink){
  const app=Fastify(),store=new TaskStore(':memory:');
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'参数错误'}):reply.send(error));
  store.db.exec('CREATE TABLE knowledge_files(id TEXT PRIMARY KEY, content BLOB NOT NULL)');
@@ -33,7 +34,7 @@ function setup(){
  store.putRecord('kc-document',doc,{name:'业务.md',status:'ready'});
  store.putRecord('issue-settings','main',{active:'27A',enabled:false});
  store.putRecord('issue-data',id,ticket);
- issueRoutes(app,store,async()=>{throw Error('不得重抓 DTS');});
+ issueRoutes(app,store,async()=>{throw Error('不得重抓 DTS');},logs);
  const post=(payload:object)=>app.inject({url:'/api/issues/preview',method:'POST',payload});
  return {app,store,post,close:async()=>{await app.close();store.close();}};
 }
@@ -105,6 +106,29 @@ test('试识别必须显式请求模型，复用图片摘要，不覆盖人工�
  assert.equal(result.json().category.result.分类,'功能单');
  assert.deepEqual(store.getRecord('issue-data',id),ticket);
  assert.deepEqual(store.records('issue-fix'),[]);
+});
+
+test('试识别分类失败按独立批次写脱敏日志，不污染单据和预览响应',async t=>{
+ const entries:unknown[]=[];
+ const {store,post,close}=setup({task:(_area,_file,event)=>entries.push(event)});
+ t.after(close);
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'example'};
+ new Models(store).save({text,vision:{...text,active:false,images:false,docs:false}});
+ t.mock.method(globalThis,'fetch',async()=>Response.json({model:'trial',choices:[{message:{content:'{"分类":"private-trial"}'}}]}));
+ for(let i=0;i<2;i++){
+  const response=await post({settings:{...settings,enabled:false},id,runModels:true});
+  assert.equal(response.statusCode,200);
+  assert.ok(response.json().category.error);
+  assert.doesNotMatch(response.body,/private-trial|trial|requestedModel/);
+ }
+ const batches=new Set<string>();
+ for(const item of entries){
+  assert.partialDeepStrictEqual(item,{id,source:'preview',model:'trial',failure:'fields'});
+  batches.add(z.object({batch:z.uuid()}).parse(item).batch);
+ }
+ assert.equal(batches.size,2);
+ assert.doesNotMatch(JSON.stringify(entries),/private-trial|设备告警|缓存的截图摘要/);
+ assert.deepEqual(store.getRecord('issue-data',id),ticket);
 });
 
 test('试识别拒绝覆盖公共版本、伪造资料、重复或失效文件及缺失的本地单据',async t=>{
