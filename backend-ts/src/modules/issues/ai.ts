@@ -100,17 +100,15 @@ function reason(error:unknown){
  return '模型调用失败，请检查模型设置或服务状态';
 }
 
-async function screenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal,previews?:ScreenshotBlob[]){
+export async function recognizeScreenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal,previews?:ScreenshotBlob[]){
  const notes:string[]=[],items:ScreenshotItem[]=[];
  const model=provider.active&&provider.images?provider.model:'';
  const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
- for(const source of screenshotSources(html)){
+ // DTS links expire. Read the bounded set before waiting for any model response.
+ const images=[];
+ for(const source of screenshotSources(html))images.push(await readScreenshot(source,signal));
+ for(const image of images){
   signal.throwIfAborted();
-  if(!model&&source.kind==='url'){
-   items.push({state:'skipped',reason:'视觉模型未启用，未下载截图'});
-   continue;
-  }
-  const image=await readScreenshot(source,signal);
   if('reason' in image){items.push(image);continue;}
   // Keep binary data separate from prompt inputs, responses and diagnostics.
   const previewId=previews?randomUUID():undefined;
@@ -145,7 +143,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
  const module=selection.module&&cfg.enabled;
  const classify=selection.category&&cfg.category;
  if(!cfg.text||(!module&&!classify))return ai;
- if(cfg.vision&&html!==undefined)ai.images=await screenshots(html,t,providers.vision,signal,selection.previews);
+ if(cfg.vision&&html!==undefined)ai.images=await recognizeScreenshots(html,t,providers.vision,signal,selection.previews);
  const images=cfg.vision&&providers.vision.active&&providers.vision.images?ai.images?.notes.map(withoutAddresses).filter(Boolean):undefined;
  const data={单号:t.id,标题:withoutAddresses(t.title),状态:withoutAddresses(t.status),严重程度:withoutAddresses(t.severity),特性:withoutAddresses(t.feature),
   发送版本:version(withoutAddresses(t.manual?.raw||t.b),withoutAddresses(t.c),cfg.active),

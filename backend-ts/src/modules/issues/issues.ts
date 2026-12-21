@@ -20,7 +20,7 @@ import {developmentVersion,developmentVersionCode,saveDevelopmentVersion} from '
 import {compile,findCard,version} from './rules.js';
 
 import {Models} from '../models/models.js';
-import {categorySignature,initialInformation,legacySignature,predict,ruleScan,signature,type Prediction} from './ai.js';
+import {categorySignature,initialInformation,legacySignature,predict,recognizeScreenshots,ruleScan,signature,type Prediction} from './ai.js';
 
 const settings=z.object({
  active:developmentVersionCode.default(''),
@@ -106,6 +106,27 @@ function occurrenceTime(value:unknown){
  const beijing=new Date(at+8*3600000).toISOString();
  if(beijing.length===24)return beijing.slice(0,19).replace('T',' ');
 }
+// DTS can issue a fresh signed URL on every status check. Only normalize the
+// local fingerprint, never the URL passed to the screenshot downloader.
+function imageIdentity(src:string){
+ if(src.length>16384||!/[?&](?:x-(?:amz|obs)-)?signature=/i.test(src))return src;
+ const url=URL.parse(src,'https://dts.invalid/');
+ if(!url||!['http:','https:'].includes(url.protocol)||url.username||url.password)return src;
+ const fields=new Set([...url.searchParams].filter(([,value])=>value).map(([key])=>key.toLowerCase()));
+ const legacy=fields.has('signature')&&['expires','accesskeyid','awsaccesskeyid','ossaccesskeyid'].some(key=>fields.has(key));
+ if(!legacy&&!fields.has('x-amz-signature')&&!fields.has('x-obs-signature'))return src;
+ const file=url.pathname.split('/').at(-1);
+ const object=[...url.searchParams].some(([key,value])=>value&&/^(?:id|key|path|(?:file|object|attachment|image)(?:[_-]?(?:id|key|path|name))?)$/i.test(key));
+ if(!object&&(!file||/^(?:download|preview|image|file|attachment)$/i.test(file)))return src;
+ // Keep object IDs, versions, encoding and duplicate business fields intact.
+ const start=src.indexOf('?'),hash=src.indexOf('#'),end=hash<0?src.length:hash;
+ const rest=src.slice(start+1,end).split('&').filter(part=>{
+  if(legacy&&/^(?:signature|expires|(?:aws|oss)?accesskeyid|(?:x-(?:amz|obs)-)?security-token)=/i.test(part))return false;
+  const prefix=/^(x-(?:amz|obs)-)(?:algorithm|credential|date|expires|signedheaders|signature|security-token)=/i.exec(part)?.[1];
+  return !prefix||!fields.has(prefix.toLowerCase()+'signature');
+ });
+ return src.slice(0,start)+(rest.length?'?'+rest.join('&'):'')+src.slice(end);
+}
 function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
  const occurredAt=t.dDefectOccurTime===undefined?previousTime:occurrenceTime(t.dDefectOccurTime);
  let hasScreenshots=false;
@@ -113,7 +134,7 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
  const sources=createHash('sha256');
  const detail=plain(t.detailDesc,8000,maxScreenshotHtml,attrs=>{
   hasScreenshots=true;
-  for(const key of ['src','data-src','data-original'])sources.update(attrs[key]??'').update('\0');
+  for(const key of ['src','data-src','data-original'])sources.update(imageIdentity(attrs[key]??'')).update('\0');
  });
  const statusCode=plain(t.dtsStatus,60);
  return {id,...(occurredAt?{occurredAt}:{}),title:plain(t.briefDesc,500),status:plain(t.dtsStatusName,100)||statusCode,statusCode,severity:plain(t.serverityNoName||t.serverityNo,80),
@@ -222,7 +243,8 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
   try{
    for(const {ticket,call,html} of work){
     const mod=cfg.enabled&&selection.module,category=cfg.text&&cfg.category&&selection.category;
-    if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category){
+    const pictures=cfg.text&&cfg.vision&&ticket.hasScreenshots&&html!==undefined;
+    if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category||pictures){
      ticket.job={batch,stage:'queued',module:mod,category};
     }else delete ticket.job;
     store.putRecord('issue-data',ticket.id,ticket);
@@ -258,8 +280,17 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
      return t;
     }
     try{
-     let t=patch(call&&(cfg.comments||cfg.mrs)?'enriching':job.module?'module':'category');
+     const scanImages=cfg.text&&cfg.vision&&html!==undefined;
+     let t=patch(scanImages||call&&(cfg.comments||cfg.mrs)?'enriching':job.module?'module':'category');
      if(!t)return;
+     // Fetch signed screenshots once per fresh detail, before comments, MR
+     // queries and text inference. A local reclassification has no fresh HTML.
+     if(scanImages){
+      const previews:ScreenshotBlob[]=[];
+      const images=await recognizeScreenshots(html,t,providers.vision,signal,previews);
+      t=patch('enriching',row=>{row.ai={...row.ai,images};},previews);
+      if(!t)return;
+     }
      if(call&&(cfg.comments||cfg.mrs)){
       const extra=await supplement(call,id,cfg,signal);
       t=patch('enriching',row=>{
@@ -271,25 +302,23 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
      if(job.module){
       t=patch('module');
       if(!t)return;
-      const previews:ScreenshotBlob[]=[];
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false,previews},t.ai,html,store);
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:true,category:false},t.ai,undefined,store);
       failed=!!ai.business?.error;
       t=patch(job.category?'category':'module',(row,j)=>{
        row.ai=ai;j.module=false;
        if(selection.overwrite&&row.manual&&row.revision===revision&&!failed)row.manual.module='';
-      },previews);
+      });
       if(!t)return;
      }
      if(job.category){
       t=patch('category');
       if(!t)return;
-      const previews:ScreenshotBlob[]=[];
-      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true,previews},t.ai,job.module?undefined:html,store);
+      const ai=await predict(t,cfg,kb,providers,stamp,signal,{module:false,category:true},t.ai,undefined,store);
       failed||=!!ai.category?.error;
       patch('category',(row,j)=>{
        row.ai=ai;j.category=false;
        if(selection.overwrite&&row.manual&&row.revision===revision&&ai.category?.result)delete row.manual.category;
-      },previews);
+      });
      }
      patch(failed?'failed':'done');
     }catch{patch('failed');}
@@ -473,6 +502,9 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     if(recovered)t.warnings=t.warnings.filter(w=>w!=='详情未更新');
    }
    if(titleChanged||detailChanged||recovered)delete t.ai?.category?.result?.信息初判;
+   // A late vision or text result must not reattach the previous detail's images.
+   const interrupt=detailChanged&&active(t.job);
+   if(interrupt&&t.job)t.job.stage='interrupted';
    if(detailChanged)delete t.ai?.images;
    if(row.sSolutionDesign!==undefined)t.solution=fresh.solution;
    if(row.sProdBNoName!==undefined)t.b=fresh.b;
@@ -487,6 +519,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
       store.putRecord('issue-data',id,t);
       store.db.exec('COMMIT');
      }catch(error){store.db.exec('ROLLBACK');throw error;}
+     if(interrupt)queue.cancel(id);
     }else store.putRecord('issue-data',id,t);
     queue.changed();
    }

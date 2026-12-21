@@ -26,9 +26,10 @@ function checkedUrl(href:string):Remote|Skip{
  if(url.protocol==='file:')return skip('截图指向本地文件，请在 DTS 正文重新粘贴原图');
  if(url.protocol!=='https:'&&url.protocol!=='http:')return skip('截图地址协议不受支持，请提供 HTTPS 链接或内嵌图片');
  if(url.username||url.password)return skip('截图地址包含登录凭据');
- if(url.port)return skip('截图链接使用了非默认端口');
  const extra=(process.env.OPS_DTS_IMAGE_HOSTS||'').split(',').map(host=>host.trim().toLowerCase());
- if(url.hostname!==dtsHost&&!extra.includes(url.hostname))return skip('截图来源未列入可信主机，请核对 OPS_DTS_IMAGE_HOSTS');
+ // A hostname alone must never grant access to every service on that machine.
+ if(url.port&&!extra.includes(url.host))return skip('截图链接使用了非默认端口，请核对 OPS_DTS_IMAGE_HOSTS 中的主机名和端口');
+ if(url.hostname!==dtsHost&&!extra.includes(url.host))return skip('截图来源未列入可信主机，请核对 OPS_DTS_IMAGE_HOSTS');
  // Legacy DTS markup can use HTTP. Only request the validated host over HTTPS.
  if(url.protocol==='http:')url.protocol='https:';
  url.hash='';
@@ -91,15 +92,46 @@ export function screenshotSources(html:unknown):ScreenshotSource[]{
  return sources;
 }
 
+// Never surface the exception message. It may contain the full signed URL.
+function downloadFailure(error:unknown){
+ const cause=error instanceof Error?error.cause:undefined;
+ const code=cause&&typeof cause==='object'&&'code' in cause?cause.code:undefined;
+ switch(code){
+  case 'ENOTFOUND':case 'EAI_AGAIN':return '截图下载失败，图片服务域名解析失败';
+  case 'ECONNREFUSED':return '截图下载失败，图片服务拒绝连接，请核对 HTTPS 端口';
+  case 'ETIMEDOUT':case 'UND_ERR_CONNECT_TIMEOUT':return '截图下载超时';
+  case 'ERR_SSL_WRONG_VERSION_NUMBER':case 'ERR_SSL_PACKET_LENGTH_TOO_LONG':return '截图下载失败，请确认图片服务端口支持 HTTPS';
+  case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':case 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY':case 'SELF_SIGNED_CERT_IN_CHAIN':
+  case 'DEPTH_ZERO_SELF_SIGNED_CERT':case 'CERT_HAS_EXPIRED':case 'ERR_TLS_CERT_ALTNAME_INVALID':
+   return '截图下载失败，图片服务的 HTTPS 证书校验失败';
+  default:return '截图下载失败，请检查内网连接或证书';
+ }
+}
+
 export async function readScreenshot(source:ScreenshotSource,signal:AbortSignal):Promise<Result>{
  signal.throwIfAborted();
  if(source.kind==='skip')return {state:'skipped',reason:source.reason};
  if(source.kind==='inline')return {data:source.data,mime:source.mime};
  const url=checkedUrl(source.href);
  if(url.kind==='skip')return {state:'skipped',reason:url.reason};
- const timeout=AbortSignal.timeout(15000);
+ const timeout=AbortSignal.timeout(120000);
  try{
-  const res=await fetch(url.href,{redirect:'error',signal:AbortSignal.any([signal,timeout])});
+  const options={redirect:'manual',signal:AbortSignal.any([signal,timeout])} as const;
+  const visited=new Set([url.href]);
+  let href=url.href,res=await fetch(href,options);
+  while([301,302,303,307,308].includes(res.status)){
+   await res.body?.cancel();
+   signal.throwIfAborted();
+   const location=res.headers.get('location');
+   const target=location&&URL.parse(location,href);
+   if(!target||target.protocol!=='https:')return {state:'failed',reason:'截图下载重定向缺少有效的 HTTPS 地址'};
+   const next=checkedUrl(target.href);
+   if(next.kind==='skip')return {state:'failed',reason:'截图下载重定向被拒绝，'+next.reason};
+   if(visited.size>=4||visited.has(next.href))return {state:'failed',reason:'截图下载重定向过多或发生循环'};
+   visited.add(next.href);
+   href=next.href;
+   res=await fetch(href,options);
+  }
   if(!res.ok||!res.body||Number(res.headers.get('content-length'))>maxBytes){
    await res.body?.cancel();
    signal.throwIfAborted();
@@ -119,8 +151,8 @@ export async function readScreenshot(source:ScreenshotSource,signal:AbortSignal)
   }
   signal.throwIfAborted();
   return image(Buffer.concat(chunks))??{state:'failed',reason:size?unsupported:'截图响应为空'};
- }catch{
+ }catch(error){
   signal.throwIfAborted();
-  return {state:'failed',reason:timeout.aborted?'截图下载超时':'截图下载失败，请检查内网连接或链接是否重定向'};
+  return {state:'failed',reason:timeout.aborted?'截图下载超时':downloadFailure(error)};
  }
 }

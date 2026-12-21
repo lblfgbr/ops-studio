@@ -1659,6 +1659,34 @@ test('重新推断期间隐藏上次的信息初判和补充建议',async t=>{
  assert.doesNotMatch(drawer.textContent,/旧建议/);
 });
 
+test('从解决任务打开当前问题详情，后台识图完成后轮询在原抽屉显示原图和摘要',async t=>{
+ const {w,d,ticket,assigned,click,writes}=await page(t,false,{stage:'category',batch:'sample',category:true});
+ ticket.hasScreenshots=true;assigned.push(ticket);
+ const previous=w.fetch,reads=[];
+ const run={id:ticket.id,seq:'bc1122334455',state:'失败',step:1,repo:'Demo',branch:'master',files:[]};
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs')return Response.json({runs:[run]});
+  reads.push(url);
+  return previous(url,options);
+ };
+ click('refresh');await pause();
+ d.querySelector('[data-fx=runs]').click();await pause();
+ d.querySelector('#fxrows [data-ix=view]').click();
+ const drawer=d.querySelector('#ixdialog[open]');
+ assert.equal(drawer.querySelector('[data-ticket-view=view]').dataset.id,ticket.id);
+ assert.equal(drawer.querySelector('[data-shot]'),null);
+ const previewId='941bfbdc-c31a-417b-b62a-80e3eb7841f1';
+ ticket.job.stage='done';ticket.job.category=false;
+ ticket.ai={images:{status:'已识别 1 张',notes:['检测结果为空'],items:[{state:'recognized',previewId}]}};
+ reads.length=0;
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.deepEqual(reads,['/api/issues']);
+ assert.equal(drawer,d.querySelector('#ixdialog[open]'));
+ assert.match(drawer.textContent,/检测结果为空/);
+ assert.equal(drawer.querySelector('[data-shot] img').getAttribute('src'),'/api/issues/'+ticket.id+'/screenshots/'+previewId);
+ assert.deepEqual(writes,[]);
+});
+
 test('问题详情查看当前截图，原图切换尺寸和加载失败均保留抽屉，任务使用独立快照',async t=>{
  const {w,d,ticket,click}=await page(t,true);
  const previewId='941bfbdc-c31a-417b-b62a-80e3eb7841f1';

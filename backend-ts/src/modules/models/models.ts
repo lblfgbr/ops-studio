@@ -49,7 +49,12 @@ function resolveProvider<T extends Provider>(next:T,old:Provider):T{
  }
  return next;
 }
-const responseSchema=z.object({choices:z.array(z.object({message:z.object({content:z.string().trim().min(1)})})).min(1)});
+const answer=z.string().trim().min(1);
+// Some vision gateways return content parts. Never include reasoning or tool parts.
+const visionAnswer=z.union([answer,z.array(z.object({type:z.string().optional(),text:z.string().optional()}))
+ .transform(parts=>parts.filter(p=>!p.type||p.type==='text'||p.type==='output_text').map(p=>p.text??'').join('')).pipe(answer)]);
+const responseSchema=(content:typeof answer|typeof visionAnswer)=>z.object({choices:z.array(z.object({message:z.object({content})})).min(1)});
+const textResponse=responseSchema(answer),imageResponse=responseSchema(visionAnswer);
 export function imageData(buffer:Buffer){
  if(buffer.length>5*1024*1024)throw invalid('单张图片不能超过 5 MB');
  const mime=buffer.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))?'png':
@@ -77,7 +82,7 @@ export async function complete(provider:Provider,prompt:string,signal:AbortSigna
    if(size>2*1024*1024)throw Error();
    chunks.push(chunk);
   }
-  return responseSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).choices[0]!.message.content;
+  return (image?imageResponse:textResponse).parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).choices[0]!.message.content;
  }catch{
   throw Object.assign(Error('模型调用失败，请检查接口地址、模型 ID 和密钥'),{statusCode:502});
  }finally{controller.abort();}

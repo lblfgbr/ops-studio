@@ -535,6 +535,13 @@ test('内嵌截图只交给视觉模型，按单号读取原图并保留识别�
   assert.equal((await get(next)).statusCode,200);
   assert.equal((await app.inject({method:'DELETE',url:'/api/issues/'+id})).statusCode,200);
   assert.equal((await get(next)).statusCode,404);
+  detailDesc='<p>仅文字</p>';
+  await post('fetch',{ids:[id]});
+  const [noImage]=await settled(app);
+  assert.equal(noImage.hasScreenshots,false);
+  assert.equal(noImage.ai.images.status,'无截图');
+  assert.deepEqual(noImage.ai.images.items,[]);
+  assert.equal(vision.length,3);
  }finally{await app.close();store.close();}
 });
 
@@ -551,4 +558,62 @@ test('Agent 默认模型兼容旧识别记录，保留问题单内容和签名�
  const view=(await app.inject('/api/issues')).json().items[0];
  assert.equal(view.ai.category.model,'Agent');assert.equal(view.title,ticket.title);
  assert.deepEqual(store.getRecord('issue-data',id),ticket);
+});
+
+test('启用截图识别时先读完本单签名图再调用模型，分段回复进入摘要，关闭模块和分类也可预览',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS16440';
+ t.after(async()=>{await app.close();store.close();});
+ const provider={active:true,url:'https://model.example/v1/chat/completions',model:'vision'};
+ const models=new Models(store);
+ models.save({text:{...provider,active:false},vision:{...provider,images:true,docs:false}});
+ const order:string[]=[];
+ const png=Buffer.from('89504e470d0a1a0a','hex');
+ const detailDesc='<img src="/one?Signature=private&amp;Expires=1"><img src="/two?Signature=private&amp;Expires=1">';
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  const args=z.record(z.string(),z.unknown()).parse(params.arguments);
+  if(params.name==='batchQueryTicket'){
+   assert.equal(args.arg2,true);
+   return {content:[{text:JSON.stringify({status:'success',result:{datas:[{dtsBizNo:id,briefDesc:'检查截图',detailDesc}]}})}]};
+  }
+  order.push(String(params.name));
+  return {content:[{text:JSON.stringify({status:'success',result:{datas:[]}})}]};
+ });
+ const mock:typeof fetch=async(input,options)=>{
+  if(!options?.body){
+   const url=new URL(String(input));
+   order.push(url.pathname);
+   assert.equal(url.search,'?Signature=private&Expires=1');
+   return new Response(png);
+  }
+  order.push('model');
+  assert.match(String(options.body),/data:image\/png;base64/);
+  assert.doesNotMatch(String(options.body),/Signature|private/);
+  const content=[{type:'text',text:'清晰度：'},{type:'reasoning',text:'private'},{text:'清晰'}];
+  return Response.json({choices:[{message:{content}}]});
+ };
+ t.mock.method(globalThis,'fetch',mock);
+ const fetchTicket=async(comments:boolean)=>{
+  const payload={text:true,vision:true,enabled:false,category:false,mrs:false,comments};
+  assert.equal((await app.inject({method:'PUT',url:'/api/issues/settings',payload})).statusCode,200);
+  assert.equal((await app.inject({method:'POST',url:'/api/issues/fetch',payload:{ids:[id]}})).statusCode,200);
+  const [result]=await settled(app);
+  assert.doesNotMatch(JSON.stringify(result),/private|Signature|base64/);
+  assert.equal(result.ai.images.items.length,2);
+  for(const item of result.ai.images.items){
+   const response=await app.inject('/api/issues/'+id+'/screenshots/'+item.previewId);
+   assert.equal(response.statusCode,200);
+   assert.deepEqual(response.rawPayload,png);
+  }
+  return result.ai.images;
+ };
+ const first=await fetchTicket(false);
+ assert.deepEqual(first.notes,['清晰度：清晰','清晰度：清晰']);
+ assert.deepEqual(order,['/one','/two','model','model']);
+ order.length=0;
+ models.save({text:{...provider,active:false},vision:{...provider,active:false,images:false,docs:false}});
+ const second=await fetchTicket(true);
+ assert.deepEqual(order,['/one','/two','getCommentList']);
+ assert.deepEqual(second.notes,[]);
+ assert.match(second.items[0].reason,/视觉模型未启用/);
 });

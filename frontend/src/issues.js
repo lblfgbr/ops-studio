@@ -1363,7 +1363,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.288 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.289 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1433,7 +1433,10 @@ function repaint(){
  closeRowMenu();
  const table=root.querySelector('#ixrows');
  if(!table){
-  if(root.querySelector('#fxrows'))refreshRuns();
+  if(root.querySelector('#fxrows')){
+   refreshRuns();
+   refreshTicketView();
+  }
   return;
  }
  trimSelection();
@@ -1459,6 +1462,9 @@ function repaint(){
  syncLinks();
  root.querySelector('.ixfoot').textContent=summary();
  root.querySelector('#ixprogress').innerHTML=progress();
+ refreshTicketView();
+}
+function refreshTicketView(){
  const dialog=root.querySelector('#ixdialog[open]');
  const view=dialog?.querySelector('[data-ticket-view]');
  if(!view||dialog.classList.contains('is-closing'))return;

@@ -149,6 +149,71 @@ test('经验回查只在资料变化时清除旧初判，详情变化释放单�
  assert.equal(current.targetBranch,'patch/27B');
 });
 
+test('经验回查忽略已知签名轮换，资源路径或业务参数变更仍释放原图和摘要',async t=>{
+ const {store,state,post,absent}=await fixture(t);
+ const screenshots=new ScreenshotStore(store);
+ const detail=state.remote.detailDesc;
+ const legacy=(n:number,file='a')=>'/download?fileId='+file+'&amp;Signature=s'+n+'&amp;Expires='+n+'&amp;AccessKeyId=k'+n;
+ const signed=(provider:string,n:number,file='a.png')=>'/files/'+file+'?'+
+  ['Signature','Credential','Date','Expires','Security-Token'].map(k=>'X-'+provider+'-'+k+'=v'+n).join('&amp;');
+ async function refresh(url:string,attr:string){
+  state.remote.detailDesc=detail+'<img '+attr+'="'+url+'">';
+  await post(path+'/refresh',{id});
+  await absent();
+ }
+ async function compare(first:string,second:string,keep:boolean,attr='src'){
+  await refresh(first,attr);
+  const preview={id:randomUUID(),mime:'image/png' as const,data:Buffer.from([1])};
+  const images={status:'已识别 1 张',notes:['截图摘要'],items:[{state:'recognized',previewId:preview.id}]};
+  const cached={...store.getRecord<Record<string,unknown>>('issue-data',id),ai:{images}};
+  store.putRecord('issue-data',id,cached);
+  screenshots.replace(id,[preview]);
+  await refresh(second,attr);
+  assert.deepEqual(store.getRecord<typeof cached>('issue-data',id)?.ai.images,keep?images:undefined);
+  assert.deepEqual(screenshots.read(id,preview.id)?.data,keep?preview.data:undefined);
+ }
+ await compare(legacy(1),legacy(2),true);
+ await compare('/pic.png?Signature=a&Expires=1','/pic.png?Signature=b&Expires=2',true);
+ await compare(signed('Amz',1),signed('Amz',2),true,'data-src');
+ await compare(signed('Obs',1),signed('Obs',2),true,'data-original');
+ await compare(legacy(1),legacy(2,'b'),false);
+ await compare(signed('Obs',1),signed('Obs',2,'b.png'),false);
+ await compare(signed('Amz',1)+'&amp;versionId=1',signed('Amz',2)+'&amp;versionId=2',false);
+ await compare('/image.png?Signature=one','/image.png?Signature=two',false);
+ await compare('/file.png?token=a&Signature=s&Expires=1','/file.png?token=b&Signature=s&Expires=1',false);
+ await compare('/download?Signature=one&Expires=1','/download?Signature=two&Expires=2',false);
+});
+
+test('识图期间回查，签名轮换继续下载，换图后旧任务不得将截图写回新详情',async t=>{
+ const {app,store,state,post,absent}=await fixture(t);
+ const settings={text:true,vision:true,enabled:false,category:false,mrs:false};
+ assert.equal((await app.inject({method:'PUT',url:base+'/settings',payload:settings})).statusCode,200);
+ let start!:(signal:AbortSignal)=>void,finish!:(response:Response)=>void;
+ const started=new Promise<AbortSignal>(resolve=>{start=resolve;});
+ const response=new Promise<Response>(resolve=>{finish=resolve;});
+ t.mock.method(globalThis,'fetch',async(_url:string,options:RequestInit)=>{
+  start(options.signal!);
+  return response;
+ });
+ state.remote.detailDesc='<img src="/a.png?Signature=first&amp;Expires=1">';
+ await post(base+'/fetch',{ids:[id]});
+ const signal=await started;
+ state.remote.detailDesc='<img src="/a.png?Signature=second&amp;Expires=2">';
+ await post(path+'/refresh',{id});
+ await absent();
+ assert.equal(signal.aborted,false);
+ state.remote.detailDesc='<img src="/b.png?Signature=third&amp;Expires=3">';
+ await post(path+'/refresh',{id});
+ await absent();
+ finish(new Response(Buffer.from('89504e470d0a1a0a','hex')));
+ await delay(0);
+ assert.equal(signal.aborted,true);
+ const ticket=(await app.inject(base)).json().items[0];
+ assert.equal(ticket.job.stage,'interrupted');
+ assert.equal(ticket.ai.images,undefined);
+ assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM issue_screenshots').get()?.n,0);
+});
+
 test('开发中和撤销不读取 MR，撤销停止批量回查，删除本地单据同时移除跟踪与纠正记录',async t=>{
  const {app,store,state,calls,post,absent}=await fixture(t);
  await post(path+'/refresh',{id});

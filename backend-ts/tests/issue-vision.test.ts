@@ -20,7 +20,7 @@ function mockModels(t:TestContext,answers:unknown[],imageAnswer='阶段二处理
  const mock:typeof fetch=async(url,options)=>{
   if(!options?.body){
    downloads.push(String(url));
-   assert.equal(options?.redirect,'error');
+   assert.equal(options?.redirect,'manual');
    assert.equal(options?.headers,undefined);
    return String(url).endsWith('/bad')?new Response(null,{status:403}):new Response(Buffer.from('89504e470d0a1a0a','hex'));
   }

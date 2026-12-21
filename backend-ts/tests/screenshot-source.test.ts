@@ -55,7 +55,7 @@ test('内嵌占位优先使用原图，允许可信主机，网络图和内嵌�
  const requests:string[]=[];
  t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
   requests.push(url);
-  assert.equal(options.redirect,'error');
+  assert.equal(options.redirect,'manual');
   assert.equal(options.headers,undefined);
   return new Response(png);
  });
@@ -70,12 +70,12 @@ test('内嵌占位优先使用原图，允许可信主机，网络图和内嵌�
  assert.match(last.reason,/5 张/);
 });
 
-test('可信 HTTP 地址只用 HTTPS 读取，保留签名、去重，不回退明文或跟随重定向',async t=>{
+test('可信 HTTP 地址只用 HTTPS 读取，保留签名、去重，禁止明文回退和自动重定向',async t=>{
  const host='dts-szv.clouddragon.huawei.com';
  const calls:string[]=[];
  t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
   calls.push(url);
-  assert.equal(options.redirect,'error');
+  assert.equal(options.redirect,'manual');
   assert.equal(options.headers,undefined);
   if(url.endsWith('/fail'))throw Error('private');
   return new Response(png);
@@ -84,6 +84,44 @@ test('可信 HTTP 地址只用 HTTPS 读取，保留签名、去重，不回退�
  assert.deepEqual(calls,[`https://${host}/a?sig=abc%2F123&n=2`,`https://${host}/fail`]);
  assert.deepEqual(results[0],{data:png,mime:'image/png'});
  assert.ok(results[1]&&'state' in results[1]&&results[1].state==='failed');
+});
+
+test('仅逐跳读取可信 HTTPS 地址，独立授权非默认端口，保留目标签名，不转发请求头',async t=>{
+ const hosts=process.env.OPS_DTS_IMAGE_HOSTS;
+ process.env.OPS_DTS_IMAGE_HOSTS=' files.example:8443, cdn.example ';
+ t.after(()=>{if(hosts===undefined)delete process.env.OPS_DTS_IMAGE_HOSTS;else process.env.OPS_DTS_IMAGE_HOSTS=hosts;});
+ const calls:string[]=[],target='https://files.example:8443/object?Signature=s%2Fa%2Bb&Expires=1';
+ t.mock.method(globalThis,'fetch',async(url:string,options:RequestInit)=>{
+  calls.push(url);
+  assert.equal(options.redirect,'manual');
+  assert.equal(options.headers,undefined);
+  if(url.endsWith('/start?old=secret'))return new Response(null,{status:302,headers:{Location:'next'}});
+  if(url.endsWith('/next'))return new Response(null,{status:307,headers:{Location:target}});
+  return new Response(png);
+ });
+ const results=await run('<img src="https://cdn.example/start?old=secret"><img src="https://files.example:8443/direct">'+
+  '<img src="https://files.example/no"><img src="https://files.example:8444/no"><img src="https://cdn.example:8443/no">');
+ assert.deepEqual(calls.sort(),['https://cdn.example/start?old=secret','https://cdn.example/next',target,'https://files.example:8443/direct'].sort());
+ assert.deepEqual(results.slice(0,2),[{data:png,mime:'image/png'},{data:png,mime:'image/png'}]);
+ assert.equal(results.slice(2).filter(r=>'state' in r&&r.state==='skipped').length,3);
+});
+
+test('跳转到明文、未授权主机或端口、带凭据、无地址、循环和超限时停止，不泄露链接',async t=>{
+ const host='dts-szv.clouddragon.huawei.com',calls:string[]=[];
+ let location='';
+ t.mock.method(globalThis,'fetch',async(url:string)=>{
+  calls.push(url);
+  return new Response(null,{status:302,headers:location?{Location:location==='chain'?'/'+calls.length:location}:{}});
+ });
+ for(location of ['http://'+host+'/private','https://private.invalid/','https://'+host+':8443/private','https://private@'+host+'/',
+  '','/start?Signature=private#loop','chain']){
+  calls.length=0;
+  const [result]=await run('<img src="/start?Signature=private">');
+  assert.ok(result&&'reason' in result&&result.state==='failed');
+  assert.match(result.reason,/重定向/);
+  assert.doesNotMatch(result.reason,/Signature|private|huawei|invalid/);
+  assert.equal(calls.length,location==='chain'?4:1);
+ }
 });
 
 test('浏览器临时地址和附件引用不联网，跳过原因区分来源且无原文',async t=>{
@@ -136,6 +174,21 @@ test('区分下载错误、格式、响应大小、权限，调用方取消时�
  });
  await assert.rejects(readScreenshot(screenshotSources('<img src=/cancel>')[0]!,controller.signal),{name:'AbortError'});
  await assert.rejects(readScreenshot(screenshotSources(inline(png))[0]!,controller.signal),{name:'AbortError'});
+});
+
+test('区分内网域名、端口、超时和证书异常，只显示固定提示，不输出错误原文',async t=>{
+ let code='';
+ t.mock.method(globalThis,'fetch',async()=>{
+  throw new TypeError('private',{cause:Object.assign(Error('private'),{code})});
+ });
+ for(const [key,expected] of Object.entries({ENOTFOUND:/域名解析/,ECONNREFUSED:/拒绝连接/,UND_ERR_CONNECT_TIMEOUT:/超时/,
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY:/证书校验失败/,ERR_SSL_WRONG_VERSION_NUMBER:/支持 HTTPS/,private:/检查内网/})){
+  code=key;
+  const [result]=await run('<img src="/file?Signature=private">');
+  assert.ok(result&&'reason' in result&&result.state==='failed');
+  assert.match(result.reason,expected);
+  assert.doesNotMatch(result.reason,/private|Signature/);
+ }
 });
 
 test('限制异常描述中的图片标签数量，保留省略提示',async()=>{
