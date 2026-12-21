@@ -6,7 +6,7 @@ import type {ScreenshotBlob,ScreenshotItem} from './screenshot-store.js';
 import {z} from 'zod';
 import {issueCategories as labels} from '../../../../shared/issue-categories.js';
 import {runProcess} from '../../infrastructure/process.js';
-import {complete,Models} from '../models/models.js';
+import {complete,completeWithStatus,Models} from '../models/models.js';
 import {businessPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
 import {assessInformation,type InformationAssessment} from './issue-information.js';
 import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
@@ -22,7 +22,14 @@ const business=z.object({
  业务:z.string().trim().min(1).max(200),子业务:field,分组:field,建议路由责任人:field,置信度:confidence,
  判断依据:lines,需澄清:z.boolean().catch(false),澄清问题:lines.optional(),命中特征:field,备注:field
 });
-const category=z.object({分类:z.enum(labels),置信度:confidence,理由:z.string().trim().min(1).max(2000),分析依据:lines,方案:z.string().trim().min(1).max(4000),
+const nonempty=z.string().trim().min(1);
+const categoryName=nonempty.transform(s=>s==='其他'?'其它':s).pipe(z.enum(labels));
+const citedEvidence=z.record(z.string(),nonempty)
+ .refine(v=>Object.keys(v).length===2&&v.来源&&(v.内容||v.证据))
+ .transform(v=>v.来源+'：'+(v.内容??v.证据));
+const evidenceLines=z.union([z.string(),z.array(z.union([z.string(),citedEvidence]))]).pipe(lines);
+const solution=z.union([z.string(),z.array(nonempty).transform(items=>items.join('\n'))]).pipe(nonempty.max(4000));
+const category=z.object({分类:categoryName,置信度:confidence,理由:nonempty.max(2000),分析依据:evidenceLines,方案:solution,
  信息初判:z.unknown().optional()});
 type Business=z.infer<typeof business>;
 type Category=z.infer<typeof category>;
@@ -56,7 +63,7 @@ export function categorySignature(cfg:Options,providers:Providers){
 function evidenceProblem(lines:string[],hasImages:boolean,reason=''){
  if(!lines.length)return '缺少判断依据';
  // A ticket can be about a screenshot feature without citing a screenshot as evidence.
- const source=/(?:^|[【（[(])(?:截图(?:分析|摘要)?|图片|图像)(?:$|[：:】）\])\s])/;
+ const source=/(?:^|[【（[(])(?:截图(?:分析|摘要)?|图片|图像)\d*(?:$|[：:】）\])\s])/;
  const citesImage=/(?:截图(?:分析|摘要)?|图中)(?:中|显示(?!功能)|表明|可见|可知|看出)|(?:根据|依据|从)(?:截图|图片|图像)/;
  if(!hasImages&&[...lines,reason].some(line=>source.test(line)||citesImage.test(line)))return '引用了未提供的截图';
  return '';
@@ -80,22 +87,59 @@ function normalize(result:Business,kb:Knowledge,matched:boolean){
 }
 
 async function ask(provider:Providers['text'],system:string,context:string,signal:AbortSignal){
- if(provider.active)return complete(provider,context,signal,undefined,system);
+ if(provider.active)return completeWithStatus(provider,context,signal,undefined,system);
  const result=await runProcess(['pi','--print','--no-session','--no-context-files','--no-skills','--no-extensions','--no-prompt-templates','--no-tools'],process.cwd(),120000,undefined,undefined,system+'\n'+context,signal,120000,true);
  if(result.exitCode!==0||result.outputTruncated)throw Error();
- return result.output;
+ return {content:result.output,truncated:false};
+}
+class ResponseFormatError extends Error{}
+class OutputLimitError extends ResponseFormatError{}
+function parseReply<T>(schema:z.ZodType<T>,reply:string){
+ // Only the final answer can supply evidence, even if a reasoning block contains valid JSON.
+ let text=reply.trim();
+ while(/^[^{]*?<think>/i.test(text)){
+  const end=text.search(/<\/think>/i);
+  if(end<0)throw new ResponseFormatError('未收到思考过程后的最终 JSON 对象');
+  text=text.slice(end+'</think>'.length).trim();
+ }
+ const start=text.indexOf('{'),end=text.lastIndexOf('}');
+ if(start<0||end<start||/[{\[]|<\/?think>/i.test(text.slice(end+1))){
+  throw new ResponseFormatError('未返回完整的 JSON 对象');
+ }
+ let value:unknown;
+ try{value=JSON.parse(text.slice(start,end+1));}
+ catch{throw new ResponseFormatError('未返回单个有效的 JSON 对象');}
+ const parsed=schema.safeParse(value);
+ if(parsed.success)return parsed.data;
+ // Only fixed schema fields and limits may reach the retry prompt or the saved diagnostic.
+ const problems=parsed.error.issues.slice(0,2).map(issue=>{
+  const key=issue.path[0];
+  if(key==='分类')return '字段“分类”须为规定的八种类型之一';
+  if(issue.code==='too_big')return '字段“'+String(key)+'”超过 '+issue.maximum+' 字上限';
+  if(key==='方案'||key==='理由')return '字段“'+key+'”须为非空字符串';
+  if(key==='分析依据'||key==='判断依据')return '字段“'+key+'”须为字符串数组';
+  return '字段“'+String(key)+'”缺失或格式错误';
+ });
+ throw new ResponseFormatError(problems.join('，'));
 }
 async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,attempts=2){
+ let correction='';
  for(let attempt=0;attempt<attempts;attempt++){
   signal.throwIfAborted();
-  const reply=await ask(provider,system+(attempt?'\n请检查字段并严格按示例仅返回合法 JSON 对象。':''),context,signal);
-  try{return schema.parse(JSON.parse(reply.slice(reply.indexOf('{'),reply.lastIndexOf('}')+1)));}
-  catch{if(attempt+1===attempts)throw Error('invalid-response');}
+  const reply=await ask(provider,system+correction,context,signal);
+  try{
+   if(reply.truncated)throw new OutputLimitError('模型输出达到长度上限');
+   return parseReply(schema,reply.content);
+  }catch(error){
+   if(!(error instanceof ResponseFormatError)||attempt+1===attempts)throw error;
+   correction='\n上次回答未通过校验，'+error.message+'。请精简内容，按要求仅返回一个完整的 JSON 对象，不输出思考过程。';
+  }
  }
  throw Error();
 }
 function reason(error:unknown){
- if(error instanceof Error&&error.message==='invalid-response')return '模型返回格式不符合要求';
+ if(error instanceof OutputLimitError)return '重新生成后模型输出仍达到长度上限，请核对最大输出 Token 后重新推断';
+ if(error instanceof ResponseFormatError)return '模型重新生成后仍未通过格式校验，'+error.message;
  if(error instanceof Error&&error.message.includes('上下文窗口不足'))return '上下文窗口不足，请调整模型配置或缩小知识范围';
  return '模型调用失败，请检查模型设置或服务状态';
 }

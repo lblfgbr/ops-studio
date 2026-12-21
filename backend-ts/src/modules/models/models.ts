@@ -55,6 +55,8 @@ const visionAnswer=z.union([answer,z.array(z.object({type:z.string().optional(),
  .transform(parts=>parts.filter(p=>!p.type||p.type==='text'||p.type==='output_text').map(p=>p.text??'').join('')).pipe(answer)]);
 const responseSchema=(content:typeof answer|typeof visionAnswer)=>z.object({choices:z.array(z.object({message:z.object({content})})).min(1)});
 const textResponse=responseSchema(answer),imageResponse=responseSchema(visionAnswer);
+const limitedResponse=z.object({choices:z.tuple([z.object({finish_reason:z.enum(['length','max_tokens'])})]).rest(z.unknown())});
+const modelFailure=()=>Object.assign(Error('模型调用失败，请检查接口地址、模型 ID 和密钥'),{statusCode:502});
 export function imageData(buffer:Buffer){
  if(buffer.length>5*1024*1024)throw invalid('单张图片不能超过 5 MB');
  const mime=buffer.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))?'png':
@@ -64,6 +66,11 @@ export function imageData(buffer:Buffer){
  return 'data:image/'+mime+';base64,'+buffer.toString('base64');
 }
 export async function complete(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer,system?:string){
+ const reply=await completeWithStatus(provider,prompt,signal,image,system);
+ if(!reply.content)throw modelFailure();
+ return reply.content;
+}
+export async function completeWithStatus(provider:Provider,prompt:string,signal:AbortSignal,image?:Buffer,system?:string){
  if(!provider.active)throw invalid('模型未启用');
  const content=image?[{type:'text',text:prompt},{type:'image_url',image_url:{url:imageData(image)}}]:prompt;
  checkInput(provider,system?system+'\n'+prompt:prompt,image);
@@ -82,9 +89,14 @@ export async function complete(provider:Provider,prompt:string,signal:AbortSigna
    if(size>2*1024*1024)throw Error();
    chunks.push(chunk);
   }
-  return (image?imageResponse:textResponse).parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).choices[0]!.message.content;
+  const body:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const truncated=limitedResponse.safeParse(body).success;
+  const response=(image?imageResponse:textResponse).safeParse(body);
+  // A reasoning model can exhaust its output budget before emitting any text.
+  if(!response.success&&!truncated)throw Error();
+  return {content:response.data?.choices[0]?.message.content??'',truncated};
  }catch{
-  throw Object.assign(Error('模型调用失败，请检查接口地址、模型 ID 和密钥'),{statusCode:502});
+  throw modelFailure();
  }finally{controller.abort();}
 }
 export class Models{

@@ -26,12 +26,86 @@ function mockModels(t:TestContext,answers:unknown[],imageAnswer='阶段二处理
   }
   const body=String(options.body),image=body.includes('image_url');
   (image?vision:requests).push(body);
-  const content=image?imageAnswer:JSON.stringify(answers.shift());
+  const answer=image?imageAnswer:answers.shift();
+  const content=typeof answer==='string'?answer:JSON.stringify(answer);
   return Response.json({choices:[{message:{content}}]});
  };
  t.mock.method(globalThis,'fetch',mock);
  return {downloads,requests,vision};
 }
+
+test('分类读取最终回答并规范化列表和来源，保留方案及截图证据检查',async t=>{
+ const result={...kind,分类:' 功能单 ',分析依据:['标题：归档异常',{来源:'截图分析',内容:'缺少日志'},{来源:'详情',证据:'归档结束'}],
+  方案:[' 核对阶段记录 ','补充日志']};
+ const reply='Assistant: <think>'+JSON.stringify(other)+'</think>\n```json\n'+JSON.stringify(result)+'\n```';
+ const {requests}=mockModels(t,[reply,{...kind,分类:'其他'},kind]);
+ const ai=await run();
+ assert.equal(requests.length,1);
+ assert.equal(ai.category?.result?.分类,'功能单');
+ assert.equal(ai.category.result.方案,'核对阶段记录\n补充日志');
+ assert.deepEqual(ai.category.result.分析依据,['标题：归档异常','截图分析：缺少日志','详情：归档结束']);
+ assert.equal(ai.category.result.置信度,'低');
+ assert.ok(ai.category.sources.includes('引用了未提供的截图'));
+ assert.doesNotMatch(JSON.stringify(ai),/初判原因/);
+ const reviewed=await run();
+ assert.equal(requests.length,3);
+ assert.match(requests[2]!,/独立复核/);
+ assert.equal(reviewed.category?.result?.分类,'易用性');
+});
+
+test('分类纠正只传安全的字段提示，不转发无效回答，也不采纳思考过程或冲突结论',async t=>{
+ const bad={...kind,分析依据:[{来源:'标题',内容:'private-reply',其他:'不可接受'}]};
+ const {requests}=mockModels(t,[bad,kind,'<think>'+JSON.stringify(kind),JSON.stringify(kind)+JSON.stringify(other)]);
+ const ai=await run();
+ assert.equal(ai.category?.result?.分类,'易用性');
+ assert.equal(requests.length,2);
+ assert.match(requests[1]!,/上次回答未通过校验.*分析依据.*字符串数组/);
+ assert.doesNotMatch(requests[1]!,/private-reply/);
+ const failed=await run();
+ assert.equal(requests.length,4);
+ assert.equal(failed.category?.result,null);
+ assert.match(failed.category.error,/单个有效的 JSON 对象/);
+});
+
+test('拒绝只有思考内容或结尾另有截断分类的回答，截图编号仍按截图来源检查',async t=>{
+ const answer=JSON.stringify(kind);
+ const {requests}=mockModels(t,['Assistant: <think>'+answer+'</think>无法判断',answer+'</think>',
+  answer+'\n最终：{"分类":"性能单"',{...kind,分析依据:[{来源:'截图1',内容:'缺少记录'}]}]);
+ assert.equal((await run()).category?.result,null);
+ const ai=await run();
+ assert.equal(requests.length,4);
+ assert.equal(ai.category?.result?.置信度,'低');
+ assert.ok(ai.category.sources.includes('引用了未提供的截图'));
+});
+
+test('分类校验拒绝空方案、嵌套对象和超长列表，报错仅含字段和长度上限',async t=>{
+ const {requests}=mockModels(t,[{...kind,方案:[]},{...kind,方案:[{建议:'private-reply'}]},
+  {...kind,方案:' '},{...kind,方案:['private-reply','改'.repeat(4000)]}]);
+ for(const expected of [/方案.*非空字符串/,/方案.*4000/]){
+  const ai=await run();
+  assert.equal(ai.category?.result,null);
+  assert.match(ai.category.error,expected);
+  assert.doesNotMatch(JSON.stringify(ai),/private-reply/);
+ }
+ assert.equal(requests.length,4);
+});
+
+test('模型明确报告输出被截断时只请求一次精简重答，仍截断则提示输出上限',async t=>{
+ const requests:string[]=[];
+ const mock:typeof fetch=async(_url,options)=>{
+  requests.push(String(options?.body));
+  const content=[null,JSON.stringify(kind),'{"分类":"功能单"',JSON.stringify(kind)][requests.length-1];
+  const finish_reason=['length','stop','max_tokens','length'][requests.length-1];
+  return Response.json({choices:[{message:{content},finish_reason}]});
+ };
+ t.mock.method(globalThis,'fetch',mock);
+ assert.equal((await run()).category?.result?.分类,'易用性');
+ assert.match(requests[1]!,/输出达到长度上限.*精简/);
+ const failed=await run();
+ assert.equal(failed.category?.result,null);
+ assert.match(failed.category.error,/长度上限.*最大输出 Token/);
+ assert.equal(requests.length,4);
+});
 
 test('其它仅追加一次独立复核，使用同一份原始资料，允许保留其它',async t=>{
  const {requests}=mockModels(t,[other,kind,other,other,{...kind,分类:'功能单'}]);
