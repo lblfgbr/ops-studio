@@ -1,5 +1,7 @@
 import {evidenceText,screenshotInstruction} from './agent-input.js';
 import {AnalysisError,FixError,type CandidateFile,type TestReport} from './fix-log.js';
+import {designExample,designInstructions,designSchema,normalizeDesign} from './fix-design.js';
+import {designDiff} from './fix-design-diff.js';
 import {validateResource} from './fix-resources.js';
 import {fileURLToPath} from 'node:url';
 import type {PiKnowledgeEnv} from '../../infrastructure/process.js';
@@ -96,7 +98,7 @@ async function parsePlan(dir:string,output:string,repositories?:string[],allowEx
  if(parsed.success){
   // Reject per-edit repository selectors before the shared patch schema can strip them.
   if(repositories&&!scopedEdits.safeParse(plan?.edits).success)throw new FixError('每项修改只能提供相对路径和替换内容，不能单独指定仓库');
-  return {proposal:parsed.data,repo,excerpted};
+  return {proposal:parsed.data,repo,excerpted,design:designSchema.safeParse(plan?.design).data};
  }
  if(!output.trim())throw new FixError('Agent 未输出修复方案，请检查 Agent 的登录状态和默认模型');
  if(!plan)return plans.length?'缺少 edits 字段':'未返回完整的 JSON 对象';
@@ -145,11 +147,12 @@ function piRequest(source:ReviewContext,mode:'edit'|'review'|'discuss',repositor
   ...(discuss?['回复只能二选一。讨论、澄清或无法给出可验证的单仓修改时严格返回 {"answer":"中文答复"}，仅此一个字段，1 至 4000 字。禁止输出源码、原始日志、补丁、内部推理和敏感信息。生成完整方案时不得包含 answer。']:[]),
   '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。'+(discuss?'完整方案中，':'')+'cause 为 1 至 600 字。solution 为 1 至 '+solutionLimit+' 字，建议在 600 字内简明说明修改方案。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。'+(discuss?'':'无法定位时返回空 edits。'),
   ...(review?['先给开发人员审阅可验证的方案。evidence 为最多 12 条可核对的依据，每条不超过 400 字，不含源码。risks 写明影响范围、假设和风险；validation 说明验证计划，两项各不超过 600 字。不编造日志、行号、测量值或已执行的测试。'+(discuss?'':'证据不足时不要猜测，返回空 edits。')]:[]),
+  ...(review?designInstructions:[]),
   discuss?'接续定位或明确要求出方案时才可用下列格式，其他情况只返回 answer。':
    '无法修改时返回 {"edits":[],"reason":"not_found","candidates":[]}，reason 按实际选择 not_found（未找到）、ambiguous_match（多处匹配）、already_fixed（已修复）、insufficient_evidence（证据不足）、multiple_repositories（必须跨仓修改）。candidates 最多列出 5 个实际查看的相关文件，每项含 repository（仓库名）、path（仓库相对路径）及可选的 line（行号）。不要强选仓库。',
   ...(review?['完整方案的 basis 用于审批时核对远端变化。逐仓列全支撑判断的现有文件，包括调用方、依赖、测试与参考文档，不限于拟修改文件。最多 120 个，使用 / 分隔，'+
    (repositories?'每项必须是仓库名/仓内相对路径':'每项使用仓内相对路径')+'，不要行号、通配符、目录、新建文件或绝对路径。无法列全某仓时省略该仓，不得编造。']:[]),
-  JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],basis:[repositories?'仓库名/相对路径':'相对路径'],risks:'风险',validation:'计划验证的具体场景'}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})
+  JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],basis:[repositories?'仓库名/相对路径':'相对路径'],risks:'风险',validation:'计划验证的具体场景',design:designExample}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})
  ].join('\n');
  const args=['pi','--print','--mode','json','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates',
   ...(knowledge?['--extension',fileURLToPath(new URL('../../infrastructure/pi-issue-knowledge.js',import.meta.url))]:[]),
@@ -309,8 +312,8 @@ export async function editCode(dir:string,run:Execute,context:string){
  return apply(await prepare(dir,proposal));
 }
 export async function reviewCode(dir:string,run:Execute,context:ReviewContext,knowledge?:PiKnowledgeEnv){
- const {proposal,excerpted}=await requestPlan(dir,run,context,true,undefined,knowledge);
- return preview(dir,proposal,excerpted);
+ const {proposal,excerpted,design}=await requestPlan(dir,run,context,true,undefined,knowledge);
+ return preview(dir,proposal,excerpted,design);
 }
 function checkRepositories(repositories:string[]){
  if(!repositories.length||repositories.some(name=>!/^[A-Za-z0-9][\w.-]{0,119}$/.test(name)||name.includes('..')||name.endsWith('.')))
@@ -318,15 +321,15 @@ function checkRepositories(repositories:string[]){
 }
 export async function reviewRepositories(parent:string,run:Execute,context:ReviewContext,repositories:string[],knowledge?:PiKnowledgeEnv){
  checkRepositories(repositories);
- const {repo,proposal,excerpted}=await requestPlan(parent,run,context,true,repositories,knowledge);
- return {repo,...await preview(join(parent,repo),proposal,excerpted,repositories)};
+ const {repo,proposal,excerpted,design}=await requestPlan(parent,run,context,true,repositories,knowledge);
+ return {repo,...await preview(join(parent,repo),proposal,excerpted,design,repositories)};
 }
 
 // A discussion has a single response. Never extract an answer from a mixed
 // response, or silently turn a question into a second model request for edits.
 const discussionReply=z.union([
  z.strictObject({answer:z.string().trim().min(1).max(4000)}),
- patch.extend({repository:z.string().optional()}).strict()
+ patch.extend({repository:z.string().optional(),design:designSchema.optional()}).strict()
 ]);
 function readDiscussion(output:string){
  const invalid=new FixError('Agent 未返回单一有效的答复或完整方案，请重新发送消息');
@@ -338,7 +341,13 @@ function readDiscussion(output:string){
  // JSON.parse keeps the last duplicate and the shared edit schema strips
  // extra fields. Match the raw key count to the validated public protocol.
  let keys=Object.keys(reply).length;
- if('edits' in reply)for(const edit of reply.edits)keys+=Object.keys(edit).length;
+ if('edits' in reply){
+  for(const edit of reply.edits)keys+=Object.keys(edit).length;
+  if(reply.design){
+   keys+=Object.keys(reply.design).length;
+   for(const change of reply.design.changes??[])keys+=Object.keys(change).length;
+  }
+ }
  for(const token of output.matchAll(/"(?:\\.|[^"\\])*"(?:\s*:)?/g))if(token[0].endsWith(':'))keys--;
  if(keys)throw invalid;
  return reply;
@@ -365,13 +374,13 @@ async function discussionResult(dir:string,repositories:string[],output:string){
  const reply=readDiscussion(output);
  if('answer' in reply)return {answer:publicReply(reply.answer)};
  const repo=scope||reply.repository!==undefined?selectRepository(reply,repositories):repositories[0]!;
- const {repository:_,...proposal}=reply;
+ const {repository:_,design,...proposal}=reply;
  proposal.cause=publicReply(proposal.cause);
  proposal.solution=publicReply(proposal.solution);
  if(proposal.risks)proposal.risks=publicReply(proposal.risks);
  if(proposal.validation)proposal.validation=publicReply(proposal.validation);
  if(proposal.evidence)proposal.evidence=proposal.evidence.map(publicReply);
- const review=await preview(scope?join(dir,repo):dir,proposal,false,scope);
+ const review=await preview(scope?join(dir,repo):dir,proposal,false,design,scope);
  return {repo,...review,automatic:false};
 }
 // An initial review may receive its first user message while the model
@@ -383,10 +392,10 @@ export async function liveReview(dir:string,run:Execute,context:()=>string,repos
  const scope=repositories.length>1?repositories:undefined;
  const result=await requestPlan(dir,run,context,true,scope,knowledge,inbox);
  if('discussion' in result)return discussionResult(dir,repositories,result.discussion);
- const {repo,proposal,excerpted}=result;
- return {repo:repo||repositories[0]!,...await preview(scope?join(dir,repo):dir,proposal,excerpted,scope)};
+ const {repo,proposal,excerpted,design}=result;
+ return {repo:repo||repositories[0]!,...await preview(scope?join(dir,repo):dir,proposal,excerpted,design,scope)};
 }
-async function preview(dir:string,proposal:z.infer<typeof patch>,excerpted:boolean,repositories?:string[]){
+async function preview(dir:string,proposal:z.infer<typeof patch>,excerpted:boolean,design:PlanReply['design'],repositories?:string[]){
  const {change,locations,signature,files}=await prepare(dir,proposal,repositories);
  return {
   automatic:!excerpted&&proposal.edits.every(e=>e.after.length>0)&&legacyAutomatic(files,change.suites),
@@ -398,6 +407,7 @@ async function preview(dir:string,proposal:z.infer<typeof patch>,excerpted:boole
     '校验文件改动，运行适用的全量 UT。有可定向执行的测试改动时先运行定向 UT。':
     change.resources?'校验国际化资源的键、占位符和编码，并检查文件差异。':'检查文件差异和暂存范围，本次不运行 UT。')
   },
+  detail:{design:normalizeDesign(design,proposal.edits.length),files:designDiff(files,proposal.edits)},
   draft:{proposal,signature}
  };
 }

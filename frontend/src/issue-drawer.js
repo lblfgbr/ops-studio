@@ -1,3 +1,4 @@
+import {createDesignReader} from './issue-design-reader.js';
 import {createAgentInput} from './issue-agent-input.js';
 import {createIssuePi} from './issue-pi.js';
 
@@ -61,7 +62,8 @@ function edge(key){
 export function createIssueDrawer(options){
  const {root,esc,icon}=options;
  const inputs=createAgentInput({esc,icon});
- const pi=createIssuePi(options),size=drawerResize(root);
+ const designs=createDesignReader(options);
+ const pi=createIssuePi({...options,designs}),size=drawerResize(root);
  function track(r,stage,setup){
   const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
    stage==='review'?1:setup||r.step>=3?4:r.step===2?3:2;
@@ -79,7 +81,9 @@ export function createIssueDrawer(options){
    <h3>${icon('wrench')}修复方案 <span>V${esc(p.version)}</span>${reviewing?'<small>尚未修改文件</small>':''}</h3>
    <p class="iq-lead">${esc(p.solution)}</p>
    ${r.note?'<p class="iq-change">补充要求　'+esc(r.note)+'</p>':''}
-   ${previous?`<details class="ip-revised" data-history="previous"><summary>对照上版方案 V${esc(previous.version)}</summary><p>${esc(previous.solution)}</p><p>${esc(previous.files.join('、'))}</p></details>`:''}
+   ${previous?`<details class="ip-revised" data-history="previous"><summary>对照上版方案 V${esc(previous.version)}</summary><p>${esc(previous.solution)}</p><p>${esc(previous.files.join('、'))}</p>${designs.slot(previous,'previous')}</details>`:''}
+   ${designs.slot(p,'main',r.repo)}
+   ${p.hasDesign?'<article data-design-fallback hidden>':''}
    <section><h4>原因与定位</h4><p>${esc(p.cause)}</p>
     ${p.evidence?.length?`<details class="iq-locate" data-history="evidence"><summary>${icon('file')}<code>${esc(p.evidence[0])}</code><span>查看依据</span></summary>
      ${p.evidence.slice(1).map(line=>'<p>'+esc(line)+'</p>').join('')}
@@ -88,6 +92,7 @@ export function createIssueDrawer(options){
    <section><h4>计划修改 ${p.files.length} 个文件 <small>${esc(r.repo)}</small></h4>
     ${p.files.map(file=>`<div class="iq-file">${icon('file')}<code>${esc(file)}</code></div>`).join('')}</section>
    <section><h4>风险与验证</h4><dl class="iq-checks"><dt>风险</dt><dd>${esc(p.risks)}</dd><dt>验证</dt><dd>${esc(p.validation)}</dd></dl></section>
+   ${p.hasDesign?'</article>':''}
   </article>`;
  }
  function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer}){
@@ -128,13 +133,18 @@ export function createIssueDrawer(options){
   if(!dialog.querySelector('.iq-resize'))dialog.insertAdjacentHTML('beforeend',edge('task'));
   size(dialog);
   inputs.mount(dialog.querySelector('[data-fix-input],[data-plan-input]'));
+  designs.mount(dialog.querySelector('.iq-primary'),run.seq);
   pi.mount(run);
+ }
+ function stop(){
+  designs.reset();
+  pi.stop();
  }
  function ticket(dialog,html){
   const fromTask=dialog.open&&dialog.querySelector('[data-drawer="task"]');
-  pi.stop();
+  stop();
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,input:inputs.input,stop:pi.stop,canDecide:pi.canDecide};
+ return {panel,plan,mount,ticket,input:inputs.input,stop,canDecide:pi.canDecide};
 }

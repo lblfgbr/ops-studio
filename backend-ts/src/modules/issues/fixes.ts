@@ -22,6 +22,7 @@ import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {applyReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {designSnapshots} from './fix-design.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
@@ -50,7 +51,7 @@ const removal=z.object({seqs:z.array(runId).min(1)}).strict();
 const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓','等待补充']);
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
 type Draft=Analysis['draft']&{binding:string;scope?:ReviewScope};
-type Plan=Analysis['summary']&{version:number;baseSha:string};
+type Plan=Analysis['summary']&{version:number;baseSha:string;hasDesign?:true;repo?:string};
 type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve'}|
  {type:'mr';origin:string|undefined;operation:Resume};
 export type Run=z.infer<typeof target>&{
@@ -114,7 +115,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   try{write();store.db.exec('COMMIT');}
   catch(error){store.db.exec('ROLLBACK');throw error;}
  }
- const events=fixEvents(store),history=discussionHistory(store,events.latest);
+ const events=fixEvents(store),history=discussionHistory(store,events.latest),designs=designSnapshots(store);
  const live=new Map<string,Round>();
  function controls(r:Run){
   const current=live.get(r.seq);
@@ -200,6 +201,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    return discussionTurn||r.review&&pending(r)?{...run,discussion:controls(r)}:run;
   });
   return {runs:visible,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
+ });
+ app.get(base+'/:seq/plans/:version/design',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const params=z.object({seq:runId,version:z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int())}).safeParse(req.params);
+  if(!params.success)return reply.code(400).send({message:'请核对任务编号和方案版本'});
+  const snapshot=designs.read(params.data.seq,params.data.version);
+  if(!snapshot)return reply.code(404).send({message:'未找到该版本的详细设计'});
+  return snapshot;
  });
  app.get(base+'/:seq/input',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
@@ -643,6 +652,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    incomplete=undefined;
    const reviewedHead=bases.find(base=>base.name===r.repo)?.sha??'';
    let accepted=bases,scope:ReviewScope|undefined;
+   // Bring forward the prior decisions and test numbers, never source or diff.
+   const lastDesign=r.plan?.hasDesign?designs.read(r.seq,r.plan.version)?.design:undefined;
    let draft:Analysis['draft']|undefined;
    const pinInputs=()=>{
     if(!pin)return;
@@ -669,7 +680,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     scope=saved.scope;
     // A new discussion or revision can widen the original analysis scope.
     accepted=await remoteBases(parent,bases,r.branch,run,action.type==='approve'&&scope?
-     {scope,repo:r.repo,edits:r.plan.files,citations:[r.plan.cause,r.plan.solution,...r.plan.evidence].join('\n')}:undefined);
+     {scope,repo:r.repo,edits:r.plan.files,citations:[r.plan.cause,r.plan.solution,...r.plan.evidence,JSON.stringify(lastDesign)].join('\n')}:undefined);
     draft=saved;
    }
    if(action.type!=='approve'){
@@ -695,7 +706,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
        saveInput(r,info);
       }
       return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,
-       上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&action.type!=='discuss'?true:undefined});
+       上次详细设计:lastDesign,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&action.type!=='discuss'?true:undefined});
      };
      const inbox=slot?discussionInbox():undefined;
      if(slot&&inbox)slot.inbox=inbox;
@@ -752,7 +763,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(action.type==='revise'||current)saveInput(next,{...info,agent:evidence.preview});
      next.review=true;
      if(r.plan)next.previousPlan=r.plan;
-     next.plan={...analysis.summary,baseSha:selected.sha,version};
+     next.plan={...analysis.summary,baseSha:selected.sha,version,repo:selected.name,hasDesign:true};
+     designs.write({...publicAnalysis(analysis.summary),...analysis.detail,seq:r.seq,repo:selected.name,baseSha:selected.sha,version});
      const inputs=reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
      store.putRecord(draftDomain,r.seq,{...analysis.draft,scope:inputs,binding:bind(next,sources,info,bases,inputs)});
      stage('方案 V'+version+' 已生成','计划修改 '+next.plan.files.length+' 个文件，等待确认。');

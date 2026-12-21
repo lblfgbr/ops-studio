@@ -20,7 +20,7 @@ const resume=/^(继续|继续分析|重新分析|接着分析)[。！!]*$/;
 // Use the same public boundary as progress replay, including for legacy
 // plans. Their signed proposal and approval binding remain untouched.
 export function publicPlan(plan:NonNullable<Run['plan']>){
- return {version:plan.version,baseSha:plan.baseSha,...publicAnalysis(plan)};
+ return {version:plan.version,baseSha:plan.baseSha,...plan.hasDesign?{hasDesign:true as const}:{},...publicAnalysis(plan)};
 }
 export function publicAnalysis(plan:Omit<NonNullable<Run['plan']>,'version'|'baseSha'>){
  const safe=(value:string)=>publicSummary(evidenceText(value));

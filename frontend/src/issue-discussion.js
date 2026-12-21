@@ -8,7 +8,7 @@ const stoppable=r=>editable(r)&&r.discussion.canStop&&['排队中','分析中'].
 const validTurn=t=>Number.isSafeInteger(t?.id)&&t.id>=0&&Object.hasOwn(statuses,t.status)&&
  Number.isSafeInteger(t.start)&&t.start>=0&&(t.end==null||Number.isSafeInteger(t.end));
 
-export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,refreshDiscussion}){
+export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,refreshDiscussion,designs}){
  const win=root.ownerDocument.defaultView,drafts=new Map();
  let current;
  const connected=c=>current===c&&c.s.area.isConnected&&c.s.area.closest('#ixdialog[open]');
@@ -50,8 +50,8 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   const entry=(item,kind)=>`<div class="cd-${kind}"><b>V${esc(item.version)}${item.repo?' · '+esc(item.repo):''}</b><p>${esc(item.solution)}</p>
    ${item.files?.length?'<p>文件　'+esc(item.files.join('、'))+'</p>':''}
    ${item.validation?'<p>验证　'+esc(item.validation)+'</p>':''}</div>`;
-  return `<section class="cd-plan"><div><b>方案 V${esc(p.version)}</b><span>${esc(p.repo)}</span></div>
-   <p>${esc(p.solution)}</p>
+  return `<section class="cd-plan${p.hasDesign?' sd-card':''}"><div><b>方案 V${esc(p.version)}</b><span>${esc(p.repo)}</span>${p.hasDesign?designs.copy():''}</div>
+   <p>${esc(p.solution)}</p>${designs?.chat(p)??''}
    ${previous?`<details data-history="plan-${esc(p.version)}"><summary>对比 V${esc(previous.version)} 和 V${esc(p.version)}</summary>${entry(previous,'old')}${entry(p,'new')}</details>`:''}
   </section>`;
  }
@@ -105,8 +105,9 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    <button type="button" class="kc-btn" data-cd="retry">重新读取</button></div>`:'');
   for(const el of transcript.querySelectorAll('details')){
    const key=el.dataset.history||el.parentElement.dataset.trace;
-   if(expanded.has(key))el.open=expanded.get(key);
+   if(key&&expanded.has(key))el.open=expanded.get(key);
   }
+  designs?.mount(transcript,s.run.seq,()=>{if(s.follow)s.box.scrollTop=s.box.scrollHeight});
   s.thread.hidden=s.working.hidden=!!turns.length;
   transcript.hidden=!transcript.firstElementChild;
   if(s.follow||c.readError)s.box.scrollTop=s.box.scrollHeight;
@@ -187,6 +188,14 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    stop();
    const doc=root.ownerDocument,composer=doc.createElement('div'),transcript=doc.createElement('div');
    transcript.className='cd-transcript';
+   // Restoring a previously open card also fires toggle. Only interrupt
+   // following the current turn when the reader opens a card themselves.
+   transcript.addEventListener('click',e=>{
+    const summary=e.target.closest('.sd-full:not([open])>summary');
+    if(!summary)return;
+    s.follow=false;
+    summary.scrollIntoView?.({block:'nearest'});
+   });
    composer.className='cd-composer';
    composer.innerHTML=`<div class="cd-box">
     <textarea rows="2" maxlength="4000" aria-label="给 Agent 的消息"></textarea>

@@ -1,0 +1,123 @@
+/* 方案正文与对话内的同版设计 */
+.ix #ixdialog .iq-panel .sd-doc{container-type:inline-size;min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.7}
+.ix #ixdialog .iq-panel .sd-doc section{border-top:1px solid var(--iq-stroke);margin:15px 0 0;padding:0}
+.ix #ixdialog .iq-panel .sd-doc h5{margin:12px 0 3px;font-weight:600;font-size:14px;color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-doc p{white-space:normal;margin:5px 0 0;line-height:1.75;overflow-wrap:anywhere;font-size:14px;color:#3e564b}
+.ix #ixdialog .iq-panel .sd-doc .sd-notice{border-left:3px solid #d1a04e;padding:8px 11px;color:#725520;background:#fdf8ed;border-radius:0 6px 6px 0;margin-top:12px;font-size:13px}
+.ix #ixdialog .iq-panel .sd-notice strong{margin-right:9px}
+.ix #ixdialog .iq-panel .sd-doc code{white-space:normal;overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.ix #ixdialog .iq-panel .sd-doc h5 code{font-weight:600;color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-doc table{width:100%;min-width:0;border-spacing:0;border-collapse:separate;table-layout:fixed;color:#334f44;font-size:13px;border:1px solid var(--iq-stroke);border-radius:8px;overflow:hidden}
+.ix #ixdialog .iq-panel .sd-doc :is(td,th){height:auto;padding:8px 10px;white-space:normal;font-size:inherit;line-height:1.6;text-align:left;vertical-align:top;background:transparent;color:inherit;border:0;position:static}
+.ix #ixdialog .iq-panel .sd-doc thead th{background:var(--iq-tint);font-weight:600;color:#315e4c}
+.ix #ixdialog .iq-panel .sd-doc thead th:first-child{width:23%}
+.ix #ixdialog .iq-panel .sd-doc tbody :is(td,th){border-top:1px solid var(--iq-stroke)}
+.ix #ixdialog .iq-panel .sd-doc .sd-case{display:flex;align-items:baseline;gap:8px;margin-top:8px}
+.ix #ixdialog .iq-panel .sd-case b{color:var(--iq-green);font-weight:600;min-width:1.2em}
+.ix #ixdialog .iq-panel .sd-copy{display:inline-flex;gap:4px;align-items:center;padding:4px 0;font:inherit;font-size:13px;font-weight:500;color:var(--iq-green);cursor:pointer;border:none;background:none;margin-left:auto}
+.ix #ixdialog .iq-panel .sd-copy svg{width:15px;height:15px}
+.ix #ixdialog .iq-panel .sd-copy:hover{text-decoration:underline}
+.ix #ixdialog .iq-panel .sd-plain{width:100%;font-size:13px;padding:8px}
+.ix #ixdialog .iq-panel .sd-card>details.sd-full>summary{list-style:none;font-weight:550;display:flex;align-items:center;gap:6px}
+.ix #ixdialog .iq-panel .sd-full>summary::-webkit-details-marker{display:none}
+.ix #ixdialog .iq-panel .sd-full>summary:after{content:"";width:6px;height:6px;border-bottom:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin:0 0 4px 1px}
+.ix #ixdialog .iq-panel .sd-full[open]>summary:after{transform:rotate(225deg);margin-top:6px}
+.ix #ixdialog .iq-panel .sd-full[open]>summary .sd-see,.ix #ixdialog .iq-panel .sd-full:not([open])>summary .sd-hide{display:none}
+.ix #ixdialog .iq-panel .sd-card .sd-full>summary>span{font-size:13px;color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-card .sd-plain{margin-top:6px}
+@container (max-width:435px){
+ .ix #ixdialog .iq-panel .sd-doc :is(td,th){padding:7px 6px;font-size:12px}
+ .ix #ixdialog .iq-panel .sd-doc thead th:first-child{width:26%}
+ .ix #ixdialog .iq-panel .sd-doc :is(p,code){font-size:13px}
+}
+.ix #ixdialog .iq-panel .sd-doc .sd-toolbar{height:auto;min-height:0;padding:0;border:0;background:none;margin:13px 0 3px;display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;color:var(--iq-dim);font-size:13px}
+.ix #ixdialog .iq-panel .sd-doc .sd-toolbar button{padding:3px 0;border:0;cursor:pointer;font-size:13px;color:var(--iq-green);background:none}
+.ix #ixdialog .iq-panel .sd-doc .sd-toolbar button:hover{text-decoration:underline}
+.ix #ixdialog .iq-panel .sd-doc details.sd-chapter{margin:0;padding:0;border:0;border-top:1px solid var(--iq-stroke);border-radius:0;background:none}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary{display:flex;align-items:center;gap:10px;list-style:none;cursor:pointer;min-height:45px;padding:9px 2px 9px 0;font-weight:600;font-size:15px;color:var(--iq-ink);line-height:1.5}
+.ix #ixdialog .iq-panel .sd-chapter>summary::-webkit-details-marker{display:none}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary:before{display:none}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary b{font:500 13px/1.5 ui-monospace,Consolas,monospace;color:var(--iq-dim)}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary small{margin-left:auto;font-size:12px;color:var(--iq-dim)}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary::after{content:"";flex:none;width:7px;height:7px;margin:0 3px 3px 2px;border-bottom:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);color:var(--iq-dim)}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter[open]>summary::after{transform:rotate(225deg);margin:4px 3px 0 2px}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter:is([open],:hover)>summary,.ix #ixdialog .iq-panel .sd-doc .sd-chapter[open]>summary b{color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter section{padding:0 0 16px;margin:0;border:none}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter section>:first-child{margin-top:0}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter table{margin:10px 0}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter pre{background:var(--iq-tint);color:var(--iq-ink);margin:6px 0;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:7px;font:13px/1.8 ui-monospace,Consolas,monospace}
+.ix #ixdialog .iq-panel .sd-doc .sd-chapter p{margin-top:8px}
+.ix #ixdialog .iq-panel .sd-try{display:grid;grid-template-columns:1fr 1.45fr;gap:8px 12px;padding:12px;background:#f5f8f6;border-radius:8px;margin-top:12px}
+.ix #ixdialog .iq-panel .sd-try label{display:flex;align-items:center;gap:8px;color:var(--iq-dim);font-size:13px;min-width:0;white-space:nowrap;margin:0}
+.ix #ixdialog .iq-panel .sd-try select{cursor:pointer;min-width:0;flex:1;border:1px solid #c8d9d0;border-radius:6px;padding:4px 6px;height:32px;color:var(--iq-ink);font:inherit;background:white}
+.ix #ixdialog .iq-panel .sd-try output{display:block;grid-column:1/-1;font-size:13px;line-height:1.7;color:#334f44;min-width:0}
+.ix #ixdialog .iq-panel .sd-try output b{margin-right:9px;color:var(--iq-green)}
+@container (max-width:510px){
+ .ix #ixdialog .iq-panel .sd-try{grid-template-columns:1fr;gap:8px;padding:9px}
+ .ix #ixdialog .iq-panel .sd-try label{display:grid;grid-template-columns:4em minmax(0,1fr)}
+ .ix #ixdialog .iq-panel .sd-try select{width:100%}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary{font-size:14px;gap:7px}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary small{display:none}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter>summary::after{margin-left:auto}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter[open]>summary::after{margin-left:auto}
+}
+@container (max-width:360px){
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter:not([data-sd-index="2"]) :is(table,tbody,tr,td,th){display:block;width:100%}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter:not([data-sd-index="2"]) thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody th{background:var(--iq-tint);padding-inline:9px}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody td{font-size:13px;padding:5px 9px;border:0}
+ .ix #ixdialog .iq-panel .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody td:last-child{padding-top:0;padding-bottom:10px;color:var(--iq-green)}
+}
+/* 代码改动按文件定位，差异片段随可用宽度换行。 */
+.ix #ixdialog .iq-panel .sd-doc .sc-code{color:var(--iq-ink);min-width:0}
+.ix #ixdialog .iq-panel .sc-code [hidden]{display:none!important}
+.ix #ixdialog .iq-panel .sc-code .sc-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 0}
+.ix #ixdialog .iq-panel .sc-code button{min-height:28px;background:transparent;padding:3px 8px;border:none;border-radius:6px;color:var(--iq-green);font:inherit;font-size:13px;font-weight:500;cursor:pointer;line-height:1.5}
+.ix #ixdialog .iq-panel .sc-code .sc-tabs button{display:flex;align-items:baseline;gap:7px;color:var(--iq-dim);padding:5px 11px}
+.ix #ixdialog .iq-panel .sc-code .sc-tabs small{font-size:11px;color:inherit}
+.ix #ixdialog .iq-panel .sc-code button:hover{background:#eff5f2}
+.ix #ixdialog .iq-panel .sc-code button[aria-pressed=true]:not([data-sd-mode]){color:#10664f;background:#e1f1ea;font-weight:650}
+.ix #ixdialog .iq-panel .sd-doc .sc-code p.sc-tip{color:var(--iq-dim);font-size:12px;line-height:1.6;margin:6px 0 10px}
+.ix #ixdialog .iq-panel .sd-doc .sc-file+article{margin-top:20px}
+.ix #ixdialog .iq-panel .sd-doc .sc-file>h5{display:flex;align-items:center;gap:7px;font-size:15px;background:#f4f7f5;padding:8px 11px;border-radius:6px;color:var(--iq-green);margin:0 0 12px}
+.ix #ixdialog .iq-panel .sd-doc .sc-file>h5 code{font-size:14px;word-break:break-word;min-width:0}
+.ix #ixdialog .iq-panel .sd-doc .sc-file>h5 svg{width:16px;height:16px;flex:none}
+.ix #ixdialog .iq-panel .sc-code .sc-hunk+.sc-hunk{border-top:1px dashed var(--iq-stroke);padding-top:15px;margin-top:16px}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk h6{display:flex;align-items:baseline;gap:8px;font-size:15px;line-height:1.55;font-weight:650;color:var(--iq-ink);margin:0}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk h6 b{font:600 13px/1.4 ui-monospace,Consolas,monospace;color:var(--iq-green);flex-shrink:0}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk p{margin-top:5px;line-height:1.65}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk .sc-anchor{font-size:13px;color:var(--iq-dim);margin-top:2px}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk .sc-anchor code{margin-left:4px;color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-doc .sc-hunk strong{font-weight:600;margin-right:.65em;color:var(--iq-ink);font-size:13px}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch{margin:11px 0;border:1px solid #dce6e0;border-radius:8px;background:#fff;overflow:hidden}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch figcaption{display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:2px 3px 2px 12px;background:#f6f8f7;color:#51685e;font-size:12px;border-bottom:1px solid #dce6e0}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch figcaption button{font-size:12px}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch pre{display:block;margin:0;padding:0;border:0;border-radius:0;background:white;white-space:pre-wrap;overflow-wrap:anywhere}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch pre span{display:flex;min-height:1.65em;align-items:stretch;min-width:0;font-size:13px;color:#273f34;padding-right:7px;line-height:1.65}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch pre code{display:block;flex:1;min-width:0;color:inherit;padding:1px 0;margin:0;background:none;white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch pre i{display:block;width:29px;flex:none;text-align:center;user-select:none;font-style:normal;font-weight:600;background:#16392c06;padding:1px 0;margin-right:10px}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch .sc-add{background:#eaf8f0;color:#15613e}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch .sc-remove{background:#feeeed;color:#93382d}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch.sc-after :is(.sc-remove,i){display:none}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch.sc-after pre span:not(.sc-remove){color:#273f34;background:white;padding-left:11px}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch.sc-after pre:not(:has(span:not(.sc-remove)))::after{content:"已删除这段内容";display:block;color:var(--iq-dim);padding:8px 11px}
+.ix #ixdialog .iq-panel .sd-doc .sc-patch.sc-after pre[data-truncated]:not(:has(span:not(.sc-remove)))::after{content:"预览截断，未保存修改后片段。"}
+.ix #ixdialog .iq-panel .sd-doc .sc-links{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:9px 0 0}
+.ix #ixdialog .iq-panel .sd-doc .sc-links button{border:1px solid var(--iq-stroke);font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.ix #ixdialog .iq-panel .sd-doc .sc-check{background:#f4f8f6;border-left:3px solid #78b79e;margin-top:9px;padding:9px 12px;border-radius:0 6px 6px 0}
+.ix #ixdialog .iq-panel .sd-doc .sc-check b{font-size:13px;color:var(--iq-green)}
+.ix #ixdialog .iq-panel .sd-doc .sc-check p{font-size:13px}
+@container(max-width:435px){
+ .ix #ixdialog .iq-panel .sc-code .sc-tabs{gap:3px;justify-content:space-between}
+ .ix #ixdialog .iq-panel .sc-code .sc-tabs button{font-size:12px;gap:4px;padding:5px 6px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-file>h5 code{font-size:13px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-hunk h6{font-size:14px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-patch pre span{font-size:12px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-patch pre i{width:20px;margin-right:6px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-links{gap:4px}
+ .ix #ixdialog .iq-panel .sd-doc .sc-hunk strong{font-size:12px;margin-right:5px}
+}
+@container(max-width:280px){
+ .ix #ixdialog .iq-panel .sc-code .sc-tabs small{display:none}
+ .ix #ixdialog .iq-panel .sc-code .sc-tabs button{padding-inline:4px}
+}
