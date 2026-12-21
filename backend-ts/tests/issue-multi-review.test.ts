@@ -45,7 +45,7 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext,scenario:'java'|'translation'='java',source:FixInput=info){
+async function fixture(t:TestContext,scenario:'java'|'translation'='java',source:FixInput=info,design?:{scope:string}){
  const root=await mkdtemp(join(tmpdir(),'issue-multi-')),app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
  store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
@@ -92,7 +92,7 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
    if(scenario==='translation'){
     assert.ok(input.includes(after.split('=')[1]!)&&input.includes('properties')&&input.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
     assert.equal(await readFile(join(cwd,repository,english),'utf8'),enText);
-    return {exitCode:0,output:JSON.stringify({repository,cause:'英文引导语误译',solution:'修正英文引导语',
+    return {exitCode:0,output:JSON.stringify({repository,cause:'英文引导语误译',solution:'修正英文引导语',design,
      basis:['First/'+src,'Second/'+english,'Second/'+chinese],
      edits:[{path:english,before,after}]})};
    }
@@ -236,6 +236,14 @@ for(const changed of [['First'],['Second'],repositories])test('无关快进时�
  assert.equal(await git(other,'rev-parse','HEAD'),old.get('First'));
  assert.equal(await git(other,'branch','--show-current'),'main');
  for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+});
+
+test('仅详细设计引用的文件也参与审批时的远端核对',async t=>{
+ const {advance,approve,actions}=await fixture(t,'translation',info,{scope:'调用方 Other.java 依赖这个翻译键'});
+ await advance('First',independent,'class Other { int value=2; }');
+ const run=await approve();
+ assert.match(run.message,/First 远端目标分支已变化/);
+ assert.deepEqual(actions,[]);
 });
 
 test('调整方案不能拿上次的依据放行新分析范围',async t=>{

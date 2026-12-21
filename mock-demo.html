@@ -4007,6 +4007,138 @@ body>.kc.kc-toast.kx-toast{min-height:0;pointer-events:none;max-width:min(90vw,4
 #iq-flow .ev-card .ev-details details[open] summary span{color:var(--iq-green)}
 #iq-flow .ev-card .ev-details details[open] p{padding:8px 10px;border-radius:6px;background:#fff}
 #iq-flow .ev-demo .ev-preview pre{font-family:Consolas,monospace}
+/* 方案正文与对话内的同版设计 */
+#iq-flow .sd-doc{container-type:inline-size;min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.7}
+#iq-flow .sd-doc section{border-top:1px solid var(--iq-stroke);margin:15px 0 0;padding:0}
+#iq-flow .sd-doc h4{display:flex;align-items:baseline;gap:6px;margin:13px 0 7px;font-size:15px;font-weight:650;color:var(--iq-ink)}
+#iq-flow .sd-doc h5{margin:12px 0 3px;font-weight:600;font-size:14px;color:var(--iq-green)}
+#iq-flow .sd-doc h4+h5{margin-top:0}
+#iq-flow .sd-doc p{white-space:normal;margin:5px 0 0;line-height:1.75;overflow-wrap:anywhere;font-size:14px;color:#3e564b}
+#iq-flow .sd-doc .sd-notice{border-left:3px solid #d1a04e;padding:8px 11px;color:#725520;background:#fdf8ed;border-radius:0 6px 6px 0;margin-top:12px;font-size:13px}
+#iq-flow .sd-notice strong{margin-right:9px}
+#iq-flow .sd-doc code{white-space:normal;overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+#iq-flow .sd-doc h5 code{font-weight:600;color:var(--iq-green)}
+#iq-flow .sd-doc table{width:100%;min-width:0;border-spacing:0;border-collapse:separate;table-layout:fixed;color:#334f44;font-size:13px;border:1px solid var(--iq-stroke);border-radius:8px;overflow:hidden}
+#iq-flow .sd-doc :is(td,th){height:auto;padding:8px 10px;white-space:normal;font-size:inherit;line-height:1.6;text-align:left;vertical-align:top;background:transparent;color:inherit;border:0;position:static}
+#iq-flow .sd-doc thead th{background:var(--iq-tint);font-weight:600;color:#315e4c}
+#iq-flow .sd-doc thead th:first-child{width:23%}
+#iq-flow .sd-doc tbody :is(td,th){border-top:1px solid var(--iq-stroke)}
+#iq-flow .sd-doc .sd-case{display:flex;align-items:baseline;gap:8px;margin-top:8px}
+#iq-flow .sd-case b{color:var(--iq-green);font-weight:600;min-width:1.2em}
+#iq-flow .sd-copy{display:inline-flex;gap:4px;align-items:center;padding:4px 0;font:inherit;font-size:13px;font-weight:500;color:var(--iq-green);cursor:pointer;border:none;background:none;margin-left:auto}
+#iq-flow .sd-copy svg{width:15px;height:15px}
+#iq-flow .sd-copy:hover{text-decoration:underline}
+#iq-flow .sd-plain{width:100%;font-size:13px;padding:8px}
+#iq-flow .sd-card>details.sd-full>summary{list-style:none;font-weight:550;display:flex;align-items:center;gap:6px}
+#iq-flow .sd-full>summary::-webkit-details-marker{display:none}
+#iq-flow .sd-full>summary:after{content:"";width:6px;height:6px;border-bottom:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin:0 0 4px 1px}
+#iq-flow .sd-full[open]>summary:after{transform:rotate(225deg);margin-top:6px}
+#iq-flow .sd-full[open]>summary .sd-see,#iq-flow .sd-full:not([open])>summary .sd-hide{display:none}
+#iq-flow .sd-card .sd-full>summary>span{font-size:13px;color:var(--iq-green)}
+#iq-flow .sd-card .sd-plain{margin-top:6px}
+@container (max-width:435px){
+ #iq-flow .sd-doc :is(td,th){padding:7px 6px;font-size:12px}
+ #iq-flow .sd-doc thead th:first-child{width:26%}
+ #iq-flow .sd-doc h4{font-size:14px}
+ #iq-flow .sd-doc :is(p,code){font-size:13px}
+}
+#iq-flow .iq-plan-text h3 small.sd-example{margin-left:0}
+#iq-flow .sd-doc .sd-toolbar{margin:13px 0 3px;display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--iq-dim);font-size:13px}
+#iq-flow .sd-doc .sd-toolbar button{padding:3px 0;border:0;cursor:pointer;font-size:13px;color:var(--iq-green);background:none}
+#iq-flow .sd-doc .sd-toolbar button:hover{text-decoration:underline}
+#iq-flow .sd-doc details.sd-chapter{margin:0;padding:0;border:0;border-top:1px solid var(--iq-stroke);border-radius:0;background:none}
+#iq-flow .sd-doc .sd-chapter>summary{display:flex;align-items:center;gap:10px;list-style:none;cursor:pointer;min-height:45px;padding:9px 2px 9px 0;font-weight:600;font-size:15px;color:var(--iq-ink);line-height:1.5}
+#iq-flow .sd-chapter>summary::-webkit-details-marker{display:none}
+#iq-flow .sd-doc .sd-chapter>summary b{font:500 13px/1.5 ui-monospace,Consolas,monospace;color:var(--iq-dim)}
+#iq-flow .sd-doc .sd-chapter>summary small{margin-left:auto;font-size:12px;color:var(--iq-dim)}
+#iq-flow .sd-doc .sd-chapter>summary::after{content:"";flex:none;width:7px;height:7px;margin:0 3px 3px 2px;border-bottom:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);color:var(--iq-dim)}
+#iq-flow .sd-doc .sd-chapter[open]>summary::after{transform:rotate(225deg);margin:4px 3px 0 2px}
+#iq-flow .sd-doc .sd-chapter:is([open],:hover)>summary,#iq-flow .sd-doc .sd-chapter[open]>summary b{color:var(--iq-green)}
+#iq-flow .sd-doc .sd-chapter section{padding:0 0 16px;margin:0;border:none}
+#iq-flow .sd-doc .sd-chapter section>:first-child{margin-top:0}
+#iq-flow .sd-doc .sd-chapter table{margin:10px 0}
+#iq-flow .sd-doc .sd-chapter pre{background:var(--iq-tint);color:var(--iq-ink);margin:6px 0;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:7px;font:13px/1.8 ui-monospace,Consolas,monospace}
+#iq-flow .sd-doc .sd-chapter p{margin-top:8px}
+#iq-flow .sd-doc .sd-delta{color:var(--iq-green);font-size:13px}
+#iq-flow .sd-doc .sd-delta strong{margin-right:8px}
+#iq-flow .sd-try{display:grid;grid-template-columns:1fr 1.45fr;gap:8px 12px;padding:12px;background:#f5f8f6;border-radius:8px;margin-top:12px}
+#iq-flow .sd-try label{display:flex;align-items:center;gap:8px;color:var(--iq-dim);font-size:13px;min-width:0;white-space:nowrap}
+#iq-flow .sd-try select{cursor:pointer;min-width:0;flex:1;border:1px solid #c8d9d0;border-radius:6px;padding:4px 6px;height:32px;color:var(--iq-ink);font:inherit;background:white}
+#iq-flow .sd-try output{display:block;grid-column:1/-1;font-size:13px;line-height:1.7;color:#334f44;min-width:0}
+#iq-flow .sd-try output b{margin-right:9px;color:var(--iq-green)}
+#iq-flow .sd-try output b:is([data-outcome=deny],[data-outcome=hold]){color:#935619}
+@container (max-width:510px){
+ #iq-flow .sd-try{grid-template-columns:1fr;gap:8px;padding:9px}
+ #iq-flow .sd-try label{display:grid;grid-template-columns:4em minmax(0,1fr)}
+ #iq-flow .sd-try select{width:100%}
+ #iq-flow .sd-doc .sd-chapter>summary{font-size:14px;gap:7px}
+ #iq-flow .sd-doc .sd-chapter>summary small{display:none}
+ #iq-flow .sd-doc .sd-chapter>summary::after{margin-left:auto}
+ #iq-flow .sd-doc .sd-chapter[open]>summary::after{margin-left:auto}
+}
+@container (max-width:360px){
+ #iq-flow .sd-doc .sd-chapter:not([data-sd-index="2"]) :is(table,tbody,tr,td,th){display:block;width:100%}
+ #iq-flow .sd-doc .sd-chapter:not([data-sd-index="2"]) thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #iq-flow .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody th{background:var(--iq-tint);padding-inline:9px}
+ #iq-flow .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody td{font-size:13px;padding:5px 9px;border:0}
+ #iq-flow .sd-doc .sd-chapter:not([data-sd-index="2"]) tbody td:last-child{padding-top:0;padding-bottom:10px;color:var(--iq-green)}
+}
+@media(max-width:480px){
+ #iq-flow .iq-plan-text h3 small.sd-example{font-size:0}
+ #iq-flow .iq-plan-text h3 small.sd-example:after{content:"离线示例";font-size:11px}
+}
+/* 代码改动按文件定位，示意片段随可用宽度换行。 */
+#iq-flow .sd-doc .sc-code{color:var(--iq-ink);min-width:0}
+#iq-flow .sc-code [hidden]{display:none!important}
+#iq-flow .sc-code .sc-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 0}
+#iq-flow .sc-code button{min-height:28px;background:transparent;padding:3px 8px;border:none;border-radius:6px;color:var(--iq-green);font:inherit;font-size:13px;font-weight:500;cursor:pointer;line-height:1.5}
+#iq-flow .sc-code .sc-tabs button{display:flex;align-items:baseline;gap:7px;color:var(--iq-dim);padding:5px 11px}
+#iq-flow .sc-code .sc-tabs small{font-size:11px;color:inherit}
+#iq-flow .sc-code button:hover{background:#eff5f2}
+#iq-flow .sc-code button[aria-pressed=true]:not([data-sd-mode]){color:#10664f;background:#e1f1ea;font-weight:650}
+#iq-flow .sd-doc .sc-code p.sc-tip{color:var(--iq-dim);font-size:12px;line-height:1.6;margin:6px 0 10px}
+#iq-flow .sd-doc .sc-file+article{margin-top:20px}
+#iq-flow .sd-doc .sc-file>h5{display:flex;align-items:center;gap:7px;font-size:15px;background:#f4f7f5;padding:8px 11px;border-radius:6px;color:var(--iq-green);margin:0 0 12px}
+#iq-flow .sd-doc .sc-file>h5 code{font-size:14px;word-break:break-word;min-width:0}
+#iq-flow .sd-doc .sc-file>h5 svg{width:16px;height:16px;flex:none}
+#iq-flow .sc-code .sc-hunk+.sc-hunk{border-top:1px dashed var(--iq-stroke);padding-top:15px;margin-top:16px}
+#iq-flow .sd-doc .sc-hunk h6{display:flex;align-items:baseline;gap:8px;font-size:15px;line-height:1.55;font-weight:650;color:var(--iq-ink);margin:0}
+#iq-flow .sd-doc .sc-hunk h6 b{font:600 13px/1.4 ui-monospace,Consolas,monospace;color:var(--iq-green);flex-shrink:0}
+#iq-flow .sd-doc .sc-hunk p{margin-top:5px;line-height:1.65}
+#iq-flow .sd-doc .sc-hunk .sc-anchor{font-size:13px;color:var(--iq-dim);margin-top:2px}
+#iq-flow .sd-doc .sc-hunk .sc-anchor code{margin-left:4px;color:var(--iq-green)}
+#iq-flow .sd-doc .sc-hunk strong{font-weight:600;margin-right:.65em;color:var(--iq-ink);font-size:13px}
+#iq-flow .sd-doc .sc-patch{margin:11px 0;border:1px solid #dce6e0;border-radius:8px;background:#fff;overflow:hidden}
+#iq-flow .sd-doc .sc-patch figcaption{display:flex;align-items:center;justify-content:space-between;padding:2px 3px 2px 12px;background:#f6f8f7;color:#51685e;font-size:12px;border-bottom:1px solid #dce6e0}
+#iq-flow .sd-doc .sc-patch figcaption button{font-size:12px}
+#iq-flow .sd-doc .sc-patch pre{display:block;margin:0;padding:0;border:0;border-radius:0;background:white;white-space:pre-wrap;overflow-wrap:anywhere}
+#iq-flow .sd-doc .sc-patch pre span{display:flex;align-items:stretch;min-width:0;font-size:13px;color:#273f34;padding-right:7px;line-height:1.65}
+#iq-flow .sd-doc .sc-patch pre code{display:block;flex:1;min-width:0;color:inherit;padding:1px 0;margin:0;background:none;white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
+#iq-flow .sd-doc .sc-patch pre i{display:block;width:29px;flex:none;text-align:center;user-select:none;font-style:normal;font-weight:600;background:#16392c06;padding:1px 0;margin-right:10px}
+#iq-flow .sd-doc .sc-patch .sc-add{background:#eaf8f0;color:#15613e}
+#iq-flow .sd-doc .sc-patch .sc-remove{background:#feeeed;color:#93382d}
+#iq-flow .sd-doc .sc-patch.sc-after :is(.sc-remove,i){display:none}
+#iq-flow .sd-doc .sc-patch.sc-after pre span:not(.sc-remove){color:#273f34;background:white;padding-left:11px}
+#iq-flow .sd-doc .sc-links{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:9px 0 0}
+#iq-flow .sd-doc .sc-links button{border:1px solid var(--iq-stroke);font-family:ui-monospace,Consolas,monospace;font-size:12px}
+#iq-flow .sd-doc .sc-check{background:#f4f8f6;border-left:3px solid #78b79e;margin-top:9px;padding:9px 12px;border-radius:0 6px 6px 0}
+#iq-flow .sd-doc .sc-check b{font-size:13px;color:var(--iq-green)}
+#iq-flow .sd-doc .sc-check p{font-size:13px}
+@container(max-width:435px){
+ #iq-flow .sc-code .sc-tabs{gap:3px;justify-content:space-between}
+ #iq-flow .sc-code .sc-tabs button{font-size:12px;gap:4px;padding:5px 6px}
+ #iq-flow .sd-doc .sc-file>h5 code{font-size:13px}
+ #iq-flow .sd-doc .sc-hunk h6{font-size:14px}
+ #iq-flow .sd-doc .sc-patch pre span{font-size:12px}
+ #iq-flow .sd-doc .sc-patch pre i{width:20px;margin-right:6px}
+ #iq-flow .sd-doc .sc-links{gap:4px}
+ #iq-flow .sd-doc .sc-hunk strong{font-size:12px;margin-right:5px}
+}
+@container(max-width:280px){
+ #iq-flow .sc-code .sc-tabs small{display:none}
+ #iq-flow .sc-code .sc-tabs button{padding-inline:4px}
+}
+
 /* 方案审阅时的对话示例 */
 #iq-flow .cd-history{color:var(--iq-dim);font-size:13px;line-height:1.65;margin:0 0 12px}
 #iq-flow .cd-history .ev-bar{display:none}
@@ -18701,7 +18833,7 @@ function createIssueFlow(){
   ctx.stroke();label('0',78,594,18);label(second?'频率 (MHz)':'距离 (km)',1050,594,18);
   return c.toDataURL('image/png');
  }
- if(['screenshots','evidence','discussion'].includes(example)){
+ if(['screenshots','evidence','discussion','sdd'].includes(example)){
   const t=sample(1,'DTS2026121500042','hold');
   t.mine=true;items.push(t);
   Object.assign(t,{title:'OTDR、驻波探测需要支持停止探测',description:'探测任务执行过程中，用户需要能手动停止本次探测。',
@@ -18751,6 +18883,7 @@ function createIssueFlow(){
  // 模拟资料核对、只读查找和阶段结论。正式接入时按任务事件驱动。
  const discuss=t=>!!t?.chat&&(isReview(t)||t.chat.initial);
  function discussionSteps(t,row){
+  if(t.chat?.plans[0]?.design)return [['核对方案 V'+t.v,'对照场景授权条件和待确认范围。'],['核对验收标准','检查授权状态变化时的编排次数和 SSE 输出。']];
   const photos=['核对两张截图','截图 1 中问答已开始。截图 2 中系统时间为 2 月 17 日，所选授权在 2 月 12 日到期。'];
   const screen=['读取 AskPanel.vue','发送按钮控制当前页面的请求，直接调用问答接口的客户端不经过这里。'];
   const service=['读取 ChatService.java','示例中的新旧客户端共用一个问答入口，可以在启动分析前统一校验授权。'];
@@ -18857,7 +18990,7 @@ function createIssueFlow(){
   let candidates;
   if(row?.resume&&remaining.length)candidates=remaining;
   else if(latest?.ask)candidates=[...outline,...remaining,...proposed];
-  else if(revision){
+  else if(revision&&!t.chat.plans[0]?.design){
    const check=useService(t,revision)?['读取 ChatService.java','检查问答入口使用的授权项和过期处理。']:['读取 AskPanel.vue','核对当前页面的授权提示和按钮状态。'];
    candidates=[...proposed,check];
   }else candidates=outline;
@@ -18914,12 +19047,448 @@ function createIssueFlow(){
    }
   },row?2300:3700);
  }
+ // 以下内容是基于原方案编写的示意，未读取业务仓的实际源码。
+ function codeReviewFiles(general,renewal){
+  const entry={label:'业务代码',path:'SceneStreamFlow.java',changes:[
+   {name:'在编排启动前判断授权',symbol:'execute',kind:'修改',
+    where:'找到解析场景后的首次分发调用。校验要放在创建编排任务、订阅业务流和写出首个业务帧之前。',
+    old:'按 V1 的定位假设，入口把请求交给下游，再由各节点决定是否检查授权。若拓扑先发出，后续拒绝已来不及。',
+    patch:[
+     '  Scene scene = resolveScene(request);',
+     '- dispatch(scene, request, stream);',
+     '+ Decision result = checkSceneLicense(scene);',
+     '+ if (stream.isCancelled()) return;',
+     '+ if (result == UNAVAILABLE) {',
+     '+     finishWithServiceError(stream);',
+     '+     return;',
+     '+ }',
+     '+ if (result != ALLOW) {',
+     '+     denyAndClose(stream, result);',
+     '+     return;',
+     '+ }',
+     '+ dispatch(scene, request, stream);'],
+    rule:'只有 ALLOW 能执行原分发代码。拒绝和异常路径均提前返回，不能在 finally 中统一结束流，否则会提前关闭已交给下游的正常请求。',
+    verify:'用可控制返回时机的授权替身挂起校验，确认编排调用数和业务帧数都为 0。返回有效结果后，原分发只执行 1 次。',tests:[1,5,7]},
+   {name:'按场景选择授权项',symbol:'checkSceneLicense',kind:'拟新增',
+    where:'建议将判断集中在 SceneStreamFlow 的私有方法中。先查构造器和已有的授权服务，缺少时再注入现有授权查询依赖并调整创建点。输入为已解析场景，输出为本次请求的授权判定，不在这里写入 SSE。',
+    old:'交互式排障依赖专属授权。若把排障也按任一项有效判断，其他有效项会掩盖排障项过期。',
+    patch:[
+     '+ private Decision checkSceneLicense(Scene scene) {',
+     '+     try {',
+     '+         switch (scene) {',
+     '+             case FAULT_HANDLE -> {',
+     '+                 return hasLicense(FAULT_LICENSE)',
+     '+                     ? ALLOW : DENY_FAULT;',
+     '+             }',
+     '+             case MML, API'+(general?', GENERAL_CHAT':'')+' -> {',
+     '+                 return hasLicenseAny(LICENSE_ITEM_LIST)',
+     '+                     ? ALLOW : DENY_GENERAL;',
+     '+             }',
+     '+             default -> { return ALLOW; }',
+     '+         }',
+     '+     } catch (LicenseQueryException e) {',
+     '+         return UNAVAILABLE;',
+     '+     }',
+     '+ }'],
+    rule:'先核对 FaultHandleEngine 与意图处理器中的常量。FAULT_LICENSE 在此代指原方案给出的 license.fualt.handle，拼写须以源码为准。清单校验沿用 LicenseCheckNode 的 hasLicenseAny(LICENSE_ITEM_LIST)。'+(general?'本轮暂将通用问答纳入清单校验，授权口径待确认。':'通用问答和其他未纳入的场景沿用原分发路径，保留下游校验。'),
+    verify:'固定输入为“排障项过期、其余清单内有一项有效”。分别检查排障被拒、MML 和 API 通过。查询不可用与明确无权必须得到不同的返回值。',tests:[2,3,4,6,7]},
+   {name:'拒绝时只发一次提示并结束流',symbol:'denyAndClose',kind:'拟新增',
+    where:'由入口处理明确无权的结果。优先复用原有提示帧构造器、请求语言和流终止机制，避免改变前端识别的帧格式。',
+    old:'如果写完提示仍进入编排，用户会先看到拒绝消息再看到业务结果。若多个回调各自关闭输出流，还可能重复结束。',
+    patch:[
+     '+ private void denyAndClose(Stream stream, Decision result) {',
+     '+     String key = result == DENY_FAULT',
+     '+         ? "fault.handle.no.license"',
+     '+         : "no.license.message";',
+     '+     if (!stream.tryBeginTermination()) return;',
+     '+     try {',
+     '+         stream.send(hintFrame(key, requestLocale()));',
+     '+         stream.complete();',
+     '+     } catch (StreamWriteException e) {',
+     '+         stream.failIfOpen(e);',
+     '+     }',
+     '+ }'],
+    rule:'tryBeginTermination 在示意中表示原子取得终止权，仍允许最后一次写入。终止状态限定在当前请求。写失败时只做错误清理，不重发提示。若框架已有串行终止机制，直接复用。客户端已取消时不写帧。查询超时走服务错误分支，文案仍需确认。',
+    verify:'记录可写连接的事件顺序，必须为“授权提示 → 结束”，业务帧为 0。模拟写失败、重复回调、不同请求并发，检查无二次写入和跨请求影响。',tests:[2,7,8,9]}
+  ]};
+  const tests={label:'单元测试',path:'SceneStreamFlowTest.java',changes:[
+   {name:'让测试能控制授权结果',symbol:'测试初始化',kind:'修改',
+    where:'定位现有测试中创建 SceneStreamFlow 的地方，同时核对生产类中授权依赖的来源。示意采用构造注入，实际优先使用仓内已有依赖。',
+    old:'如果只校验最后一条返回消息，无法发现授权校验完成前曾启动编排的情况。',
+    patch:[
+     '- flow = new SceneStreamFlow(orchestrator);',
+     '+ licenses = fakeLicenseReader();',
+     '+ stream = recordingStream();',
+     '+ flow = new SceneStreamFlow(orchestrator, licenses);'],
+    rule:'每条用例独立创建授权替身和事件记录器。历史正常用例显式设置为有效，避免默认值掩盖拒绝分支。若生产类已有可复用的依赖，不增加构造参数。',
+    verify:'先运行现有正常流测试，再挂起授权判断，观察调用先后。拒绝时分发器不得被调用。',tests:[5,7]},
+   {name:'覆盖混合授权与首帧顺序',symbol:'rejectExpiredFaultLicense',kind:'拟新增',
+    where:'在现有流式排障测试旁新增拒绝用例。使用同一组授权数据作为 MML 与 API 的正向对照。',
+    old:'只测全部授权过期时，错误地使用清单判断也会通过测试。混合授权能区分两种判断方式。',
+    patch:[
+     '+ licenses.expire(FAULT_LICENSE);',
+     '+ licenses.enable(OTHER_LICENSE_IN_LIST);',
+     '+ executeAndAwaitEnd(FAULT_HANDLE, stream);',
+     '+ verifyNoInteractions(orchestrator);',
+     '+ assertEvents(stream,',
+     '+     hint("fault.handle.no.license"), end());',
+     '+ assertEquals(0, stream.businessFrameCount());'],
+    rule:'MML、API 各用一个新流并分别断言编排调用 1 次。全部过期与从未授权分别设置，核对通用提示键。'+(general?'通用问答全部过期时也应被拒绝。':'通用问答的结果应与改动前一致。'),
+    verify:'将排障校验临时替换为清单判断时，混合授权断言应能发现误放行。此处只描述测试设计，尚未执行。',tests:[2,3,4,6]},
+   {name:'验证取消与迟到回调',symbol:'ignoreLateDecisionAfterCancel',kind:'拟新增',
+    where:'在异步流测试中使用可控完成信号，先暂停授权结果，再由客户端取消请求。无需依靠固定等待时间。',
+    old:'如果只测试已结束的连接，会遗漏取消与授权结果同时到达时的重复写入。',
+    patch:[
+     '+ var pending = licenses.holdNextResult();',
+     '+ startRequest(FAULT_HANDLE, stream);',
+     '+ stream.cancel();',
+     '+ pending.complete(ALLOW);',
+     '+ awaitCallbacks();',
+     '+ verifyNoInteractions(orchestrator);',
+     '+ assertNoWritesAfterCancel(stream);'],
+    rule:'再分别返回拒绝结果和超时错误。为写入过程中断、两条流逆序完成各增加断言。正常请求的结果不能被另一条流的终止状态覆盖。',
+    verify:'取消后的提示帧和业务帧均为 0。检查终止清理仅做一次，且其他有效请求仍能正常分发。',tests:[7,8,9]}
+  ]};
+  if(renewal)tests.changes.push({name:'续期生效后无需重启',symbol:'recoverAfterRenewal',kind:'本版新增',
+   where:'在授权生命周期用例中复用同一会话，连续创建三个独立的 SSE 请求。只在授权服务确认新状态生效后发起下一个请求。',
+   old:'若缓存会话首次读取的判定，授权变化后可能一直放行或一直拒绝。',
+   patch:[
+    '+ licenses.enable(FAULT_LICENSE);',
+    '+ assertDispatchCount(newRequest(session), 1);',
+    '+ licenses.expire(FAULT_LICENSE);',
+    '+ assertDispatchCount(newRequest(session), 0);',
+    '+ licenses.renew(FAULT_LICENSE);',
+    '+ assertDispatchCount(newRequest(session), 1);'],
+   rule:'每次比较本次请求新增的编排次数。第二条流收到提示后保持关闭，第三条流不得继承上次的拒绝状态。',
+   verify:'三次结果依次为允许、拒绝、允许，拒绝消息只属于第二次请求。',tests:[10]});
+  const doc={label:'文档',path:'docs/domains/ai-copilot-chat.md',changes:[
+   {name:'记录授权条件和流结束语义',symbol:'流式问答章节',kind:'拟补充',
+    where:'在场景路由说明之后、业务帧示例之前补充规则，与入口实现和测试口径保持一致。',
+    old:'先检查现有章节是否已说明混合授权。若已有表格，原位补充，避免两处规则不一致。',
+    patch:[
+     '+ 交互式排障须具备有效的排障专属授权。',
+     '+ MML 和 API 要求清单内至少一项授权有效。',
+     general?'+ 通用问答按清单校验，授权范围待确认。':'+ 通用问答沿用原有处理。',
+     '+ 明确无权时，只返回对应的提示帧并结束当前流。',
+     '+ 授权查询失败单独处理，不提示授权已过期。'],
+    rule:'先由产品确认通用问答与清单授权范围，再写入定稿。保留原有章节锚点和其他场景的描述。',
+    verify:'对照第 03 节规则表和测试中的两个提示键逐项校对，确认 Markdown 层级及链接可用。',tests:[2,6,7]}
+  ]};
+  return [entry,tests,doc];
+ }
+ const patchCaveat='以下差异按原方案推演，未读取业务仓源码。方法签名、辅助方法和原有调用均为示意，不提供未经核对的行号。';
+ function codeToMarkdown(files){
+  return [patchCaveat,...files.flatMap(file=>['### '+file.path,...file.changes.map((change,index)=>[
+   '#### '+(index+1)+'. '+change.name+' · '+change.symbol+'（'+change.kind+'）',
+   '**改动位置**　'+change.where,'**改动前需核对**　'+change.old,
+   '```diff\n'+change.patch.join('\n')+'\n```',
+   '**实现约束**　'+change.rule,'**验证方式**　'+change.verify,
+   '**对应第 07 节**　'+change.tests.map(n=>'T'+String(n).padStart(2,'0')).join('、')
+  ].join('\n\n'))])].join('\n\n');
+ }
+ function patchPreview(files,view,checks){
+  const focus=view.file;
+  const fileTabs=[...files.map(file=>file.label),'全部'].map((label,index)=>
+   `<button type="button" data-sd-file="${index}" aria-pressed="${focus===index}">${esc(label)}${files[index]?'<small>'+files[index].changes.length+'</small>':''}</button>`).join('');
+  const fileCard=(file,i)=>`<article class="sc-file" data-file-index="${i}" ${focus===i||focus===files.length?'':'hidden'}>
+   <h5>${icon('file')}<code>${esc(file.path)}</code></h5>
+   ${file.changes.map((change,j)=>`<article class="sc-hunk">
+    <h6><b>${i+1}.${j+1}</b>${esc(change.name)}</h6>
+    <p class="sc-anchor">${esc(change.kind)} <code>${esc(change.symbol)}</code></p>
+    <p>${designRich(change.where)}</p>
+    <p><strong>改动前需核对</strong>${designRich(change.old)}</p>
+    <figure class="sc-patch">
+     <figcaption>${i===2?'文档示意':'代码示意'}<button type="button" data-sd-mode aria-pressed="false">只看修改后</button></figcaption>
+     <pre>${change.patch.map(line=>`<span class="${line[0]==='+'?'sc-add':line[0]==='-'?'sc-remove':'sc-same'}"><i aria-hidden="true">${line[0]}</i><code>${esc(line.slice(2))}</code></span>`).join('')}</pre>
+    </figure>
+    <p><strong>实现约束</strong>${designRich(change.rule)}</p>
+    <p><strong>验证方式</strong>${designRich(change.verify)}</p>
+    <aside class="sc-links"><strong>关联用例</strong>${change.tests.map(n=>`<button type="button" data-sd-case="${n}" title="${esc(checks[n-1][0])}" aria-pressed="false">T${String(n).padStart(2,'0')}</button>`).join('')}</aside>
+    <aside class="sc-check" hidden aria-live="polite"></aside>
+   </article>`).join('')}
+  </article>`;
+  return `<article class="sc-code">
+   <nav class="sc-tabs" aria-label="按文件查看代码改动">${fileTabs}</nav>
+   <p class="sc-tip">${esc(patchCaveat)}</p>
+   ${files.map(fileCard).join('')}
+  </article>`;
+ }
+ function chooseDesignFile(doc,view,index){
+  view.file=index;
+  const cards=doc.querySelectorAll('.sc-file');
+  cards.forEach((card,i)=>card.hidden=index!==cards.length&&index!==i);
+  doc.querySelectorAll('[data-sd-file]').forEach((tab,i)=>tab.setAttribute('aria-pressed',String(index===i)));
+ }
+ document.addEventListener('click',event=>{
+  const button=event.target.closest('#iq-flow .sc-code button');
+  if(!button)return;
+  const {view,d,doc}=designContext(button);
+  if(!view)return;
+  if(button.hasAttribute('data-sd-file')){
+   chooseDesignFile(doc,view,Number(button.dataset.sdFile));
+   return;
+  }
+  const next=button.getAttribute('aria-pressed')!=='true';
+  if(button.hasAttribute('data-sd-mode')){
+   button.setAttribute('aria-pressed',String(next));
+   button.closest('figure').classList.toggle('sc-after',next);
+   button.textContent=next?'显示差异':'只看修改后';
+   return;
+  }
+  const unit=button.closest('.sc-hunk'),slot=unit.querySelector('.sc-check');
+  for(const tab of unit.querySelectorAll('[data-sd-case]'))tab.setAttribute('aria-pressed',String(next&&button===tab));
+  slot.hidden=!next;
+  const [label,setup,want]=d.checks[Number(button.dataset.sdCase)-1];
+  slot.innerHTML=next?`<b>${esc(label)} · 待执行</b><p><strong>操作</strong>${designRich(setup)}</p><p><strong>预期</strong>${designRich(want)}</p>`:'';
+  if(next)slot.scrollIntoView({block:'nearest',behavior:'instant'});
+ });
+
+ // 离线方案示例。正文、历史对话和 Markdown 共用一份版本快照。
+ function sampleDesign(t,request=''){
+  const prev=t.chat.plans.at(-1)?.design;
+  const renewal=prev?.renewal||/续期|续费|恢复/.test(request);
+  const general=/(通用问答|普通问答).*(不限制|放行|不变|保留|不受影响)/.test(request)?false:
+   /(?:通用|普通)问答.*(?:限制|校验|拦截|不可用|禁止|禁用)/.test(request)?true:prev?.general??false;
+  const version=t.chat.plans.length+1;
+  const text='建议在 SceneStreamFlow.execute 确定场景后、启动编排前校验授权。授权失效时只发一条提示，结束 SSE 流，不返回拓扑等业务内容。';
+  const boundary=general?'按本轮要求将通用问答纳入校验。还需确认它对应的授权项，暂按列表中任一项有效即可放行。':
+   '原单要求问答不可用，V1 保留通用问答。如果“请帮我分析一下这个工单”走的是通用问答，本方案会漏掉原问题。需先重放原请求，确认实际场景。';
+  const cause='截图 1 显示用户发送“请帮我分析一下这个工单”，系统识别出一个意图并展示站点前传拓扑。截图 2 显示 MAE 的系统日期为 2027-02-17，所选资源截止日期为 2027-02-12，已相差 5 天。';
+  const validation='先运行 SceneStreamFlowTest，再执行服务仓适用的全量单元测试，最后在隔离环境重放原单。以下是预期结果，尚未执行。';
+  const rules=[
+   ['交互式排障','排障专属授权有效','排障提示，结束流'],
+   ['MML / API','清单内至少一项有效','通用提示，结束流'],
+   ['通用问答',general?'暂按清单内任一项有效':'沿用现有逻辑',general?'通用提示，结束流':'本次不新增限制']
+  ];
+  const checks=[
+   ['T01 · 原单','同一环境、账号和版本，重放原句并核对命中的场景及授权项。','若受限项已失效，首条业务结果出现前即拒绝。若实际场景不在范围内，重新评审，不能判定已修复。'],
+   ['T02 · 混合授权','排障授权过期，清单中另一项有效，分别发起排障、MML 和 API 请求。','仅排障收到专属提示。MML 和 API 各进入原流程一次。'],
+   ['T03 · 过期','所有相关项均已到期，分别触发三种受限操作。','排障收到专属提示，MML 和 API 收到通用提示。逐条核对拒绝断言。'],
+   ['T04 · 未授权','首次安装，授权查询正常返回未授权。','与过期采用相同拒绝逻辑，不能误报为查询超时。'],
+   ['T05 · 正常','排障项和清单内授权均有效，分别发起三类请求。','每次仅分发一次。对照改动前的业务帧顺序和正常结束行为，不能额外发送拒绝提示。'],
+   ['T06 · 通用问答','所有授权都过期，发一条不触发排障的普通问题。',general?'按补充要求拒绝，提示与 MML 一致。':'与改动前同输入的结果一致，不新增授权查询或拒绝提示。'],
+   ['T07 · 查询异常','对受限请求分别模拟超时与抛错，再模拟迟到的成功回调。','按待确认的异常策略，不启动编排，不提示已过期，错误路径只终止一次。'],
+   ['T08 · 客户端断开','等待校验时取消请求，再返回拒绝结果。另模拟写提示时断开。','断开后不再写帧，不分发、不重复结束，相关资源释放。'],
+   ['T09 · 并发','同一时刻发起授权状态不同的两条排障请求。','有效请求正常返回，失效请求只收到自己的提示。交换回调顺序后结果一致。'],
+   ...(renewal?[['T10 · 续期','同一会话连续发起三次排障请求，依次模拟有效、过期、续期已生效。','不重启服务，三次编排次数依次为 1、0、1。第二条流保持结束，第三条无旧提示。']]:[])
+  ];
+  const delta=prev?[...(prev.general!==general?[general?'将通用问答纳入校验，同步调整授权分支、文档及 T06。':'恢复通用问答原有行为，同步调整授权分支、文档及 T06。']:[]),
+   ...(!prev.renewal&&renewal?['为同一会话新增续期测试，见第 05 节单元测试与 T10。']:[])].join(''):'';
+  const table=(name,head,rows)=>({name,head,rows});
+  const group=(title,hint,...blocks)=>({title,hint,blocks});
+  const files=codeReviewFiles(general,renewal);
+  const chapters=[
+   group('问题还原与根因验证','2 条证据 · 3 项核查',
+    {sub:'已知现象'},cause,
+    '两张截图还不能证明请求使用了已过期的资源。以下定位依据来自问题单和原方案，尚未核对业务仓代码及运行日志。',
+    table('核查路径',['待核查','如何验证','对方案的影响'],[
+     ['请求路由','在同版本重放原句，沿请求标识核对场景和首个业务输出。','若未经过 SceneStreamFlow.execute，先找到实际入口，暂停这处改动。'],
+     ['授权映射','比对两图的环境、服务端时间与时区，核对到期资源是否映射到本次授权项。','若到期的是无关资源，改用实际授权项复现，不能仅凭日期拒绝。'],
+     ['校验顺序','对比授权结果、场景分发及首帧的先后。核查缓存返回的授权状态。','若已提前校验却读到旧状态，优先定位状态刷新。只有漏校验或校验过晚时才采用入口方案。']
+    ])),
+   group('方案取舍与影响范围','3 种方案',
+    table('技术选型',['校验位置','能解决什么','取舍依据'],[
+     ['页面发送前','及时提示，减少无效请求。','其他客户端仍可直接发起请求，不能单独承担授权判断。'],
+     ['各下游节点','可按具体能力精细校验。','需覆盖所有路径。部分节点如果晚于首帧执行，仍可能泄露业务结果。'],
+     ['服务端分发前','场景已知，可在调用编排前统一拒绝。','建议采用。前提是覆盖实际入口，且场景识别阶段还没有产生受限业务结果。']
+    ]),
+    '拟只修改 FMEMateService，保留下游已有校验。本次不更改授权算法、缓存刷新周期、前端交互或数据库结构。若客户端无法识别既有提示帧，另开前端任务并列为联调依赖。'),
+   group('授权规则与场景推演','交互示例',
+    table('各场景的授权校验规则',['场景','放行条件','不满足时'],rules),
+    {scenario:true},
+    '需核对产品规则。若 MML 或 API 需要独立授权，清单中其他项有效也不能作为放行依据，需同步修订 T02。'),
+   group('请求时序与 SSE 结束条件','放行 / 拒绝 / 异常',
+    {sub:'入口与调用顺序'},
+    {steps:['客户端发起请求。服务端解析场景，先确认本次请求是否受限。'+(general?'通用问答暂按清单校验。':'通用问答沿用原有分支。'),
+     '对受限请求，在创建编排任务或订阅业务流之前读取授权结果。等待期间不得提前输出拓扑或分析内容。',
+     '授权有效时只分发一次，由原下游管理业务输出及结束。入口不再额外关闭流。',
+     '明确无权且连接仍在时，按请求语言发送一条授权提示，结束当前流并立即返回。查询异常与断开连接分别走第 06 节的处理路径。']},
+    {sub:'控制流示意 · 伪代码'},
+    {code:['场景 ← 解析当前请求','若不受本次规则限制 → 沿用现有处理并返回','结果 ← 获取该场景的授权判断','若已取消或已结束 → 清理资源并返回','若查询异常 → 走错误处理并返回','若明确无权 → 发提示、结束流并返回','若有效 → 交给原编排流程'].join('\n')},
+    '拒绝路径的验收条件为编排调用 0 次、授权提示 1 次、业务帧 0 条、正常结束 1 次。只对连接保持可写的情况要求提示送达。'),
+   group('代码改动与接口约束','3 个文件 · '+files.reduce((total,file)=>total+file.changes.length,0)+' 处改动',{files}),
+   group('异常处理与并发边界','4 个边界条件',
+    table('异常和并发处理',['分支','建议处理','必须避免'],[
+     ['查询不可用','待产品确认。建议受限能力暂不执行，沿用服务异常提示与结束路径。','将依赖故障误报为 License 已过期，或在失败后默认放行。'],
+     ['取消与迟到回调','复用当前流的取消与结束状态。终止后忽略迟到结果并释放订阅。','断开后继续写帧，或回调再次触发编排。'],
+     ['写入失败','按既有 SSE 错误处理释放资源，终止逻辑只由一处负责。','再次向已失败的流发送提示或重复结束。'],
+     ['并发与缓存','按请求隔离判定结果和输出对象。复用授权服务的状态，不新增会话级缓存。','将同一进程内前一条请求的结果用于另一条请求。']
+    ]),
+    '若授权查询会阻塞事件线程，先核对原有异步调用方式及超时策略。对比变更前后首帧耗时与授权调用次数，避免在每个流式分片重复查询。'),
+   group('验收标准与回归计划',checks.length+' 条用例 · 待执行',
+    validation,'对明确无权且连接正常的请求，统一按第 04 节的次数与顺序断言。异常和取消用例单独判断。',table('验收用例',['用例','准备与操作','预期结果'],checks)),
+   group('上线观察与回退','发布前后检查',
+    {sub:'发布前'},
+    '先确认原句路由、资源映射、通用问答与 MML / API 的授权范围，以及查询异常时的处理方式。若原单仍可复现或正常授权被误拒绝，暂停发布。',
+    {sub:'发布后'},
+    '按场景对比授权拒绝率、校验异常率、首帧耗时和流结束情况。抽查一次拒绝请求，确认无后续业务输出。仅记录脱敏关联标识、场景和判定类型，不记录问答正文或授权凭据。',
+    {sub:'回退触发与复验'},
+    '若出现有效授权被批量拒绝、流无法结束或校验异常集中增加，暂停扩大范围并回退服务版本。复验有效请求与下游校验。回退会重新暴露原问题，需同步通知维护人员并保留复现记录。')
+  ];
+  return {version,text,boundary,cause,chapters,checks,validation,renewal,general,delta};
+ }
+ const designScenes=['交互式排障','MML','API','通用问答'];
+ const designStates=['仅清单内其他项有效','排障项与清单均有效','全部过期','从未授权','授权查询异常'];
+ function designResult(d,scene,state){
+  if(scene===3&&!d.general)return ['沿用原流程','通用问答不新增校验。若原句命中此分支，入口改动无法解决原问题。','skip'];
+  if(state===4)return ['暂不执行 · 待确认','走服务异常处理，不提示授权已过期，不启动编排。','hold'];
+  if(state===1||state===0&&scene!==0)return ['通过校验',scene===0?'排障专属授权有效，进入原排障流程。':'清单中有有效授权，按拟定规则继续分发请求。','pass'];
+  return ['拒绝请求',(scene===0?'排障专属授权不可用，发送 fault.handle.no.license。':'清单中没有有效授权，发送 no.license.message。')+'结束 SSE，不启动编排。','deny'];
+ }
+ function designText(d){
+  const format=block=>{
+   if(typeof block==='string')return block;
+   if(block.files)return codeToMarkdown(block.files);
+   if(block.sub)return '### '+block.sub;
+   if(block.code)return '```text\n'+block.code+'\n```';
+   if(block.steps)return block.steps.map((s,i)=>(i+1)+'. '+s).join('\n');
+   if(block.scenario)return format({head:['授权组合',...designScenes],rows:designStates.map((state,j)=>[state,...designScenes.map((_,i)=>designResult(d,i,j)[0])])});
+   return [block.head,block.head.map(()=>'---'),...block.rows].map(row=>'| '+row.join(' | ')+' |').join('\n');
+  };
+  return ['# 方案 V'+d.version+' · FMEMateService · License 过期后仍可问答',
+   '详细设计（SDD） · 离线评审示例 · 未执行业务验证',d.text,...(d.delta?['**本版变化**　'+d.delta]:[]),'**待确认**　'+d.boundary,
+   ...d.chapters.flatMap((c,i)=>['## '+String(i+1).padStart(2,'0')+' '+c.title,...c.blocks.map(format)])].join('\n\n');
+ }
+ const designViews=new WeakMap();
+ function designView(d,place){
+  if(!designViews.has(d))designViews.set(d,{});
+  return designViews.get(d)[place]??={open:new Set([4]),scene:0,state:0,file:d.delta.includes("新增续期测试")?1:0};
+ }
+ function designRich(text){
+  return esc(text).replace(/SceneStreamFlow\.execute|SceneStreamFlowTest|FAULT_HANDLE|FaultHandleEngine|license\.fualt\.handle|LicenseCheckNode|hasLicenseAny\(LICENSE_ITEM_LIST\)|fault\.handle\.no\.license|no\.license\.message|docs\/domains\/ai-copilot-chat\.md/g,'<code>$&</code>');
+ }
+ function designOutcome(d,view){
+  const [label,detail,status]=designResult(d,view.scene,view.state);
+  return `<b data-outcome="${status}">${esc(label)}</b>${designRich(detail)}`;
+ }
+ function designBody(d,place='main'){
+  const view=designView(d,place);
+  const choices=(values,name,label)=>`<label>${label}<select data-sd-select="${name}">${values.map((v,i)=>`<option value="${i}" ${view[name]===i?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`;
+  const block=b=>{
+   if(typeof b==='string')return '<p>'+designRich(b)+'</p>';
+   if(b.files)return patchPreview(b.files,view,d.checks);
+   if(b.sub)return '<h5>'+designRich(b.sub)+'</h5>';
+   if(b.code)return '<pre>'+esc(b.code)+'</pre>';
+   if(b.steps)return b.steps.map((line,i)=>'<p class="sd-case"><b>'+(i+1)+'</b>'+designRich(line)+'</p>').join('');
+   if(b.scenario)return `<aside class="sd-try">${choices(designScenes,'scene','场景')}${choices(designStates,'state','授权组合')}<output aria-live="polite">${designOutcome(d,view)}</output></aside>`;
+   return `<table aria-label="${esc(b.name)}"><thead><tr>${b.head.map(x=>'<th scope="col">'+esc(x)+'</th>').join('')}</tr></thead>
+    <tbody>${b.rows.map(row=>'<tr>'+row.map((v,i)=>i?'<td>'+designRich(v)+'</td>':'<th scope="row">'+esc(v)+'</th>').join('')+'</tr>').join('')}</tbody></table>`;
+  };
+  return `<article class="sd-doc" data-edition="${d.version}" data-place="${place}">
+   ${d.delta?`<p class="sd-delta"><strong>本版变化</strong>${esc(d.delta)}</p>`:''}
+   <p class="sd-notice"><strong>待确认</strong>${esc(d.boundary)}</p>
+   <header class="sd-toolbar">详细设计 · ${d.chapters.length} 节<button type="button" data-sd-toggle>${view.open.size===d.chapters.length?'全部收起':'全部展开'}</button></header>
+   ${d.chapters.map((c,i)=>`<details class="sd-chapter" data-sd-index="${i}" ${view.open.has(i)?'open':''}>
+    <summary><b>${String(i+1).padStart(2,'0')}</b>${esc(c.title)}<small>${esc(c.hint)}</small></summary>
+    <section>${c.blocks.map(block).join('')}</section>
+   </details>`).join('')}
+  </article>`;
+ }
+ function designContext(target){
+  const doc=target.closest('#iq-flow .sd-doc');
+  const d=doc&&get(ui.id)?.chat?.plans[Number(doc.dataset.edition)-1]?.design;
+  return d?{doc,d,view:designView(d,doc.dataset.place)}:{};
+ }
+ document.addEventListener('change',event=>{
+  const select=event.target.closest('#iq-flow [data-sd-select]');
+  if(!select)return;
+  const {view,d,doc}=designContext(select);
+  if(!view)return;
+  view[select.dataset.sdSelect]=Number(select.value);
+  doc.querySelector('output').innerHTML=designOutcome(d,view);
+ });
+ document.addEventListener('toggle',event=>{
+  const detail=event.target;
+  if(!detail.matches?.('.sd-chapter')||!detail.isConnected)return;
+  const {view,doc,d}=designContext(detail);
+  if(!view)return;
+  const index=Number(detail.dataset.sdIndex);
+  if(detail.open)view.open.add(index);else view.open.delete(index);
+  doc.querySelector('[data-sd-toggle]').textContent=view.open.size===d.chapters.length?'全部收起':'全部展开';
+ },true);
+ document.addEventListener('click',event=>{
+  const toggle=event.target.closest('#iq-flow [data-sd-toggle]');
+  if(!toggle)return;
+  const {view,doc,d}=designContext(toggle);
+  if(!view)return;
+  const expand=view.open.size!==d.chapters.length;
+  doc.querySelectorAll('.sd-chapter').forEach(detail=>{detail.open=expand});
+  chooseDesignFile(doc,view,expand?doc.querySelectorAll('.sc-file').length:0);
+  view.open=new Set(expand?d.chapters.map((_,i)=>i):[]);
+  toggle.textContent=expand?'全部收起':'全部展开';
+ });
+ function designCopy(d){
+  return `<button class="sd-copy" type="button" title="复制 Markdown 格式的完整方案" data-sd-copy="${d.version}">${icon('copy')}复制方案</button>`;
+ }
+ document.addEventListener('click',async event=>{
+  const button=event.target.closest('#iq-flow [data-sd-copy]');
+  if(!button)return;
+  const d=get(ui.id)?.chat?.plans[Number(button.dataset.sdCopy)-1]?.design;
+  if(!d)return;
+  const text=designText(d),label=button.innerHTML;
+  try{
+   await navigator.clipboard.writeText(text);
+   button.textContent='已复制';
+   setTimeout(()=>{button.innerHTML=label},1600);
+  }catch{
+   const panel=button.closest('.cd-plan,.iq-plan-text'),area=panel.querySelector('.sd-plain')||document.createElement('textarea');
+   area.className='sd-plain';area.rows=6;area.readOnly=true;area.setAttribute('aria-label','完整方案，已选中，可手动复制');
+   area.value=text;button.parentElement.after(area);area.focus();area.select();
+   button.textContent='已选中，请手动复制';
+   area.onblur=()=>{area.remove();button.innerHTML=label};
+  }
+ });
+ function showDesignTop(detail){
+  const box=detail.closest('.iq-output');
+  if(!box||!detail.open)return;
+  box.scrollTop+=detail.getBoundingClientRect().top-box.getBoundingClientRect().top-4;
+ }
+ document.addEventListener('click',event=>{
+  const detail=event.target.closest('#iq-flow .sd-full>summary')?.parentElement;
+  if(!detail)return;
+  const plan=get(ui.id)?.chat?.plans[Number(detail.dataset.version)-1];
+  if(plan)plan.open=!detail.open;
+  requestAnimationFrame(()=>showDesignTop(detail));
+ });
+ function publishDesign(t,request){
+  const design=sampleDesign(t,request);
+  Object.assign(t,{v:design.version,stage:'plan',repo:'FMEMateService',file:'SceneStreamFlow.java',cause:design.cause,solution:design.text,tests:design.validation});
+  const text=design.text+(design.general?' 通用问答也需通过授权校验。':' 通用问答保持原行为。')+(design.renewal?' 已补充同一会话续期验证。':'');
+  t.chat.plans.push({text,repo:t.repo,design});
+  recordEvent(t,'方案 V'+t.v+' 已生成','等待审阅，尚未修改代码。');
+ }
+ function startDesign(t){
+  startDiscussion(t);
+  const c=t.chat;
+  c.initial=false;c.firstPlan=true;t.pi.follow=true;
+  const steps=[['核对截图','工单分析已开始，授权页显示所选资源已过期。'],
+   ['对照场景授权','区分排障专属授权和任一授权有效的判断方式。'],
+   ['拆解代码改动','按文件对照拟改逻辑、接口约束和关联测试。']];
+  c.first={id:0,count:steps.length,steps,elapsed:19};
+  publishDesign(t,'');focus(t);draw();
+  requestAnimationFrame(()=>{
+   const part=host()?.querySelector('.iq-sheet[open] .iq-primary .sd-chapter[data-sd-index="4"]');
+   const wrap=part?.closest('.iq-scroll');
+   if(wrap)wrap.scrollTop+=part.getBoundingClientRect().top-wrap.getBoundingClientRect().top-6;
+  });
+ }
+ function replyDesign(t,session){
+  const c=t.chat,row=session.row;
+  const text=session.messages.filter(m=>!m.ask).map(m=>m.text).join('\n');
+  if(text&&/续期|续费|恢复|通用问答|普通问答/.test(text)){
+   publishDesign(t,text);
+   row.next=t.v;row.reply='已生成方案 V'+t.v+'，请在第 05 节核对代码改动和关联用例。';
+  }else row.reply='目前还不能从两张截图确认实际请求走的是哪条路由。建议先核对同一环境下的场景标识和授权项。可在演示中发送“补充续期用例”查看新版方案。';
+  c.busy='';
+ }
  function chatHistory(t){
   const c=t.chat;
   const plan=i=>{
    const current=c.plans[i],last=c.plans[i-1];
-   return `<section class="cd-plan"><div><b>方案 V${i+1}</b><span>${esc(current.repo)}</span></div>
+   const d=current.design;
+   return `<section class="cd-plan${d?' sd-card':''}"><div><b>方案 V${i+1}</b><span>${esc(current.repo)}</span>${d?designCopy(d):''}</div>
     <p>${esc(current.text)}</p>
+    ${d?`<details class="sd-full" data-history="design-${d.version}" data-version="${d.version}" ${current.open?'open':''}><summary><span class="sd-see">查看完整方案</span><span class="sd-hide">收起完整方案</span></summary>${designBody(d,'chat')}</details>`:''}
     ${last?`<details data-history="plan-${i}"><summary>对比 V${i} 和 V${i+1}</summary><div class="cd-old"><b>V${i} · ${esc(last.repo)}</b><p>${esc(last.text)}</p></div><div class="cd-new"><b>V${i+1} · ${esc(current.repo)}</b><p>${esc(current.text)}</p></div></details>`:''}
    </section>`;
   };
@@ -18949,6 +19518,7 @@ function createIssueFlow(){
   return 'clarify';
  }
  function answerDiscussion(t,session){
+  if(t.chat.plans[0]?.design)return replyDesign(t,session);
   const c=t.chat,row=session.row;
   const request=session.messages.filter(m=>!m.ask).map(m=>m.text).join('\n');
   const replies=new Set();
@@ -19026,12 +19596,16 @@ function createIssueFlow(){
   if(action!=='send'||!c.draft.trim())return;
   const text=c.draft.trim();
   const resume=!!c.paused&&/^(继续|继续分析|接着分析)[。！!]*$/.test(text);
-  const intent=demoIntent(text);
+  const intent=c.plans[0]?.design&&/也要限制|也要拦截|也要禁用/.test(text)?'revise':demoIntent(text);
   const row={ask:intent!=='revise',clarify:intent==='clarify',v:t.v,text,request:text,resume};
   c.turns.push(row);c.draft='';runDiscussion(t,row);
   host().querySelector('.cd-composer')?.scrollIntoView({block:'nearest'});
   host().querySelector('.cd-box textarea')?.focus({preventScroll:true});
  });
+ if(example==='sdd')window.addEventListener('load',()=>{
+  const t=items.find(row=>row.id==='DTS2026121500042');if(!host()||!t)return;
+  setTimeout(()=>startDesign(t),70);
+ },{once:true});
  if(example==='discussion')window.addEventListener('load',()=>{
   const t=items.find(row=>row.id==='DTS2026121500042');if(!host()||!t)return;
   setTimeout(()=>{startDiscussion(t);focus(t);runDiscussion(t)},70);
@@ -20461,7 +21035,7 @@ function createIssueFlow(){
  const isReview=t=>t.stage==='plan'||t.stage==='hold';
  const taskLayout=t=>t.task&&['work','adjust'].includes(ui.view)&&['analysis','plan','hold','running','failed','verify','done'].includes(t.stage);
  const taskRepos=t=>t.reviewed||fixtureRepos(t);
- const taskFiles=t=>t.index===0&&!t.fileOnly?['src/main/java/DiagnosisService.java','src/test/java/DiagnosisServiceTest.java']:[t.file.split(':')[0]];
+ const taskFiles=t=>t.chat?.plans.at(-1)?.design?['SceneStreamFlow.java','SceneStreamFlowTest.java','docs/domains/ai-copilot-chat.md']:t.index===0&&!t.fileOnly?['src/main/java/DiagnosisService.java','src/test/java/DiagnosisServiceTest.java']:[t.file.split(':')[0]];
  const stageIndex=t=>t.stage==='analysis'||analysisFailed(t)?0:isReview(t)?1:
   t.stage==='done'?5:t.stage==='verify'||mrSetup(t)||t.step>=3?4:t.stage==='failed'||t.step===2?3:2;
  function stages(t){
@@ -20651,6 +21225,8 @@ function createIssueFlow(){
   activity.outerHTML=taskActivity(t);
   sheet.querySelector('.iq-review-grid').toggleAttribute('data-pi-wide',!!state.wide);
   syncOutput(sheet.querySelector('.iq-output'),state);
+  const design=sheet.querySelector('.sd-full[open]');
+  if(design)showDesignTop(design);
  }
  // 按块追加到当前行。输出到达时无需重绘列表、表单或整个详情。
  async function* piChunks(t,rows,duration){
@@ -20781,6 +21357,13 @@ function createIssueFlow(){
  const editFields=t=>`<div class="iq-fields">${input(t,'module','业务模块','list="iq-modules" required placeholder="选择或填写业务模块"') }${input(t,'raw','问题版本','required')}
    <label>问题类型<select data-iqfield="kind" ${byId(t)}><option value="">请选择问题类型</option>${kinds.map(k=>`<option ${(t.draft.kind??t.kind)===k?'selected':''}>${k}</option>`).join('')}</select></label></div>`;
  function proposal(t){
+  const design=t.chat?.plans[t.v-1]?.design;
+  if(design)return `<article class="iq-plan-text">
+   <h3>${icon('wrench')}修复方案 <span>V${t.v}</span><small class="sd-example">SDD · 离线示例</small>${designCopy(design)}</h3>
+   <p class="iq-lead">${esc(design.text)}</p>
+   ${t.v>1?`<details data-history="previous"><summary>对照上版方案 V${t.v-1}</summary><p>${esc(t.chat.plans[t.v-2].text)}</p></details>`:''}
+   ${designBody(design)}
+  </article>`;
   const files=taskFiles(t),repos=taskRepos(t);
   const risk=t.fileOnly?'核对英文提示与原意，其他语言的提示保持不变。':t.index===0?'同批网元可能受单点超时影响，需逐项返回错误。':'保持现有接口兼容，检查原有正常路径。';
   const evidence=t.index===0&&!t.fileOnly?'100 个网元会触发 100 次串行查询。批量接口每次最多接收 20 个网元，返回顺序可能变化。':t.input?.description;
@@ -20859,7 +21442,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.299 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.300 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -20892,7 +21475,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.299 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.300 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -20925,7 +21508,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.299 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.300 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'?panel.querySelector('#iq-ids'):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -20944,7 +21527,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.299 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.300 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -21915,7 +22498,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.299 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.300 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -22368,7 +22951,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.299</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.299</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.300</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.300</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -24746,7 +25329,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.299 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.300 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'DTS 关闭并核实合入代码后，自动起草经验。只有你确认的内容才会用于后续问题单。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
