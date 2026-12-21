@@ -137,7 +137,7 @@ root.addEventListener('click',event=>{
  const button=event.target.closest('button');
  if(!button)return;
  if(button.matches('[data-copy-ticket]'))return void copyTicketId(button);
- if(button.matches('[data-shot]'))return issueDiagnostics.viewScreenshot(button);
+ if(button.matches('[data-shot]'))return issueDiagnostics.viewScreenshot(button,event);
  if(button.matches('[data-issue-copy]')){event.preventDefault();void issueDiagnostics.copy(button)}
  if(button.matches('[data-issue-report-copy]'))void issueDiagnostics.copyReport(button);
  if(button.matches('[data-input-reload]')){
@@ -1363,7 +1363,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.291 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.292 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1470,10 +1470,11 @@ function refreshTicketView(){
  if(!view||dialog.classList.contains('is-closing'))return;
  const ticket=rows.find(t=>t.id===view.dataset.id);
  if(!ticket)return dialog.close();
- const top=dialog.scrollTop,expanded=dialog.querySelector('details')?.open;
+ const top=dialog.scrollTop,innerTop=dialog.querySelector('.iq-ticket')?.scrollTop,expanded=dialog.querySelector('details')?.open;
  showTicket(dialog,ticket,view.dataset.ticketView);
  if(expanded&&dialog.querySelector('details'))dialog.querySelector('details').open=true;
  dialog.scrollTop=top;
+ if(innerTop)dialog.querySelector('.iq-ticket').scrollTop=innerTop;
 }
 function accept(data){
  snapshot=data.todos||null;todoIds=new Set(snapshot?.ids||[]);

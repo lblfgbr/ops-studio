@@ -219,30 +219,97 @@ function screenshots(id,images){
   return {title:'截图 '+(n+1),state:s.state,label:shotLabels[s.state],text:note||'',src};
  });
  const html='<div class="ix-shots"><div class="ix-shot-total">'+escapeText(images.status||'')+'</div>'+rows.map(s=>{
-  const preview=s.src?`<button type="button" data-shot aria-label="查看${s.title}原图"><img src="${s.src}" alt="">查看原图</button>`:'';
+  const preview=s.src?`<button type="button" data-shot aria-label="查看${s.title}原图"><img src="${s.src}" alt=""><span>查看原图 ↗</span></button>`:'';
   return `<div class="ix-shot"><div><b>${s.title}</b><span class="${s.state}">${s.label}</span><div class="ix-shot-text">${escapeText(s.text)}</div></div>${preview}</div>`;
  }).join('')+'</div>';
  return {html,text:rows.map(s=>s.title+' · '+s.label+'　'+s.text).join('\n')};
 }
-function viewScreenshot(button){
- const viewer=button.ownerDocument.createElement('dialog');
+function viewScreenshot(button,event){
+ const doc=button.ownerDocument;
+ const group=button.closest('.ix-shots'),drawer=button.closest('dialog');
+ // The drawer can be refreshed while this dialog is open. Keep this group's original order and sources.
+ const buttons=[...group.querySelectorAll('[data-shot]')];
+ const start=buttons.indexOf(button);
+ const shots=buttons.map(b=>({title:b.closest('.ix-shot').querySelector('b').textContent,src:b.querySelector('img').src}));
+ const total=group.querySelectorAll('.ix-shot').length;
+ const viewer=doc.createElement('dialog');
  viewer.className='ix-viewer';viewer.setAttribute('aria-label','原图预览');
- viewer.innerHTML='<header><b></b><button type="button" class="kc-btn" aria-pressed="false">实际大小</button><button type="button" class="kc-btn">关闭</button></header><div class="ix-frame"><img alt="截图原图"></div>';
- viewer.querySelector('b').textContent=button.closest('.ix-shot').querySelector('b').textContent+' · 原图';
- const [zoom,exit]=viewer.querySelectorAll('button'),frame=viewer.querySelector('.ix-frame'),image=frame.querySelector('img');
- image.onerror=()=>{
-  frame.innerHTML='<p role="alert">原图加载失败</p>';
-  zoom.disabled=true;
+ const control=(key,title,path)=>`<button type="button" data-lens="${key}" title="${title}" aria-label="${title}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></button>`;
+ viewer.innerHTML=`<header>${control('prev','上一张','M15 5l-7 7 7 7')}<b aria-live="polite"></b>${control('next','下一张','M9 5l7 7-7 7')}
+  <div class="ix-lens">${control('out','缩小','M5 12h14')}<button type="button" data-lens="percent" title="恢复实际大小">100%</button>${control('in','放大','M5 12h14M12 5v14')}
+  <button type="button" data-lens="fit">适应窗口</button></div>${control('close','关闭','M6 6l12 12M6 18L18 6')}</header><div class="ix-frame" tabindex="0"></div>`;
+ const controls=Object.fromEntries([...viewer.querySelectorAll('[data-lens]')].map(b=>[b.dataset.lens,b]));
+ const frame=viewer.querySelector('.ix-frame');
+ let image,index,scale=1,fit=false,drag;
+ function resize(value,point){
+  if(!image?.naturalWidth)return;
+  const w=image.naturalWidth,h=image.naturalHeight;
+  const x=point?.x??(image.width<=frame.clientWidth ? 0.5 : (frame.scrollLeft+frame.clientWidth/2)/image.width);
+  const y=point?.y??(image.height<=frame.clientHeight ? 0.5 : (frame.scrollTop+frame.clientHeight/2)/image.height);
+  fit=value==='fit';
+  scale=fit?Math.min(1,frame.clientWidth/w,frame.clientHeight/h):Math.max(.1,Math.min(4,value));
+  image.style.width=Math.max(1,Math.floor(w*scale))+'px';
+  controls.percent.textContent=Math.round(scale*100)+'%';
+  controls.fit.textContent=fit?'实际大小':'适应窗口';
+  if((scale<=.1&&controls.out.matches(':focus'))||(scale>=4&&controls.in.matches(':focus')))frame.focus({preventScroll:true});
+  controls.out.disabled=scale<=.1;controls.in.disabled=scale>=4;
+  frame.scrollLeft=Math.min(1,x)*image.width-frame.clientWidth/2;
+  frame.scrollTop=Math.min(1,y)*image.height-frame.clientHeight/2;
+ }
+ function show(i,point={x:0,y:0}){
+  if(!shots[i])return;
+  index=i;drag=null;fit=false;
+  frame.focus({preventScroll:true});
+  const {title,src}=shots[i];
+  viewer.querySelector('b').textContent=title+(total>1?' / '+total:'');
+  controls.prev.hidden=controls.next.hidden=shots.length===1;
+  controls.prev.disabled=i===0;controls.next.disabled=i===shots.length-1;
+  for(const b of viewer.querySelectorAll('.ix-lens button'))b.disabled=true;
+  controls.percent.textContent='100%';controls.fit.textContent='适应窗口';
+  const img=doc.createElement('img');image=img;img.draggable=false;img.alt=title+'原图';
+  img.onload=()=>{
+   if(image!==img||!viewer.open)return;
+   controls.percent.disabled=controls.fit.disabled=false;
+   resize(1,point);
+  };
+  img.onerror=()=>{
+   if(image!==img||!viewer.open)return;
+   frame.innerHTML='<div role="alert">原图加载失败</div>';
+  };
+  frame.replaceChildren(img);
+  img.src=src;
+ }
+ controls.close.onclick=()=>viewer.close();
+ controls.prev.onclick=()=>show(index-1);controls.next.onclick=()=>show(index+1);
+ controls.percent.onclick=()=>resize(1);
+ controls.fit.onclick=()=>resize(fit?1:'fit');
+ controls.in.onclick=()=>resize(scale*1.25);
+ controls.out.onclick=()=>resize(scale/1.25);
+ frame.onpointerdown=e=>{
+  if(e.target!==image||e.pointerType==='touch'||e.button!==0)return;
+  frame.setPointerCapture(e.pointerId);
+  drag={id:e.pointerId,x:e.clientX+frame.scrollLeft,y:e.clientY+frame.scrollTop};
  };
- image.src=button.querySelector('img').getAttribute('src');
- image.onclick=zoom.onclick=()=>{
-  const full=frame.classList.toggle('full');
-  zoom.textContent=full?'适应窗口':'实际大小';zoom.setAttribute('aria-pressed',String(full));
+ frame.onpointermove=e=>{
+  if(drag?.id===e.pointerId){frame.scrollLeft=drag.x-e.clientX;frame.scrollTop=drag.y-e.clientY;}
  };
- exit.onclick=()=>viewer.close();
- viewer.onclose=()=>viewer.remove();
- button.closest('.ix').append(viewer);
- viewer.showModal();
+ frame.onlostpointercapture=()=>{drag=null;};
+ viewer.onkeydown=e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+  const key={ArrowLeft:'prev',ArrowRight:'next','+':'in','=':'in','-':'out','0':'percent'}[e.key];
+  if(typeof key==='string'){e.preventDefault();e.stopPropagation();controls[key].click();}
+ };
+ const Observer=doc.defaultView.ResizeObserver;
+ const observer=Observer&&new Observer(()=>{if(fit)resize('fit')});
+ observer?.observe(frame);
+ viewer.onclose=()=>{
+  observer?.disconnect();viewer.remove();
+  const origin=button.isConnected?button:[...drawer.querySelectorAll('[data-shot]')].find(b=>b.querySelector('img').src===shots[start].src);
+  origin?.focus({preventScroll:true});
+ };
+ const rect=button.querySelector('img').getBoundingClientRect();
+ const point=event?.detail&&event.target.tagName==='IMG'&&rect.width&&rect.height?{x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height}:undefined;
+ button.closest('.ix').append(viewer);viewer.showModal();show(start,point);
 }
 function inputs(r,input,legacy=false){
  const diagnostic=runDiagnostic(r);
