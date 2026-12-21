@@ -6,8 +6,10 @@ import type {ScreenshotBlob,ScreenshotItem} from './screenshot-store.js';
 import {z} from 'zod';
 import {issueCategories as labels} from '../../../../shared/issue-categories.js';
 import {runProcess} from '../../infrastructure/process.js';
-import {complete,completeWithStatus,Models} from '../models/models.js';
+import {complete,completeWithStatus,type CompletionDetails,Models} from '../models/models.js';
+import {logCategoryFailure,type CategoryLog} from './category-log.js';
 import {categoryJson,compactCategory} from './category-reply.js';
+import {piStream} from './fix-pi.js';
 import {businessPrompt,categoryCorrectionPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
 import {assessInformation,type InformationAssessment} from './issue-information.js';
 import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
@@ -87,15 +89,29 @@ function normalize(result:Business,kb:Knowledge,matched:boolean){
  return {result,review};
 }
 
-async function ask(provider:Providers['text'],system:string,context:string,signal:AbortSignal){
- if(provider.active)return completeWithStatus(provider,context,signal,undefined,system);
- const result=await runProcess(['pi','--print','--no-session','--no-context-files','--no-skills','--no-extensions','--no-prompt-templates','--no-tools'],process.cwd(),120000,undefined,undefined,system+'\n'+context,signal,120000,true);
+async function ask(provider:Providers['text'],system:string,context:string,signal:AbortSignal,details?:CompletionDetails){
+ if(provider.active)return completeWithStatus(provider,context,signal,undefined,system,details);
+ // Pi reports the selected model on its completed assistant message. Never
+ // use mixed stdout/stderr or the event stream as a diagnostic reply.
+ const stream=details?piStream(()=>{}):undefined;
+ const args=['pi','--print',...(stream?['--mode','json']:[]),'--no-session','--no-context-files','--no-skills','--no-extensions','--no-prompt-templates','--no-tools'];
+ const result=await runProcess(args,process.cwd(),120000,undefined,(line,stderr)=>{
+  if(!stderr)stream?.line(line);
+ },system+'\n'+context,signal,stream?0:120000,true);
+ if(stream&&details){
+  Object.assign(details,stream.completion());
+  if(result.exitCode!==0){delete details.content;throw Error();}
+  if(details.finishReason==='length')return {content:'',truncated:true};
+  if(details.content===undefined||details.content.length>120000)throw Error();
+  return {content:details.content,truncated:false};
+ }
  if(result.exitCode!==0||result.outputTruncated)throw Error();
  return {content:result.output,truncated:false};
 }
 class ResponseFormatError extends Error{}
 class JsonReplyError extends ResponseFormatError{}
 class OutputLimitError extends JsonReplyError{}
+class EvidenceError extends Error{}
 function readReply(reply:string,classifying:boolean,compact:boolean):unknown{
  // Only the final answer can supply evidence, even if a reasoning block contains valid JSON.
  let text=reply.trim();
@@ -131,15 +147,31 @@ function validateReply<T>(schema:z.ZodType<T>,value:unknown){
  });
  throw new ResponseFormatError(problems.join('，'));
 }
-async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,{classify=false,attempts=2}={}){
+type StructuredOptions<T>={classify?:boolean;review?:(value:T)=>string;log?:CategoryLog&{id:string}|undefined};
+async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,
+ {classify=false,review,log}:StructuredOptions<T>={}){
+ const attempts=review?1:2;
  let prompt=system,compact=false;
  for(let attempt=0;attempt<attempts;attempt++){
   signal.throwIfAborted();
-  const reply=await ask(provider,prompt,context,signal);
+  const started=Date.now(),details:CompletionDetails={};
   try{
+   const reply=await ask(provider,prompt,context,signal,classify?details:undefined);
    if(reply.truncated)throw new OutputLimitError('模型输出达到长度上限');
-   return validateReply(schema,readReply(reply.content,classify,compact));
+   const value=validateReply(schema,readReply(reply.content,classify,compact));
+   const problem=review?.(value);
+   if(problem)throw new EvidenceError(problem);
+   return value;
   }catch(error){
+   if(log&&!signal.aborted){
+    const failure=error instanceof OutputLimitError?'output_limit':error instanceof JsonReplyError?'json':
+     error instanceof ResponseFormatError?'fields':error instanceof EvidenceError?'evidence':
+     error instanceof Error&&error.message.includes('上下文窗口不足')?'context':'upstream';
+    logCategoryFailure(log,provider,details,{
+     phase:review?'review':attempt?'correction':'initial',attempt:attempt+1,format:compact?'compact':'json',
+     durationMs:Date.now()-started,failure,reason:error instanceof ResponseFormatError||error instanceof EvidenceError?error.message:reason(error)
+    });
+   }
    if(!(error instanceof ResponseFormatError)||attempt+1===attempts)throw error;
    compact=classify&&error instanceof JsonReplyError;
    const hint='\n上次回答未通过校验，'+error.message+'。请精简内容，';
@@ -194,7 +226,7 @@ export function ruleScan(t:Input,cfg:Options,kb:Knowledge|undefined){
 }
 
 export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,providers:Providers,stamp:string,signal:AbortSignal,
- selection:{module:boolean;category:boolean;previews?:ScreenshotBlob[]},previous:Prediction={},html?:unknown,store?:TaskStore){
+ selection:{module:boolean;category:boolean;previews?:ScreenshotBlob[];log?:CategoryLog|undefined},previous:Prediction={},html?:unknown,store?:TaskStore){
  const ai={...previous};
  const module=selection.module&&cfg.enabled;
  const classify=selection.category&&cfg.category;
@@ -249,13 +281,14 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
   try{
    const moduleName=t.manual?.module||ai.business?.result?.业务||ruleScan(t,cfg,kb).name;
    const context=JSON.stringify({...data,...references(info,'类型判断',moduleName?[moduleName]:[])});
-   let result=await structured(category,providers.text,categoryPrompt,context,signal,{classify:true});
+   const log=selection.log&&{...selection.log,id:t.id};
+   let result=await structured(category,providers.text,categoryPrompt,context,signal,{classify:true,log});
    if(result.分类==='其它'){
     try{
      // One independent pass over the original evidence, with no first answer or format retries.
-     const second=await structured(category,providers.text,categoryReviewPrompt,context,signal,{classify:true,attempts:1});
-     if(evidenceProblem(second.分析依据,hasImages,second.理由))throw Error('invalid-evidence');
-     result=second;
+     result=await structured(category,providers.text,categoryReviewPrompt,context,signal,{
+      classify:true,log,review:value=>evidenceProblem(value.分析依据,hasImages,value.理由)
+     });
      info.sources.push('初判其它，已独立复核');
     }catch{
      signal.throwIfAborted();

@@ -1,8 +1,13 @@
 import {z} from 'zod';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {setTimeout as delay} from 'node:timers/promises';
+import {FileLogs} from '../src/infrastructure/file-logs.js';
 import {Models} from '../src/modules/models/models.js';
 import {TaskStore} from '../src/platform/store.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
@@ -286,6 +291,45 @@ test('唯一强词也调用模型，仅使用规则与单据证据，分类独�
   assert.equal(store.records('issue-fix').length,0);
   assert.equal(item.module.name,'光路检测');
  }finally{globalThis.fetch=original;await app.close();store.close();}
+});
+
+test('分类首轮 JSON 不完整时立即记录实际模型和脱敏结构，不把模型原文写入单据',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS12345';
+ const root=await mkdtemp(join(tmpdir(),'issue-classification-'));
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ const file=join(root,'issues','classification.jsonl');
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'category-alias',key:'private-api-key'};
+ new Models(store).save({text,vision:{...text,active:false,images:false,docs:false}});
+ const row={dtsBizNo:id,briefDesc:'内部单据标题',detailDesc:'内部详细材料'};
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  assert.equal(params.name,'batchQueryTicket');
+  return {content:[{text:JSON.stringify({status:'success',result:{datas:[row]}})}]};
+ },new FileLogs(root));
+ const model='gateway-category-v2';
+ const content='{"分类":"功能单","理由":"客户隐私说明","分析依据":["private-evidence"],"方案":"private-api-key';
+ let calls=0,beforeRetry:string|undefined;
+ t.mock.method(globalThis,'fetch',async()=>{
+  // If the policy allows a retry, the first reply must already be on disk.
+  if(++calls===2)beforeRetry=existsSync(file)?readFileSync(file,'utf8'):'';
+  return Response.json({model,choices:[{message:{content,reasoning_content:'private-reasoning'}}]});
+ });
+ const settings={text:true,category:true,enabled:false,mrs:false};
+ assert.equal((await app.inject({method:'PUT',url:'/api/issues/settings',payload:settings})).statusCode,200);
+ const queued=await app.inject({method:'POST',url:'/api/issues/fetch',payload:{ids:[id]}});
+ assert.equal(queued.statusCode,200);
+ const batch=z.uuid().parse(queued.json().items[0].job.batch);
+ const [failed]=await settled(app);
+ assert.equal(failed.job.stage,'failed');
+ const log=readFileSync(file,'utf8');
+ const first=(beforeRetry??log).split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(e=>e.attempt===1&&e.response);
+ assert.ok(first,'首次模型回复应在纠正前写入分类日志');
+ assert.deepEqual([first.id,first.batch,first.phase,first.model,first.requestedModel],[id,batch,'initial',model,text.model]);
+ assert.match(first.response,/\{.*分类.*:.*理由.*:.*分析依据.*:.*\[/s);
+ const privateReply=/客户隐私说明|private-evidence|private-api-key|private-reasoning/;
+ assert.doesNotMatch(log,privateReply);
+ assert.doesNotMatch(log,/内部单据标题|内部详细材料|text\.example/);
+ assert.doesNotMatch(JSON.stringify([failed,store.getRecord('issue-data',id)]),privateReply);
 });
 
 test('两次分类失败仅提示错误字段，单独重试类型时复用两张截图并保留多项方案',async t=>{

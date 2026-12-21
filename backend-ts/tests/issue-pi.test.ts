@@ -93,17 +93,58 @@ test('不采用中断、待重试、工具调用或未完成的模型输出',()=
  assert.equal(finish(),'');
 });
 
+test('分类只读取最后一条助手回复的模型和文本，截断信息不会成为修复方案',()=>{
+ const {send,finish,completion,events}=fixture();
+ send({type:'session',model:'session-model'});
+ send({type:'message_update',message:{...assistant,model:'intermediate'}});
+ assert.deepEqual(completion(),{});
+ send({type:'message_end',message:{...assistant,model:'first'}});
+ assert.deepEqual(completion(),{model:'first',finishReason:'stop',content:plan});
+ const last={role:'assistant',model:'last',stopReason:'length',content:[
+  {type:'thinking',text:'private-thought'},{type:'text',text:'字'.repeat(120000)},
+  {type:'toolCall',text:'private-tool'},{type:'text',text:'尾'}
+ ]};
+ send({type:'agent_end',messages:[assistant,last]});
+ send({type:'agent_settled',aborted:false});
+ assert.deepEqual(completion(),{model:'last',finishReason:'length',content:'字'.repeat(120000)+'尾'});
+ assert.equal(finish(),'');
+ assert.deepEqual(events,[]);
+ send({type:'message_end',message:{role:'assistant',content:'新回答'}});
+ assert.deepEqual(completion(),{content:'新回答'});
+});
+
+test('分类不采用错误、工具及用户消息，后续重试、中断或未完成轮次不会残留前一轮回复',()=>{
+ const {send,completion}=fixture();
+ for(const stopReason of ['error','aborted','toolUse','pending']){
+  send({type:'message_end',message:{...assistant,model:'test',stopReason}});
+  assert.deepEqual(completion(),{model:'test',finishReason:stopReason});
+ }
+ for(const next of [
+  {type:'message_end',message:{role:'user',content:'private-ticket'}},
+  {type:'agent_end',messages:[assistant,{role:'toolResult',content:'private-tool'}]},
+  {type:'agent_end',messages:[assistant],willRetry:true},{type:'auto_retry_start'},
+  {type:'agent_settled',aborted:true},{type:'agent_start'},{type:'turn_start'},
+  {type:'message_start',message:assistant},{type:'tool_execution_start',toolName:'unknown'}
+ ]){
+  send({type:'message_end',message:{...assistant,model:'previous'}});
+  send(next);
+  assert.deepEqual(completion(),{},next.type);
+ }
+});
+
 test('兼容纯文本 JSON，60 万字符上限只计最终文本，超限保留标记字符',()=>{
  const pretty=JSON.stringify(JSON.parse(plan),null,2);
  const plain=fixture();
  for(const line of pretty.split('\n'))plain.line(line);
  assert.equal(plain.finish(),pretty);
+ assert.deepEqual(plain.completion(),{content:pretty});
  for(const length of [600000,600001,700000]){
   const text='字'.repeat(length);
-  const {send,finish}=fixture();
+  const {send,finish,completion}=fixture();
   send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:text}});
   send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'字'},{type:'text',text:text.slice(1)}]}});
   assert.equal(finish().length,Math.min(600001,length));
+  assert.equal(completion().content,finish());
   const legacy=fixture();
   legacy.line(text);
   assert.equal(legacy.finish(),finish());
