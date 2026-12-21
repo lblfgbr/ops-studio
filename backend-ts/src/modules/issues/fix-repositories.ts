@@ -59,7 +59,7 @@ export function resolveSources(store:TaskStore,dependencies:Dependency[]=[],
 }
 
 // Recheck every read-only input, not just the repository selected by the model.
-export async function inspectSources(parent:string,sources:Source[],branch:string,run:Execute,checkRemote:boolean){
+export async function inspectSources(parent:string,sources:Source[],branch:string,run:Execute,staged?:{name:string;branch:string}){
  const bases:Baseline[]=[];
  const root=await realpath(parent);
  if(sources.length>1){
@@ -73,15 +73,12 @@ export async function inspectSources(parent:string,sources:Source[],branch:strin
   if(await realpath(resolve(dir,'.git'))!==resolve(root,name,'.git'))
    throw new FixError(name+' 的工作目录已变化，请重新发起分析');
   const git=(...args:string[])=>run(['git',...args],'Git '+args[0]+' · '+name,dir);
-  if(await git('branch','--show-current')!==branch)throw new FixError(name+' 未检出目标分支');
+  const repairing=staged?.name===name;
+  if(await git('branch','--show-current')!==(repairing?staged.branch:branch))throw new FixError(name+' 未检出目标分支');
   const sha=await git('rev-parse','HEAD');
   if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)||await git('remote','get-url','--all','origin')!==url||
      await git('remote','get-url','--push','--all','origin')!==url)throw new FixError(name+' 的仓库地址或提交无效，请重新分析');
-  if(await git('status','--porcelain','--untracked-files=all','--ignored'))throw new FixError(name+' 工作区有其他改动，请重新发起分析');
-  if(checkRemote){
-   const remote=await git('ls-remote','--exit-code','--refs','origin','refs/heads/'+branch);
-   if(!remote.split(/\r?\n/).includes(sha+'\trefs/heads/'+branch))throw new FixError(name+' 远端目标分支已变化，请重新发起分析');
-  }
+  if(!repairing&&await git('status','--porcelain','--untracked-files=all','--ignored'))throw new FixError(name+' 工作区有其他改动，请重新发起分析');
   bases.push({name,sha});
  }
  return bases;

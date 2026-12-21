@@ -22,14 +22,19 @@ function safeName(value){
  if(typeof value!=='string'||!/^[a-z0-9][\w./-]{0,199}$/i.test(value)||sensitiveName.test(value))return '';
  return value;
 }
+function safeRepository(value){
+ const name=safeName(value);
+ return name.length<=120&&!name.includes('/')&&!name.includes('..')&&!name.endsWith('.')&&!/\d{5}/.test(name)?name:'';
+}
+const runRepositories=r=>Array.isArray(r.repositories)&&r.repositories.length?r.repositories:[r.repo];
 // Paths appear only in the editable report. Never include free-form tool output.
 function candidateFiles(r){
  const files=r.diagnostic?.candidates;
  if(r.diagnostic?.code!=='ANALYSIS_FAILED'||!Array.isArray(files))return [];
- const scope=Array.isArray(r.repositories)&&r.repositories.length?r.repositories:[r.repo];
+ const scope=runRepositories(r);
  return files.slice(0,5).flatMap(file=>{
-  const repo=safeName(file?.repository),path=file?.path,line=file?.line;
-  if(!repo||!scope.includes(repo)||repo.includes('/')||repo.includes('..')||repo.endsWith('.'))return [];
+  const repo=safeRepository(file?.repository),path=file?.path,line=file?.line;
+  if(!repo||!scope.includes(repo))return [];
   if(typeof path!=='string'||path.length>260||sensitiveName.test(path)||!/^[\p{L}\p{M}\p{N}_./ -]+$/u.test(path))return [];
   if(path.split('/').some(part=>!part||/^[. ]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))return [];
   const suffix=count(line)&&line>0&&line<=10000000?':'+line:'';
@@ -46,8 +51,19 @@ function productMessage(text){
  if(/密码|密钥|原文|原始日志|补充要求|凭据[为是]|账号[为是]|工号[为是]|[^\u3400-\u9fff 0-9，。、“”《》·（）！\-]/.test(normalized)||/\d{5}/.test(normalized))return '';
  return agentDisplayText(text);
 }
+// Only inspectSources' fixed failures may name a repository in a run reason.
+const repositoryReasons=['远端目标分支已变化，请重新发起分析','工作区有其他改动，请重新发起分析',
+ '的工作目录已变化，请重新发起分析','未检出目标分支','的仓库地址或提交无效，请重新分析'];
+function runReason(r,text){
+ if(typeof text!=='string'||text.length>220)return '';
+ const separator=text.indexOf(' '),reason=text.slice(separator+1);
+ if(separator<1||!repositoryReasons.some(value=>reason.includes(value)))return productMessage(text);
+ const repo=text.slice(0,separator);
+ if(!repositoryReasons.includes(reason)||!runRepositories(r).includes(repo))return '';
+ return safeRepository(repo)?text:reason.replace(/^的/,'');
+}
 function runContext(r){
- const repo=safeName(r.repo),target=safeName(r.branch);
+ const repo=safeRepository(r.repo),target=safeName(r.branch);
  return [
   count(r.attempt)&&r.attempt>0?'第 '+r.attempt+' 次尝试':'',
   count(r.plan?.version)?'修复方案　V'+r.plan.version:'',
@@ -108,7 +124,7 @@ function runDiagnostic(r){
  const phase=setup?mrOperation(r)||'完善 MR 信息':productMessage(d.stage)||(step===1&&r.review&&!r.plan?'只读分析与方案':steps[step])||'任务处理';
  const title=setup?'MR 配置失败':uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
  const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
- const hint=productMessage(d.hint),reason=productMessage(d.reason)||productMessage(r.message);
+ const hint=productMessage(d.hint),reason=runReason(r,d.reason)||runReason(r,r.message);
  const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&/^修改超出(?:工作区范围|源码或测试范围)/.test(reason);
  const candidates=step===1?candidateFiles(r):[];
  const cause=[...new Set([hint,reason].filter(Boolean))].join(' · ')||
@@ -314,7 +330,7 @@ function viewScreenshot(button,event){
 function inputs(r,input,legacy=false){
  const diagnostic=runDiagnostic(r);
  const ref=diagnostic?diagnosticText(diagnostic):[appTitle,references(r),...runContext(r)].filter(Boolean).join('\n');
- const scope=Array.isArray(r.repositories)?r.repositories.map(name=>safeName(name)||'（仓库名已隐藏）'):[];
+ const scope=Array.isArray(r.repositories)?r.repositories.map(name=>safeRepository(name)||'（仓库名已隐藏）'):[];
  const candidates=diagnostic?.candidates||[];
  const heading=legacy?'问题单信息':'本次分析输入';
  const source=legacy?'旧任务未保存完整输入。标题和补充要求来自任务记录。'+

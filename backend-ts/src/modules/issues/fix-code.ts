@@ -19,6 +19,7 @@ const solutionLimit=4000;
 const patch=z.object({
  cause:z.string().trim().min(1).max(600),solution:z.string().trim().min(1).max(solutionLimit),
  evidence:z.array(z.string().trim().min(1).max(400)).max(12).optional(),
+ basis:z.array(z.string().min(1).max(384)).max(120).optional(),
  risks:z.string().trim().min(1).max(600).optional(),validation:z.string().trim().min(1).max(600).optional(),
  edits:z.array(z.object({path:z.string().max(260),before:z.string(),after:z.string()})).min(1).max(40)
 });
@@ -146,7 +147,9 @@ function piRequest(source:ReviewContext,mode:'edit'|'review'|'discuss',repositor
   ...(review?['先给开发人员审阅可验证的方案。evidence 为最多 12 条可核对的依据，每条不超过 400 字，不含源码。risks 写明影响范围、假设和风险；validation 说明验证计划，两项各不超过 600 字。不编造日志、行号、测量值或已执行的测试。'+(discuss?'':'证据不足时不要猜测，返回空 edits。')]:[]),
   discuss?'接续定位或明确要求出方案时才可用下列格式，其他情况只返回 answer。':
    '无法修改时返回 {"edits":[],"reason":"not_found","candidates":[]}，reason 按实际选择 not_found（未找到）、ambiguous_match（多处匹配）、already_fixed（已修复）、insufficient_evidence（证据不足）、multiple_repositories（必须跨仓修改）。candidates 最多列出 5 个实际查看的相关文件，每项含 repository（仓库名）、path（仓库相对路径）及可选的 line（行号）。不要强选仓库。',
-  JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],risks:'风险',validation:'计划验证的具体场景'}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})
+  ...(review?['完整方案的 basis 用于审批时核对远端变化。逐仓列全支撑判断的现有文件，包括调用方、依赖、测试与参考文档，不限于拟修改文件。最多 120 个，使用 / 分隔，'+
+   (repositories?'每项必须是仓库名/仓内相对路径':'每项使用仓内相对路径')+'，不要行号、通配符、目录、新建文件或绝对路径。无法列全某仓时省略该仓，不得编造。']:[]),
+  JSON.stringify({...(repositories?{repository:'唯一修复仓库名'}:{}),cause:'根因',solution:'修改方案',...(review?{evidence:['单据与代码中的客观依据'],basis:[repositories?'仓库名/相对路径':'相对路径'],risks:'风险',validation:'计划验证的具体场景'}:{}),edits:[{path:'相对路径',before:'原文唯一连续片段，新建文件用空字符串',after:'替换文本或新文件全文'}]})
  ].join('\n');
  const args=['pi','--print','--mode','json','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates',
   ...(knowledge?['--extension',fileURLToPath(new URL('../../infrastructure/pi-issue-knowledge.js',import.meta.url))]:[]),

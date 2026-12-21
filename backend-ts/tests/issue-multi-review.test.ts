@@ -16,6 +16,7 @@ const dependencies=repositories.map(name=>({name,role:'',shared:name==='First',
  url:'ssh://git@demo.codehub.huawei.com:2222/example/feature/'+name+'.git'}));
 const info={title:'默认值错误',context:'private-context',dependencies};
 const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java',original='class Demo {int a=1;}';
+const independent='other-feature/src/main/java/Other.java';
 const english='service/src/main/resources/i18n/helpResource_en_US.properties',chinese=english.replace('en_US','zh_CN');
 const before='help.guide.text=Start the diagnosis in the next order';
 const after='help.guide.text=Follow these steps to check the connection:';
@@ -49,6 +50,14 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
  store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
  const heads=new Map<string,string>(),clones:string[]=[],analyses:string[]=[],checks:string[]=[],actions:string[]=[];
+ const hooks:{afterCheck?:()=>Promise<void>}={};
+ async function advance(name:string,path:string,text:string){
+  const origin=join(root,name);
+  await writeFile(join(origin,path),text);
+  await git(origin,'add','--',path);
+  await git(origin,'-c','user.email=test@example.org','-c','user.name=test','commit','-m','update '+path);
+  heads.set(name,await git(origin,'rev-parse','HEAD'));
+ }
  const prompts:string[]=[];
  const ticket=scenario==='translation'?{...info,title:'英文引导语翻译错误',context:'根据中文“检查连接”修正英文为 '+after.split('=')[1]}:source;
  for(const name of repositories){
@@ -56,6 +65,8 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
   await mkdir(dirname(join(origin,src)),{recursive:true});
   await writeFile(join(origin,src),original);
   await writeFile(join(origin,'pom.xml'),'<project/>');
+  await mkdir(dirname(join(origin,independent)),{recursive:true});
+  await writeFile(join(origin,independent),'class Other {}');
   if(scenario==='translation'&&name==='Second'){
    await mkdir(dirname(join(origin,english)),{recursive:true});
    await writeFile(join(origin,'.gitattributes'),'*.properties text eol=lf\n');
@@ -82,6 +93,7 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
     assert.ok(input.includes(after.split('=')[1]!)&&input.includes('properties')&&input.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
     assert.equal(await readFile(join(cwd,repository,english),'utf8'),enText);
     return {exitCode:0,output:JSON.stringify({repository,cause:'英文引导语误译',solution:'修正英文引导语',
+     basis:['First/'+src,'Second/'+english,'Second/'+chinese],
      edits:[{path:english,before,after}]})};
    }
    return {exitCode:0,output:JSON.stringify({repository,cause:'默认值错误',solution:'改为 2',edits:[
@@ -109,12 +121,17 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
    return {exitCode:0,output:''};
   }
   if(args[1]==='ls-remote')return {exitCode:0,output:args.includes('--heads')?'':heads.get(basename(cwd))+'\trefs/heads/main\n'};
+  if(args[1]==='fetch'){
+   assert.ok(args.includes('origin'));
+   return runProcess(args.map(arg=>arg==='origin'?join(root,basename(cwd)):arg),cwd,timeout);
+  }
   if(scenario==='translation'&&args[1]==='diff'&&args.includes('--cached')&&args.includes('--check')){
    assert.equal(await git(cwd,'diff','--cached','--name-only'),english);
    actions.push('check');
+   await hooks.afterCheck?.();
   }
   if(args[1]==='commit')actions.push('commit');
-  assert.ok(['branch','rev-parse','status','remote','switch','add','diff','write-tree','commit','show'].includes(args[1]!));
+  assert.ok(['branch','rev-parse','status','remote','switch','add','diff','write-tree','commit','show','merge-base','ls-tree'].includes(args[1]!));
   return runProcess(args,cwd,timeout);
  });
  async function wait(){
@@ -148,7 +165,7 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
   return wait();
  };
  const input=async()=>(await app.inject(base+'/'+run.seq+'/input')).json();
- return {parent,heads,checks,approve,request,wait,analyses,input,actions,prompts};
+ return {parent,heads,checks,approve,request,wait,analyses,input,actions,prompts,advance,hooks};
 }
 
 test('多仓定位完整传入单据、信息初判和两张长截图摘要，分类字段不挤占截图文案的转义搜索提示',async t=>{
@@ -204,9 +221,73 @@ test('跨仓定位英文资源，确认后仅校验和提交一行翻译，不�
  assert.equal(await git(other,'status','--porcelain'),'');
 });
 
-test('辅助仓远端基线改变时拒绝执行，不切换分支或写入任何仓库',async t=>{
- const {parent,heads,checks,approve}=await fixture(t);
- heads.set('First','f'.repeat(40));
+for(const changed of [['First'],['Second'],repositories])test('无关快进时从目标仓最新提交建分支，保留辅助仓工作区且只上传一次 · '+changed.join('+'),async t=>{
+ const {parent,heads,advance,approve,actions,analyses}=await fixture(t,'translation');
+ const old=new Map(heads),dir=join(parent,'Second'),other=join(parent,'First');
+ for(const name of changed)await advance(name,independent,'class Other { int value=2; }');
+ const done=await approve();
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual(analyses,[parent]);
+ assert.deepEqual(actions,['check','commit','upload']);
+ assert.equal(done.plan?.baseSha,old.get('Second'));
+ assert.equal(await git(dir,'rev-parse','HEAD^'),heads.get('Second'));
+ assert.equal(await git(dir,'diff','--name-only','HEAD^','HEAD'),english);
+ assert.equal(await readFile(join(dir,english),'utf8'),enText.replace(before,after));
+ assert.equal(await git(other,'rev-parse','HEAD'),old.get('First'));
+ assert.equal(await git(other,'branch','--show-current'),'main');
+ for(const name of repositories)assert.equal(await git(join(parent,name),'status','--porcelain'),'');
+});
+
+test('调整方案不能拿上次的依据放行新分析范围',async t=>{
+ const {parent,advance,request,wait,analyses,actions}=await fixture(t,'translation');
+ await advance('First',independent,'class Other { int value=2; }');
+ assert.equal((await request('revise',1)).statusCode,200);
+ const result=await wait();
+ assert.match(result.message,/First 远端目标分支已变化/);
+ assert.deepEqual(analyses,[parent]);
+ assert.deepEqual(actions,[]);
+});
+
+for(const [name,path,change] of [
+ ['First',src,'class Demo {int a=5;}'],
+ ['Second',english,enText+'new.key=extra\n'],
+ ['Second',chinese,zhText+'new.key=extra\n']
+] as const)test('远端快进触及方案依据或待改文件时停止，保持所有仓库原样 · '+name+'/'+path,async t=>{
+ const {parent,heads,advance,approve,actions,analyses}=await fixture(t,'translation');
+ const old=new Map(heads);
+ await advance(name,path,change);
+ const stopped=await approve();
+ assert.equal(stopped.state,'失败',stopped.message);
+ assert.ok(stopped.message.includes(name),stopped.message);
+ assert.deepEqual(analyses,[parent]);
+ assert.deepEqual(actions,[]);
+ for(const repo of repositories){
+  const dir=join(parent,repo);
+  assert.equal(await git(dir,'rev-parse','HEAD'),old.get(repo));
+  assert.equal(await git(dir,'branch','--show-current'),'main');
+  assert.equal(await git(dir,'status','--porcelain'),'');
+ }
+});
+
+test('无关快进通过后，验证期间目标仓再次变化则停止提交及上传',async t=>{
+ const {parent,heads,advance,approve,actions,hooks}=await fixture(t,'translation');
+ await advance('Second',independent,'class Other { int value=2; }');
+ const verified=heads.get('Second');
+ hooks.afterCheck=()=>advance('Second',english,enText+'new.key=extra\n');
+ const stopped=await approve();
+ assert.equal(stopped.state,'失败',stopped.message);
+ assert.notEqual(heads.get('Second'),verified);
+ assert.equal(await git(join(parent,'Second'),'rev-parse','HEAD'),verified);
+ assert.deepEqual(actions,['check']);
+});
+
+for(const [scenario,description] of [
+ ['java','缺少结构化依据时辅助仓远端快进仍拒绝执行'],
+ ['translation','辅助仓拉取结果与远端查询不一致时拒绝执行']
+] as const)test(description+'，不切换分支或写入任何仓库',async t=>{
+ const {parent,advance,heads,checks,approve}=await fixture(t,scenario);
+ if(scenario==='java')await advance('First',independent,'class Other { int value=2; }');
+ else heads.set('First','f'.repeat(40));
  const run=await approve();
  assert.equal(run.state,'失败',run.message);
  assert.match(run.message,/远端|基线/);
