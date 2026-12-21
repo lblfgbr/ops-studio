@@ -567,7 +567,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
    manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
-  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,images:view.ai.images,dependencies,recognitionStamp,environmentLink:view.environmentLink,
+  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,hasScreenshots:t.hasScreenshots,images:view.ai.images,dependencies,recognitionStamp,environmentLink:view.environmentLink,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
    context:JSON.stringify(data),
    ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};

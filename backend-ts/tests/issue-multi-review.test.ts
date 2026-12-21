@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
-import {ZodError} from 'zod';
+import {z,ZodError} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess} from '../src/infrastructure/process.js';
-import {fixRoutes} from '../src/modules/issues/fixes.js';
+import {fixRoutes,type FixInput} from '../src/modules/issues/fixes.js';
 
 const base='/api/issues/runs',repositories=['First','Second'];
 const item={id:'DTS12345',branch:'main',repositories};
@@ -44,12 +44,13 @@ async function git(cwd:string,...args:string[]){
  return result.output.trim();
 }
 
-async function fixture(t:TestContext,scenario:'java'|'translation'='java'){
+async function fixture(t:TestContext,scenario:'java'|'translation'='java',source:FixInput=info){
  const root=await mkdtemp(join(tmpdir(),'issue-multi-')),app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
  store.putRecord('auto-ut-report-config','main',{config:{username:'w00000001',workspaceRoot:root}});
  const heads=new Map<string,string>(),clones:string[]=[],analyses:string[]=[],checks:string[]=[],actions:string[]=[];
- const ticket=scenario==='translation'?{...info,title:'英文引导语翻译错误',context:'根据中文“检查连接”修正英文为 '+after.split('=')[1]}:info;
+ const prompts:string[]=[];
+ const ticket=scenario==='translation'?{...info,title:'英文引导语翻译错误',context:'根据中文“检查连接”修正英文为 '+after.split('=')[1]}:source;
  for(const name of repositories){
   const origin=join(root,name);
   await mkdir(dirname(join(origin,src)),{recursive:true});
@@ -69,14 +70,16 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java'){
  fixRoutes(app,store,()=>ticket,async(args,cwd,timeout,_file,_line,input)=>{
   if(args[0]==='pi'){
    analyses.push(cwd);
+   assert.ok(input);
+   prompts.push(input);
    assert.ok(args.includes('read,grep,find,ls'));
    for(const name of repositories){
-    assert.ok(input?.includes(name));
+    assert.ok(input.includes(name));
     assert.equal(await readFile(join(cwd,name,src),'utf8'),original);
    }
    const repository=analyses.length===1?'Second':'First';
    if(scenario==='translation'){
-    assert.ok(input?.includes(after.split('=')[1]!)&&input.includes('properties')&&input.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
+    assert.ok(input.includes(after.split('=')[1]!)&&input.includes('properties')&&input.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
     assert.equal(await readFile(join(cwd,repository,english),'utf8'),enText);
     return {exitCode:0,output:JSON.stringify({repository,cause:'英文引导语误译',solution:'修正英文引导语',
      edits:[{path:english,before,after}]})};
@@ -145,8 +148,28 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java'){
   return wait();
  };
  const input=async()=>(await app.inject(base+'/'+run.seq+'/input')).json();
- return {parent,heads,checks,approve,request,wait,analyses,input,actions};
+ return {parent,heads,checks,approve,request,wait,analyses,input,actions,prompts};
 }
+
+test('多仓定位完整传入单据、信息初判和两张长截图摘要，分类字段不挤占截图文案的转义搜索提示',async t=>{
+ const title='连接向导无法进入下一步',detail='测试环境中打开连接向导。\n选择演示设备后点击下一步，界面没有响应。';
+ const result={分类:'功能单',置信度:'高',理由:'向导未响应',分析依据:['详情描述了操作步骤'],方案:'核对按钮的启用条件',
+  信息初判:{发生环境:{状态:'已提供',说明:'详情 · 测试环境'},详情截图:{状态:'清晰',说明:'图 1 清晰，图 2 清晰'}}};
+ const notes=['清晰度：清晰\n'+'设备列表中选中了一行，右侧显示设备详情。'.repeat(65)+'图一末尾显示状态正常。',
+  '清晰度：清晰\n'+'向导下方出现灰色按钮，未显示错误信息。'.repeat(65)+'图二末尾按钮文案为“检查连接”。'];
+ const images={status:'已识别 2 张',notes};
+ const context=JSON.stringify({title,detail,ai:{category:{result},images}});
+ const {prompts}=await fixture(t,'java',{title,detail,context,dependencies,images:{...images,items:[{state:'recognized'},{state:'recognized'}]}});
+ const prompt=prompts[0]!;
+ const lines=prompt.split('\n').filter(line=>line.startsWith('{')&&line.includes('"单据":'));
+ assert.equal(lines.length,1);
+ const data=z.object({单据:z.unknown(),截图摘要:z.unknown()}).parse(JSON.parse(lines[0]!));
+ assert.deepEqual(data.单据,{title,detail,ai:{category:{result}}});
+ assert.deepEqual(data.截图摘要,{状态:images.status,逐图:[
+  {序号:1,状态:'已识别',摘要:notes[0]},{序号:2,状态:'已识别',摘要:notes[1]}
+ ]});
+ assert.ok(prompt.includes('\\u68C0\\u67E5\\u8FDE\\u63A5'));
+});
 
 test('所有关联仓只读分析生成一个方案，确认后仅写入并验证定位的仓库',async t=>{
  const {parent,checks,approve}=await fixture(t);

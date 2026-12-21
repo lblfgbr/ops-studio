@@ -1,3 +1,4 @@
+import {agentInput,type AgentPreview} from './agent-input.js';
 import {agentMessage} from '../../infrastructure/agent-display.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,realpath} from 'node:fs/promises';
@@ -74,8 +75,8 @@ const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
  images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
-export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
-type WorkInput=FixInput&{materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Runner=typeof runProcess;
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
 function hasOsmuLog(info:WorkInput){
@@ -97,7 +98,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
  const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
-  ...analysisInput.parse({...info,note:r.note}),materials:info.materials
+  ...analysisInput.parse({...info,note:r.note}),materials:info.materials,agent:info.agent
  },r.created);
  const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
@@ -163,7 +164,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(!params.success)return reply.code(400).send({message:'请核对任务编号'});
   const {seq}=params.data;
   if(!store.getRecord<Run>(domain,seq))return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
-  return {input:store.getRecord<z.infer<typeof analysisInput>>(inputDomain,seq)??null};
+  const record=store.getRecord<z.infer<typeof analysisInput>&{materials?:Materials;agent?:AgentPreview}>(inputDomain,seq);
+  const {agent,...snapshot}=record??{};
+  return {input:record?snapshot:null,...(req.headers['x-ops-agent-input']==='1'?{agent:agent??null}:{})};
  });
  app.get(base+'/:seq/events',async(req,reply)=>{
   const params=z.object({seq:runId}).safeParse(req.params);
@@ -509,9 +512,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      r.note=action.note;saveInput(r,info);
     }
     const names=sources.map(s=>s.name);
+    const evidence=agentInput(info,r.note);
     const context=()=>{
      checkEvidence(names);
-     return JSON.stringify({单据:info.context,分析资料:info.materials,要求:r.note,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
+     // Capture the excerpt only when building a request, never at queue time.
+     if(!info.agent){
+      info.agent=evidence.preview;
+      saveInput(r,info);
+     }
+     return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
     };
     const search=action.type==='start'&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;

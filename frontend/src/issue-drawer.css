@@ -48,7 +48,7 @@
 .ix #ixdialog .iq-panel .iq-locate summary{color:var(--iq-green)}
 .ix #ixdialog .iq-panel .iq-locate summary code{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ix #ixdialog .iq-panel .iq-locate[open] summary code{white-space:normal}
-.ix #ixdialog .iq-panel :is(.iq-locate,.iq-fold,.iq-tool-group,.iq-hint details)>summary:before{display:none}
+.ix #ixdialog .iq-panel :is(.iq-locate,.iq-fold,.iq-tool-group,.iq-hint details,.ev-card details)>summary:before{display:none}
 .ix #ixdialog .iq-panel .iq-hint summary{color:var(--iq-dim);font-size:inherit}
 .ix #ixdialog .iq-panel .iq-activity [hidden]{display:none}
 .ix #ixdialog .iq-resize{position:absolute;inset:0 0 0 auto;width:12px;cursor:ew-resize;touch-action:none;z-index:5;display:grid;align-items:center;justify-items:end;user-select:none}
@@ -151,7 +151,51 @@
 .ix #ixdialog .iq-pi-status .kc-icon{color:var(--iq-green)}
 .ix #ixdialog .iq-stream button{font-size:12px;color:var(--iq-dim);white-space:nowrap}
 .ix #ixdialog .iq-output{overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;flex:1;min-height:0;scrollbar-width:thin;padding:20px 5px 22px 0}
-.ix #ixdialog .iq-pi-context{display:none;max-width:80%;width:fit-content;white-space:pre-wrap;margin:0 0 26px auto;padding:10px 16px;background:#f1f4f2;border-radius:17px;font-size:14px;line-height:1.7}
+.ix #ixdialog .iq-pi-context{display:none;margin:0 0 26px auto;max-width:700px;font-size:14px;line-height:1.6}
+.ix #ixdialog .ev-card{padding:15px 20px 10px;border-radius:15px 15px 3px 15px;background:#f4f8f6}
+.ix #ixdialog :is(.ev-card,.ev-preview) :is(header,h3,.ev-label,.ev-label b,[data-ev-preview]){display:flex;align-items:center;gap:8px}
+.ix #ixdialog :is(.ev-card,.ev-preview) :is(header,.ev-label){justify-content:space-between;flex-wrap:wrap}
+.ix #ixdialog :is(.ev-card,.ev-preview) h3{font-size:15px;font-weight:650;line-height:1.6;margin:0}
+.ix #ixdialog .ev-card header{height:auto;min-height:0;background:transparent;padding:0;border:none}
+.ix #ixdialog .ev-card [data-ev-preview]{padding:4px 0;font-size:13px;gap:3px;color:var(--iq-green)}
+.ix #ixdialog .ev-card [data-ev-preview]:hover{text-decoration:underline}
+.ix #ixdialog .ev-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin:10px 0 13px}
+.ix #ixdialog .ev-details dt,.ix #ixdialog .ev-card small{color:var(--iq-dim)}
+.ix #ixdialog .ev-details dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ix #ixdialog .ev-label{border-top:1px solid #dce6e0;padding:11px 0 1px}
+.ix #ixdialog .ev-label b{font-size:14px;font-weight:650}
+.ix #ixdialog .ev-label .kc-icon{color:var(--iq-green)}
+.ix #ixdialog .ev-label>span{color:var(--iq-green);font-size:12px;font-weight:550}
+.ix #ixdialog .ev-label .ev-attn,.ix #ixdialog .ev-missing span{color:#91570f;font-size:13px}
+.ix #ixdialog .ev-card details{margin:0;padding:0}
+.ix #ixdialog .ev-card summary,.ix #ixdialog .ev-missing{display:flex;align-items:baseline;list-style:none;gap:8px;line-height:1.65;font-size:14px;color:#304a40}
+.ix #ixdialog .ev-card summary::-webkit-details-marker{display:none}
+.ix #ixdialog .ev-card .ev-shot summary,.ix #ixdialog .ev-missing{padding:8px 0}
+.ix #ixdialog .ev-card summary .kc-icon{flex:none;align-self:center;color:var(--iq-dim);margin-left:auto}
+.ix #ixdialog .ev-card details[open]>summary .kc-icon{transform:rotate(90deg)}
+.ix #ixdialog .ev-card summary:hover{color:var(--iq-green)}
+.ix #ixdialog .ev-shots>*+*{border-top:1px solid #e1eae5}
+.ix #ixdialog .ev-shots b{white-space:nowrap;font-size:13px;font-weight:600;min-width:48px}
+.ix #ixdialog .ev-card details p{white-space:pre-wrap;font-size:13px;line-height:1.7;color:#465e53;margin:4px 0 6px;padding:10px 14px;border-radius:7px;background:var(--kc-card)}
+.ix #ixdialog .ev-card .ev-shot p{margin:1px 0 9px 56px}
+.ix #ixdialog .ev-card .ev-hint{color:var(--iq-dim);font-size:13px;margin:5px 0}
+.ix #ixdialog .ev-preview{padding:0;color:var(--iq-ink);border:0;border-radius:13px;width:min(665px,94vw);max-width:94vw;background:var(--kc-card);box-shadow:0 20px 70px #0b2b2030;max-height:90dvh}
+.ix #ixdialog .ev-preview[open]{display:flex;flex-direction:column}
+.ix #ixdialog .ev-preview::backdrop{background:#13292057}
+.ix #ixdialog .ev-preview header{padding:14px 22px;border-bottom:1px solid var(--iq-stroke)}
+.ix #ixdialog .ev-preview [data-ev-close]{width:30px;height:30px}
+.ix #ixdialog .ev-inner{overflow:auto;overscroll-behavior:contain;padding:16px 22px 22px;min-height:0}
+.ix #ixdialog .ev-inner h4{font-size:14px;font-weight:650;margin:16px 0 7px}
+.ix #ixdialog .ev-inner p{font-size:13px;line-height:1.7;margin:0;color:var(--iq-dim)}
+.ix #ixdialog .ev-inner .ev-policy{color:var(--iq-ink)}
+.ix #ixdialog .ev-inner pre{background:#f4f8f6;font:13px/1.65 Consolas,monospace;margin:0;overflow-wrap:anywhere;white-space:pre-wrap;padding:14px 16px;border-radius:7px}
+@container iq-drawer (max-width:650px){
+ .ix #ixdialog .ev-card{padding:12px}
+ .ix #ixdialog .ev-details{gap:6px 9px}
+ .ix #ixdialog .ev-card .ev-shot p{margin-left:0}
+ .ix #ixdialog .ev-card :is(summary,dt,dd){font-size:13px}
+ .ix #ixdialog .ev-inner{padding-inline:14px}
+}
 .ix #ixdialog .iq-pi-thread{display:flex;flex-direction:column;gap:13px;font-size:14px;color:#25322d}
 .ix #ixdialog .iq-activity .iq-pi-message p{color:inherit;font-size:inherit;line-height:1.8;white-space:pre-wrap;margin:0}
 .ix #ixdialog .iq-pi-message strong{display:block;margin:3px 0 5px;font-weight:650}

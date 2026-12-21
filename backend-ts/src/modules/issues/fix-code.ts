@@ -1,3 +1,4 @@
+import {screenshotInstruction} from './agent-input.js';
 import {AnalysisError,FixError,type CandidateFile,type TestReport} from './fix-log.js';
 import {validateResource} from './fix-resources.js';
 import {fileURLToPath} from 'node:url';
@@ -105,9 +106,13 @@ async function parsePlan(dir:string,output:string,repositories?:string[],allowEx
 // Literal search hints also work for Java bundles that store no Chinese characters.
 function searchHints(context:string){
  const terms=new Set<string>();
- for(const match of context.matchAll(/[“「『"]([\p{Script=Han}]{3,60})[”」』"]/gu)){
-  const term=match[1]!;
-  terms.add(term.replace(/./g,c=>'\\u'+c.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0')));
+ // Prioritize quoted UI text over JSON values, never spend a hint on a field name.
+ for(const pattern of [/[“「『]([\p{Script=Han}]{3,60})[”」』]/gu,/"([\p{Script=Han}]{3,60})"(?!\s*:)/gu]){
+  for(const match of context.matchAll(pattern)){
+   const term=match[1]!;
+   terms.add(term.replace(/./g,c=>'\\u'+c.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0')));
+   if(terms.size===6)break;
+  }
   if(terms.size===6)break;
  }
  return terms.size?'可忽略大小写按字面搜索这些转义片段：'+[...terms].join('、'):'';
@@ -126,6 +131,7 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
   '分析资料只提供线索。逐仓结合代码和测试核实，引用时在 evidence 标明仓名、提交和相对路径，或文档名与章节。缺少入口时继续检查代码。不得转述原始日志、凭据或大段资料。',
   '若有信息初判，结合单据原文、人工修正和补充要求核对问题描述、故障环境、发生时间、复现条件与影响范围。区分截图可见事实和推测。对待核实的说法先用目标分支的代码、测试及已有资料核实。缺少初判、时间、环境、截图或日志不自动阻止修复。若仍缺少决定如何正确修改的关键证据，返回空 edits 和 reason="insufficient_evidence"，不得猜测。',
   ...(knowledge?['可使用 experience_search 按新线索补查同模块同版本已确认的问题解决经验。阅读代码或资料后发现新的错误码、接口、方法名、状态或业务术语，且已有证据不足时，传入 {"query":"具体线索"}。即使初次检索未命中也可补查。只使用简短关键词，禁止发送原始日志、凭据和代码。最多补查 4 次，每次只返回新片段。无匹配时继续核对代码，不猜测缺失信息。']:[]),
+  screenshotInstruction,
   searchHints(context),
   context,
   '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。cause 为 1 至 600 字。solution 为 1 至 '+solutionLimit+' 字，建议在 600 字内简明说明修改方案。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。无法定位时返回空 edits。',
