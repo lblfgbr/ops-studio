@@ -606,12 +606,18 @@ function reviewMarkup(){
  return taskDrawer.panel(r,{...drawerHeading(r,t,editing),stage:'review',primary:adjustment+taskDrawer.plan(r,true),source,footer});
 }
 function preserveTyping(dialog){
- const field=document.activeElement;
- if(!field?.matches('.cd-box textarea')||!dialog.contains(field))return;
+ const composer=dialog.querySelector('.cd-composer');
+ if(!composer)return;
+ const field=composer.querySelector('textarea'),typing=document.activeElement===field;
+ const rect=composer.getBoundingClientRect(),scroll=composer.closest('.iq-scroll').getBoundingClientRect();
+ const visible=rect.height>0&&rect.top>=scroll.top&&rect.bottom<=scroll.bottom+1;
+ if(!typing&&!visible)return;
  const start=field.selectionStart,end=field.selectionEnd;
  return ()=>{
   if(!field.isConnected||dialog.querySelector('.ev-preview[open]'))return;
-  field.focus({preventScroll:true});field.setSelectionRange(start,end);
+  // On narrow drawers, the plan appearing above the panel shifts the editor.
+  composer.scrollIntoView?.({block:'nearest'});
+  if(typing){field.focus({preventScroll:true});field.setSelectionRange(start,end)}
  };
 }
 function openPlan(run){
@@ -729,7 +735,7 @@ function fixDetail(r){
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓','等待补充':'等待补充'
  }[r.state]||'正在'+steps[r.step];
  const message=agentDisplayText(r.message);
- const next=waiting?'本轮已停止。可在讨论中补充要求或发送“继续”。':replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
+ const next=waiting?'在对话框里补充要求，或发送“继续”。':replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
   merged?message||'原 MR 已合入，已停止自动核对。':
   readOnly?'仅核对远端状态，不修改原 MR。':
   setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Agent、不重复上传。':
@@ -1428,7 +1434,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.297 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.298 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

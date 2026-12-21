@@ -5,7 +5,7 @@ import {constants} from 'node:fs';
 import {delimiter, dirname, join} from 'node:path';
 import {withPiSkills} from './pi-skills.js';
 
-export interface PiKnowledgeEnv {OPS_ISSUE_KNOWLEDGE_PORT:string;OPS_ISSUE_KNOWLEDGE_TOKEN:string}
+export interface PiKnowledgeEnv {OPS_ISSUE_KNOWLEDGE_PORT:string;OPS_ISSUE_KNOWLEDGE_TOKEN:string;OPS_ISSUE_STEER?:'only'|'both'}
 export interface ProcessResult {exitCode:number;output:string;outputTruncated?:boolean;outputChars?:number;terminationReason?:'exit'|'completion-event'|'timeout'}
 async function executable(name:string):Promise<string>{
   if(process.platform!=='win32'||/[./\\]/.test(name))return name;
@@ -37,9 +37,13 @@ export async function runProcess(command:readonly string[],directory:string,time
     const batch=isBatchFile(program);
     const env:NodeJS.ProcessEnv={...process.env,GIT_TERMINAL_PROMPT:'0'};
     // Never set process.env globally: simultaneous issue analyses have different capabilities.
+    delete env.OPS_ISSUE_KNOWLEDGE_PORT;
+    delete env.OPS_ISSUE_KNOWLEDGE_TOKEN;
+    delete env.OPS_ISSUE_STEER;
     if(knowledge&&command[0]==='pi'){
       env.OPS_ISSUE_KNOWLEDGE_PORT=knowledge.OPS_ISSUE_KNOWLEDGE_PORT;
       env.OPS_ISSUE_KNOWLEDGE_TOKEN=knowledge.OPS_ISSUE_KNOWLEDGE_TOKEN;
+      if(knowledge.OPS_ISSUE_STEER)env.OPS_ISSUE_STEER=knowledge.OPS_ISSUE_STEER;
     }
     const child=spawn(batch?(process.env.ComSpec||'cmd.exe'):program,batch?['/d','/s','/v:off','/c',batchCommand(program,command.slice(1))]:command.slice(1),{cwd:directory,windowsHide:true,detached:process.platform!=='win32',shell:false,windowsVerbatimArguments:batch,stdio:['pipe','pipe','pipe'],env});
     let stopping:Promise<void>|undefined;let stopError:Error|undefined,stopCode:number|undefined;let settled=false;const terminate=()=>{if(stopping)return;if(process.platform==='win32'&&child.pid)stopping=new Promise(done=>{const killer=spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});killer.once('close',()=>done());killer.once('error',()=>done());});else if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{child.kill('SIGKILL');}};const record=(chunk:Buffer,stderr:boolean)=>{const key=stderr?1:0;buffers[key]+=decoders[key]!.write(chunk);const split=buffers[key]!.split(/\r?\n/);buffers[key]=split.pop()??'';for(const line of split){captured(line,stderr);if(stopRequested){stopCode=0;terminate();break;}}};const buffers=['',''];const decoders=[new StringDecoder('utf8'),new StringDecoder('utf8')];

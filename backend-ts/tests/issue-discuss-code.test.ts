@@ -3,7 +3,7 @@ import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {discussCode} from '../src/modules/issues/fix-code.js';
+import {discussCode,liveReview} from '../src/modules/issues/fix-code.js';
 import {FixError} from '../src/modules/issues/fix-log.js';
 
 const context=()=>JSON.stringify({单据:{title:'计数显示错误'},本轮消息:'继续分析',历史对话:['保留现有接口','上轮已打断']});
@@ -99,4 +99,15 @@ test('讨论方案不允许跨仓、路径逃逸或不匹配的原文，也不�
  await assert.rejects(discussCode(dir,async()=>JSON.stringify(reply),context,['Other']),FixError);
  await assert.rejects(discussCode(dir,async()=>assert.fail('不可执行'),context,['../Service']),FixError);
  assert.equal(await readFile(join(dir,'file.txt'),'utf8'),'unchanged');
+});
+
+test('校正初版格式期间接收只解释的补充，按讨论格式处理且不重复调用',async()=>{
+ let calls=0,received=false;
+ const reply=await liveReview('.',async()=>{
+  if(++calls===1)return '{}';
+  received=true;
+  return JSON.stringify({answer:'初始值来自默认配置。'});
+ },context,['Service'],undefined,{received:()=>received,pending:()=>false});
+ assert.deepEqual(reply,{answer:'初始值来自默认配置。'});
+ assert.equal(calls,2);
 });

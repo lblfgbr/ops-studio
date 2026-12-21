@@ -1167,7 +1167,7 @@ const discussionPlan=version=>({version,repo:'Demo',baseSha:'1234567890',cause:'
  solution:version===1?'限制前端入口':'后端校验授权',files:['Demo.java'],evidence:['Demo.java · 第 1 行']});
 function discussionTurn(id,version,status,fields={}){
  const turn={id,version,status,message:'',start:id*2-1,startedAt:'2026-12-18T01:02:03Z',...fields};
- if(status!=='running')Object.assign(turn,{end:id*2,endedAt:'2026-12-18T01:02:06Z'});
+ if(status!=='running')Object.assign(turn,{end:fields.end??id*2,endedAt:'2026-12-18T01:02:06Z'});
  return turn;
 }
 
@@ -1224,20 +1224,72 @@ async function discussionPage(t,...histories){
  const type=text=>input(w,field(),text);
  const open=async()=>{
   d.querySelector('#fxrows .ir-title').click();await pause();
-  get('[data-cd=open]').click();await pause();
  };
  return {w,d,api,runs,set,sources,writes,get,open,field,type,poll:async()=>{await poll();await pause()},
   path:base+'/'+runs[0].seq,send:()=>get('.cd-box [data-cd=send]'),stop:()=>get('.cd-box [data-cd=stop]')};
 }
 
-test('分析中仅一个发送或停止按钮，停止后等待补充，插话替换旧轮次，首版转审阅保留草稿',async t=>{
- const first=discussionTurn(1,0,'running');
- const {api,d,set,get,open,field,type,send,stop,poll,writes,path}=await discussionPage(t,{state:'分析中',turns:[first]});
+test('普通模式可直接对话，快捷定位切回输出并聚焦，展开和返回共享草稿',async t=>{
+ const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
+ const {d,w,api,set,get,open,field,type,send,stop,writes,path}=await discussionPage(t,{state:'待确认',turns:[first]});
  await open();
+ const visible=wide=>{
+  assert.equal(!!get('[data-pi-wide]'),wide);
+  assert.equal(get('.iq-activity').dataset.outputView,'output');
+  assert.equal(get('.cd-composer').hidden,false);
+  assert.equal(get('.iq-panel').querySelectorAll('.cd-box textarea').length,1);
+  assert.equal(get('.cd-box').querySelectorAll('button').length,1);
+  assert.ok(!field().disabled&&!field().readOnly);
+ };
+ visible(false);assert.equal(stop(),null);assert.ok(send().disabled);
+ const message='如何验证授权续期？';
+ type(message);
+ get('[data-pi=steps]').click();
+ assert.equal(get('.iq-activity').dataset.outputView,'steps');
+ const scrolled=[];
+ w.HTMLElement.prototype.scrollIntoView=function(){scrolled.push(this)};
+ get('[data-cd=open]').click();
+ visible(false);
+ assert.ok(scrolled.some(node=>node.contains(field())));
+ assert.equal(d.activeElement,field());
+ assert.equal(field().value,message);
+ get('[data-pi=expand]').click();
+ visible(true);assert.equal(field().value,message);
+ get('[data-pi=back]').click();
+ visible(false);assert.equal(field().value,message);
+ get('[data-pi=zoom]').click();
+ visible(true);
+ const gate=Promise.withResolvers();
+ api.post=()=>gate.promise;
+ send().click();
+ const draft='下一条尚未发送';
+ field().focus();type(draft);field().setSelectionRange(1,3);
+ set(0,'待确认',[first,discussionTurn(2,1,'answered',{message,reply:'续期后重新发起问答。'})]);
+ gate.resolve();await pause();
+ visible(true);
+ assert.equal(field().value,draft);
+ assert.equal(d.activeElement,field());
+ assert.deepEqual([field().selectionStart,field().selectionEnd],[1,3]);
+ get('[data-pi=back]').click();
+ visible(false);
+ assert.equal(field().value,draft);
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:1,message}]]);
+});
+
+test('普通模式空输入才停止，补充消息接续分析并保留前序事件，首版转审阅保留草稿',async t=>{
+ const first=discussionTurn(1,0,'running');
+ const {api,d,set,get,open,field,type,send,stop,poll,writes,path,sources}=await discussionPage(t,{state:'分析中',turns:[first]});
+ await open();
+ assert.equal(get('[data-pi-wide]'),null);
+ assert.ok(get('.cd-box[data-busy]'));
+ assert.equal(get('.cd-composer').hidden,false);
  assert.equal(get('.cd-box').querySelectorAll('button').length,1);
  assert.equal(stop().textContent.trim(),'停止');
  assert.ok(!field().disabled&&!field().readOnly);
  type('临时要求');assert.equal(send().textContent.trim(),'发送');
+ assert.equal(stop(),null);
+ assert.match(get('.cd-actions span').textContent,/接着分析|继续分析/);
+ assert.doesNotMatch(get('.cd-box').textContent+field().placeholder,/打断|中断/);
  type(' \n ');assert.ok(stop());
  const gate=Promise.withResolvers();
  api.post=()=>gate.promise;
@@ -1248,42 +1300,82 @@ test('分析中仅一个发送或停止按钮，停止后等待补充，插话�
  assert.match(get('.iq-panel').textContent,/已停止|等待补充/);
  assert.equal(get('.cd-plan'),null);
  assert.equal(get('[data-fx=approve]'),null);
+ assert.equal(get('.cd-box[data-busy]'),null);
  assert.ok(send().disabled);
- const message='只改前端',next='改为后端统一校验授权';
+ const message='继续',next='改为后端统一校验授权';
  const running=discussionTurn(2,0,'running',{message});
  api.post=()=>set(0,'分析中',[stopped,running]);
  type(message);send().click();await pause();
  assert.ok(stop());assert.equal(field().value,'');
- const interrupted=discussionTurn(2,0,'interrupted',{message});
- const replacement=discussionTurn(3,0,'running',{message:next});
- api.post=()=>set(0,'分析中',[stopped,interrupted,replacement]);
- type(next);send().click();await pause();
+ sources.at(-1).emit(3,'查看入口','已核对页面入口');
+ sources.at(-1).emit(4,'确认状态','授权已过期');
+ const continued=discussionTurn(2,0,'continued',{message});
+ const followup=discussionTurn(3,0,'running',{message:next});
+ api.post=()=>set(0,'分析中',[stopped,continued,followup]);
+ type(next);send().focus();send().click();await pause();
+ assert.equal(d.activeElement,field());
+ assert.equal(field().value,'');
+ assert.ok(stop());
+ sources.at(-1).emit(5,'读取服务','已检查授权服务');
+ sources.at(-1).emit(6,'读取异常','确认服务端返回值');
  assert.deepEqual(writes.slice(1),[
   [path+'/discussion',{turn:1,version:0,message}],
   [path+'/discussion',{turn:2,version:0,message:next}]
  ]);
- assert.match(get('.cd-trace[data-trace="2"]').textContent,/打断|中断/);
+ const previous=get('.cd-trace[data-trace="2"]'),current=get('.cd-trace[data-trace="3"]');
+ assert.match(previous.textContent,/分析过程.*已核对页面入口.*授权已过期/s);
+ assert.doesNotMatch(previous.textContent,/打断|中断|停止|已检查授权服务/);
+ assert.match(current.textContent,/已检查授权服务/);
+ assert.doesNotMatch(current.textContent,/已核对页面入口/);
  assert.equal(get('.cd-plan'),null);
  field().focus();type('尚未发送的追问');field().setSelectionRange(2,4);
  const plan={...discussionPlan(1),solution:'后端统一校验授权'};
- set(0,'待确认',[stopped,interrupted,discussionTurn(3,0,'planned',{message:next,plan})]);
+ set(0,'待确认',[stopped,continued,discussionTurn(3,0,'planned',{message:next,plan})]);
  await poll();
- assert.ok(get('.ip-review [data-pi-wide]'));
+ assert.ok(get('.ip-review .cd-composer:not([hidden])'));
+ assert.equal(get('[data-pi-wide]'),null);
+ assert.match(get('.cd-trace[data-trace="2"]').textContent,/已核对页面入口/);
+ assert.match(get('.cd-trace[data-trace="3"]').textContent,/已检查授权服务/);
  assert.equal(get('.iq-panel').querySelectorAll('.cd-plan').length,1);
  assert.match(get('.cd-plan').textContent,/V1.*后端统一校验授权/s);
  assert.doesNotMatch(get('.iq-panel').textContent,/方案 V0|方案 V2/);
  assert.equal(field().value,'尚未发送的追问');
  assert.equal(d.activeElement,field());
  assert.deepEqual([field().selectionStart,field().selectionEnd],[2,4]);
- get('[data-pi=back]').click();
  assert.equal(get('[data-fx=approve]').disabled,false);
  assert.equal(writes.length,3);
 });
 
-test('追问不自动批准或升版，更新后只可批准最新方案，消息和回复均按纯文本展示',async t=>{
+test('分析中从普通及展开模式连续补充，沿用同一事件流并隐藏没有事件的空过程',async t=>{
+ const {open,get,set,api,send,stop,type,path,sources,writes}=await discussionPage(t,{state:'分析中',turns:[discussionTurn(1,0,'running')]});
+ await open();
+ const stream=sources[0],message='先检查接口授权',extra='再核对续期场景';
+ stream.emit(1,'核实授权','授权已到期');
+ stream.emit(2,'查看入口','定位到接口');
+ const first=discussionTurn(1,0,'continued');
+ api.post=()=>set(0,'分析中',[first,discussionTurn(2,0,'running',{message})]);
+ type(message);send().click();await pause();
+ assert.ok(stop());assert.equal(get('[data-pi-wide]'),null);
+ get('[data-pi=expand]').click();
+ assert.ok(get('[data-pi-wide] .cd-box[data-busy]'));
+ const second=discussionTurn(2,0,'continued',{message,end:2});
+ api.post=()=>set(0,'分析中',[first,second,discussionTurn(3,0,'running',{message:extra,start:3})]);
+ type(extra);send().click();await pause();
+ assert.ok(stop());assert.equal(sources.length,1);assert.ok(!stream.closed);
+ stream.emit(3,'检查续期','读取续期逻辑');
+ assert.match(get('.cd-trace[data-trace="1"]').textContent,/授权已到期.*定位到接口/s);
+ assert.equal(get('.cd-trace[data-trace="2"]'),null);
+ assert.match(get('.cd-trace[data-trace="3"]').textContent,/读取续期逻辑/);
+ assert.deepEqual([...get('.cd-transcript').querySelectorAll('.cd-own p')].map(p=>p.textContent),[message,extra]);
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:0,message}],[path+'/discussion',{turn:2,version:0,message:extra}]]);
+});
+
+test('展开后追问不自动批准或升版，更新后只可批准最新方案，消息和回复均按纯文本展示',async t=>{
  const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
  const {api,get,open,type,send,writes,set,path}=await discussionPage(t,{state:'待确认',turns:[first]});
  await open();
+ get('[data-pi=expand]').click();
+ assert.ok(get('[data-pi-wide] .cd-composer:not([hidden])'));
  type('  \n');assert.ok(send().disabled);send().click();assert.equal(writes.length,0);
  const gate=Promise.withResolvers(),message='为什么只改前端？<img src=x>',reply='接口仍可调用 <script>demo</script>';
  api.post=()=>gate.promise;
@@ -1312,6 +1404,20 @@ test('追问不自动批准或升版，更新后只可批准最新方案，消�
  api.post=()=>set(0,'执行中',[first,answer,revised]);
  get('[data-fx=approve]').click();await pause();
  assert.deepEqual(writes.slice(2),[[path+'/approve',{version:2}]]);
+});
+
+test('保留旧打断记录，缺失早期事件时仅可回放仍有事件的轮次',async t=>{
+ const turns=[discussionTurn(1,0,'interrupted'),discussionTurn(2,0,'planned',{plan:discussionPlan(1)})];
+ const {open,get,sources,writes}=await discussionPage(t,{state:'待确认',turns});
+ await open();
+ sources.at(-1).emit(4,'验证完成','仅保留这条记录');await pause();
+ const old=get('.cd-trace[data-trace="1"]'),latest=get('.cd-trace[data-trace="2"]');
+ assert.match(old.textContent,/已打断/);
+ assert.match(old.textContent,/仅保留最近的记录/);
+ assert.ok(old.querySelector('[data-cd=play]').hidden);
+ assert.match(latest.textContent,/仅保留最近的记录.*仅保留这条记录/s);
+ assert.equal(latest.querySelector('[data-cd=play]').hidden,false);
+ assert.deepEqual(writes,[]);
 });
 
 test('已有旧方案从第零轮开始讨论，停止更新后保留原方案版本和暂缓状态',async t=>{
@@ -1374,6 +1480,7 @@ test('切换解决任务后旧对话迟到不串单，草稿仅随当前任务�
  assert.match(get('.iq-activity').textContent,/第二单独立回复/);
  assert.doesNotMatch(get('.iq-activity').textContent,/第一单迟到的回复/);
  assert.equal(field().value,'第二单尚未发送的要求');
+ get('[data-pi=expand]').click();
  get('[data-pi=back]').click();get('[data-cd=open]').click();await pause();
  assert.equal(field().value,'第二单尚未发送的要求');
  get('[data-neighbor="'+runs[0].seq+'"]').click();await pause();

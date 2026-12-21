@@ -365,7 +365,10 @@ export function createIssuePi(options){
   // even if its final page is still in flight when a newer plan appears.
   const newer=run.plan?.version!==s.run.plan?.version&&
    (active(run)||run.plan?.version>(s.rows.at(-1)?.version??0));
-  if(changed&&(turnChanged||!active(s.run)||s.ended&&active(run)||newer)){
+  // An inline addition advances the turn in the same running analysis.
+  // The server keeps the event sequence and stream open across messages.
+  const continuing=turnChanged&&s.run.discussion?.canStop&&run.discussion?.canStop;
+  if(changed&&(turnChanged&&!continuing||!active(s.run)||s.ended&&active(run)||newer)){
    disconnect(s);s.failures=0;
    if(!s.conversation.length)s.thread.replaceChildren();
    s.ended=false;s.unavailable=!!s.missing;s.stage='';
@@ -405,7 +408,14 @@ export function createIssuePi(options){
  root.addEventListener('click',e=>{
   const button=e.target.closest('#ixdialog .iq-panel [data-pi],#ixdialog [data-cd=open]'),s=current;
   if(!button||!s||s.area!==find())return;
-  const chat=button.dataset.cd==='open',key=chat?'zoom':button.dataset.pi,{area,box}=s;
+  const key=button.dataset.pi,{area,box}=s;
+  if(button.dataset.cd==='open'){
+   s.view='output';s.follow=true;
+   discussion.view(s);showView(s);controls(s);
+   area.scrollIntoView?.({block:'nearest'});
+   discussion.focus(s);
+   return;
+  }
   if(key==='follow'){
    s.follow=!s.follow;
    if(s.follow)syncScroll(s);
@@ -423,8 +433,8 @@ export function createIssuePi(options){
    if(s.wide){
     s.previousTop=scroll.scrollTop;
     s.previousOutput={top:box.scrollTop,follow:s.follow};
-    // Let the user read the input before resuming live scrolling.
-    if(s.view==='output'){s.follow=chat;s.top=0;}
+    // Keep an ongoing conversation at the same place in either layout.
+    if(s.view==='output'&&!s.run.discussion?.canSend){s.follow=false;s.top=0;}
    }else if(s.previousOutput)Object.assign(s,s.previousOutput);
    controls(s);
    grid.toggleAttribute('data-pi-wide',s.wide);
@@ -435,7 +445,6 @@ export function createIssuePi(options){
    expand.focus({preventScroll:true});
   }else s.view=key;
   discussion.view(s);showView(s);
-  if(chat)discussion.focus(s);
  });
  return {panel,mount,stop,wide,canDecide:discussion.canDecide};
 }

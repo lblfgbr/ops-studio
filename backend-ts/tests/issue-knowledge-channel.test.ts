@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {setTimeout as delay} from 'node:timers/promises';
 import issueKnowledge from '../src/infrastructure/pi-issue-knowledge.js';
 import type {PiKnowledgeEnv} from '../src/infrastructure/process.js';
 import {withKnowledgeChannel,type KnowledgeSearch} from '../src/modules/issues/knowledge-channel.js';
@@ -16,6 +17,46 @@ function loadTool(env:PiKnowledgeEnv){
   return tools[0]!;
  }finally{process.env=saved;}
 }
+type Listener=Parameters<NonNullable<Parameters<typeof issueKnowledge>[0]['on']>>[1];
+function loadSteering(env:PiKnowledgeEnv){
+ const saved=process.env,handlers=new Map<string,Listener>(),tools:Tool[]=[],messages:string[]=[];
+ let idle=false,checks=0;
+ try{
+  process.env={...saved,...env};
+  issueKnowledge({
+   on:(name,fn)=>handlers.set(name,fn),
+   sendUserMessage:(message,options)=>{messages.push(options.deliverAs+':'+message);},
+   registerTool:tool=>tools.push(tool)
+  });
+  for(const key of Object.keys(env))assert.equal(process.env[key],undefined);
+ }finally{process.env=saved;}
+ function emit(type:string){
+  const listener=handlers.get(type);
+  assert.ok(listener);
+  assert.equal(listener({type},{isIdle:()=>{checks++;return idle;}}),undefined);
+ }
+ return {emit,tools,messages,checks:()=>checks,setIdle:(value:boolean)=>{idle=value;}};
+}
+function channel(){
+ const publishers:((line:string)=>void)[]=[];
+ let closed=0;
+ return {publishers,closed:()=>closed,subscribe:(publish:(line:string)=>void)=>{
+  publishers.push(publish);
+  return ()=>{closed++;};
+ }};
+}
+async function until(done:()=>boolean){
+ for(let i=0;i<300;i++){
+  if(done())return;
+  await delay(10);
+ }
+ assert.fail('等待本地 Agent 通道超时');
+}
+const stream=(env:PiKnowledgeEnv,token=env.OPS_ISSUE_KNOWLEDGE_TOKEN,origin?:string)=>fetch(
+ 'http://127.0.0.1:'+env.OPS_ISSUE_KNOWLEDGE_PORT+'/steer',{
+  headers:{Authorization:'Bearer '+token,Connection:'close',...(origin?{Origin:origin}:{})},
+  redirect:'error',signal:AbortSignal.timeout(3000)
+ });
 const request=(env:PiKnowledgeEnv,body:unknown,token=env.OPS_ISSUE_KNOWLEDGE_TOKEN)=>fetch(
  'http://127.0.0.1:'+env.OPS_ISSUE_KNOWLEDGE_PORT+'/search',{
   method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Connection:'close'},
@@ -30,6 +71,8 @@ test('Pi 检索只接收本单短线索，并发任务不能交换令牌或指�
  };
  await withKnowledgeChannel(search,signal,async a=>withKnowledgeChannel(search,signal,async b=>{
   assert.ok(a&&b);
+  assert.equal(a.OPS_ISSUE_STEER,undefined);
+  assert.equal((await stream(a)).status,403);
   assert.notEqual(a.OPS_ISSUE_KNOWLEDGE_PORT,b.OPS_ISSUE_KNOWLEDGE_PORT);
   const tool=loadTool(a);
   const result=await tool.execute('a',{query:'  INIT_508  '});
@@ -43,6 +86,67 @@ test('Pi 检索只接收本单短线索，并发任务不能交换令牌或指�
   assert.equal((await request(a,{query:'X'.repeat(2100)})).status,413);
   assert.deepEqual(calls,['INIT_508']);
  }));
+});
+
+test('只推送和同时启用检索的会话隔离，单连接只向所在会话传递完整消息',async()=>{
+ const a=channel(),b=channel(),signal=new AbortController().signal;
+ const search:KnowledgeSearch=async query=>({message:query,refs:[]});
+ await withKnowledgeChannel(undefined,signal,async first=>withKnowledgeChannel(search,signal,async second=>{
+  assert.ok(first&&second);
+  assert.equal(first.OPS_ISSUE_STEER,'only');
+  assert.equal(second.OPS_ISSUE_STEER,'both');
+  assert.equal((await request(first,{query:'not-allowed'})).status,403);
+  assert.equal((await stream(first,second.OPS_ISSUE_KNOWLEDGE_TOKEN)).status,403);
+  assert.equal((await stream(first,undefined,'https://example.invalid')).status,403);
+  const left=loadSteering(first),right=loadSteering(second);
+  assert.deepEqual(left.tools,[]);
+  assert.deepEqual(right.tools.map(t=>t.name),['experience_search']);
+  left.emit('agent_start');right.emit('agent_start');
+  await until(()=>a.publishers.length===1&&b.publishers.length===1);
+  assert.equal((await stream(first)).status,409);
+  const line='第一行\n"第二行"\\测试🙂';
+  a.publishers[0]!(line);a.publishers[0]!('追加');
+  b.publishers[0]!('另一任务');
+  await until(()=>left.messages.length===2&&right.messages.length===1);
+  assert.deepEqual(left.messages,['steer:'+line,'steer:追加']);
+  assert.deepEqual(right.messages,['steer:另一任务']);
+  assert.match((await right.tools[0]!.execute('t',{query:'lookup'})).content[0]!.text,/lookup/);
+  left.emit('agent_end');
+  await until(()=>a.closed()===1);
+  left.emit('agent_start');
+  await until(()=>a.publishers.length===2);
+  a.publishers[0]!('旧连接');a.publishers[1]!('新连接');
+  await until(()=>left.messages.length===3);
+  assert.equal(left.messages.at(-1),'steer:新连接');
+  left.emit('session_shutdown');
+  await until(()=>a.closed()===2);
+  assert.equal(b.closed(),0);
+ },b.subscribe),a.subscribe);
+ assert.equal(a.closed(),2);
+ assert.equal(b.closed(),1);
+});
+
+test('空闲 Agent 不接受推送，取消任务会立即退订并忽略迟到消息',async()=>{
+ const controller=new AbortController(),feed=channel();
+ await withKnowledgeChannel(undefined,controller.signal,async env=>{
+  assert.ok(env);
+  const pi=loadSteering(env);
+  pi.setIdle(true);
+  pi.emit('agent_start');
+  await until(()=>pi.checks()===1);
+  controller.abort();
+  assert.equal(feed.closed(),1);
+  pi.setIdle(false);
+  feed.publishers[0]!('已取消');
+  await assert.rejects(stream(env));
+  assert.deepEqual(pi.messages,[]);
+  pi.emit('session_shutdown');
+ },publish=>{
+  const unsubscribe=feed.subscribe(publish);
+  publish('连接时已在排队的消息');
+  return unsubscribe;
+ });
+ assert.equal(feed.closed(),1);
 });
 
 test('Pi 退出或任务取消会关闭检索，工具失败不泄露错误原文',async()=>{

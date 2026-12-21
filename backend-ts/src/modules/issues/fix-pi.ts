@@ -40,7 +40,7 @@ function assistantText(message:Record<string,unknown>){
 
 // Pi JSON mode writes one record per stdout line. Only completed assistant
 // messages can supply edits. Deltas, tool output and session metadata cannot.
-export function piStream(emit:(activity:PiActivity)=>void){
+export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void){
  const pending=new Map<string,{tool:string;action:string}>();
  let plain='',streaming=false,answer='',awaitingText=false;
  let latest:Completion={};
@@ -86,6 +86,12 @@ export function piStream(emit:(activity:PiActivity)=>void){
     return;
    }
    case 'message_end':
+    if(acknowledge&&record(event.message)&&event.message.role==='user'){
+     const content=event.message.content;
+     if(typeof content==='string')acknowledge(content);
+     else if(Array.isArray(content)&&content.length===1&&record(content[0])&&content[0].type==='text'&&typeof content[0].text==='string')
+      acknowledge(content[0].text);
+    }
     awaitingText=false;take(event.message);return;
    case 'agent_end':
     if(event.willRetry){answer='';latest={};}
