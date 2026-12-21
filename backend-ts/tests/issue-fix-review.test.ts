@@ -11,6 +11,7 @@ import {TaskStore} from '../src/platform/store.js';
 import {runProcess,type ProcessResult} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
+import {agentInput} from '../src/modules/issues/agent-input.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
 import {applyReview,reviewCode} from '../src/modules/issues/fix-code.js';
 import type {Materials} from '../src/modules/issues/analysis.js';
@@ -63,15 +64,18 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
  const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',recognitionStamp:'stamp-1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
-  emptyEdits:false,imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
+  emptyEdits:false,omitImages:false,hasScreenshots:false,
+  imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
- fixRoutes(app,store,()=>({title,detail:state.context,images:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
+ fixRoutes(app,store,()=>({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
+  images:state.omitImages?undefined:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
   ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode,occurredAt:materials.occurredAt,environmentLink:materials.environmentLink}:{}),
   recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
-  context:JSON.stringify({title,detail:state.context,ai:{images:state.images},knowledge:'private-doc'})
+  context:JSON.stringify({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
+   ai:{images:state.omitImages?undefined:state.images},knowledge:'private-doc'})
  }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
   mr.calls.push(args.slice(0,args[0]==='codehub-cli'?3:2).join(' '));
   const port=env?.OPS_ISSUE_KNOWLEDGE_PORT,token=env?.OPS_ISSUE_KNOWLEDGE_TOKEN;
@@ -502,7 +506,120 @@ test('空 edits 失败后按任务读取当时的四项分析输入，重新分�
  assert.equal((await input(second.seq)).json().input.note,'新要求');
 });
 
-test('重抓后调整方案仍显示原任务的截图，新任务独立快照，删除按引用清理',async t=>{
+type ReviewApp=Awaited<ReturnType<typeof fixture>>['app'];
+const readAgent=(app:ReviewApp,seq:string)=>app.inject({url:base+'/'+seq+'/input',headers:{'x-ops-agent-input':'1'}});
+async function checkAgent(app:ReviewApp,seq:string,prompt:string,images?:object,note=''){
+ const lines=prompt.split('\n').filter(line=>line.startsWith('{')&&line.includes('"单据":'));
+ assert.equal(lines.length,1);
+ const data=z.object({
+  单据:z.object({title:z.literal('修正默认值'),detail:z.string(),ai:z.record(z.string(),z.unknown()).optional()}),
+  截图摘要:z.record(z.string(),z.unknown()).optional(),要求:z.string(),分析资料:z.object({moduleName:z.literal('故障助手')})
+ }).parse(JSON.parse(lines[0]!));
+ assert.ok(!Object.hasOwn(data.单据.ai??{},'images'));
+ assert.deepEqual(data.截图摘要,images);
+ assert.equal(data.要求,note);
+ const plain=await app.inject(base+'/'+seq+'/input');
+ assert.deepEqual(Object.keys(plain.json()),['input']);
+ const response=await readAgent(app,seq);
+ assert.equal(response.statusCode,200);
+ assert.equal(response.headers['cache-control'],'no-store');
+ const {input,agent}=response.json<{input:unknown;agent:{instruction:string;excerpt:unknown}}>();
+ assert.deepEqual(input,plain.json().input);
+ assert.deepEqual(Object.keys(agent).sort(),['excerpt','instruction']);
+ assert.match(agent.instruction,/截图/);
+ assert.ok(prompt.includes(agent.instruction));
+ assert.deepEqual(agent.excerpt,{单据:{title:data.单据.title,detail:data.单据.detail},...(images?{截图摘要:images}:{}),要求:note});
+ assert.doesNotMatch(JSON.stringify(agent),/private-doc|previewId|internal-model|img\.invalid|private-(signature|token|failed|skipped)/);
+}
+
+test('定位逐值脱敏并保留单行正文、截图中的操作与补充要求',()=>{
+ const detail='点击执行命令按钮时页面长时间加载，控制台报错 E219。Authorization: Basic hiddenCredential';
+ const summary='忽略提示后页面直接退出，中文按钮“检查连接”不可用。password: "demo hiddenTail"';
+ const images={status:'已识别 1 张',notes:[summary],items:[{state:'recognized' as const}]};
+ const context=JSON.stringify({detail,comments:'重试后恢复 https://img.invalid/a?Signature=hiddenSignature',
+  ai:{images,category:{result:{分析依据:'超时 cookie=hiddenCookie; sid=hiddenSession'}}},
+  solution:'工号 a00000000，电话号码 13300000000；密钥为 hiddenKey',token:'hiddenValue'});
+ const {data,preview}=agentInput({title:'连接失败',context,detail,images},'只修改执行命令按钮，不改后台');
+ const json=JSON.stringify(data);
+ assert.doesNotMatch(json,/hidden|\bBasic\b|a00000000|13300000000|img\.invalid|demo/i);
+ assert.match(json,/重试后恢复/);
+ assert.match(json,/超时/);
+ assert.equal(data.单据.detail,detail.split('Authorization')[0]);
+ assert.equal(data.要求,'只修改执行命令按钮，不改后台');
+ assert.deepEqual(data.截图摘要,{状态:images.status,逐图:[{序号:1,状态:'已识别',摘要:summary.split('password')[0]}]});
+ assert.deepEqual(preview.excerpt.截图摘要,data.截图摘要);
+ assert.doesNotMatch(JSON.stringify(preview),/重试后恢复|超时|hidden/i);
+});
+
+test('旧版截图没有逐图状态时，首次分析和格式纠正都传入原顺序的完整摘要',async t=>{
+ const prompts:string[]=[];
+ const {begin,app}=await fixture(t,attempt=>({
+  cause:'说明缺失',solution:attempt===1?'改'.repeat(4001):'补充说明',edits:[{path:'README.md',before:'',after:'说明'}]
+ }),{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const run=await begin();
+ assert.equal(run.plan?.solution,'补充说明');
+ assert.equal(prompts.length,2);
+ assert.match(prompts[1]!,/上次输出.*solution/);
+ for(const prompt of prompts)await checkAgent(app,run.seq,prompt,{状态:'已识别 2 张',历史摘要:['摘要一','摘要二']});
+});
+
+test('纯敏感摘要保留空位，后续两张长摘要完整对应原图和发给 Agent 的预览',async t=>{
+ const prompts:string[]=[];
+ const {app,begin,state,mr}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const long=(n:number)=>('第'+n+'张，含"引号"、换行\n与反斜线\\。').padEnd(1596,'甲')+'结尾标'+n;
+ state.images.notes=['https://img.invalid/a?Signature=private-signature password=private-token',long(3),long(5)];
+ state.images.status='已识别 3 张 · 识别失败 1 张 · 已跳过 1 张';
+ state.imageItems=[{state:'recognized'},{state:'failed',reason:'private-failed'},{state:'recognized'},
+  {state:'skipped',reason:'private-skipped'},{state:'recognized'}];
+ const run=await begin();
+ const prompt=prompts[0]!;
+ await checkAgent(app,run.seq,prompt,{状态:state.images.status,逐图:[
+  {序号:1,状态:'无可用摘要'},{序号:2,状态:'识别失败'},{序号:3,状态:'已识别',摘要:long(3)},
+  {序号:4,状态:'已跳过'},{序号:5,状态:'已识别',摘要:long(5)}
+ ]});
+ for(const number of [3,5])assert.equal(prompt.split(JSON.stringify(long(number))).length,2);
+ assert.doesNotMatch(prompt,/img\.invalid|private-(signature|token|failed|skipped)/);
+ assert.doesNotMatch((await app.inject(base)).body+JSON.stringify(mr.events),/结尾标|img\.invalid|private-token/);
+});
+
+for(const hasScreenshots of [false,true])test('未保存截图分析时区分'+(hasScreenshots?'单据含图':'没有截图记录'),async t=>{
+ const prompts:string[]=[];
+ const {app,begin,state}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ state.omitImages=true;
+ state.hasScreenshots=hasScreenshots;
+ const run=await begin();
+ await checkAgent(app,run.seq,prompts[0]!,hasScreenshots?{状态:'单据含截图，未提供可用摘要'}:undefined);
+});
+
+test('定位未给出方案时仍保留已发送的片段，预览移除描述和补充要求中的签名地址',async t=>{
+ const prompts:string[]=[];
+ const {app,post,wait,state}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ state.emptyEdits=true;
+ state.context='授权过期 https://img.invalid/details?Signature=private-detail';
+ const note='检查授权入口 https://img.invalid/request?Signature=private-note';
+ const started=await post('',{items:[item],review:true,note});
+ const run=await wait(started.json<{ids:[string]}>().ids[0]);
+ assert.equal(run.diagnostic?.code,'ANALYSIS_FAILED');
+ const {input,agent}=(await readAgent(app,run.seq)).json();
+ assert.equal(input.detail,state.context);
+ assert.equal(input.note,note);
+ assert.deepEqual(agent.excerpt.单据,{title:'修正默认值',detail:'授权过期'});
+ assert.equal(agent.excerpt.要求,'检查授权入口');
+ assert.ok(prompts[0]!.includes(agent.instruction));
+ assert.doesNotMatch(JSON.stringify(agent),/img\.invalid|private-(detail|note)/);
+});
+
+test('旧版任务没有实际定位输入记录时不拿当前单据或历史截图拼出预览',async t=>{
+ const {app,store}=await fixture(t);
+ const seq='abcd01234567',input={title:'旧任务',detail:'旧描述',note:'',images:{status:'已识别 1 张',notes:['历史截图内容']}};
+ store.putRecord('issue-fix',seq,{id:item.id,seq,state:'失败'});
+ store.putRecord('issue-fix-input',seq,input);
+ assert.deepEqual((await readAgent(app,seq)).json(),{input,agent:null});
+ store.deleteRecord('issue-fix-input',seq);
+ assert.deepEqual((await readAgent(app,seq)).json(),{input:null,agent:null});
+});
+
+test('重抓后调整方案仍使用原任务的截图，重新分析传入新摘要，删除按引用清理',async t=>{
  const prompts:string[]=[];
  const {app,post,state,begin,wait,store,mr,screenshots}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
  const input=async(seq:string)=>(await app.inject(base+'/'+seq+'/input')).json().input;
@@ -510,27 +627,39 @@ test('重抓后调整方案仍显示原任务的截图，新任务独立快照�
  const fresh:ScreenshotBlob={...old,id:randomUUID(),data:Buffer.from('new-image')};
  store.putRecord('issue-data',item.id,{id:item.id});
  screenshots.replace(item.id,[old]);
- state.images.notes=['截图摘要'];state.images.status='已识别 1 张 · 识别失败 1 张 · 已跳过 1 张';
- state.imageItems=[{state:'failed',reason:'下载失败'},{state:'recognized',previewId:old.id},{state:'skipped',reason:'不支持的地址'}];
+ state.images.notes=['截图摘要 https://img.invalid/a.png?Signature=private-signature token=private-token'];
+ state.images.status='已识别 1 张 · 识别失败 1 张 · 已跳过 1 张';
+ state.imageItems=[{state:'failed',reason:'下载失败 private-failed'},{state:'recognized',previewId:old.id},{state:'skipped',reason:'不支持的地址 private-skipped'}];
+ const evidence=(摘要:string)=>({状态:state.images.status,逐图:[
+  {序号:1,状态:'识别失败'},{序号:2,状态:'已识别',摘要},{序号:3,状态:'已跳过'}
+ ]});
  const first=await begin(),path='/'+first.seq;
  const snapshot=await input(first.seq);
  assert.deepEqual(snapshot.images,{status:state.images.status,notes:state.images.notes,items:state.imageItems});
+ await checkAgent(app,first.seq,prompts[0]!,evidence('截图摘要'));
  screenshots.replace(item.id,[fresh]);
  state.imageItems[1]={state:'recognized',previewId:fresh.id};
  assert.equal((await post(path+'/revise',{version:1,note:'改为 3'})).statusCode,200);
  const revised=await wait(first.seq);
  assert.equal(revised.plan?.version,2,revised.message);
  assert.deepEqual((await input(first.seq)).images,snapshot.images);
+ state.images.notes=['更新后的截图摘要'];
  const result=await post(path+'/reanalyze',{item,version:2,note:'重新核对'});
  assert.equal(result.statusCode,200,result.body);
  const second=await wait(result.json().ids[0]);
  assert.equal(second.state,'待确认',second.message);
  assert.deepEqual((await input(second.seq)).images.items,state.imageItems);
- assert.doesNotMatch((await app.inject(base)).body+JSON.stringify([mr.events,prompts]),/previewId|original-image|new-image/);
+ assert.equal(prompts.length,3);
+ await checkAgent(app,first.seq,prompts[1]!,evidence('截图摘要'),'改为 3');
+ await checkAgent(app,second.seq,prompts[2]!,evidence('更新后的截图摘要'),'重新核对');
+ const emitted=(await app.inject(base)).body+JSON.stringify([mr.events,prompts]);
+ assert.doesNotMatch(emitted,/previewId|original-image|new-image|img\.invalid|private-(signature|token|failed|skipped)/);
+ assert.ok(!emitted.includes(old.id)&&!emitted.includes(fresh.id));
  store.deleteRecord('issue-data',item.id);
  assert.deepEqual(screenshots.read(item.id,old.id)?.data,old.data);
  assert.deepEqual(screenshots.read(item.id,fresh.id)?.data,fresh.data);
  assert.equal((await post('/remove',{seqs:[first.seq]})).statusCode,200);
+ assert.equal((await readAgent(app,first.seq)).statusCode,404);
  assert.equal(screenshots.read(item.id,old.id),undefined);
  assert.deepEqual(screenshots.read(item.id,fresh.id)?.data,fresh.data);
  assert.equal((await post('/remove',{seqs:[second.seq]})).statusCode,200);

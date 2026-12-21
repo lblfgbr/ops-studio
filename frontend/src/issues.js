@@ -17,6 +17,7 @@ import {createRecognition} from './issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 
 const icons={
+ picture:'<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
  copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/>',
  file:'<path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h8"/>',
  more:'<path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/>',
@@ -566,8 +567,7 @@ function drawerHeading(r,t,editing=false){
  return {
   nav:editing?'':runNav(r)+(t?issueMenu(t,true):''),
   context:esc(labels.join(' · '))+'　'+runTarget(r),
-  tabs:issueTabs(t,t&&latestFor(t)?.seq===r.seq?'work':''),
-  description:t?.detail||r.title
+  tabs:issueTabs(t,t&&latestFor(t)?.seq===r.seq?'work':'')
  };
 }
 function reviewMarkup(){
@@ -609,7 +609,10 @@ function openPlan(run){
  const d=root.querySelector('#ixdialog');
  const prior=d.querySelector('[data-fix-detail]');
  const priorInput=prior?.dataset.fixDetail===run.seq?prior.querySelector('[data-fix-input]'):null;
- d.innerHTML=reviewMarkup();
+ // A preview is a sibling of the task panel. Keep its native modal state on review.
+ const preview=priorInput&&d.querySelector('.ev-preview[open]');
+ if(priorInput)prior.outerHTML=reviewMarkup();
+ else d.innerHTML=reviewMarkup();
  restoreInput(d.querySelector('[data-plan-input]'),run,priorInput,true);
  d.oncancel=e=>{
   if(busy)return e.preventDefault();
@@ -617,7 +620,10 @@ function openPlan(run){
  };
  if(!d.open)d.showModal();
  taskDrawer.mount(d,run);
- d.querySelector('#ixhead').focus({preventScroll:true});
+ if(preview)preview.addEventListener('close',()=>{
+  if(d.open&&planReview?.run.seq===run.seq)(d.querySelector('[data-ev-preview]')||d.querySelector('#ixhead')).focus({preventScroll:true});
+ },{once:true});
+ else d.querySelector('#ixhead').focus({preventScroll:true});
  d.scrollTop=0;
 }
 async function decidePlan(action){
@@ -754,35 +760,41 @@ function fixDetail(r){
   <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${runNav(r,true)}</div>`;
  return taskDrawer.panel(r,{...drawerHeading(r,ticket),stage,setup,primary,footer});
 }
-// Prefer the issue snapshot used for this run, including while reviewing an old attempt.
-const descriptions=new WeakMap();
-function showDescription(slot){
- const detail=descriptions.get(slot);
- if(detail)for(const target of slot.closest('.iq-panel').querySelectorAll('[data-run-description],.iq-pi-context')){
-  target.textContent=detail;
- }
-}
 // Each drawer owns its request. A late response cannot populate a different task.
-async function loadFixInput(slot,run){
- slot.innerHTML='<p role="status">正在读取分析输入…</p>';
+const inputRequests=new WeakMap();
+async function loadFixInput(slot,run,keepDraft=false){
+ const requestId=Symbol();
+ inputRequests.set(slot,requestId);
+ slot.toggleAttribute('data-agent-pending',fixing(run));
+ if(!keepDraft)slot.innerHTML='<p role="status">正在读取分析输入…</p>';
  try{
-  const {input}=await request(base+'/runs/'+encodeURIComponent(run.seq)+'/input');
-  if(!slot.isConnected)return;
+  const {input,agent}=await request(base+'/runs/'+encodeURIComponent(run.seq)+'/input','GET',undefined,{'x-ops-agent-input':'1'});
+  if(!slot.isConnected||inputRequests.get(slot)!==requestId)return;
   if(input===undefined)throw Error('缺少任务输入');
   const legacy=input===null;
   const ticket=legacy?rows.find(t=>t.id===run.id):null;
   const data=ticket?{detail:ticket.detail,images:ticket.ai?.images}:input;
-  descriptions.set(slot,data?.detail||run.title);
-  showDescription(slot);
+  slot.toggleAttribute('data-agent-pending',fixing(run)&&!agent);
+  const panel=slot.closest('.iq-panel');
+  const refocus=panel.querySelector('[data-ev-preview]')===document.activeElement;
+  const expanded=new Set([...panel.querySelectorAll('.ev-card details[open]')].map(node=>node.textContent));
+  taskDrawer.input(slot,run,input,agent);
+  if(expanded.size)for(const node of panel.querySelectorAll('.ev-card details')){
+   if(expanded.has(node.textContent))node.open=true;
+  }
+  if(refocus)panel.querySelector('[data-ev-preview]')?.focus({preventScroll:true});
+  if(keepDraft)return;
   slot.innerHTML=issueDiagnostics.inputs(run,data,legacy)+analysis.snapshot(data?.materials,run.branch);
  }catch{
-  if(!slot.isConnected)return;
+  if(!slot.isConnected||inputRequests.get(slot)!==requestId)return;
+  taskDrawer.input(slot,run);
+  if(keepDraft)return;
   slot.innerHTML='<div class="it-flex" role="alert">无法读取本次分析输入。<button type="button" class="kc-btn" data-input-reload>重新读取</button></div>';
  }
 }
 function restoreInput(slot,run,input,changed){
  const editor=input?.querySelector('textarea');
- if(!input||changed&&(!editor||editor.value===editor.defaultValue)){
+ if(!input||changed&&!editor){
   void loadFixInput(slot,run);return;
  }
  if(slot.hasAttribute('data-plan-input')){
@@ -790,8 +802,11 @@ function restoreInput(slot,run,input,changed){
   input.setAttribute('data-plan-input','');
  }
  slot.replaceWith(input);
- showDescription(input);
  if(changed){
+  // Reuse the slot so its existing Agent card stays mounted until the refresh returns.
+  if(editor.value===editor.defaultValue){void loadFixInput(input,run);return;}
+  // Update the Agent card independently of an edited copy of a prior report.
+  void loadFixInput(input,run,true);
   input.closest('details').open=true;
   input.querySelector('[data-issue-report-reset]').setAttribute('data-input-reload','');
   input.querySelector('.issue-privacy').textContent='任务已更新。已保留编辑稿，点击「恢复原文」可载入最新排查信息。';
@@ -818,7 +833,9 @@ function updateFixDetail(r,previous){
  const message=panel.querySelector('#fxerr');
  const input=panel.querySelector('[data-fix-input]');
  const focused=input.contains(document.activeElement)?document.activeElement:null;
- const changed=previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
+ // The drawer may open during checkout, before the first Agent request exists.
+ const ready=input.hasAttribute('data-agent-pending')&&previous?.message!==r.message&&/^Agent (?:定位并生成修改|修正返回格式)/.test(r.message);
+ const changed=ready||previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
   previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic)||
   JSON.stringify(previous?.mrRecovery)!==JSON.stringify(r.mrRecovery);
  panel.innerHTML=fixDetail(r);
@@ -1363,7 +1380,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.295 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.296 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1393,8 +1410,8 @@ document.addEventListener('input',e=>{
 function applyFilters(){
  filter=root.querySelector('#ixfilter').value;repaint();
 }
-async function request(path,method='GET',body){
- const options={method};
+async function request(path,method='GET',body,headers){
+ const options={method,headers};
  if(body instanceof FormData)options.body=body;
  else if(body){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(body);}
  let response;

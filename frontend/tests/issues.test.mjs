@@ -1163,6 +1163,149 @@ test('仅在当前任务结束只读分析时自动打开方案，其他任务�
  click('close');
 });
 
+test('Agent 详情按原序号展示逐图摘要，发送内容只展示本次请求节选并转义所有输入',async t=>{
+ const {w,d,data,action}=await runList(t,['分析中']);
+ const run=data.runs[0],original=w.fetch,reads=[];
+ const unsafe='<img src=x onerror="alert(1)">';
+ const title='原始问题 '+unsafe,detail='当时的描述 <script>demo</script>',note='先核实状态 '+unsafe;
+ const summary='设备离线 '+unsafe+'\n\n界面信息\n状态栏显示 <b>离线</b>';
+ const status='已识别 1 张 · 识别失败 1 张 · 已跳过 1 张';
+ const input={title:title+' 仅原文',detail:detail+' 仅原文',note:note+' 仅原文',images:{status,notes:[summary+' 仅存于原始快照'],items:[
+  {state:'failed',reason:'仅供排查的错误原因'},
+  {state:'recognized',previewId:'941bfbdc-c31a-417b-b62a-80e3eb7841f1'},
+  {state:'skipped',reason:'图片无法解码'}
+ ]}};
+ const agent={instruction:'核对截图摘要 '+unsafe,excerpt:{单据:{title,detail},截图摘要:{状态:status,逐图:[
+  {序号:1,状态:'识别失败'},{序号:2,状态:'已识别',摘要:summary},{序号:3,状态:'已跳过'}
+ ]},要求:note}};
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/input'))return original(url,options);
+  reads.push([url,options.method,new Headers(options.headers).get('x-ops-agent-input')]);
+  return Response.json({input,agent});
+ };
+ action('detail');await pause();
+ const drawer=d.querySelector('#ixdialog[open]');
+ drawer.querySelector('[data-pi=zoom]').click();
+ const context=drawer.querySelector('[data-pi-wide] .iq-pi-context');
+ assert.ok(context.matches('.ev-card')||context.querySelector('.ev-card'));
+ const details=context.querySelector('.ev-details');
+ for(const text of [title,detail,note,run.repo,run.branch])assert.ok(details.textContent.includes(text),text);
+ assert.doesNotMatch(details.textContent,/OTDR|仅原文/);
+ const missing=context.querySelectorAll('.ev-missing');
+ assert.equal(missing.length,2);
+ assert.match(missing[0].textContent,/截图\s*1.*识别失败.*无摘要/s);
+ assert.match(missing[1].textContent,/截图\s*3.*已跳过.*无摘要/s);
+ const shots=context.querySelectorAll('.ev-shot > summary');
+ assert.equal(shots.length,1);
+ assert.match(shots[0].textContent,/截图\s*2.*设备离线/s);
+ shots[0].click();
+ assert.match(context.querySelector('.ev-shot[open]').textContent,/状态栏显示 <b>离线<\/b>/);
+ assert.equal(context.querySelector('img,script'),null);
+ context.querySelector('[data-ev-preview]').click();
+ const preview=d.querySelector('.ev-preview[open]');
+ assert.ok(preview.textContent.includes(agent.instruction));
+ assert.deepEqual(JSON.parse(preview.querySelector('pre').textContent),agent.excerpt);
+ assert.equal(preview.querySelector('img,script'),null);
+ assert.doesNotMatch(preview.textContent,/previewId|仅供排查的错误原因|图片无法解码|仅存于原始快照/);
+ preview.querySelector('[data-ev-close]').click();
+ assert.equal(d.querySelector('.ev-preview[open]'),null);
+ assert.ok(drawer.open);
+ assert.deepEqual(reads,[['/api/issues/runs/'+run.seq+'/input','GET','1']]);
+});
+
+for(const edited of [false,true])test('转入审阅时保留发送预览和展开的截图，'+(edited?'保留排查草稿':'更新排查原文'),async t=>{
+ const {w,d,data,action,poll}=await runList(t,['分析中']);
+ const run=data.runs[0],original=w.fetch,refresh=Promise.withResolvers();
+ const input={title:'原始标题',detail:'分析描述',note:''};
+ const agent={instruction:'核对截图',excerpt:{单据:{title:input.title,detail:input.detail},要求:'',
+  截图摘要:{状态:'已识别 1 张',逐图:[{序号:1,状态:'已识别',摘要:'截图中的原始状态'}]}}};
+ let reads=0;
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/input'))return original(url,options);
+  if(++reads>1)await refresh.promise;
+  return Response.json({input,agent});
+ };
+ action('detail');await pause();
+ const dialog=d.querySelector('#ixdialog[open]'),get=selector=>dialog.querySelector(selector);
+ if(edited){
+  const editor=get('.issue-inputs textarea');
+  editor.value='已编辑的排查信息';editor.dispatchEvent(new w.Event('input',{bubbles:true}));
+ }
+ get('[data-pi=zoom]').click();
+ get('.ev-shot > summary').click();
+ get('[data-ev-preview]').click();
+ const preview=get('.ev-preview[open]');
+ preview.querySelector('.ev-inner').scrollTop=75;
+ preview.querySelector('[data-ev-close]').focus();
+ run.state='待确认';run.step=1;
+ run.plan={version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['Demo.java'],evidence:[]};
+ await poll();
+ assert.equal(reads,2);
+ const check=()=>{
+  assert.equal(get('.ev-preview[open]'),preview);
+  assert.equal(preview.querySelector('.ev-inner').scrollTop,75);
+  assert.equal(d.activeElement,preview.querySelector('[data-ev-close]'));
+  assert.match(get('.ip-review [data-pi-wide] .ev-shot[open]').textContent,/截图中的原始状态/);
+ };
+ check();
+ refresh.resolve();await pause();
+ check();
+ if(edited)assert.equal(get('.issue-inputs textarea').value,'已编辑的排查信息');
+ else assert.match(get('.issue-inputs textarea').value,/修复方案\s*V1/);
+ preview.querySelector('[data-ev-close]').click();
+ preview.dispatchEvent(new w.Event('close'));
+ assert.equal(d.activeElement,get('[data-ev-preview]'));
+ assert.equal(get('.ev-preview'),null);
+ assert.ok(dialog.open);
+});
+
+test('提前打开执行详情，开始定位时补读发送内容并保留编辑中的排查稿',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['分析中']);
+ const run=data.runs[0],original=w.fetch;
+ const input={title:'授权到期后仍能问答',detail:'##基本信息## 【版本信息】R27B 【问题描述】问答入口仍能使用【测试分析】',note:''};
+ const agent={instruction:'核对截图',excerpt:{单据:{title:input.title,detail:input.detail},要求:''}};
+ let reads=0;
+ w.fetch=async(url,options)=>url.endsWith('/input')?Response.json({input,agent:++reads===1?null:agent}):original(url,options);
+ action('detail');await pause();
+ assert.equal(d.querySelector('[data-ev-preview]'),null);
+ const editor=d.querySelector('.issue-inputs textarea');
+ editor.value='自定义排查稿';editor.dispatchEvent(new w.Event('input',{bubbles:true}));
+ run.message='Agent 定位并生成修改';
+ await poll();await pause();
+ assert.equal(d.querySelector('.issue-inputs textarea').value,'自定义排查稿');
+ assert.equal(d.querySelector('.ev-details summary span').textContent,'问答入口仍能使用');
+ assert.ok(d.querySelector('[data-ev-preview]'));
+ run.message='Agent 修正返回格式';
+ await poll();await pause();
+ assert.equal(reads,2);
+});
+
+test('切换任务后迟到的 Agent 输入不覆盖旧任务快照，旧摘要不推测原图编号或发送内容',async t=>{
+ const {w,d,data,action}=await runList(t,['失败','失败']);
+ const [first,second]=data.runs,original=w.fetch,pending=Promise.withResolvers(),reads=[];
+ const old={title:'第二单原始标题',detail:'第二单原始描述',note:'',images:{status:'已识别 1 张',notes:['历史记录的设备状态']}};
+ w.fetch=async(url,options)=>{
+  if(url.endsWith('/input'))reads.push(url);
+  if(url.endsWith(first.seq+'/input'))return pending.promise;
+  if(url.endsWith(second.seq+'/input'))return Response.json({input:old});
+  return original(url,options);
+ };
+ action('detail');
+ d.querySelector('[data-neighbor="'+second.seq+'"]').click();await pause();
+ d.querySelector('#ixdialog [data-pi=zoom]').click();
+ assert.deepEqual(reads,[first,second].map(r=>'/api/issues/runs/'+r.seq+'/input'));
+ const ticket={title:'第一单标题',detail:'第一单描述'};
+ pending.resolve(Response.json({input:{...ticket,note:''},agent:{instruction:'第一单指令',excerpt:{
+  单据:ticket,截图摘要:{状态:'已识别 1 张',逐图:[{序号:1,状态:'已识别',摘要:'第一单摘要'}]},要求:''
+ }}}));
+ await pause();
+ const context=d.querySelector('#ixdialog [data-pi-wide] .iq-pi-context');
+ assert.ok(context.textContent.includes(old.detail));
+ assert.ok(context.textContent.includes(old.images.notes[0]));
+ assert.doesNotMatch(context.textContent,/第一单|截图\s*1\b/);
+ assert.equal(d.querySelector('#ixdialog [data-ev-preview]'),null);
+});
+
 test('拖动任务抽屉并展开 Agent 后，分析结束保留宽度和记录，回到审阅可调整方案',async t=>{
  const {w,d,data,poll,action}=await runList(t,['分析中']);
  const run=data.runs[0],sources=[];
@@ -1193,7 +1336,9 @@ test('拖动任务抽屉并展开 Agent 后，分析结束保留宽度和记录�
  key('ArrowLeft');assert.equal(dialog.offsetWidth,w.innerWidth-24);
  get('[data-pi=expand]').click();
  assert.ok(get('[data-pi-wide]'));
- assert.equal(get('.iq-pi-context').textContent,'分析时的描述 <img>');
+ assert.ok(get('.iq-pi-context').textContent.includes('分析时的描述 <img>'));
+ assert.equal(get('.iq-pi-context img'),null);
+ assert.equal(get('[data-ev-preview]'),null);
  const event={sequence:1,kind:'tool',tool:'read',title:'读取相关代码',body:'已读取 Demo.java',time:new Date().toISOString(),version:1};
  sources[0].onmessage({data:JSON.stringify(event)});
  get('.iq-tool-group').open=true;
@@ -1852,6 +1997,10 @@ test('读取失败允许手动重试，旧任务只回填当前单据的描述�
  const report=d.querySelector('.issue-inputs textarea').value;
  for(const expected of ['原任务标题','原要求','目前的描述','新截图摘要','来自当前单据'])assert.ok(report.includes(expected),expected);
  assert.ok(!report.includes(ticket.title));
+ d.querySelector('#ixdialog [data-pi=zoom]').click();
+ const wide=d.querySelector('#ixdialog [data-pi-wide]');
+ assert.doesNotMatch(wide.querySelector('.iq-pi-context')?.textContent||'',/目前的描述|新截图摘要|OTDR/);
+ assert.equal(wide.querySelector('[data-ev-preview]'),null);
  assert.equal(reads,2);
 });
 

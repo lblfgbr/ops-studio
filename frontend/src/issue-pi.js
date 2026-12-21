@@ -27,7 +27,7 @@ export function createIssuePi({root,esc,icon}){
  let current;
  const wide=seq=>current?.run.seq===seq&&!!current.wide;
  const find=()=>root.querySelector('#ixdialog[open] .iq-activity[data-pi-id]');
- function panel(run,description){
+ function panel(run){
   const open=wide(run.seq),view=initialView(run);
   return `<section class="iq-activity" data-output-view="${view}" data-pi-id="${esc(run.seq)}">
    <div class="iq-output-bar">
@@ -37,7 +37,7 @@ export function createIssuePi({root,esc,icon}){
    </div>
    <div class="iq-stream">
     <div class="iq-output" role="log" aria-live="off" aria-label="Agent 执行输出" tabindex="0">
-     ${description?'<div class="iq-pi-context" aria-label="问题描述">'+esc(description)+'</div>':''}
+     <div class="iq-pi-context">正在读取分析输入…</div>
      <div class="iq-pi-thread"></div><div class="iq-pi-working" role="status"></div>
     </div>
     <div class="iq-output-tools">
@@ -415,7 +415,13 @@ export function createIssuePi({root,esc,icon}){
   if(key==='expand'||key==='zoom'||key==='back'){
    s.wide=key==='zoom'||key==='expand'&&!s.wide;
    if(key==='zoom')s.view='output';
-   if(s.wide)s.previousTop=scroll.scrollTop;
+   if(s.wide){
+    s.previousTop=scroll.scrollTop;
+    s.previousOutput={top:box.scrollTop,follow:s.follow};
+    // Let the user read the input before resuming live scrolling.
+    if(s.view==='output'){s.follow=false;s.top=0;}
+   }else if(s.previousOutput)Object.assign(s,s.previousOutput);
+   controls(s);
    grid.toggleAttribute('data-pi-wide',s.wide);
    scroll.scrollTop=s.wide?0:s.previousTop||0;
    const expand=area.querySelector('[data-pi=expand]');

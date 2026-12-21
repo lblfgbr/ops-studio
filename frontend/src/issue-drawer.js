@@ -1,3 +1,4 @@
+import {createAgentInput} from './issue-agent-input.js';
 import {createIssuePi} from './issue-pi.js';
 
 // Refreshes can replace the content while the handle is being dragged.
@@ -58,6 +59,7 @@ function edge(key){
 }
 
 export function createIssueDrawer({root,esc,icon}){
+ const inputs=createAgentInput({esc,icon});
  const pi=createIssuePi({root,esc,icon}),size=drawerResize(root);
  function track(r,stage,setup){
   const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
@@ -87,7 +89,7 @@ export function createIssueDrawer({root,esc,icon}){
    <section><h4>风险与验证</h4><dl class="iq-checks"><dt>风险</dt><dd>${esc(p.risks)}</dd><dt>验证</dt><dd>${esc(p.validation)}</dd></dl></section>
   </article>`;
  }
- function panel(r,{stage,setup,nav,context,tabs,description,primary,source='',footer}){
+ function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer}){
   const review=stage==='review',failed=stage==='failed';
   const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
   const label=r.state==='待确认'?'待审方案':r.state;
@@ -108,7 +110,7 @@ export function createIssueDrawer({root,esc,icon}){
     <div class="iq-primary">${primary}
      ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}
     </div>
-    ${pi.panel(r,description)}
+    ${pi.panel(r)}
     <div class="iq-source"><details class="iq-fold" data-history="inputs"><summary>本次分析输入与资料<small>查看与复制</small></summary>
      ${source}<div ${review?'data-plan-input':'data-fix-input'}></div>
     </details></div>
@@ -123,6 +125,7 @@ export function createIssueDrawer({root,esc,icon}){
  function mount(dialog,run){
   if(!dialog.querySelector('.iq-resize'))dialog.insertAdjacentHTML('beforeend',edge('task'));
   size(dialog);
+  inputs.mount(dialog.querySelector('[data-fix-input],[data-plan-input]'));
   pi.mount(run);
  }
  function ticket(dialog,html){
@@ -131,5 +134,5 @@ export function createIssueDrawer({root,esc,icon}){
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,stop:pi.stop};
+ return {panel,plan,mount,ticket,input:inputs.input,stop:pi.stop};
 }
