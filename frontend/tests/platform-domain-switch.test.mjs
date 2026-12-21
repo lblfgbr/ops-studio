@@ -30,7 +30,7 @@ test('左下角展示与项目配置一致的版本号', () => {
   页面实例.window.close()
 })
 
-test('正式页面可以在五个工作空间之间切换', () => {
+test('正式页面可以在五个工作空间之间切换', async () => {
   const 页面实例 = 打开页面()
   const 文档 = 页面实例.window.document
 
@@ -71,7 +71,11 @@ test('正式页面可以在五个工作空间之间切换', () => {
 
   assert.ok(文档.querySelector('[data-report-fetch]'))
   文档.querySelector('[data-automation-nav="settings"]').click()
+  页面实例.window.fetch = async 地址 => ({ok: true, status: 200, json: async () =>
+    地址 === '/api/auto-ut/report-settings' ? {config:{username:'',workspaceRoot:'',versions:[]}} : []})
   文档.querySelector('[data-open-shared="shared-execution"]').click()
+  assert.equal(文档.querySelector('[data-qw-save]'), null)
+  await 等待界面更新()
   assert.equal(文档.querySelector('#sc-employee').value, '')
   assert.equal(文档.querySelector('#auto-ut-ticket'), null)
   assert.equal(文档.querySelector('#sc-employee').getAttribute('pattern'), "[A-Za-z]+[0-9]+")
@@ -89,6 +93,7 @@ test('正式页面可以在五个工作空间之间切换', () => {
   assert.ok(页面.includes('data-auto-ut-directory-dialog'))
   assert.ok(页面.includes('ut-task-progress'))
   assert.ok(页面.includes('data-auto-ut-continue'))
+  await 等待界面更新()
 
   页面实例.window.close()
 })
@@ -114,6 +119,7 @@ test('工作目录从此电脑开始在网页内选择', async () => {
   const 请求 = async 地址 => {
     if (地址 === '/api/auto-ut/tasks') return {ok: true, status: 200, json: async () => []}
     if (地址 === '/api/auto-ut/schedule') return {ok: true, status: 204}
+    if (地址 === '/api/auto-ut/report-settings') return {ok: true, status: 200, json: async () => ({config:{username:'',workspaceRoot:'',versions:[]}})}
     if (地址.includes('missing')) return {ok: false, status: 400, json: async () => ({message: '目录不存在'})}
     if (地址.includes('?path=')) return {ok: true, status: 200, json: async () => ({current: decodeURIComponent(地址.split('path=')[1]), parent: '', writable: true, directories: []})}
     return {ok: true, status: 200, json: async () => ({current: '', parent: '', writable: false, directories: [{name: '已配置目录', path: '/configured', writable: true}]})}
@@ -127,6 +133,7 @@ test('工作目录从此电脑开始在网页内选择', async () => {
   await 等待界面更新()
   文档.querySelector('[data-automation-nav="settings"]').click()
   文档.querySelector('[data-open-shared="shared-execution"]').click()
+  await 等待界面更新()
   文档.querySelector('[data-auto-ut-workspace-picker]').click()
   await 等待界面更新()
 
