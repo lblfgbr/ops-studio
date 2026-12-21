@@ -288,6 +288,60 @@ test('唯一强词也调用模型，仅使用规则与单据证据，分类独�
  }finally{globalThis.fetch=original;await app.close();store.close();}
 });
 
+test('两次分类失败仅提示错误字段，单独重试类型时复用两张截图并保留多项方案',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='DTS12345';
+ t.after(async()=>{await app.close();store.close();});
+ const text={active:true,url:'https://text.example/v1/chat/completions',model:'text'};
+ const vision={...text,url:'https://vision.example/v1/chat/completions',model:'vision',images:true,docs:false};
+ new Models(store).save({text,vision});
+ const row={dtsBizNo:id,briefDesc:'授权过期',detailDesc:'<img src="/one.png"><img src="/two.png">'};
+ let details=0,downloads=0,scans=0;
+ issueRoutes(app,store,async()=>async(method,params)=>{
+  if(method==='initialize')return {};
+  assert.equal(params.name,'batchQueryTicket');
+  details++;
+  return {content:[{text:JSON.stringify({status:'success',result:{datas:[row]}})}]};
+ });
+ const prompts:string[]=[];
+ const answer={分类:'功能单',置信度:'高',理由:'授权校验有误',分析依据:['标题：授权过期'],方案:['核对授权','补充用例']};
+ const png=Buffer.from('89504e470d0a1a0a','hex');
+ const mock:typeof fetch=async(url,options)=>{
+  if(!options?.body){downloads++;return new Response(png);}
+  const reply=(content:string)=>Response.json({choices:[{message:{content}}]});
+  if(String(url)===vision.url)return reply('授权提示图'+(++scans));
+  assert.equal(String(url),text.url);
+  prompts.push(String(options.body));
+  return reply(JSON.stringify(prompts.length<=2?{...answer,分类:'private-invalid-label',方案:'核对授权'}:answer));
+ };
+ t.mock.method(globalThis,'fetch',mock);
+ const post=(path:string,payload:object)=>app.inject({method:'POST',url:'/api/issues/'+path,payload});
+ const settings={text:true,vision:true,category:true,enabled:false,mrs:false};
+ assert.equal((await app.inject({method:'PUT',url:'/api/issues/settings',payload:settings})).statusCode,200);
+ assert.equal((await post('fetch',{ids:[id]})).statusCode,200);
+ const [failed]=await settled(app);
+ assert.equal(prompts.length,2);
+ assert.equal(failed.job.stage,'failed');
+ assert.equal(failed.ai.category.result,null);
+ assert.match(failed.ai.category.error,/分类/);
+ assert.doesNotMatch(JSON.stringify([failed,store.getRecord('issue-data',id)]),/private-invalid-label/);
+ assert.deepEqual(failed.ai.images.notes,['授权提示图1','授权提示图2']);
+ assert.equal(failed.ai.images.items.length,2);
+ for(const item of failed.ai.images.items){
+  const preview=await app.inject('/api/issues/'+id+'/screenshots/'+item.previewId);
+  assert.equal(preview.statusCode,200);
+  assert.deepEqual(preview.rawPayload,png);
+ }
+ assert.equal((await post('infer',{ids:[id],version:false,module:false,category:true})).statusCode,200);
+ const [retried]=await settled(app);
+ assert.equal(retried.job.stage,'done');
+ assert.deepEqual([details,downloads,scans,prompts.length],[1,2,2,3]);
+ assert.deepEqual(retried.ai.images,failed.ai.images);
+ for(const note of failed.ai.images.notes)assert.ok(prompts[2]!.includes(note));
+ assert.equal(retried.ai.category.error,'');
+ assert.equal(retried.ai.category.result.分类,'功能单');
+ assert.match(retried.ai.category.result.方案,/核对授权[\s\S]*补充用例/);
+});
+
 test('截图下载失败时拦截自动解决，重新推断不重复下载，重新抓取恢复后保留人工模块',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:'),id='DTS67890';
  const text={active:true,url:'https://example.org/v1/chat/completions',model:'text'};
