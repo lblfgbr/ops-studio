@@ -3,6 +3,7 @@ import sanitize from 'sanitize-html';
 import {rasterType} from '../knowledge/preview.js';
 
 const dtsHost='dts-szv.clouddragon.huawei.com';
+const dtsImageHost='s3-kp-szv-gen.hics.huawei.com';
 const maxBytes=5*1024*1024,maxImages=5,maxTags=50;
 // Five 5 MiB images expand to ~35 MB of base64, before line wraps and surrounding HTML.
 export const maxScreenshotHtml=40*1024*1024;
@@ -29,9 +30,11 @@ function checkedUrl(href:string):Remote|Skip{
  const extra=(process.env.OPS_DTS_IMAGE_HOSTS||'').split(',').map(host=>host.trim().toLowerCase());
  // A hostname alone must never grant access to every service on that machine.
  if(url.port&&!extra.includes(url.host))return skip('截图链接使用了非默认端口，请核对 OPS_DTS_IMAGE_HOSTS 中的主机名和端口');
- if(url.hostname!==dtsHost&&!extra.includes(url.host))return skip('截图来源未列入可信主机，请核对 OPS_DTS_IMAGE_HOSTS');
- // Legacy DTS markup can use HTTP. Only request the validated host over HTTPS.
- if(url.protocol==='http:')url.protocol='https:';
+ // URL.host includes any non-default port. Only this DTS object store may
+ // use the original HTTP origin on port 80. No HTTPS request is downgraded.
+ const originalStore=url.host===dtsImageHost;
+ if(url.hostname!==dtsHost&&!originalStore&&!extra.includes(url.host))return skip('截图来源未列入可信主机，请核对 OPS_DTS_IMAGE_HOSTS');
+ if(url.protocol==='http:'&&!originalStore)url.protocol='https:';
  url.hash='';
  return {kind:'url',href:url.href};
 }
@@ -116,7 +119,7 @@ export async function readScreenshot(source:ScreenshotSource,signal:AbortSignal)
  if(url.kind==='skip')return {state:'skipped',reason:url.reason};
  const timeout=AbortSignal.timeout(120000);
  try{
-  const options={redirect:'manual',signal:AbortSignal.any([signal,timeout])} as const;
+  const options={redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout])} as const;
   const visited=new Set([url.href]);
   let href=url.href,res=await fetch(href,options);
   while([301,302,303,307,308].includes(res.status)){

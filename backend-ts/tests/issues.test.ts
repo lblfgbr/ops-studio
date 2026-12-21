@@ -566,9 +566,14 @@ test('启用截图识别时先读完本单签名图再调用模型，分段回�
  const provider={active:true,url:'https://model.example/v1/chat/completions',model:'vision'};
  const models=new Models(store);
  models.save({text:{...provider,active:false},vision:{...provider,images:true,docs:false}});
- const order:string[]=[];
- const png=Buffer.from('89504e470d0a1a0a','hex');
- const detailDesc='<img src="/one?Signature=private&amp;Expires=1"><img src="/two?Signature=private&amp;Expires=1">';
+ const order:string[]=[],inputs:string[]=[];
+ const host='s3-kp-szv-gen.hics.huawei.com';
+ const pngs=[
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScL+MwoAAAAASUVORK5CYII='
+ ];
+ const detailDesc='<img src="http://'+host+':80/one?Signature=private%2B1%3D&amp;Expires=1">'+
+  '<img src="http://'+host+'/two?Signature=private%2B2%3D&amp;Expires=2">';
  issueRoutes(app,store,async()=>async(method,params)=>{
   if(method==='initialize')return {};
   const args=z.record(z.string(),z.unknown()).parse(params.arguments);
@@ -583,12 +588,20 @@ test('启用截图识别时先读完本单签名图再调用模型，分段回�
   if(!options?.body){
    const url=new URL(String(input));
    order.push(url.pathname);
-   assert.equal(url.search,'?Signature=private&Expires=1');
-   return new Response(png);
+   assert.equal(url.protocol,'http:');
+   assert.equal(url.host,host);
+   assert.equal(options?.redirect,'manual');
+   const headers=new Headers(options?.headers);
+   assert.equal(headers.has('authorization'),false);
+   assert.equal(headers.has('cookie'),false);
+   const n=url.pathname==='/one'?1:2;
+   assert.equal(url.search,'?Signature=private%2B'+n+'%3D&Expires='+n);
+   return new Response(Buffer.from(pngs[n-1]!,'base64'));
   }
   order.push('model');
-  assert.match(String(options.body),/data:image\/png;base64/);
-  assert.doesNotMatch(String(options.body),/Signature|private/);
+  assert.equal(String(input),provider.url);
+  inputs.push(JSON.parse(String(options.body)).messages[0].content[1].image_url.url);
+  assert.doesNotMatch(String(options.body),/Signature|private|s3-kp-szv-gen/);
   const content=[{type:'text',text:'清晰度：'},{type:'reasoning',text:'private'},{text:'清晰'}];
   return Response.json({choices:[{message:{content}}]});
  };
@@ -598,17 +611,20 @@ test('启用截图识别时先读完本单签名图再调用模型，分段回�
   assert.equal((await app.inject({method:'PUT',url:'/api/issues/settings',payload})).statusCode,200);
   assert.equal((await app.inject({method:'POST',url:'/api/issues/fetch',payload:{ids:[id]}})).statusCode,200);
   const [result]=await settled(app);
-  assert.doesNotMatch(JSON.stringify(result),/private|Signature|base64/);
+  assert.doesNotMatch(JSON.stringify(result),/private|Signature|base64|s3-kp-szv-gen/);
   assert.equal(result.ai.images.items.length,2);
-  for(const item of result.ai.images.items){
+  for(const [i,item] of result.ai.images.items.entries()){
    const response=await app.inject('/api/issues/'+id+'/screenshots/'+item.previewId);
    assert.equal(response.statusCode,200);
-   assert.deepEqual(response.rawPayload,png);
+   assert.equal(response.headers['content-type'],'image/png');
+   assert.deepEqual(response.rawPayload,Buffer.from(pngs[i]!,'base64'));
   }
   return result.ai.images;
  };
  const first=await fetchTicket(false);
+ assert.equal(first.status,'已识别 2 张');
  assert.deepEqual(first.notes,['清晰度：清晰','清晰度：清晰']);
+ assert.deepEqual(inputs,pngs.map(png=>'data:image/png;base64,'+png));
  assert.deepEqual(order,['/one','/two','model','model']);
  order.length=0;
  models.save({text:{...provider,active:false},vision:{...provider,active:false,images:false,docs:false}});
