@@ -70,9 +70,10 @@ export function issueStates(items,state,latest,blocked){
 const activeJobs=['queued','enriching','module','category'];
 export function issueStage(t,latest,blocked){
  switch(latest?.state){
-  case '排队中':return latest.step!==4&&latest.review&&(!latest.plan||latest.message==='等待重新分析')?'analysis':'running';
+  case '排队中':return latest.discussion?.canStop||latest.step!==4&&latest.review&&(!latest.plan||latest.message==='等待重新分析')?'analysis':'running';
   case '分析中':return 'analysis';
   case '待确认':return 'plan';
+  case '等待补充':
   case '已暂缓':return 'hold';
   case '执行中':return 'running';
   case 'UT 失败':
@@ -129,6 +130,7 @@ const stageInfo={
  failed:[2,'失败','error'],verify:[2,'MR 待核对','warm'],mr:[3,'已提 MR','good']
 };
 function stageLabel(stage,run,fallback){
+ if(run?.state==='等待补充')return '等待补充';
  if(run?.state==='已合入')return '已合入';
  if(stage==='running'&&run.step===4&&run.iid&&run.mrRecovery?.attempts>0)return '自动核对';
  if(run?.state==='排队中')return '排队中';
@@ -153,7 +155,7 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
   const repository=run?.repo||repo?.(t,run)||'待选仓库';
   const names=run?.repositories||(!run&&t.module?.repositories?.map(item=>item.name));
   const selected=picked.has(t.id);
-  columns[failedAnalysis?0:lane].push(`<article class="iv-card${selected?' ixselected':''}" data-row="${esc(t.id)}">
+  columns[failedAnalysis||run?.state==='等待补充'?0:lane].push(`<article class="iv-card${selected?' ixselected':''}" data-row="${esc(t.id)}">
    <div class="iv-card-body">
     ${batch||picked.size?`<input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}"${selected?' checked':''}>`:''}
     <button type="button" data-ix="view" data-id="${esc(t.id)}">

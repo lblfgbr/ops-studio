@@ -1,7 +1,8 @@
-import {agentInput,type AgentPreview} from './agent-input.js';
+import {discussionHistory,publicPlan} from './fix-discussion.js';
+import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
 import {agentMessage} from '../../infrastructure/agent-display.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,realpath} from 'node:fs/promises';
+import {mkdir,realpath,rename} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
@@ -19,7 +20,7 @@ import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline}
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
-import {applyReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {applyReview,discussCode,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
@@ -35,6 +36,8 @@ const selection=z.union([target.extend({materials:materialChoice.optional()}),mo
 const start=z.object({items:z.array(selection).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const mrControl=z.object({action:z.enum(['retry','apply-settings'])}).strict();
+const round=z.object({turn:z.int().nonnegative(),version:z.int().nonnegative()}).strict();
+const send=round.extend({message:note.transform(evidenceText).pipe(z.string().min(1).max(4000))});
 const decision=z.object({version:z.number().int().positive()}).strict();
 const branchChoice=z.object({branch:branchName.nullable()}).strict();
 const retarget=branchChoice.extend({version:decision.shape.version.optional()});
@@ -43,13 +46,14 @@ const revision=decision.extend({note:note.min(1)}).transform(data=>({...data,typ
 const runId=z.string().regex(/^[a-f0-9]{12}$/);
 const eventCursor=z.string().regex(/^\d+$/).transform(Number).pipe(z.int().nonnegative()).default(0);
 const removal=z.object({seqs:z.array(runId).min(1)}).strict();
-const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓']);
+const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中断','待确认','已暂缓','等待补充']);
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
 type Draft=Analysis['draft']&{binding:string};
 type Plan=Analysis['summary']&{version:number;baseSha:string};
-type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string}|{type:'approve'}|
+type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve'}|
  {type:'mr';origin:string|undefined;operation:Resume};
 export type Run=z.infer<typeof target>&{
+ discussionTurn?:number;
  suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;
  repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
@@ -59,7 +63,7 @@ export type Run=z.infer<typeof target>&{
 const active=(r:Run)=>r.state==='执行中'||r.state==='排队中'||r.state==='分析中';
 const pending=(r:Run)=>r.state==='待确认'||r.state==='已暂缓';
 const setupFailed=(r:Run)=>r.state==='失败'&&r.diagnostic?.code==='MR_SETUP_FAILED'&&attached(r);
-const locked=(r:Run)=>active(r)||pending(r)||r.state==='待核对'||!r.superseded&&setupFailed(r);
+const locked=(r:Run)=>active(r)||pending(r)||r.state==='等待补充'||r.state==='待核对'||!r.superseded&&setupFailed(r);
 function scheduleRecovery(r:Run,readOnly=false){
  if(!setupFailed(r)||r.superseded)return;
  const recovery:MrRecovery=r.mrRecovery??{attempts:0,paused:false};
@@ -77,7 +81,13 @@ const analysisInput=z.object({
 });
 export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
+type Round={
+ controller:AbortController;restore:string;intent?:'stopped'|'interrupted';done?:Promise<void>;reply?:string;
+};
 type Runner=typeof runProcess;
+function fingerprint(plan:NonNullable<WorkInput['selection']>){
+ return createHash('sha256').update(JSON.stringify([plan.osmuKey,plan.options,plan.log,plan.scopeId])).digest('hex');
+}
 type TargetSettings=(id:string)=>{suggestion:string;save:(branch:string|null)=>void};
 function hasOsmuLog(info:WorkInput){
  const log=info.materials?.log;
@@ -86,7 +96,9 @@ function hasOsmuLog(info:WorkInput){
 function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[]){
  // Only OSMU evidence depends on the incident time and linked environment.
  // Preserve existing bindings for unlinked tickets and other log sources.
- const url=r.repositories?[sources,bases]:sources[0]!.url;
+ // Before the first plan exists there is no plan.baseSha to pin a single
+ // repository. Once it exists, keep the established approval signature.
+ const url=r.repositories||!r.plan&&bases.length?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,
   ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[])])).digest('hex');
 }
@@ -94,7 +106,20 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
  const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal);
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
- const events=fixEvents(store);
+ function transaction(write:()=>void){
+  store.db.exec('BEGIN IMMEDIATE');
+  try{write();store.db.exec('COMMIT');}
+  catch(error){store.db.exec('ROLLBACK');throw error;}
+ }
+ const events=fixEvents(store),history=discussionHistory(store,events.latest);
+ const live=new Map<string,Round>();
+ function controls(r:Run){
+  const current=live.get(r.seq);
+  const enabled=!!r.review&&!r.superseded&&!controller.signal.aborted;
+  const canStop=enabled&&!!current&&!current.intent&&active(r);
+  const canSend=enabled&&(canStop||!current&&(pending(r)||r.state==='等待补充'));
+  return {turn:r.discussionTurn??0,canSend,canStop};
+ }
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
  const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
@@ -104,6 +129,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all()){
   if(active(r)){
+   const prior=r.discussionTurn?history.read(r.seq):undefined;
+   const last=prior?.turns.at(-1);
+   if(last?.status==='running'&&last.id===r.discussionTurn&&r.review&&r.plan&&r.step<2&&
+      (r.state==='分析中'||r.state==='排队中'&&r.message!=='已确认，等待执行')){
+    r.state=prior?.held?'已暂缓':'待确认';
+    r.message='服务重启，本轮讨论已中断，保留原方案';
+    events.append(r.seq,r.plan.version,{kind:'stage',title:'讨论已中断',body:r.message});
+    transaction(()=>{history.finish(r,'interrupted');save(r);});
+    continue;
+   }
    const analyzing=r.state==='分析中',revising=r.state==='排队中'&&r.message==='等待重新分析';
    r.state=attached(r)?'失败':r.step>=4?'待核对':'已中断';
    r.message=attached(r)?'服务重启，MR 配置中断，仅核对远端状态':'服务重启，任务未自动重放，请核对工作区及远端。';
@@ -111,6 +146,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    scheduleRecovery(r,true);save(r);
    const version=analyzing||revising?(r.plan?.version??0)+1:r.plan?.version??1;
    events.append(r.seq,version,{kind:'error',title:'任务已中断',body:r.message});
+   if(prior)history.finish(r,'interrupted');
    if(r.review)store.deleteRecord(draftDomain,r.seq);
    fixLogger(logs,r)('interrupted',{reason:r.message});
   }else{
@@ -156,7 +192,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(run.diagnostic.operation)run.diagnostic.operation=agentMessage(run.diagnostic.operation);
    }
   }
-  return {runs,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
+  const visible=runs.map(r=>{
+   const {discussionTurn,...run}=r;
+   return discussionTurn||r.review&&pending(r)?{...run,discussion:controls(r)}:run;
+  });
+  return {runs:visible,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
  });
  app.get(base+'/:seq/input',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
@@ -207,6 +247,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  function reviewInput(r:Run){
   const snapshot=store.getRecord<{materials?:Materials;images?:FixInput['images']}>(inputDomain,r.seq);
   const info:WorkInput=read(r.id,{...r,hasMaterials:!!snapshot?.materials});
+  // A new review paused before collection is not a legacy plan. Keep the
+  // same ticket context that was signed on launch, without the old full KB.
+  if(!r.plan&&r.discussionTurn)delete info.legacyContext;
   if(snapshot?.materials)info.materials=snapshot.materials;
   // A revision keeps its original preview IDs, even if the ticket was fetched again.
   if(snapshot)info.images=snapshot.images;
@@ -215,8 +258,86 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   return info;
  }
  function enqueue(r:Run,sources:Source[],info:WorkInput|undefined,action:Action){
-  const promise=work(r,sources,info,action).finally(()=>running.delete(promise));
+  let slot:Round|undefined;
+  if(r.review&&(action.type==='start'||action.type==='revise'||action.type==='discuss')){
+   const held=r.state==='已暂缓'||action.type==='revise'&&action.held;
+   slot={controller:new AbortController(),restore:r.plan?(held?'已暂缓':'待确认'):'等待补充'};
+   transaction(()=>{
+    history.start(r,action.type==='discuss'?action.message:action.type==='revise'?action.note:'',held);
+    r.state='排队中';
+    if(action.type==='discuss')r.message='等待 Agent 回复';
+    save(r);
+   });
+   live.set(r.seq,slot);
+  }
+  const promise=work(r,sources,info,action,slot).finally(()=>{
+   running.delete(promise);
+   if(slot)live.delete(r.seq);
+  });
+  if(slot)slot.done=promise;
   running.add(promise);
+ }
+ function discuss(r:Run,message:string){
+  checkSource(r);
+  let info:WorkInput;
+  try{info=reviewInput(r);}
+  catch(error){
+   // A paused initial checkout has no review screen for replacing stale
+   // inputs. Keep its history and release it for a fresh, manual analysis.
+   if(!r.plan&&error instanceof Error&&'statusCode' in error&&error.statusCode===409){
+    r.state='已中断';r.message='原分析条件已变化，请核对问题单及分析范围后重新分析';
+    r.diagnostic=diagnosis(r,r.message,true);save(r);
+    events.append(r.seq,1,{kind:'error',title:r.state,body:r.message});
+   }
+   throw error;
+  }
+  // A temporary settings change is reversible. Refuse to expand the
+  // selected scope and leave the stopped round available for continuation.
+  const sources=resolveSources(store,info.dependencies,r),repositories=sources.map(s=>s.name);
+  if(info.materials)materials.checkRevision(info.materials,repositories);
+  else if(!r.plan){
+   const scope=history.read(r.seq).scope;
+   if(scope){
+    info.selection=materials.prepare(info,{id:r.id,branch:r.branch,repositories,materials:{services:scope.services,logId:scope.logId}});
+    if(fingerprint(info.selection)!==scope.fingerprint)throw fail('资料范围已变化，请重新发起分析');
+   }
+  }
+  enqueue(r,sources,info,{type:'discuss',message});
+ }
+ app.get(base+'/:seq/discussion',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const params=z.object({seq:runId}).safeParse(req.params);
+  if(!params.success)return reply.code(400).send({message:'请核对任务编号'});
+  const r=store.getRecord<Run>(domain,params.data.seq);
+  if(!r)return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+  return {...controls(r),turns:history.read(r.seq).turns};
+ });
+ for(const action of ['discussion','stop'] as const){
+  app.post(base+'/:seq/'+action,async(req,reply)=>{
+   const params=z.object({seq:runId}).safeParse(req.params);
+   const body=action==='discussion'?send.safeParse(req.body):round.safeParse(req.body);
+   if(!params.success||!body.success)return reply.code(400).send({message:'请核对任务编号、轮次、方案版本和消息内容'});
+   const {seq}=params.data,r=store.getRecord<Run>(domain,seq);
+   if(!r)return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
+   const {turn,canStop,canSend}=controls(r);
+   if(body.data.turn!==turn||body.data.version!==(r.plan?.version??0)||!(action==='stop'?canStop:canSend))
+    throw fail('任务状态、讨论轮次或方案版本已改变，请刷新后重试');
+   const slot=live.get(seq);
+   const message='message' in body.data&&typeof body.data.message==='string'?body.data.message:undefined;
+   if(slot){
+    slot.intent=message?'interrupted':'stopped';
+    slot.controller.abort();
+    // Wait for child exit and durable completion before accepting a replacement.
+    // An unacknowledged request remains in the editor if handover fails.
+    await slot.done;
+    if(message){
+     const next=store.getRecord<Run>(domain,seq);
+     if(!next||next.discussionTurn!==turn||!controls(next).canSend)throw fail('任务状态已改变，请刷新后重试');
+     discuss(next,message);
+    }
+   }else if(message)discuss(r,message);
+   return {ids:[seq]};
+  });
  }
  function launch(items:z.infer<typeof selection>[],note:string,review=false,previous?:Run,onReplace?:()=>void){
   const busy=new Set(all().filter(r=>locked(r)&&!(onReplace&&r.seq===previous?.seq)).map(r=>r.id));
@@ -236,7 +357,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     ...(info.recognitionStamp===undefined?{}:{recognitionStamp:info.recognitionStamp}),
     ...('repositories' in item?{repositories:sources.map(s=>s.name)}:{}),...(review?{review:true}:{}),title:info.title,seq,state:'排队中',step:0,note,source:repairBranch(item),
     dir:resolve(root,item.id,'run-'+seq,selected),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
-   return {r,sources,info};
+   return {r,sources,info,choice};
   });
   store.db.exec('BEGIN IMMEDIATE');
   try{
@@ -251,7 +372,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     save(previous);
     store.deleteRecord(draftDomain,previous.seq);
    }
-   for(const {r,info} of jobs){
+   for(const {r,info,sources,choice} of jobs){
+    if(r.review){
+     const scope=info.selection?{services:info.selection.services,...(choice?.logId?{logId:choice.logId}:{}),fingerprint:fingerprint(info.selection)}:undefined;
+     history.write(r.seq,{turns:[],binding:bind(r,sources,info,[]),...(scope?{scope}:{})});
+    }
     save(r);saveInput(r,info);
     screenshots.capture(r.id,r.seq,info.images?.items?.flatMap(item=>item.previewId?[item.previewId]:[])??[]);
    }
@@ -321,9 +446,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     const info=reviewInput(r),sources=resolveSources(store,info.dependencies,r);
     if(action==='revise'&&info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
     if(action==='approve')materials.checkEvidence(info.materials);
+    const held=r.state==='已暂缓';
     // Claim this version synchronously before waiting for a worker.
     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
-    enqueue(r,sources,info,body.data.type==='revise'?body.data:{type:'approve'});
+    enqueue(r,sources,info,body.data.type==='revise'?{...body.data,held}:{type:'approve'});
    }
    return {ids:[seq]};
   });
@@ -371,7 +497,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
     if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
    }
-   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);store.deleteRecord(mrDomain,seq);forgetExperiencePlan(store,seq);}
+   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);history.remove(seq);store.deleteRecord(mrDomain,seq);forgetExperiencePlan(store,seq);}
    // Removing a newer attempt must not reactivate an older failure.
    for(const r of all()){
     if((r.state==='UT 失败'||setupFailed(r))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
@@ -389,13 +515,18 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const input=retry.parse(req.body??{});
   return launch([{id:r.id,...(r.repositories?{repositories:r.repositories}:{repo:r.repo}),branch:r.branch}],r.note,r.review||input.review,r);
  });
- async function work(r:Run,sources:Source[],info:WorkInput|undefined,action:Action){
+ async function work(r:Run,sources:Source[],info:WorkInput|undefined,action:Action,slot?:Round){
   const previous=action.type==='start'?action.previous:undefined;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
-  const signal=controller.signal;
+  const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
+  let incomplete:string|undefined,planned=false;
+  const first=action.type==='start'||action.type==='discuss'&&!r.plan;
+  const checkout=first&&r.step===0;
   const log=fixLogger(logs,r),queued=Date.now();
-  const planning=action.type==='start'||action.type==='revise';
-  const version=planning?(r.plan?.version??0)+1:r.plan?.version??1;
+  const planning=first||action.type==='revise'||action.type==='discuss';
+  // A discussion references the version being reviewed. Allocate a new
+  // version only when the response contains a validated replacement.
+  let version=planning&&action.type!=='discuss'?(r.plan?.version??0)+1:r.plan?.version??1;
   const stage=(title:string,body:string)=>events.append(r.seq,version,{kind:'stage',title,body});
   stage(planning?'等待分析':'等待执行',r.message||'任务已排队，等待空闲位置。');
   const reports:TestReport[]=[];
@@ -405,11 +536,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   let release:(()=>void)|undefined,reason:string|undefined;
   try{
    release=await queue.acquire(signal);
+   signal.throwIfAborted();
    r.state=r.review&&action.type!=='approve'&&action.type!=='mr'?'分析中':'执行中';save(r);
    log('started',{waitMs:Date.now()-queued});
    if(action.type==='mr')stage('核对已有 MR','检查原合并请求及人员配置。');
-   else stage('核对目标分支',action.type==='start'?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
+   else stage('核对目标分支',checkout?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
+    signal.throwIfAborted();
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&(args[1]==='ls-remote'||args[1]==='diff');
@@ -418,6 +551,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
     const collect=(line:string,stderr:boolean)=>{
+     if(signal.aborted)return;
      observed=true;
      if(stderr)return;
      if(stream)stream.line(line);
@@ -435,6 +569,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
      throw error;
     }
+    signal.throwIfAborted();
     if(stream){
      if(!observed)for(const line of result.output.split(/\r?\n/))stream.line(line);
      stdout=stream.finish();
@@ -480,25 +615,38 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    };
    const root=workspace(),parent=resolve(root,r.id,'run-'+r.seq);
    if(r.dir!==resolve(parent,r.repo))throw new FixError('工作目录已变化，请重新发起分析');
-   if(action.type==='start'){
+   const pin=first&&slot?history.read(r.seq):undefined;
+   if(checkout){
+    if(pin&&pin.binding!==bind(r,sources,info,[]))throw new FixError('分析输入或仓库已变化，请重新发起分析');
     await mkdir(dirname(parent),{recursive:true});
     if(await realpath(dirname(parent))!==resolve(await realpath(root),r.id))throw new FixError('问题单目录不可为链接');
+    signal.throwIfAborted();
     await mkdir(parent);
+    incomplete=parent;
     for(const {name,url} of sources){
      await run(['git','clone','--single-branch','--branch',r.branch,'--',url,name],'拉取分支 · '+name,parent);
     }
    }
    if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
-   const bases=await inspectSources(parent,sources,r.branch,run,action.type!=='start');
+   const bases=await inspectSources(parent,sources,r.branch,run,!checkout);
+   signal.throwIfAborted();
+   incomplete=undefined;
    const head=bases.find(base=>base.name===r.repo)?.sha??'';
    let draft:Analysis['draft']|undefined;
-   if(action.type==='start'){
-    r.step=1;save(r);log('stage',{baseSha:checkedSha(head)});
+   const pinInputs=()=>{
+    if(!pin)return;
+    pin.binding=bind(r,sources,info,bases);
+    if(info.materials)delete pin.scope;
+    history.write(r.seq,pin);
+   };
+   if(first){
+    if(!checkout&&pin?.binding!==bind(r,sources,info,bases))throw new FixError('分析输入或仓库基线已变化，请重新发起分析');
+    r.step=1;pinInputs();save(r);log('stage',{baseSha:checkedSha(head)});
     if(info.selection){
      r.message='读取本次分析资料';save(r);
      stage('读取分析资料','汇总本次选用的问题单资料和仓库信息。');
-     info.materials=await materials.collect(info.selection,{parent,bases,onFailure:event=>log('repository_knowledge_failed',event)});
-     saveInput(r,info);
+     info.materials=await materials.collect(info.selection,{parent,bases,onFailure:event=>log('repository_knowledge_failed',event)},signal);
+     signal.throwIfAborted();pinInputs();saveInput(r,info);
     }
    }else{
     const saved=store.getRecord<Draft>(draftDomain,r.seq);
@@ -507,46 +655,70 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     draft=saved;
    }
    if(action.type!=='approve'){
-    if(action.type==='revise'){
-     checkEvidence(sources.map(s=>s.name));
-     r.note=action.note;saveInput(r,info);
-    }
     const names=sources.map(s=>s.name);
-    const evidence=agentInput(info,r.note);
+    const discussion=action.type==='discuss'?history.context(r.seq,action.message):undefined;
+    const instruction=discussion?.接续要求??discussion?.本轮消息;
+    const evidence=agentInput(info,action.type==='revise'?action.note:r.note);
     const context=()=>{
-     checkEvidence(names);
+     signal.throwIfAborted();checkEvidence(names);
      // Capture the excerpt only when building a request, never at queue time.
-     if(!info.agent){
+     if(!info.agent&&first){
       info.agent=evidence.preview;
       saveInput(r,info);
      }
-     return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:r.plan??previous?.summary});
+     return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion});
     };
-    const search=action.type==='start'&&info.selection&&info.materials?
-     materials.followUp(info.selection,info.materials,()=>saveInput(r,info)):undefined;
-    stage('Agent 开始只读分析',action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
+    const search=first&&info.selection&&info.materials?
+     materials.followUp(info.selection,info.materials,()=>{signal.throwIfAborted();pinInputs();saveInput(r,info);}):undefined;
+    stage('Agent 开始只读分析',discussion?'我会结合本轮消息和已有资料，核对相关代码。':action.type==='revise'?'我会结合调整要求，重新核对代码和上一版方案。':
      names.length>1?'我会对照 '+names.length+' 个仓库的代码，检查调用关系，确认问题出在哪个仓库。':
      '我会结合问题描述和目标分支的代码，查找原因和需要修改的位置。');
-    const analysis=await withKnowledgeChannel(search,signal,async env=>sources.length>1?
-     reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo});
-    stage('校验修复方案','核对分析资料、目标仓库和代码基线。');
+    const resume=first&&discussion&&instruction==='';
+    const analysis=await withKnowledgeChannel(search,signal,async env=>{
+     if(discussion&&!resume)return discussCode(sources.length>1?parent:r.dir,run,context,names,env);
+     return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
+    });
+    signal.throwIfAborted();
+    stage('answer' in analysis?'核对答复':'校验修复方案','核对分析资料、目标仓库和代码基线。');
     checkEvidence(names);
     const after=await inspectSources(parent,sources,r.branch,run,false);
+    signal.throwIfAborted();
     if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
+    if('answer' in analysis){
+     if(!slot)throw new FixError('缺少讨论轮次');
+     slot.reply=analysis.answer;
+     r.state=slot.restore;
+     r.message=r.plan?'已答复，保留原方案':'已答复，等待补充';
+     stage('Agent 已答复',r.message);return;
+    }
     const selected=bases.find(base=>base.name===analysis.repo);
     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
-    r.repo=selected.name;r.dir=resolve(parent,r.repo);
-    rememberExperiencePlan(store,r,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===r.repo)?.url);
-    events.append(r.seq,version,{kind:'result',title:'定位结果',body:analysis.summary.cause});
-    events.append(r.seq,version,{kind:'result',title:'建议修改',body:analysis.summary.solution});
-    if(r.review||!analysis.automatic){
-     r.review=true;
-     if(r.plan)r.previousPlan=r.plan;
-     r.plan={...analysis.summary,baseSha:selected.sha,version:(r.plan?.version??0)+1};
-     store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(r,sources,info,bases)});
-     stage('方案 V'+version+' 已生成','计划修改 '+r.plan.files.length+' 个文件，等待确认。');
-     r.state='待确认';r.message='只读分析完成，等待确认方案';return;
+    version=(r.plan?.version??0)+1;
+    const next:Run={...r,repo:selected.name,dir:resolve(parent,selected.name)};
+    if(action.type==='revise')next.note=action.note;
+    else if(instruction){
+     const updated=[r.note,instruction].filter(Boolean).join('\n');
+     next.note=updated.length<=4000?updated:instruction;
     }
+    // Publish the plan, matching draft, input snapshot and completed turn
+    // together. A restart must never pair V1 with V2's edit proposal.
+    transaction(()=>{
+     rememberExperiencePlan(store,next,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===next.repo)?.url);
+     events.append(r.seq,version,{kind:'result',title:'定位结果',body:analysis.summary.cause});
+     events.append(r.seq,version,{kind:'result',title:'建议修改',body:analysis.summary.solution});
+     if(!next.review&&analysis.automatic)return;
+     if(action.type==='revise'||action.type==='discuss')saveInput(next,{...info,agent:evidence.preview});
+     next.review=true;
+     if(r.plan)next.previousPlan=r.plan;
+     next.plan={...analysis.summary,baseSha:selected.sha,version};
+     store.putRecord(draftDomain,r.seq,{...analysis.draft,binding:bind(next,sources,info,bases)});
+     stage('方案 V'+version+' 已生成','计划修改 '+next.plan.files.length+' 个文件，等待确认。');
+     next.state='待确认';next.message='只读分析完成，等待确认方案';
+     save(next);
+     if(slot)history.finish(next,'planned');
+    });
+    Object.assign(r,next);
+    if(next.review){planned=true;return;}
     draft=analysis.draft;
    }else{
     const current=reviewInput(r);
@@ -585,7 +757,26 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    stage('推送并创建 MR','提交已生成，正在创建合并请求。');
    await publish(r,run,url,{type:'upload',title},config,store,save,log);
   }catch(error){
+   if(incomplete&&(slot?.intent||action.type==='discuss')){
+    // Never reuse a cancelled or failed partial checkout as a trusted baseline.
+    try{await rename(incomplete,incomplete+'.partial-'+randomUUID());}
+    catch{app.log.warn('未完成的检出目录无法移开，后续拉取将拒绝复用。');}
+   }
+   if(slot?.intent){
+    const interrupted=slot.intent==='interrupted';
+    r.state=slot.restore;
+    r.message=interrupted?'已打断本轮分析，等待处理新消息':r.plan?'本轮已停止，保留原方案':'本轮已停止，可发送消息继续';
+    stage(interrupted?'本轮已打断':'本轮已停止',r.message);return;
+   }
    reason=failureReason(error,signal.aborted);
+   // A stale baseline cannot be fixed by resending a chat message. Keep the
+   // original history, but expose the existing manual reanalysis action.
+   const changed=action.type==='discuss'&&!r.plan&&error instanceof FixError&&/已变化|已变更|工作区有其他改动/.test(error.message);
+   if(slot&&!changed&&(action.type==='discuss'||signal.aborted&&r.plan)){
+    r.state=slot.restore;
+    r.message=signal.aborted?'服务关闭，本轮讨论已中断':'本轮讨论失败，'+reason;
+    return;
+   }
    const analyzing=r.state==='分析中';
    r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2?'UT 失败':'失败';
    const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined);
@@ -602,10 +793,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   }finally{
    log('finished',{durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{
-    save(r);
-    if(reason)events.append(r.seq,version,{kind:'error',title:r.state==='失败'&&r.diagnostic?r.diagnostic.stage+'失败':r.state,body:r.message});
-    else if(r.step===5)stage(r.state,r.message);
-    if(r.review&&!pending(r))store.deleteRecord(draftDomain,r.seq);
+    if(!planned)transaction(()=>{
+     save(r);
+     if(reason)events.append(r.seq,action.type==='discuss'?r.plan?.version??1:version,{kind:'error',title:r.state==='失败'&&r.diagnostic?r.diagnostic.stage+'失败':r.state,body:r.message});
+     else if(r.step===5)stage(r.state,r.message);
+     if(slot){
+      const status=slot.intent??(signal.aborted?'interrupted':reason?'failed':'answered');
+      history.finish(r,status,slot.reply);
+     }
+     if(r.review&&!pending(r))store.deleteRecord(draftDomain,r.seq);
+    });
    }finally{release?.();}
   }
  }

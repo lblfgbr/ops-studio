@@ -8,7 +8,7 @@ export const screenshotInstruction='逐张核对截图摘要中的操作、界�
 // DTS often flattens an entire HTML description into one line. Remove values,
 // not the whole line containing a URL, a quoted credential or a UI label.
 const privateField=/^(?:images|previewId|password|passwd|pwd|cookie|authorization|secret|token|(?:access|refresh)[_-]?token|api[_-]?key|private[_-]?key)$/i;
-function evidenceText(value:string){
+export function evidenceText(value:string){
  const text=value.replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/g,'')
   .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ')
   .replace(/data:[\w.+-]+\/[^\s，。】)]+/gi,'')

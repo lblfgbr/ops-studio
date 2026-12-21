@@ -9,6 +9,7 @@ import './issue-views.css';
 import './issue-diagnostics.css';
 import './issue-tasks.css';
 import './issue-drawer.css';
+import './issue-discussion.css';
 import {createIssueDrawer} from './issue-drawer.js';
 import './issue-recognition.css';
 import './issue-analysis.css';
@@ -41,7 +42,7 @@ const example=`### 1. 故障助手
 
 const root=document.querySelector('#issues-app');
 const base='/api/issues';
-const taskDrawer=createIssueDrawer({root,esc,icon:kcIcon});
+const taskDrawer=createIssueDrawer({root,esc,icon:kcIcon,request,submitDiscussion,refreshDiscussion});
 let refreshStatus=null,rows=[],moduleNames=[],cfg,docs=[],modules=0,filter='',query='',msg='',warning='',busy=false,dtsConfigured=false;
 let modelNames={};
 const listHash=key=>['closed','ignored'].includes(key)?'#/list?scope='+key:'#/list';
@@ -227,7 +228,7 @@ const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先�
 const {mrSetupFailed}=issueDiagnostics;
 const published=r=>r.state==='已创建 MR'||r.state==='已合入';
 const checkingMr=r=>fixing(r)&&r.step===4&&r.iid&&r.mrRecovery?.attempts>0;
-const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='待核对'||mrSetupFailed(r)&&!r.superseded));
+const fixBusy=id=>fixRuns.some(r=>r.id===id&&(fixing(r)||awaitingPlan(r)||r.state==='等待补充'||r.state==='待核对'||mrSetupFailed(r)&&!r.superseded));
 function blocked(t){
  if(!t)return '问题单不存在';
  if(t.fixBlocked)return t.fixBlocked;
@@ -304,7 +305,7 @@ function fixStatus(r){
  return r.state==='执行中'?fixSteps[r.step]:r.state==='UT 失败'?'验证失败':r.state;
 }
 const fixPicked=new Set();
-const removable=r=>awaitingPlan(r)||published(r)||['UT 失败','失败','已中断'].includes(r.state);
+const removable=r=>r.state==='等待补充'||awaitingPlan(r)||published(r)||['UT 失败','失败','已中断'].includes(r.state);
 const protect=r=>removable(r)?'':r.state==='待核对'?'请先核对远端 MR 状态，保留记录以防重复上传':'任务尚未结束，暂不可删除';
 function fixSelection(){
  const all=root.querySelector('#fxall');
@@ -378,6 +379,7 @@ const runTones={plan:'warm',auto:'live',error:'error',hold:'plain',mr:'good'};
 const failureGroups={analysis:'分析失败',tests:'验证失败',setup:'MR 配置失败',verify:'MR 待核对',other:'其他异常'};
 function runGroup(r){
  if(r.superseded)return 'history';
+ if(r.state==='等待补充')return 'hold';
  if(awaitingPlan(r))return r.state==='已暂缓'?'hold':'plan';
  if(fixing(r))return 'auto';
  return published(r)?'mr':'error';
@@ -412,7 +414,7 @@ function runAction(r){
  const url=safeMrUrl(r),seq=esc(r.seq);
  if(url&&(published(r)||r.state==='待核对'||mrSetupFailed(r)))return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)} ↗</a>`;
  if(awaitingPlan(r))return `<button data-fx="plan" data-seq="${seq}">${changedSuggestion(r)||recognitionChanged(r)?'核对变化':r.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
- const label=r.superseded||published(r)?'查看详情':fixing(r)?'查看进度':r.state==='待核对'?'核对状态':'查看原因';
+ const label=r.state==='等待补充'?'继续讨论':r.superseded||published(r)?'查看详情':fixing(r)?'查看进度':r.state==='待核对'?'核对状态':'查看原因';
  return `<button data-fx="detail" data-seq="${seq}">${label}</button>`;
 }
 function fixRows(visible){
@@ -513,7 +515,7 @@ function issueAction(t){
  const url=safeMrUrl(latest);
  if(published(latest)&&url)return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${latest.state==='已合入'?'已合入 · ':''}查看 MR</a>`;
  if(awaitingPlan(latest))return runAction(latest);
- const label=fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':published(latest)?'查看详情':'查看原因';
+ const label=latest.state==='等待补充'?'继续讨论':fixing(latest)?'查看进度':latest.state==='待核对'?'核对状态':published(latest)?'查看详情':'查看原因';
  return `<button data-fx="detail" data-seq="${esc(latest.seq)}">${label}</button>`;
 }
 
@@ -570,6 +572,7 @@ function drawerHeading(r,t,editing=false){
   tabs:issueTabs(t,t&&latestFor(t)?.seq===r.seq?'work':'')
  };
 }
+const discussionButton='<button type="button" class="kc-btn cd-open" data-cd="open">与 Agent 讨论</button>';
 function reviewMarkup(){
  const {run:r,editing}=planReview;
  const plan=r.plan,t=rows.find(t=>t.id===r.id);
@@ -594,21 +597,30 @@ function reviewMarkup(){
   (t&&blocked(t)?`<button class="kc-btn primary" data-ix="result" data-id="${esc(r.id)}">复核识别结果</button>`:
    recheck?'<button class="kc-btn primary" data-fx="replace-plan">核对范围并重新分析</button>':
    suggested?`<button class="kc-btn primary" data-fx="check-target" data-id="${esc(r.id)}">核对分支并重新分析</button>`:`
-   <button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>
-   <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled':''}>确认方案并修复</button>
+   ${r.discussion?r.discussion.canSend?discussionButton:'':`<button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>`}
+   <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled data-plan-blocked':''}>确认方案并修复</button>
    ${!blockedReason&&nextReview(r)?'<button class="kc-btn" data-fx="approve-next">确认并查看下一单</button>':''}`);
  const hint=editing?'调整要求后会重新生成方案。':`<details><summary>验证通过后自动提交、推送并创建 MR。</summary>${checkPolicy}</details>`;
  const footer=`<div role="alert" id="ip-alert" class="iq-hint iq-error">${esc(blockedReason)}</div>
   ${blockedReason?'':'<div class="iq-hint">'+hint+'</div>'}<div class="iq-actions">${actions}</div>`;
  return taskDrawer.panel(r,{...drawerHeading(r,t,editing),stage:'review',primary:adjustment+taskDrawer.plan(r,true),source,footer});
 }
+function preserveTyping(dialog){
+ const field=document.activeElement;
+ if(!field?.matches('.cd-box textarea')||!dialog.contains(field))return;
+ const start=field.selectionStart,end=field.selectionEnd;
+ return ()=>{
+  if(!field.isConnected||dialog.querySelector('.ev-preview[open]'))return;
+  field.focus({preventScroll:true});field.setSelectionRange(start,end);
+ };
+}
 function openPlan(run){
  if(!awaitingPlan(run))return showFixDetail(run);
  clearTimeout(fixTimer);
  planReview={run,editing:false};
- const d=root.querySelector('#ixdialog');
- const prior=d.querySelector('[data-fix-detail]');
- const priorInput=prior?.dataset.fixDetail===run.seq?prior.querySelector('[data-fix-input]'):null;
+ const d=root.querySelector('#ixdialog'),restore=preserveTyping(d);
+ const prior=d.querySelector('[data-fix-detail],.ip-review');
+ const priorInput=prior?.querySelector('[data-pi-id]')?.dataset.piId===run.seq?prior.querySelector('[data-fix-input],[data-plan-input]'):null;
  // A preview is a sibling of the task panel. Keep its native modal state on review.
  const preview=priorInput&&d.querySelector('.ev-preview[open]');
  if(priorInput)prior.outerHTML=reviewMarkup();
@@ -624,11 +636,13 @@ function openPlan(run){
   if(d.open&&planReview?.run.seq===run.seq)(d.querySelector('[data-ev-preview]')||d.querySelector('#ixhead')).focus({preventScroll:true});
  },{once:true});
  else d.querySelector('#ixhead').focus({preventScroll:true});
+ restore?.();
  d.scrollTop=0;
 }
 async function decidePlan(action){
  const panel=root.querySelector('.ip-review'),alert=panel.querySelector('#ip-alert');
  const {run}=planReview,body={version:run.plan.version};
+ if(!taskDrawer.canDecide(run))return;
  if(action!=='hold'&&changedSuggestion(run)){
   alert.textContent='在研版本已变更，请核对建议分支并重新分析。';return;
  }
@@ -703,7 +717,7 @@ function fixDetail(r){
  const diagnostic=issueDiagnostics.run(r),action=fixDetailAction(r);
  const replaced=r.superseded&&r.state==='已中断'&&!diagnostic;
  const failed=['失败','已中断','UT 失败'].includes(r.state);
- const reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
+ const waiting=r.state==='等待补充',reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
  const publishStep=merged||automatic?'核对原 MR':setup?issueDiagnostics.mrOperation(r)||'完善 MR 信息':'推送与创建 MR';
  const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码',publishStep];
@@ -712,10 +726,10 @@ function fixDetail(r){
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
   '待核对':'MR 状态待核对','排队中':setup?'MR 配置已排队':'任务已排队','UT 失败':'验证未通过，已停止提交',
   '失败':steps[r.step]+'失败','已中断':'任务已中断','分析中':'正在进行只读分析',
-  '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓'
+  '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓','等待补充':'等待补充'
  }[r.state]||'正在'+steps[r.step];
  const message=agentDisplayText(r.message);
- const next=replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
+ const next=waiting?'本轮已停止。可在讨论中补充要求或发送“继续”。':replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
   merged?message||'原 MR 已合入，已停止自动核对。':
   readOnly?'仅核对远端状态，不修改原 MR。':
   setup?'先核对原 MR 的远端状态和人员，跳过已完成项，不重跑 Agent、不重复上传。':
@@ -727,12 +741,12 @@ function fixDetail(r){
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
   const label=state==='done'?'已完成':state==='wait'?(failed?'未执行':'等待中'):r.state;
-  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:analyzing?message:failed||check?'':running[i];
+  const detail=state==='done'?reports[i]:state==='wait'?'':reviewing?r.plan?.cause:waiting?next:analyzing?message:failed||check?'':running[i];
   const mark=state==='done'?kcIcon('check'):state==='failed'?kcIcon('close'):state==='uncertain'?'!':i+1;
   return `<div class="it-step ${state}"><span class="it-dot" aria-label="${esc(label)}">${mark}</span>
    <div><div class="it-stage">${esc(name)}${state==='done'?'':'<em>'+esc(label)+'</em>'}</div>${detail?'<p>'+esc(detail)+'</p>':''}</div></div>`;
  }).join('');
- const analysisPending=analyzing||queued&&r.review&&(!r.plan||r.message==='等待重新分析');
+ const analysisPending=waiting||r.discussion?.canStop||analyzing||queued&&r.review&&(!r.plan||r.message==='等待重新分析');
  const stage=failed||check?'failed':ready?'done':analysisPending?'analysis':'running';
  const primary=`${diagnostic?diagnostic+(action?'<div class="ir-followup">'+action+'</div>':''):`<div class="it-callout iq-status ${tone}" role="status">
   <div><h3>${kcIcon(ready?'check':failed||check?'alert':analysisPending?'spark':'clock')}${esc(summary)}${fixing(r)?'<time data-pi-elapsed aria-hidden="true"></time>':''}</h3>
@@ -757,7 +771,8 @@ function fixDetail(r){
   </div>
   <details class="it-track iq-fold" data-history="workflow"><summary>执行流程<small>${esc(r.step)} / ${steps.length} 步完成</small></summary>${timeline}</details>`;
  const footer=`<div class="iq-hint">${fixing(r)?'关闭详情后，任务仍会在后台继续。':''}</div>
-  <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${runNav(r,true)}</div>`;
+  <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${runNav(r,true)}
+   ${r.discussion?.canSend&&analysisPending?discussionButton:''}</div>`;
  return taskDrawer.panel(r,{...drawerHeading(r,ticket),stage,setup,primary,footer});
 }
 // Each drawer owns its request. A late response cannot populate a different task.
@@ -797,10 +812,9 @@ function restoreInput(slot,run,input,changed){
  if(!input||changed&&!editor){
   void loadFixInput(slot,run);return;
  }
- if(slot.hasAttribute('data-plan-input')){
-  input.removeAttribute('data-fix-input');
-  input.setAttribute('data-plan-input','');
- }
+ const reviewing=slot.hasAttribute('data-plan-input');
+ input.toggleAttribute('data-plan-input',reviewing);
+ input.toggleAttribute('data-fix-input',!reviewing);
  slot.replaceWith(input);
  if(changed){
   // Reuse the slot so its existing Agent card stays mounted until the refresh returns.
@@ -815,18 +829,23 @@ function restoreInput(slot,run,input,changed){
 function showFixDetail(r){
  const d=root.querySelector('#ixdialog');
  if(!d||!r)return;
- d.innerHTML=`<div data-fix-detail="${esc(r.seq)}">${fixDetail(r)}</div>`;
+ const prior=d.querySelector('.ip-review'),restore=preserveTyping(d);
+ const priorInput=prior?.querySelector('[data-pi-id]')?.dataset.piId===r.seq?prior.querySelector('[data-plan-input]'):null;
+ const html=`<div data-fix-detail="${esc(r.seq)}">${fixDetail(r)}</div>`;
+ if(priorInput)prior.outerHTML=html;
+ else d.innerHTML=html;
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
- d.querySelector('#ixhead').focus({preventScroll:true});
+ if(!d.querySelector('.ev-preview[open]'))d.querySelector('#ixhead').focus({preventScroll:true});
  d.scrollTop=0;
+ restoreInput(d.querySelector('[data-fix-input]'),r,priorInput,true);
  taskDrawer.mount(d,r);
- void loadFixInput(d.querySelector('[data-fix-input]'),r);
+ restore?.();
 }
 function updateFixDetail(r,previous){
  const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
  if(!panel||busy||panel.dataset.fixDetail!==r.seq)return;
- const d=panel.closest('dialog'),top=panel.querySelector('.iq-scroll').scrollTop;
+ const d=panel.closest('dialog'),top=panel.querySelector('.iq-scroll').scrollTop,restore=preserveTyping(d);
  const expanded=new Set([...panel.querySelectorAll('[data-history][open]')].map(node=>node.dataset.history));
  const showing=panel.querySelector('.issue-diagnostic details')?.open;
  const selector=['#ixhead','[data-ix=close]','[data-fx=retry]','[data-fx=plan]','[data-fix-locate]','a','summary'].find(key=>panel.querySelector(key)===document.activeElement);
@@ -834,8 +853,8 @@ function updateFixDetail(r,previous){
  const input=panel.querySelector('[data-fix-input]');
  const focused=input.contains(document.activeElement)?document.activeElement:null;
  // The drawer may open during checkout, before the first Agent request exists.
- const ready=input.hasAttribute('data-agent-pending')&&previous?.message!==r.message&&/^Agent (?:定位并生成修改|修正返回格式)/.test(r.message);
- const changed=ready||previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
+ const ready=input.hasAttribute('data-agent-pending')&&previous?.message!==r.message&&/^Agent (?:定位并生成修改|修正返回格式|讨论修复方案)/.test(r.message);
+ const changed=ready||previous?.discussion?.turn!==r.discussion?.turn||previous?.note!==r.note||previous?.plan?.version!==r.plan?.version||previous?.mrRetry!==r.mrRetry||previous?.iid!==r.iid||
   previous?.state!==r.state||JSON.stringify(previous?.diagnostic)!==JSON.stringify(r.diagnostic)||
   JSON.stringify(previous?.mrRecovery)!==JSON.stringify(r.mrRecovery);
  panel.innerHTML=fixDetail(r);
@@ -847,6 +866,7 @@ function updateFixDetail(r,previous){
  if(previous?.state===r.state)panel.querySelector('#fxerr').replaceWith(message);
  if(selector)(panel.querySelector(selector)||panel.querySelector('#ixhead')).focus({preventScroll:true});
  panel.querySelector('.iq-scroll').scrollTop=top;
+ restore?.();
 }
 root.addEventListener('click',event=>{
  const button=event.target.closest('[data-fix-locate]');
@@ -857,7 +877,27 @@ root.addEventListener('click',event=>{
  details.scrollIntoView?.({block:'nearest'});
 });
 
-async function loadFixes(){
+// A discussion may finish before the first refresh, including a question
+// answered without a plan change. Keep this drawer and its event cursor.
+async function refreshDiscussion(run){
+ const changed=await loadFixes(run.seq);
+ if(changed===undefined)throw Object.assign(Error('未能刷新讨论状态，请重新读取后核对最新任务。'),{stale:true});
+}
+async function submitDiscussion(run,action,body,accepted){
+ if(busy||!run.discussion?.canSend||action==='stop'&&!run.discussion.canStop)
+  throw Error('任务状态已变更，请重新读取。');
+ const path=base+'/runs/'+encodeURIComponent(run.seq)+'/'+action;
+ busy=true;fixGeneration++;clearTimeout(fixTimer);
+ try{
+  const {ids}=await request(path,'POST',body);
+  if(ids?.length!==1||ids[0]!==run.seq)throw Error('未确认任务编号，请核对最新状态。');
+  accepted();
+ }finally{
+  busy=false;
+  await refreshDiscussion(run);
+ }
+}
+async function loadFixes(discussionSeq){
  const generation=++fixGeneration;
  clearTimeout(fixTimer);
  try{
@@ -871,7 +911,7 @@ async function loadFixes(){
   for(const seq of fixPicked)if(!selectable.has(seq))fixPicked.delete(seq);
   const count=root.querySelector('[data-fx=runs] .kc-count');
   if(count)count.textContent=currentRuns().length;
-  if(planReview)return;
+  if(planReview&&planReview.run.seq!==discussionSeq)return;
   if(location.hash==='#/runs'){
    const list=root.querySelector('#fxrows');
    if(!!list!==!!fixRuns.length)render();
@@ -879,13 +919,21 @@ async function loadFixes(){
     if(changed&&!busy)refreshRuns();
    }
   }else if(changed&&root.querySelector('#ixrows')&&!busy)repaint();
+  if(planReview){
+   const run=fixRuns.find(t=>t.seq===discussionSeq);
+   if(!run){planReview=null;root.querySelector('#ixdialog').close()}
+   else if(JSON.stringify(planReview.run)!==JSON.stringify(run)){
+    planReview=null;openPlan(run);
+   }
+   return changed;
+  }
   const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
   if(panel&&!busy&&changed&&!panel.closest('.is-closing')){
    const run=fixRuns.find(t=>t.seq===panel.dataset.fixDetail);
    const prior=previous.find(t=>t.seq===panel.dataset.fixDetail);
    if(!run)panel.closest('dialog').close();
    else if(JSON.stringify(prior)===JSON.stringify(run))return changed;
-   else if(awaitingPlan(run)&&prior&&fixing(prior))openPlan(run);
+   else if(awaitingPlan(run)&&prior&&(fixing(prior)||prior.discussion))openPlan(run);
    else updateFixDetail(run,prior);
   }
   return changed;
@@ -1380,7 +1428,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.296 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.297 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

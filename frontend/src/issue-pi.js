@@ -1,9 +1,10 @@
+import {createIssueDiscussion} from './issue-discussion.js';
 import {agentDisplayText} from './agent-display.js';
 
 // The drawer reads one task's event stream. Replaying the received events never
 // opens another stream or sends a task action.
 const active=run=>['排队中','分析中','执行中'].includes(run.state);
-const analyzing=run=>['分析中','待确认','已暂缓'].includes(run.state)||run.diagnostic?.code==='ANALYSIS_FAILED'||
+const analyzing=run=>run.discussion?.canStop||['等待补充','分析中','待确认','已暂缓'].includes(run.state)||run.diagnostic?.code==='ANALYSIS_FAILED'||
  run.state==='排队中'&&(run.message==='等待重新分析'||!run.plan&&!run.iid)||run.review&&!run.plan&&run.step<=1;
 const initialView=run=>analyzing(run)?'output':'steps';
 const introduction=row=>row.kind==='stage'&&row.title==='Agent 开始只读分析'&&!!row.body;
@@ -22,7 +23,9 @@ function readEvent(data){
  return row;
 }
 
-export function createIssuePi({root,esc,icon}){
+export function createIssuePi(options){
+ const {root,esc,icon}=options;
+ const discussion=createIssueDiscussion(options);
  const win=root.ownerDocument.defaultView;
  let current;
  const wide=seq=>current?.run.seq===seq&&!!current.wide;
@@ -71,10 +74,10 @@ export function createIssuePi({root,esc,icon}){
   area.querySelector('.iq-pi-status').innerHTML=(status==='分析完成'?icon('check'):'')+esc(status);
   area.querySelector('.iq-stream').classList.toggle('streaming',live&&!s.unavailable);
   const replay=area.querySelector('[data-pi=replay]');
-  replay.hidden=!s.ended||!rows.length||active(run);
+  replay.hidden=!!run.discussion||!s.ended||!rows.length||active(run);
   replay.textContent=replaying?'结束回放':'回放输出';
   const button=area.querySelector('[data-pi=follow]');
-  button.hidden=!rows.length;
+  button.hidden=!rows.length&&!run.discussion;
   button.setAttribute('aria-pressed',String(follow));
   button.textContent=live?(follow?'✓ 跟随最新':'↓ 回到最新'):(follow?'↑ 回到开头':'↓ 查看末尾');
   if(!rows.length&&!replaying){
@@ -216,6 +219,7 @@ export function createIssuePi({root,esc,icon}){
  function receive(s,row){
   if(row.sequence<=s.after)return;
   s.after=row.sequence;s.rows.push(row);s.failures=0;
+  discussion.receive(s,row);
   if(row.kind==='stage'){
    s.stage=row.title;s.stageAt=Date.parse(row.time);
    elapsed(s);
@@ -223,7 +227,7 @@ export function createIssuePi({root,esc,icon}){
   const taskFailure=row.kind==='error'&&!analyzing(s.run);
   if(!taskFailure&&(row.kind!=='stage'||introduction(row))){
    s.conversation.push(row);
-   append(s,row,active(s.run)&&analyzing(s.run));
+   append(s,row,!s.thread.hidden&&active(s.run)&&analyzing(s.run));
   }else s.working.textContent='';
  }
  function complete(s){
@@ -339,7 +343,7 @@ export function createIssuePi({root,esc,icon}){
  }
  function stop(){
   if(!current)return;
-  const s=current;current=null;
+  const s=current;current=null;discussion.stop();
   observer.disconnect();disconnect(s);
   win.clearInterval(s.clock);win.clearTimeout(s.playTimer);finishText(s);
  }
@@ -352,7 +356,8 @@ export function createIssuePi({root,esc,icon}){
   if(!area||area.dataset.piId!==run.seq)return stop();
   if(current?.run.seq!==run.seq)stop();
   const s=current??={run,rows:[],conversation:[],after:0,failures:0,follow:active(run),view:initialView(run),wide:false,reveals:new Set()};
-  const changed=run.state!==s.run.state||run.plan?.version!==s.run.plan?.version;
+  const turnChanged=run.discussion?.turn!==s.run.discussion?.turn;
+  const changed=turnChanged||run.discussion?.canStop!==s.run.discussion?.canStop||run.state!==s.run.state||run.plan?.version!==s.run.plan?.version;
   if(changed&&s.replaying)replay(s,false);
   if(changed)finishText(s);
   if(initialView(s.run)!==initialView(run))s.view=initialView(run);
@@ -360,7 +365,7 @@ export function createIssuePi({root,esc,icon}){
   // even if its final page is still in flight when a newer plan appears.
   const newer=run.plan?.version!==s.run.plan?.version&&
    (active(run)||run.plan?.version>(s.rows.at(-1)?.version??0));
-  if(changed&&(!active(s.run)||s.ended&&active(run)||newer)){
+  if(changed&&(turnChanged||!active(s.run)||s.ended&&active(run)||newer)){
    disconnect(s);s.failures=0;
    if(!s.conversation.length)s.thread.replaceChildren();
    s.ended=false;s.unavailable=!!s.missing;s.stage='';
@@ -376,7 +381,7 @@ export function createIssuePi({root,esc,icon}){
   Object.assign(s,{area,run,box:area.querySelector('.iq-output'),thread:area.querySelector('.iq-pi-thread'),
    working:area.querySelector('.iq-pi-working'),log:area.querySelector('.iq-stage-log')});
   area.closest('.iq-review-grid')?.toggleAttribute('data-pi-wide',s.wide);
-  evidence(s);stages(s);controls(s);showView(s);
+  discussion.mount(s);evidence(s);stages(s);controls(s);showView(s);
   win.clearInterval(s.clock);
   if(active(run)&&area.closest('.iq-panel')?.querySelector('[data-pi-elapsed]')){
    elapsed(s);
@@ -398,9 +403,9 @@ export function createIssuePi({root,esc,icon}){
   if(s.follow&&s.box.scrollHeight-s.box.clientHeight-s.top>4){s.follow=false;controls(s)}
  },true);
  root.addEventListener('click',e=>{
-  const button=e.target.closest('#ixdialog .iq-panel [data-pi]'),s=current;
+  const button=e.target.closest('#ixdialog .iq-panel [data-pi],#ixdialog [data-cd=open]'),s=current;
   if(!button||!s||s.area!==find())return;
-  const key=button.dataset.pi,{area,box}=s;
+  const chat=button.dataset.cd==='open',key=chat?'zoom':button.dataset.pi,{area,box}=s;
   if(key==='follow'){
    s.follow=!s.follow;
    if(s.follow)syncScroll(s);
@@ -419,7 +424,7 @@ export function createIssuePi({root,esc,icon}){
     s.previousTop=scroll.scrollTop;
     s.previousOutput={top:box.scrollTop,follow:s.follow};
     // Let the user read the input before resuming live scrolling.
-    if(s.view==='output'){s.follow=false;s.top=0;}
+    if(s.view==='output'){s.follow=chat;s.top=0;}
    }else if(s.previousOutput)Object.assign(s,s.previousOutput);
    controls(s);
    grid.toggleAttribute('data-pi-wide',s.wide);
@@ -429,7 +434,8 @@ export function createIssuePi({root,esc,icon}){
    expand.innerHTML=expandIcon(s.wide)+(s.wide?'收起':'展开');
    expand.focus({preventScroll:true});
   }else s.view=key;
-  showView(s);
+  discussion.view(s);showView(s);
+  if(chat)discussion.focus(s);
  });
- return {panel,mount,stop,wide};
+ return {panel,mount,stop,wide,canDecide:discussion.canDecide};
 }

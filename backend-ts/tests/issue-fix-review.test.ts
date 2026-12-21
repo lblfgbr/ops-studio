@@ -1,9 +1,11 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {link,mkdtemp,mkdir,readFile,symlink,writeFile,rm} from 'node:fs/promises';
+import {once} from 'node:events';
+import {link,mkdtemp,mkdir,readdir,readFile,symlink,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {backup} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import {z} from 'zod';
@@ -26,8 +28,10 @@ type MrPeople={
  existing?:string[];
  readback?:(attempt:number)=>{username?:string}[]|undefined;
 };
+type DiscussionState={turn:number;canSend:boolean;canStop:boolean};
 type Run={
- recognitionStamp?:string;repositories?:string[];
+ discussion?:DiscussionState;
+ recognitionStamp?:string;repo:string;repositories?:string[];
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
  branch:string;attempt:number;superseded?:boolean;iid:string;sha:string;mrRetry?:boolean;
  diagnostic?:{code:string;stage:string;reason:string;candidates?:unknown[];operation?:string};
@@ -43,7 +47,7 @@ async function git(cwd:string,...args:string[]){
 
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
  occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
-type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>)=>Promise<ProcessResult>;
+type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>,signal:AbortSignal,input:string)=>Promise<ProcessResult>;
 async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture,pi?:PiFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
@@ -67,15 +71,18 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   emptyEdits:false,omitImages:false,hasScreenshots:false,
   imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
+ const hooks:{beforeClone?:(target:string,signal:AbortSignal)=>Promise<void>}={};
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
- fixRoutes(app,store,()=>({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
+ const dependencies=[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}];
+ const context=(knowledge:string)=>JSON.stringify({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
+  ai:{images:state.omitImages?undefined:state.images},knowledge});
+ fixRoutes(app,store,(_,prior)=>({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
   images:state.omitImages?undefined:state.imageItems.length?{...state.images,items:state.imageItems}:state.images,
   ...(materials?{moduleName:materials.moduleName,versionCode:materials.versionCode,occurredAt:materials.occurredAt,environmentLink:materials.environmentLink}:{}),
-  recognitionStamp:state.recognitionStamp,dependencies:[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}],
-  context:JSON.stringify({title,detail:state.context,...(state.hasScreenshots?{hasScreenshots:true}:{}),
-   ai:{images:state.omitImages?undefined:state.images},knowledge:'private-doc'})
+  recognitionStamp:state.recognitionStamp,dependencies,context:context('private-doc'),
+  ...(prior&&!prior.hasMaterials&&materials?{legacyContext:context('private-doc-legacy')}:{})
  }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
   mr.calls.push(args.slice(0,args[0]==='codehub-cli'?3:2).join(' '));
   const port=env?.OPS_ISSUE_KNOWLEDGE_PORT,token=env?.OPS_ISSUE_KNOWLEDGE_TOKEN;
@@ -83,6 +90,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   if(args[0]==='git'){
    if(args[1]==='clone'){
     const target=args.at(-1)!;
+    if(hooks.beforeClone){assert.ok(_signal);await hooks.beforeClone(join(cwd,target),_signal);}
     await git(cwd,...args.slice(1,-2),origin,target);
     const dir=join(cwd,target);
     await git(dir,'remote','set-url','origin',args.at(-2)!);
@@ -118,7 +126,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
     assert.equal(extension,-1);
     assert.equal(tools,'read,grep,find,ls');
    }
-   if(pi){assert.ok(_line);return pi(_line);}
+   if(pi){assert.ok(_line&&_signal);return pi(_line,_signal,input??'');}
    if(customPlan)return ok(typeof customPlan==='function'?customPlan(state.analyses):customPlan);
    if(state.emptyEdits)return ok({cause:'private-output',edits:[]});
    const value=input?.includes('改为 3')?3:2;
@@ -178,7 +186,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   assert.equal(await readFile(join(run.dir,src),'utf8'),original);
   return run;
  }
- return {app,state,begin,wait,post,store,configure,mr,screenshots};
+ return {app,state,begin,wait,post,store,configure,mr,screenshots,hooks,dependencies};
 }
 
 test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点回放，调整与删除不重放外部任务',async t=>{
@@ -1169,6 +1177,418 @@ test('最近一次 UT 失败可以换分支，移除新任务后旧任务仍不�
  assert.equal((await post(path+'/retry',{})).statusCode,409);
  assert.equal((await change()).statusCode,409);
  assert.equal(state.analyses,2);assert.equal(state.tests,1);assert.equal(state.uploads,0);
+});
+
+type Discussion=DiscussionState&{turns:{
+ id:number;version:number;message:string;status:string;reply?:string;plan?:NonNullable<Run['plan']>&{repo:string};
+ start:number;end?:number;startedAt:string;endedAt?:string;
+}[]};
+async function waitSignal(read:()=>AbortSignal|undefined){
+ for(let i=0;i<500&&!read();i++)await delay(20);
+ const signal=read();
+ assert.ok(signal,'等待只读任务进入外部调用超时');
+ return signal;
+}
+function proposal(value:number){
+ return {cause:'默认值错误',solution:'使用 '+value,evidence:['Demo.java 第 1 行'],risks:'影响默认值',validation:'验证默认值',edits:[
+  {path:src,before:'a=1',after:'a='+value},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals('+value+',new Demo().a);} }'}
+ ]};
+}
+async function discussionFixture(t:TestContext,...replies:(object|'delay'|'fail')[]){
+ const calls:{signal:AbortSignal;input:string}[]=[];
+ const f=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts:[]},async(line,signal,input)=>{
+  const reply=replies[calls.length];
+  calls.push({signal,input});
+  assert.ok(reply,'不应额外调用 Agent');
+  if(reply==='fail')return {exitCode:1,output:'private-error'};
+  if(reply==='delay'){
+   // Model a worker which has already buffered a tool event and a valid plan when it is stopped.
+   if(!signal.aborted)await once(signal,'abort',{signal:AbortSignal.timeout(10000)});
+   await delay(20);
+   line(JSON.stringify({type:'tool_execution_start',toolName:'read',toolCallId:'late',args:{path:'Obsolete.java'}}),false);
+   line(JSON.stringify({type:'message_end',message:{role:'assistant',content:JSON.stringify(proposal(99))}}),false);
+   return {exitCode:0,output:''};
+  }
+  return {exitCode:0,output:JSON.stringify(reply)};
+ });
+ const entered=(n:number)=>waitSignal(()=>calls[n-1]?.signal);
+ async function history(seq:string){
+  const response=await f.app.inject(base+'/'+seq+'/discussion');
+  assert.equal(response.statusCode,200,response.body);
+  assert.equal(response.headers['cache-control'],'no-store');
+  assert.doesNotMatch(response.body,/"edits"|assertEquals|private-error|ticket-v1|private-doc/);
+  return response.json<Discussion>();
+ }
+ async function request(seq:string,turn:number,version:number,message?:string,expected=200){
+  const response=message===undefined?await f.post('/'+seq+'/stop',{turn,version}):
+   await f.post('/'+seq+'/discussion',{turn,version,message});
+  assert.equal(response.statusCode,expected,response.body);
+  if(expected===200)assert.deepEqual(response.json(),{ids:[seq]});
+ }
+ return {...f,calls,entered,history,request};
+}
+
+test('方案对话只追问保留 V1，调整生成 V2，历史与实际输入对应且不泄露凭据',async t=>{
+ const {app,begin,wait,post,history,request,state,mr,store,calls}=await discussionFixture(t,proposal(2),
+  {answer:'取自默认配置 password=private-reply'},proposal(3));
+ const first=await begin(),{seq}=first;
+ assert.deepEqual(first.discussion,{turn:1,canSend:true,canStop:false});
+ const draft=store.getRecord('issue-fix-draft',seq);
+ assert.ok(draft);
+ const question='为什么使用这个初始值？',change='请改为 3';
+ await request(seq,1,1,'token=private-only',400);
+ await request(seq,1,1,question+' token=private-input https://img.invalid/?Signature=private-link');
+ const answered=await wait(seq);
+ assert.deepEqual(answered.plan,first.plan);
+ assert.deepEqual(answered.discussion,{turn:2,canSend:true,canStop:false});
+ assert.deepEqual(store.getRecord('issue-fix-draft',seq),draft);
+ const answer=await history(seq);
+ assert.deepEqual(answer.turns.map(row=>[row.id,row.version,row.status]),[[1,0,'planned'],[2,1,'answered']]);
+ assert.equal(answer.turns[1]?.message,question);
+ assert.equal(answer.turns[1]?.reply,'取自默认配置');
+ assert.equal(answer.turns[1]?.plan,undefined);
+ await request(seq,1,1,change,409);
+ await request(seq,2,0,change,409);
+ await request(seq,2,1,change);
+ const updated=await wait(seq),record=await history(seq);
+ assert.equal(updated.plan?.version,2,updated.message);
+ assert.equal(updated.plan.solution,'使用 3');
+ assert.deepEqual(updated.previousPlan,first.plan);
+ assert.deepEqual(record.turns[0]?.plan,{...first.plan,repo:item.repo});
+ assert.deepEqual(record.turns[2]?.plan,{...updated.plan,repo:item.repo});
+ assert.deepEqual(record.turns.map(r=>r.status),['planned','answered','planned']);
+ const progress=await app.inject(base+'/'+seq+'/progress');
+ const {events}=progress.json<{events:{sequence:number}[]}>();
+ let last=0;
+ for(const row of record.turns){
+  assert.ok(row.end!==undefined&&row.start>last&&row.end>=row.start);
+  assert.ok(row.endedAt&&Date.parse(row.endedAt)>=Date.parse(row.startedAt));
+  assert.ok(events.some(event=>event.sequence===row.start)&&events.some(event=>event.sequence===row.end));
+  last=row.end;
+ }
+ assert.equal(calls.length,3);
+ const line=calls[2]!.input.split('\n').find(s=>s.startsWith('{')&&s.includes('"本轮消息":'));
+ assert.ok(line);
+ const next=z.object({本轮消息:z.string(),历史对话:z.array(z.unknown())}).parse(JSON.parse(line));
+ assert.equal(next.本轮消息,change);
+ const prior=JSON.stringify(next.历史对话);
+ assert.ok(prior.includes(question)&&prior.includes('取自默认配置'));
+ assert.ok(!prior.includes(change));
+ const list=(await app.inject(base)).body;
+ assert.doesNotMatch(list+JSON.stringify(mr.events),/为什么使用这个初始值|取自默认配置/);
+ assert.doesNotMatch(list+progress.body+JSON.stringify([mr.events,record,calls,store.getRecord('issue-fix-discussion',seq)]),
+  /private-(only|input|link|reply)|img\.invalid/);
+ assert.deepEqual([state.tests,state.uploads],[0,0]);
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+ assert.equal((await post('/'+seq+'/approve',{version:2})).statusCode,200);
+ await request(seq,3,2,'请再改一次',409);
+ await request(seq,3,2,undefined,409);
+ const done=await wait(seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(await git(done.dir,'show','HEAD:'+src),'class Demo {int a=3;}');
+ assert.deepEqual([state.analyses,state.uploads],[3,1]);
+ assert.equal((await post('/remove',{seqs:[seq]})).statusCode,200);
+ assert.equal((await app.inject(base+'/'+seq+'/discussion')).statusCode,404);
+ assert.equal(store.getRecord('issue-fix-discussion',seq),undefined);
+});
+
+test('方案对话历史和追问上下文不复用初版说明中的凭据或内嵌修改',async t=>{
+ const plan={...proposal(2),cause:'默认值错误 token=private-cause',risks:'{"edits":"private-code"}',
+  evidence:['核对指南 https://example.test/?Signature=private-image']};
+ const {begin,history,request,wait,calls,app}=await discussionFixture(t,plan,{answer:'与默认值有关'});
+ const {seq}=await begin();
+ await request(seq,1,1,'原因是什么？');
+ const answered=await wait(seq);
+ assert.equal(answered.plan?.version,1);
+ const record=await history(seq);
+ assert.equal(record.turns[0]?.plan?.cause,'默认值错误');
+ assert.doesNotMatch(JSON.stringify(record)+calls[1]!.input,/private-(cause|image|code)/);
+ const progress=(await app.inject(base+'/'+seq+'/progress')).json<{events:{version:number}[]}>();
+ assert.ok(progress.events.every(row=>row.version===1));
+});
+
+test('方案对话暂停后单仓本地和远端一起切到新提交也不能套用旧资料',async t=>{
+ const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'delay',proposal(2));
+ const start=await post('',{items:[item],review:true});
+ const seq=start.json<{ids:[string]}>().ids[0];
+ await entered(1);
+ await request(seq,1,0);
+ const paused=await wait(seq);
+ await git(paused.dir,'commit','--allow-empty','-m','changed');
+ state.remoteHead=await git(paused.dir,'rev-parse','HEAD');
+ await request(seq,1,0,'继续');
+ const stopped=await wait(seq);
+ assert.equal(stopped.state,'失败',stopped.message);
+ assert.match(stopped.message,/基线已变化/);
+ assert.equal(state.analyses,1);
+ assert.equal((await history(seq)).canSend,false);
+ assert.notEqual((await begin()).seq,seq);
+});
+
+test('方案对话暂停后识别配置失效可保留历史并重新发起',async t=>{
+ const {post,request,wait,entered,state,history,begin}=await discussionFixture(t,'delay',proposal(2));
+ const start=await post('',{items:[item],review:true});
+ const seq=start.json<{ids:[string]}>().ids[0];
+ await entered(1);
+ await request(seq,1,0);
+ state.recognitionStamp='changed';
+ await request(seq,1,0,'继续',409);
+ assert.equal((await wait(seq)).state,'已中断');
+ assert.equal((await history(seq)).turns[0]?.status,'stopped');
+ assert.notEqual((await begin()).seq,seq);
+});
+
+test('方案对话停止初次定位后等待补充，忽略迟到结果，继续仍从 V1 审阅',async t=>{
+ const {app,post,wait,history,request,entered,state,store}=await discussionFixture(t,'delay',proposal(2));
+ const started=await post('',{items:[item],review:true});
+ const seq=started.json<{ids:[string]}>().ids[0],signal=await entered(1);
+ const live=await history(seq);
+ assert.equal(live.turn,1);assert.ok(live.canStop&&live.canSend);
+ assert.equal(live.turns[0]?.status,'running');
+ await request(seq,1,1,undefined,409);
+ assert.ok(!signal.aborted);
+ await request(seq,1,0);
+ const paused=await wait(seq);
+ assert.ok(signal.aborted);
+ assert.equal(paused.state,'等待补充',paused.message);
+ assert.deepEqual(paused.discussion,{turn:1,canSend:true,canStop:false});
+ assert.equal(paused.plan,undefined);
+ assert.equal(store.getRecord('issue-fix-draft',seq),undefined);
+ assert.equal((await history(seq)).turns[0]?.status,'stopped');
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+ await request(seq,1,0,undefined,409);
+ await request(seq,1,0,'继续');
+ const resumed=await wait(seq);
+ assert.equal(resumed.state,'待确认',resumed.message);
+ assert.equal(resumed.plan?.version,1);assert.equal(resumed.plan.solution,'使用 2');
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['stopped','planned']);
+ assert.doesNotMatch((await app.inject(base+'/'+seq+'/progress')).body,/Obsolete|使用 99/);
+ assert.deepEqual([state.analyses,state.tests,state.uploads],[2,0,0]);
+});
+
+test('方案对话中止拉取后继续，首次重拉失败仍可再次继续，保留两次未完成的目录',async t=>{
+ const {post,wait,history,request,hooks,state,store}=await discussionFixture(t,proposal(2));
+ const clones:AbortSignal[]=[];
+ hooks.beforeClone=async(target,signal)=>{
+  if(clones.length===2){clones.push(signal);return;}
+  await mkdir(target);
+  await writeFile(join(target,'partial.marker'),clones.length?'failed':'interrupted');
+  clones.push(signal);
+  if(clones.length===2)throw Error('private-error');
+  await once(signal,'abort',{signal:AbortSignal.timeout(10000)});
+  signal.throwIfAborted();
+ };
+ const response=await post('',{items:[item],review:true});
+ const seq=response.json<{ids:[string]}>().ids[0];
+ const first=await waitSignal(()=>clones[0]);
+ await request(seq,1,0);
+ const stopped=await wait(seq);
+ assert.ok(first.aborted);
+ assert.equal(stopped.state,'等待补充',stopped.message);
+ assert.equal(state.analyses,0);
+ store.putRecord('issue-analysis','settings',{knowledge:false,repository:true,logs:true});
+ await request(seq,1,0,'继续',409);
+ store.deleteRecord('issue-analysis','settings');
+ await request(seq,1,0,'继续');
+ const failed=await wait(seq);
+ assert.equal(failed.state,'等待补充');
+ assert.equal(state.analyses,0);
+ assert.equal((await history(seq)).turns.at(-1)?.status,'failed');
+ await request(seq,2,0,'继续');
+ const resumed=await wait(seq);
+ assert.equal(resumed.state,'待确认',resumed.message);
+ assert.equal(resumed.plan?.version,1);
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['stopped','failed','planned']);
+ assert.deepEqual([clones.length,state.analyses,state.uploads],[3,1,0]);
+ assert.equal(await git(resumed.dir,'status','--porcelain'),'');
+ const parent=join(resumed.dir,'..','..');
+ const markers=(await readdir(parent,{recursive:true})).filter(path=>path.endsWith('partial.marker'));
+ const contents=await Promise.all(markers.map(path=>readFile(join(parent,path),'utf8')));
+ assert.deepEqual(contents.sort(),['failed','interrupted']);
+});
+
+test('多仓方案对话打断拉取后按所选服务接续，切换修复仓仍复用同一份资料',async t=>{
+ const {post,wait,history,request,hooks,dependencies,state,store,calls}=await discussionFixture(t,
+  {answer:'先检查配置。'},{...proposal(2),repository:'Other'},{...proposal(3),repository:'Demo'});
+ dependencies.push({name:'Demo',url:'https://szv.codehub.huawei.com/o/Demo.git',role:'',shared:false});
+ const repositories=['Other','Demo'],services=['指定服务'];
+ store.putRecord('issue-analysis-links','故障助手',{moduleName:'故障助手',scopes:['指定服务','未选服务'].map(service=>
+  ({service,repositories,folders:[],documents:[]}))});
+ const clones:AbortSignal[]=[];
+ hooks.beforeClone=async(_,signal)=>{
+  clones.push(signal);
+  if(clones.length===2){
+   await once(signal,'abort',{signal:AbortSignal.timeout(10000)});
+   signal.throwIfAborted();
+  }
+ };
+ const response=await post('',{items:[{id:item.id,branch:item.branch,repositories,materials:{services}}],review:true});
+ assert.equal(response.statusCode,200,response.body);
+ const seq=response.json<{ids:[string]}>().ids[0],signal=await waitSignal(()=>clones[1]);
+ await request(seq,1,0,'先解释如何检查');
+ const paused=await wait(seq);
+ assert.ok(signal.aborted);
+ assert.equal(paused.state,'等待补充',paused.message);
+ assert.deepEqual((await history(seq)).turns.map(t=>t.status),['interrupted','answered']);
+ const snapshot=()=>store.getRecord<{materials:Materials}>('issue-fix-input',seq)?.materials;
+ const materials=snapshot();
+ assert.ok(materials);
+ assert.deepEqual(materials.services,services);
+ assert.deepEqual(materials.repositories.map(r=>r.repository).sort(),[...repositories].sort());
+ await request(seq,2,0,'先给出 Other 仓的方案');
+ const first=await wait(seq);
+ assert.equal(first.repo,'Other',first.message);
+ assert.equal(first.plan?.version,1);
+ await request(seq,3,1,'改在 Demo 仓处理');
+ const second=await wait(seq);
+ assert.equal(second.repo,'Demo',second.message);
+ assert.equal(second.plan?.version,2);
+ assert.deepEqual(second.repositories,repositories);
+ assert.deepEqual(snapshot(),materials);
+ for(const {input} of calls)assert.ok(input.includes(JSON.stringify(materials)));
+ assert.deepEqual((await history(seq)).turns.slice(-2).map(row=>row.plan?.repo),repositories);
+ assert.equal(await git(first.dir,'status','--porcelain'),'');
+ assert.equal(await git(second.dir,'status','--porcelain'),'');
+ assert.deepEqual([clones.length,state.analyses,state.uploads],[4,3,0]);
+ assert.equal((await post('/'+seq+'/approve',{version:2})).statusCode,200);
+ const approved=await wait(seq);
+ assert.equal(approved.state,'已创建 MR',approved.message);
+ assert.equal(await readFile(join(first.dir,src),'utf8'),original);
+ assert.equal(await git(second.dir,'show','HEAD:'+src),'class Demo {int a=3;}');
+ assert.equal(state.uploads,1);
+});
+
+test('方案对话停止队列中的第三个任务，不打断两个正在检出的任务或占用队列位置',async t=>{
+ const {post,wait,history,request,hooks,state}=await discussionFixture(t,proposal(2),proposal(2),proposal(3));
+ const clones:AbortSignal[]=[];
+ let release=()=>{};
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ hooks.beforeClone=async(_,signal)=>{clones.push(signal);await gate;};
+ const items=['DTS10001','DTS10002','DTS10003'].map(id=>({...item,id}));
+ const response=await post('',{items,review:true});
+ const [a,b,c]=response.json<{ids:[string,string,string]}>().ids;
+ try{
+  await waitSignal(()=>clones[1]);
+  assert.equal((await history(c)).canStop,true);
+  await request(c,1,0);
+  assert.equal((await wait(c)).state,'等待补充');
+  assert.equal(clones.length,2);
+  assert.ok(clones.every(signal=>!signal.aborted));
+ }finally{release();}
+ for(const seq of [a,b])assert.equal((await wait(seq)).state,'待确认');
+ assert.equal(clones.length,2);
+ await request(c,1,0,'继续');
+ assert.equal((await wait(c)).state,'待确认');
+ assert.deepEqual([clones.length,state.analyses,state.uploads],[3,3,0]);
+});
+
+test('方案对话插话打断当前轮，旧请求不能停止新轮、覆盖 V2 或同时批准',async t=>{
+ const {app,begin,post,wait,history,request,entered,state}=await discussionFixture(t,proposal(2),'delay',proposal(4));
+ const {seq}=await begin();
+ await request(seq,1,1,'把数值改大');
+ const signal=await entered(2);
+ const live=await history(seq);
+ assert.equal(live.turn,2);assert.ok(live.canStop&&live.canSend);
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+ assert.equal((await post('/remove',{seqs:[seq]})).statusCode,409);
+ await request(seq,1,1,'过期插话',409);
+ await request(seq,1,1,undefined,409);
+ assert.ok(!signal.aborted);
+ await request(seq,2,1,'只改为 4');
+ await request(seq,2,1,undefined,409);
+ const revised=await wait(seq);
+ assert.ok(signal.aborted);
+ assert.equal(revised.state,'待确认',revised.message);
+ assert.equal(revised.plan?.version,2);assert.equal(revised.plan.solution,'使用 4');
+ const record=await history(seq);
+ assert.deepEqual(record.turns.map(r=>r.status),['planned','interrupted','planned']);
+ assert.equal(record.turns[1]?.plan,undefined);
+ assert.equal(record.turns[2]?.message,'只改为 4');
+ assert.doesNotMatch(JSON.stringify(record)+(await app.inject(base+'/'+seq+'/progress')).body,/Obsolete|使用 99/);
+ assert.deepEqual([state.analyses,state.tests,state.uploads],[3,0,0]);
+});
+
+test('方案对话暂缓后停止或调用失败保留原草稿，追问后仍可批准 V1',async t=>{
+ const {begin,wait,post,history,request,entered,store,state,calls}=await discussionFixture(t,proposal(2),'delay','fail',{answer:'测试需要覆盖初始化。'});
+ const first=await begin(),{seq}=first,draft=store.getRecord('issue-fix-draft',seq);
+ assert.equal((await post('/'+seq+'/hold',{version:1})).statusCode,200);
+ await request(seq,1,1,'再调整一下');
+ const signal=await entered(2);
+ await request(seq,2,1);
+ assert.equal((await wait(seq)).state,'已暂缓');
+ assert.ok(signal.aborted);
+ await request(seq,2,1,'继续');
+ const failed=await wait(seq);
+ assert.ok(calls[2]?.input.includes('"接续要求":"再调整一下"'));
+ assert.equal(failed.state,'已暂缓',failed.message);
+ assert.deepEqual(failed.plan,first.plan);
+ assert.deepEqual(store.getRecord('issue-fix-draft',seq),draft);
+ await request(seq,3,1,'需要补什么测试？');
+ const answered=await wait(seq);
+ assert.deepEqual(answered.plan,first.plan);
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['planned','stopped','failed','answered']);
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
+ const done=await wait(seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual([state.analyses,state.uploads],[4,1]);
+});
+
+test('方案对话写入新草稿失败时回滚本轮方案和分析输入，原版仍可审批',async t=>{
+ const {begin,store,post,request,wait,history,app}=await discussionFixture(t,proposal(2),proposal(7));
+ const first=await begin(),{seq}=first;
+ const snapshots=()=>['issue-fix-input','issue-fix-draft'].map(domain=>store.getRecord(domain,seq));
+ const saved=snapshots();
+ store.db.exec("CREATE TRIGGER block_draft BEFORE INSERT ON domain_records WHEN NEW.domain='issue-fix-draft' BEGIN SELECT RAISE(ABORT,'test'); END");
+ await request(seq,1,1,'改为 7');
+ const rolledBack=await wait(seq);
+ store.db.exec('DROP TRIGGER block_draft');
+ assert.equal(rolledBack.state,'待确认',rolledBack.message);
+ assert.deepEqual(rolledBack.plan,first.plan);
+ assert.deepEqual(snapshots(),saved);
+ assert.deepEqual((await history(seq)).turns.map(row=>row.status),['planned','failed']);
+ assert.doesNotMatch((await app.inject(base+'/'+seq+'/progress')).body,/使用 7|方案 V2 已生成/);
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
+ assert.equal((await wait(seq)).state,'已创建 MR');
+});
+
+test('方案对话中重启仅标记本轮中断，恢复暂缓方案和草稿，不自动重放',async t=>{
+ const {begin,post,request,entered,store}=await discussionFixture(t,proposal(2),'delay');
+ const first=await begin(),{seq}=first;
+ assert.equal((await post('/'+seq+'/hold',{version:1})).statusCode,200);
+ await request(seq,1,1,'请补充验证计划');
+ await entered(2);
+ // Restart from a real SQLite snapshot of the in-flight job, before shutdown hooks can change it.
+ const root=await mkdtemp(join(tmpdir(),'issue-restart-')),file=join(root,'snapshot.db');
+ await backup(store.db,file);
+ const recovered=new TaskStore(file),app=Fastify();
+ t.after(async()=>{await app.close();recovered.close();await rm(root,{recursive:true,force:true});});
+ let calls=0;
+ fixRoutes(app,recovered,()=>{throw Error('重启不重新读取单据');},async()=>{calls++;throw Error('不应自动重放');});
+ const run=(await app.inject(base)).json<{runs:Run[]}>().runs[0]!;
+ assert.equal(run.state,'已暂缓');
+ assert.deepEqual(run.plan,first.plan);
+ assert.deepEqual(run.discussion,{turn:2,canSend:true,canStop:false});
+ const history=(await app.inject(base+'/'+seq+'/discussion')).json<Discussion>();
+ assert.deepEqual(history.turns.map(row=>row.status),['planned','interrupted']);
+ assert.deepEqual(recovered.getRecord('issue-fix-draft',seq),store.getRecord('issue-fix-draft',seq));
+ assert.equal(calls,0);
+});
+
+test('方案对话旧待审任务从第 0 轮接入，保留原有方案及审批绑定',async t=>{
+ const {begin,wait,history,request,store,post}=await discussionFixture(t,proposal(2),{answer:'只说明现有方案。'});
+ const {seq}=await begin();
+ const old=store.getRecord<Run&{discussionTurn?:number}>('issue-fix',seq)!;
+ delete old.discussionTurn;
+ store.putRecord('issue-fix',seq,old);
+ store.deleteRecord('issue-fix-discussion',seq);
+ assert.deepEqual((await wait(seq)).discussion,{turn:0,canSend:true,canStop:false});
+ assert.deepEqual((await history(seq)).turns,[]);
+ await request(seq,0,1,'说明一下');
+ const answered=await wait(seq);
+ assert.deepEqual(answered.plan,old.plan);
+ assert.equal((await history(seq)).turns[0]?.status,'answered');
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
+ assert.equal((await wait(seq)).state,'已创建 MR');
 });
 
 test('只读分析可暂缓和调整，旧版本无法确认，重复确认只应用一次已审阅的修改',async t=>{

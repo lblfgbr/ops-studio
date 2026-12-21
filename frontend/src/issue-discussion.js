@@ -1,0 +1,275 @@
+// Turns reference the execution stream by sequence. Only the task drawer owns
+// a stream; expanding a trace or playing it back never contacts the server.
+const statuses={running:'正在分析',stopped:'已停止',interrupted:'已打断',answered:'分析过程',planned:'分析过程',failed:'分析失败'};
+const stamp=r=>[r.discussion.turn,r.discussion.canSend,r.discussion.canStop,r.plan?.version,r.state].join('/');
+const version=r=>r.plan?.version??0;
+const editable=r=>!r.superseded&&['排队中','分析中','等待补充','待确认','已暂缓'].includes(r.state)&&r.discussion?.canSend;
+const stoppable=r=>editable(r)&&r.discussion.canStop&&['排队中','分析中'].includes(r.state);
+const validTurn=t=>Number.isSafeInteger(t?.id)&&t.id>=0&&Object.hasOwn(statuses,t.status)&&
+ Number.isSafeInteger(t.start)&&t.start>=0&&(t.end==null||Number.isSafeInteger(t.end));
+
+export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,refreshDiscussion}){
+ const win=root.ownerDocument.defaultView,drafts=new Map();
+ let current;
+ const connected=c=>current===c&&c.s.area.isConnected&&c.s.area.closest('#ixdialog[open]');
+ function traceRows(c,turn){
+  return c.s.rows.filter(event=>event.sequence>=turn.start&&(turn.end==null||event.sequence<=turn.end));
+ }
+ function line(event,pending){
+  const error=event.kind==='error';
+  const state=error?' class="cd-error"':pending?' class="cd-live" role="status"':'';
+  return `<li${state}><span>${error?icon('alert'):pending?'':icon('check')}</span>
+   <div><b>${esc(event.title)}</b>${event.body?'<p>'+esc(event.body)+'</p>':''}</div></li>`;
+ }
+ function lines(events,live){
+  return '<ol>'+events.map((e,i)=>line(e,live&&i===events.length-1)).join('')+'</ol>';
+ }
+ function duration(turn){
+  const elapsed=Date.parse(turn.endedAt)-Date.parse(turn.startedAt);
+  return Number.isFinite(elapsed)&&elapsed>=0?' · '+Math.round(elapsed/1000)+' 秒':'';
+ }
+ function traceCount(s,turn,count){
+  const through=Math.min(s.after,turn.end??s.after);
+  const partial=count<through-turn.start+1;
+  return (partial?'仅保留最近的记录'+(count?' · '+count+' 步':''):count+' 步')+duration(turn);
+ }
+ function trace(c,turn,last){
+  const events=traceRows(c,turn),live=turn.status==='running';
+  const stopped=turn.status==='stopped'||turn.status==='interrupted';
+  return `<section class="cd-trace" data-trace="${turn.id}" data-status="${turn.status}">
+   <details ${last?'open':''} data-trace-body>
+    <summary>${icon('spark')}<b>${statuses[turn.status]}</b><small>${traceCount(c.s,turn,events.length)}</small>${icon('chev')}</summary>
+    <div class="cd-events" aria-live="polite">${lines(events,live)}</div>
+    ${stopped?'<p class="cd-interrupted">本轮已结束，未生成新方案。</p>':''}
+   </details>
+   ${live?'':'<button type="button" data-cd="play" '+(events.length?'':'hidden')+'>回放过程</button>'}</section>`;
+ }
+ function plan(p,previous){
+  const entry=(item,kind)=>`<div class="cd-${kind}"><b>V${esc(item.version)}${item.repo?' · '+esc(item.repo):''}</b><p>${esc(item.solution)}</p>
+   ${item.files?.length?'<p>文件　'+esc(item.files.join('、'))+'</p>':''}
+   ${item.validation?'<p>验证　'+esc(item.validation)+'</p>':''}</div>`;
+  return `<section class="cd-plan"><div><b>方案 V${esc(p.version)}</b><span>${esc(p.repo)}</span></div>
+   <p>${esc(p.solution)}</p>
+   ${previous?`<details data-history="plan-${esc(p.version)}"><summary>对比 V${esc(previous.version)} 和 V${esc(p.version)}</summary>${entry(previous,'old')}${entry(p,'new')}</details>`:''}
+  </section>`;
+ }
+ function endReplay(c){
+  if(!c.playing)return;
+  const {button,output,events,timer}=c.playing;
+  win.clearTimeout(timer);c.playing=null;
+  output.innerHTML=lines(events,false);
+  button.textContent='回放过程';delete button.dataset.playing;
+ }
+ function play(c,button){
+  const card=button.closest('[data-trace]');
+  const turn=c.turns.find(t=>String(t.id)===card.dataset.trace);
+  if(!turn||turn.status==='running')return;
+  const wasPlaying=c.playing?.button===button;
+  endReplay(c);
+  if(wasPlaying)return;
+  const output=card.querySelector('.cd-events'),events=traceRows(c,turn);
+  if(!events.length)return;
+  c.s.follow=false;
+  card.querySelector('details').open=true;
+  button.dataset.playing='true';button.textContent='结束回放';
+  const replay=c.playing={button,output,events};
+  output.innerHTML='<ol></ol>';
+  let index=0;
+  function next(){
+   if(!connected(c)||!button.isConnected||index===events.length)return endReplay(c);
+   output.firstElementChild.insertAdjacentHTML('beforeend',line(events[index++]));
+   output.lastElementChild.lastElementChild?.scrollIntoView?.({block:'nearest'});
+   replay.timer=win.setTimeout(next,900);
+  }
+  next();
+ }
+ function render(c){
+  const {s,transcript,turns}=c;
+  endReplay(c);
+  const expanded=new Map([...transcript.querySelectorAll('details')].map(el=>[el.dataset.history||el.parentElement.dataset.trace,el.open]));
+  // A plan from before discussion support has no recorded turn of its own.
+  const base=turns[0]?.version??version(s.run);
+  if(base&&s.run.plan?.version===base)c.initial={...s.run.plan,repo:s.run.repo};
+  else if(base&&!c.initial&&s.run.previousPlan?.version===base)c.initial=s.run.previousPlan;
+  let previous=base?c.initial:undefined;
+  const content=(previous?plan(previous):'')+turns.map((turn,i)=>{
+   const message=turn.message?`<div class="cd-own"><small>我${turn.version?' · V'+esc(turn.version):''}</small><p>${esc(turn.message)}</p></div>`:'';
+   const reply=turn.reply?`<section class="cd-reply"><b>${icon('spark')}Agent</b><p>${esc(turn.reply)}</p></section>`:'';
+   const card=turn.plan?plan(turn.plan,previous):'';
+   if(turn.plan)previous=turn.plan;
+   return message+trace(c,turn,i===turns.length-1)+reply+card;
+  }).join('');
+  transcript.innerHTML=content+(c.readError?`<div class="cd-feedback" role="alert">${esc(c.readError)}
+   <button type="button" class="kc-btn" data-cd="retry">重新读取</button></div>`:'');
+  for(const el of transcript.querySelectorAll('details')){
+   const key=el.dataset.history||el.parentElement.dataset.trace;
+   if(expanded.has(key))el.open=expanded.get(key);
+  }
+  s.thread.hidden=s.working.hidden=!!turns.length;
+  transcript.hidden=!transcript.firstElementChild;
+  if(s.follow||c.readError)s.box.scrollTop=s.box.scrollHeight;
+ }
+ function receive(s,row){
+  const c=current;
+  if(c?.s!==s||!c.ready)return;
+  // A fresh connection may start beyond the server's retained window.
+  // Recount every affected turn once, then keep appending incrementally.
+  if(row.sequence>(s.rows.at(-2)?.sequence??0)+1)return render(c);
+  const turn=c.turns.findLast(t=>row.sequence>=t.start&&(t.end==null||row.sequence<=t.end));
+  if(!turn)return;
+  const card=c.transcript.querySelector('[data-trace="'+turn.id+'"]');
+  const button=card.querySelector('[data-cd=play]'),list=card.querySelector('ol');
+  if(button)button.hidden=false;
+  const playing=button&&c.playing?.button===button;
+  if(playing)c.playing.events.push(row);
+  else{
+   const last=list.lastElementChild;
+   if(last?.classList.contains('cd-live')){
+    last.classList.remove('cd-live');last.removeAttribute('role');
+    last.firstElementChild.innerHTML=icon('check');
+   }
+   list.insertAdjacentHTML('beforeend',line(row,turn.status==='running'));
+  }
+  const count=playing?c.playing.events.length:list.childElementCount;
+  card.querySelector('small').textContent=traceCount(s,turn,count);
+  if(s.follow)s.box.scrollTop=s.box.scrollHeight;
+ }
+ function controls(c){
+  const {s,field,composer}=c,r=s.run;
+  const busy=stoppable(r),text=field.value.trim(),stop=busy&&!text;
+  const action=composer.querySelector('.cd-actions button');
+  composer.hidden=!s.wide||!editable(r);
+  field.placeholder=busy?'输入新要求并发送，打断本轮分析…':r.state==='等待补充'?'补充要求，或发送“继续”重新分析…':'问问 Agent，或告诉它哪里需要调整…';
+  composer.querySelector('.cd-actions span').textContent=busy?(text?'发送将打断本轮分析':'分析中 · 可随时打断'):'确认前不会修改代码';
+  action.dataset.cd=stop?'stop':'send';action.textContent=stop?'停止':'发送';
+  action.disabled=!c.ready||c.posting||!editable(r)||!stop&&!text;
+  const panel=s.area.closest('.iq-panel');
+  for(const button of panel.querySelectorAll('[data-fx=approve],[data-fx=approve-next],[data-fx=hold]')){
+   button.disabled=button.hasAttribute('data-plan-blocked')||!canDecide(r);
+  }
+  const jump=panel.querySelector('[data-cd=jump]');
+  if(jump)jump.hidden=!c.turns.length||busy;
+ }
+ function canDecide(r){
+  if(!r.discussion)return true;
+  return current?.s.run===r&&current.ready&&!current.posting&&editable(r)&&!r.discussion.canStop;
+ }
+ async function load(c,refresh=false){
+  const id=++c.request;
+  c.ready=false;controls(c);
+  try{
+   if(refresh)await refreshDiscussion(c.s.run);
+   if(!connected(c)||id!==c.request)return;
+   const run=c.s.run,meta=run.discussion;
+   const data=await request('/api/issues/runs/'+encodeURIComponent(run.seq)+'/discussion');
+   if(!connected(c)||id!==c.request)return;
+   if(data.turn!==meta.turn||data.canSend!==meta.canSend||data.canStop!==meta.canStop){
+    c.readError='讨论状态已变更，请重新读取。';
+   }else if(!Array.isArray(data.turns)||!data.turns.every(validTurn))throw Error();
+   else{
+    c.turns=data.turns;c.ready=true;c.readError='';
+   }
+  }catch{
+   if(!connected(c)||id!==c.request)return;
+   c.readError='无法读取讨论记录，请稍后重试。';
+  }
+  render(c);controls(c);
+ }
+ function mount(s){
+  if(!s.run.discussion){stop();s.thread.hidden=s.working.hidden=false;return}
+  if(current?.s!==s){
+   stop();
+   const doc=root.ownerDocument,composer=doc.createElement('div'),transcript=doc.createElement('div');
+   transcript.className='cd-transcript';
+   composer.className='cd-composer';
+   composer.innerHTML=`<div class="cd-box">
+    <textarea rows="2" maxlength="4000" aria-label="给 Agent 的消息"></textarea>
+    <div class="cd-feedback" role="alert"></div>
+    <div class="cd-actions"><span></span><button type="button"></button></div></div>`;
+   const field=composer.querySelector('textarea');
+   field.value=drafts.get(s.run.seq)||'';
+   const c=current={s,transcript,composer,field,turns:[],request:0};
+   field.oninput=()=>{
+    if(field.value)drafts.set(s.run.seq,field.value);else drafts.delete(s.run.seq);
+    controls(c);
+   };
+  }
+  const c=current;
+  if(!s.box.contains(c.transcript))s.box.append(c.transcript);
+  if(editable(s.run))s.box.after(c.composer);
+  else c.composer.remove();
+  if(c.stamp!==stamp(s.run)){
+   c.stamp=stamp(s.run);
+   void load(c);
+  }
+  view(s);
+ }
+ function view(s){
+  const c=current;
+  if(c?.s!==s)return;
+  const context=s.box.querySelector('.iq-pi-context'),history=context.closest('.cd-history');
+  if(s.wide&&!history){
+   const fold=root.ownerDocument.createElement('details');
+   fold.className='cd-history';fold.dataset.history='inputs-discuss';fold.open=!!c.inputs;
+   fold.innerHTML='<summary>本次分析输入与截图摘要</summary>';
+   context.before(fold);fold.append(context);
+   fold.ontoggle=()=>{c.inputs=fold.open};
+  }else if(!s.wide&&history)history.replaceWith(context);
+  s.area.querySelector('.iq-output-tools').hidden=s.wide&&editable(s.run);
+  controls(c);
+ }
+ function focus(s){
+  if(current?.s===s&&editable(s.run))current.field.focus({preventScroll:true});
+ }
+ function stop(){
+  if(!current)return;
+  endReplay(current);current=null;
+ }
+ async function send(c,stop){
+  const {s,field}=c,run=s.run,message=field.value.trim();
+  if(c.posting||!c.ready||!editable(run)||(stop?message||!stoppable(run):!message))return;
+  const body={turn:run.discussion.turn,version:version(run)};
+  if(!stop)body.message=message;
+  const feedback=c.composer.querySelector('.cd-feedback');
+  feedback.textContent='';
+  endReplay(c);
+  c.posting=true;controls(c);
+  try{
+   await submitDiscussion(run,stop?'stop':'discussion',body,()=>{
+    if(!stop&&field.value.trim()===message){
+     field.value='';drafts.delete(run.seq);
+    }
+    s.follow=true;s.top=0;
+   });
+  }catch(e){
+   if(!connected(c))return;
+   // The POST may have succeeded. Until a fresh read, the old version
+   // cannot be approved, held, or used to start another turn.
+   if(e.stale){c.ready=false;c.readError=e.message;render(c)}
+   else feedback.textContent=e.message||'未确认操作结果，请核对最新状态。';
+  }finally{
+   c.posting=false;
+   if(connected(c))controls(c);
+  }
+ }
+ root.addEventListener('click',event=>{
+  const button=event.target.closest('#ixdialog .iq-panel [data-cd]'),c=current;
+  if(!button||!c||!connected(c)||button.disabled)return;
+  const {s}=c,key=button.dataset.cd;
+  if(key==='play')return play(c,button);
+  if(key==='retry')return void load(c,true);
+  if(key==='jump'){
+   const trace=[...c.transcript.querySelectorAll('.cd-trace')].at(-1);
+   if(!trace)return;
+   s.follow=!!button.dataset.return;
+   if(s.follow){s.box.scrollTop=s.box.scrollHeight;delete button.dataset.return;button.textContent='↑ 本轮过程'}
+   else{
+    trace.querySelector('details').open=true;
+    s.box.scrollTop+=trace.getBoundingClientRect().top-s.box.getBoundingClientRect().top-8;
+    s.top=s.box.scrollTop;button.dataset.return='1';button.textContent='↓ 查看结果';
+   }
+  }
+  if((key==='stop'||key==='send')&&event.detail<2)void send(c,key==='stop');
+ });
+ return {mount,view,focus,stop,receive,canDecide};
+}
