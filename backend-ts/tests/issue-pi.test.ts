@@ -147,6 +147,61 @@ test('事件按任务独立限量保存，重启中断时可从游标恢复且�
  assert.equal(calls,0);
 });
 
+test('进度轮询按游标读取与 SSE 一致的脱敏事件，终态读完才结束，不跨任务或重跑分析',async t=>{
+ const store=new TaskStore(':memory:'),app=Fastify(),seq='123456789abc',other='123456789def';
+ t.after(async()=>{await app.close();store.close();});
+ let calls=0;
+ fixRoutes(app,store,()=>{calls++;throw Error('不应重新读取单据');},async()=>{calls++;return {exitCode:0,output:''};});
+ const events=fixEvents(store),base='/api/issues/runs/'+seq;
+ const run={seq,id:'DTS12345',state:'分析中',note:'private-input'};
+ store.putRecord('issue-fix',seq,run);
+ store.putRecord('issue-fix',other,{seq:other,id:'DTS12346',state:'待确认'});
+ events.append(other,1,{kind:'stage',title:'另一任务',body:'不应出现'});
+ async function page(after:number){
+  const response=await app.inject(base+'/progress?after='+after);
+  assert.equal(response.statusCode,200);
+  assert.equal(response.headers['cache-control'],'no-store');
+  assert.doesNotMatch(response.body,/private-|另一任务|不应出现/);
+  return response.json<{events:ReturnType<typeof events.after>;more:boolean;ended:boolean}>();
+ }
+ assert.deepEqual(await page(0),{events:[],more:false,ended:false});
+ events.append(seq,1,{kind:'stage',title:'Pi 开始只读分析',body:'正在分析'});
+ for(let n=2;n<=128;n++)events.append(seq,1,{kind:'tool',tool:'read',title:'读取代码',body:'文件 '+n});
+ const first=await page(0);
+ assert.equal(first.events.length,128);
+ assert.equal(first.events[0]?.title,'Agent 开始只读分析');
+ assert.deepEqual(first,{events:events.after(seq,0),more:false,ended:false});
+ assert.deepEqual(await page(128),{events:[],more:false,ended:false});
+ events.append(seq,1,{kind:'result',title:'定位结果',body:'token=private-value'});
+ assert.deepEqual(await page(0),{...first,more:true});
+ const last=await page(128);
+ assert.deepEqual(last.events.map(row=>row.sequence),[129]);
+ assert.equal(last.ended,false);
+ assert.equal(last.more,false);
+ const done={...run,state:'待确认'};
+ store.putRecord('issue-fix',seq,done);
+ assert.deepEqual(await page(0),{...first,more:true});
+ assert.deepEqual(await page(128),{...last,ended:true});
+ assert.deepEqual(await page(129),{events:[],more:false,ended:true});
+ const stream=await app.inject(base+'/events?after=127');
+ const rows=[...stream.body.matchAll(/^data: (.+)$/gm)].map(match=>JSON.parse(match[1]!));
+ assert.deepEqual(rows,[first.events[127],...last.events]);
+ assert.deepEqual(store.getRecord('issue-fix',seq),done);
+ assert.equal(calls,0);
+});
+
+test('进度轮询拒绝非法任务号、无效游标及不存在的任务',async t=>{
+ const store=new TaskStore(':memory:'),app=Fastify(),seq='123456789abc';
+ t.after(async()=>{await app.close();store.close();});
+ fixRoutes(app,store,()=>{throw Error('不应读取单据');});
+ store.putRecord('issue-fix',seq,{seq,state:'排队中'});
+ const read=(id:string,after:string)=>app.inject('/api/issues/runs/'+id+'/progress?after='+after);
+ for(const cursor of ['-1','1.5','abc','9007199254740992','1&after=2'])
+  assert.equal((await read(seq,cursor)).statusCode,400,cursor);
+ assert.equal((await read('bad-id','0')).statusCode,400);
+ assert.equal((await read('123456789def','0')).statusCode,404);
+});
+
 test('Agent 历史任务只映射平台状态和诊断，保留工具标识、要求与方案原文',async t=>{
  const store=new TaskStore(':memory:'),app=Fastify(),seq='000000000001';
  t.after(async()=>{await app.close();store.close();});

@@ -279,3 +279,163 @@ test('两次轮询间已完成调整，前后均待确认时仍从原游标获�
  assert.match(get('.iq-stage-log').textContent,/已暂缓/);
  assert.match(get('.iq-pi-thread').textContent,/方案一.*方案二/s);
 });
+
+const settled=()=>new Promise(resolve=>setImmediate(resolve));
+const event=(sequence,body)=>({sequence,body,title:'定位结果',kind:'result',time:'2026-12-18T01:02:03Z'});
+const progress=(events,more=false,ended=false)=>Response.json({events,more,ended});
+const missing=url=>Response.json({statusCode:404,error:'Not Found',message:'Route GET:'+url+' not found'},{status:404});
+
+test('后端确实缺少执行详情接口时展示任务的最新步骤，保留已生成的方案且不再重试',async t=>{
+ const {w,mount,get,sources,jobs}=fixture(t),seq='e377f73b4727',urls=[];
+ w.fetch=async url=>{urls.push(url);return missing(url)};
+ mount('分析中',seq,{message:'Pi 定位并生成修改'});
+ sources[0].readyState=2;sources[0].onerror();
+ await settled();
+ assert.equal(sources[0].closed,true);
+ assert.deepEqual(urls,['/api/issues/runs/'+seq+'/progress?after=0',sources[0].url]);
+ const thread=()=>get('.iq-pi-thread').textContent;
+ assert.match(thread(),/Agent 定位并生成修改.*当前后端缺少执行详情接口.*等所有任务结束/);
+ assert.equal(get('.iq-pi-status').textContent,'仅显示任务状态');
+ mount('分析中',seq,{message:'Pi 修正返回格式 <img>'});
+ assert.match(thread(),/Agent 修正返回格式 <img>/);
+ assert.equal(get('img'),null);
+ mount('待确认',seq,{message:'已生成',plan:{version:1,cause:'原因',solution:'修改建议'}});
+ assert.match(thread(),/已保存的方案 V1.*修改建议/);
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ assert.equal(sources.length,1);
+ assert.equal(jobs.size,0);
+ assert.equal(urls.length,2);
+});
+
+test('任务不存在、代理 404 或只有轮询接口缺失时，不提示更新后端',async t=>{
+ for(const kind of ['task','proxy','stream']){
+  const {w,mount,get,sources,tick}=fixture(t),calls=[];
+  w.fetch=async url=>{
+   calls.push(url);
+   if(kind==='proxy')return new Response('Not Found',{status:404});
+   if(kind==='task')return Response.json({message:'解决任务记录不存在，请刷新后重试'},{status:404});
+   return url.includes('/progress?')?missing(url):new Response('',{headers:{'content-type':'text/event-stream'}});
+  };
+  mount();
+  sources[0].readyState=2;sources[0].onerror();
+  await settled();
+  assert.equal(calls.length,kind==='stream'?2:1);
+  assert.doesNotMatch(get('.iq-pi-thread').textContent,/缺少执行详情接口/);
+  tick();sources[1].open();
+  sources[1].emit(1,'tool','恢复读取',{tool:'read'});
+  assert.match(get('.iq-pi-thread').textContent,/恢复读取/);
+ }
+});
+
+test('事件流断开后按游标补读，分页去重，读到终态才允许回放',async t=>{
+ const {w,mount,get,sources,tick,click,drain,jobs}=fixture(t),urls=[];
+ const pages=[progress([event(3,'重复'),event(4,'补读一')],true),progress([event(5,'补读二')]),progress([],false,true)];
+ w.fetch=async(url,options)=>{urls.push([url,options.cache,options.method]);return pages.shift()};
+ mount();
+ sources[0].emit(3,'tool','文件 A',{tool:'read'});
+ sources[0].onerror();tick();
+ sources[1].readyState=2;sources[1].onerror();
+ await settled();
+ sources[1].emit(9,'result','迟到的输出');
+ tick();await settled();
+ mount('待确认');
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ tick();await settled();
+ assert.equal(get('[data-pi=replay]').hidden,false);
+ assert.deepEqual(urls,[3,4,5].map(n=>['/api/issues/runs/a12345678901/progress?after='+n,'no-store','GET']));
+ const text=get('.iq-pi-thread').textContent;
+ assert.match(text,/文件 A.*补读一.*补读二/s);
+ assert.doesNotMatch(text,/重复|迟到/);
+ click('replay');drain();
+ assert.equal(get('.iq-pi-thread').textContent,text);
+ assert.equal(urls.length,3);
+ assert.equal(jobs.size,0);
+});
+
+test('不支持事件流、构造失败、等待连接或首条记录超时时均只读补取，不并发轮询',async t=>{
+ for(const kind of ['missing','denied','pending','silent']){
+  const {w,mount,sources,get,tick,jobs}=fixture(t,kind!=='missing');
+  if(kind==='denied')w.EventSource=class{constructor(){throw Error('blocked')}};
+  let calls=0;
+  w.fetch=async()=>{calls++;return progress([event(1,'实际记录')],false,true)};
+  mount('待确认');
+  if(kind==='silent')sources[0].open();
+  if(sources.length){tick();assert.ok(sources[0].closed)}
+  mount('待确认');
+  await settled();
+  assert.match(get('.iq-pi-thread').textContent,/实际记录/);
+  assert.equal(calls,1);
+  assert.equal(jobs.size,0);
+ }
+});
+
+test('关闭和切换任务取消轮询请求，忽略过期响应并清除定时器',async t=>{
+ const {w,mount,get,dialog,jobs}=fixture(t,false),requests=[];
+ w.fetch=(url,{signal})=>new Promise(resolve=>requests.push({url,signal,resolve}));
+ mount();
+ mount('分析中','b12345678901');
+ assert.equal(requests.length,2);
+ assert.ok(requests[0].signal.aborted);
+ requests[0].resolve(progress([event(1,'前一任务')]));
+ await settled();
+ assert.doesNotMatch(get('.iq-pi-thread').textContent,/前一任务/);
+ dialog.open=false;await settled();
+ assert.ok(requests[1].signal.aborted);
+ requests[1].resolve(progress([event(1,'已关闭')]));
+ await settled();
+ assert.equal(jobs.size,0);
+ assert.doesNotMatch(get('.iq-pi-thread').textContent,/已关闭/);
+});
+
+test('旧后端仅支持 SSE 时不反复探测，追平游标的正常静默不会中断订阅',async t=>{
+ const {w,mount,get,sources,tick,jobs}=fixture(t),urls=[];
+ w.fetch=async url=>{
+  urls.push(url);
+  return url.includes('/progress?')?missing(url):new Response('',{headers:{'content-type':'text/event-stream; charset=utf-8'}});
+ };
+ mount();
+ sources[0].readyState=2;sources[0].onerror();
+ await settled();tick();
+ sources[1].open();tick();
+ assert.equal(urls.length,2);
+ assert.ok(!sources[1].closed);
+ sources[1].emit(1,'tool','文件 A',{tool:'read'});
+ sources[1].onerror();tick();
+ sources[2].open();tick();
+ assert.equal(jobs.size,0);
+ assert.ok(!sources[2].closed);
+ assert.equal(urls.length,2);
+ assert.match(sources[2].url,/after=1$/);
+ assert.equal(get('.iq-pi-status').textContent,'分析中');
+});
+
+test('先收到结束游标，下一次列表刷新已经跨到新方案时，仍续读新版本',t=>{
+ const {mount,sources,get}=fixture(t);
+ mount();
+ sources[0].emit(1,'result','初版',{version:1});
+ sources[0].end();
+ mount('待确认','a12345678901',{plan:{version:2}});
+ assert.match(sources[1].url,/after=1$/);
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ sources[1].emit(2,'result','第二版',{version:2});
+ sources[1].end();
+ assert.match(get('.iq-pi-thread').textContent,/初版.*第二版/s);
+ assert.equal(get('[data-pi=replay]').hidden,false);
+});
+
+test('列表先更新到新方案时，旧轮询的终态响应不能结束新版读取',async t=>{
+ const {w,mount,get,tick}=fixture(t,false),requests=[];
+ w.fetch=(url,{signal})=>new Promise(resolve=>requests.push({url,signal,resolve}));
+ mount();
+ requests[0].resolve(progress([{...event(3,'初版'),version:1}]));
+ await settled();tick();
+ mount('待确认','a12345678901',{plan:{version:2}});
+ assert.ok(requests[1].signal.aborted);
+ assert.match(requests[2].url,/after=3$/);
+ requests[1].resolve(progress([],false,true));await settled();
+ assert.equal(get('[data-pi=replay]').hidden,true);
+ requests[2].resolve(progress([{...event(4,'第二版'),version:2}],false,true));
+ await settled();
+ assert.match(get('.iq-pi-thread').textContent,/初版.*第二版/s);
+ assert.equal(get('[data-pi=replay]').hidden,false);
+});

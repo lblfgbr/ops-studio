@@ -12,7 +12,7 @@ const clock=time=>Number.isFinite(Date.parse(time))?timeFormat.format(new Date(t
 const expandIcon=wide=>`<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${wide?'M3 12h5v5M8 12l-5 5M17 8h-5V3M12 8l5-5':'M8 3H3v5M3 3l5 5M12 17h5v-5M17 17l-5-5'}"/></svg>`;
 function readEvent(data){
  let row;
- try{row=JSON.parse(data)}catch{return}
+ try{row=typeof data==='string'?JSON.parse(data):data}catch{return}
  if(!Number.isSafeInteger(row?.sequence)||row.sequence<1||!['stage','tool','text','result','error'].includes(row.kind)||
   typeof row.title!=='string'||row.title.length>120||typeof row.body!=='string'||row.body.length>4000||
   typeof row.time!=='string'||!Number.isFinite(Date.parse(row.time))||
@@ -66,7 +66,7 @@ export function createIssuePi({root,esc,icon}){
   const {run,area,conversation:rows,replaying,follow}=s;
   const live=replaying||active(run)&&!s.ended&&analyzing(run);
   const complete=run.plan&&run.plan.version===s.version&&(!analyzing(run)||!active(run));
-  const status=replaying?'回放中':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
+  const status=replaying?'回放中':s.missing?'仅显示任务状态':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
    complete?'分析完成':s.retry?'正在重连':!rows.length&&!s.ended?'读取中':run.state;
   area.querySelector('.iq-pi-status').innerHTML=(status==='分析完成'?icon('check'):'')+esc(status);
   area.querySelector('.iq-stream').classList.toggle('streaming',live&&!s.unavailable);
@@ -81,7 +81,9 @@ export function createIssuePi({root,esc,icon}){
    if(s.ended||s.unavailable){
     s.working.textContent='';
     const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Agent 输出。';
-    s.thread.innerHTML=`<div class="iq-pi-message"><p>${message}当前状态为${esc(run.state)}。</p></div>`+
+    const content=s.missing?`<strong>${esc(agentDisplayText(run.message||run.state))}</strong><p>当前后端缺少执行详情接口。请等所有任务结束后，更新并重启 Ops Studio。</p>`:
+     `<p>${message}当前状态为${esc(run.state)}。</p>`;
+    s.thread.innerHTML=`<div class="iq-pi-message">${content}</div>`+
      (run.plan&&!active(run)?`<div class="iq-pi-message"><strong>已保存的方案 V${esc(run.plan.version)}</strong><p>${esc(run.plan.cause)}</p><p>${esc(run.plan.solution)}</p></div>`:'');
    }else s.working.textContent=s.retry?'连接中断，正在重新读取…':s.stage||'正在读取任务记录…';
   }
@@ -201,61 +203,145 @@ export function createIssuePi({root,esc,icon}){
   }
   controls(s);
  }
+ const path=s=>'/api/issues/runs/'+encodeURIComponent(s.run.seq);
+ const streamUrl=s=>path(s)+'/events?tail=1&after='+s.after;
+ function disconnect(s){
+  win.clearTimeout(s.watch);win.clearTimeout(s.retry);s.retry=null;
+  s.source?.close();s.source=null;
+ }
+ function ready(s){
+  if(s.unavailable&&!s.conversation.length)s.thread.replaceChildren();
+  s.unavailable=false;
+ }
+ function receive(s,row){
+  if(row.sequence<=s.after)return;
+  s.after=row.sequence;s.rows.push(row);s.failures=0;
+  if(row.kind==='stage'){
+   s.stage=row.title;s.stageAt=Date.parse(row.time);
+   elapsed(s);
+  }
+  const taskFailure=row.kind==='error'&&!analyzing(s.run);
+  if(!taskFailure&&(row.kind!=='stage'||introduction(row))){
+   s.conversation.push(row);
+   append(s,row,active(s.run)&&analyzing(s.run));
+  }else s.working.textContent='';
+ }
+ function complete(s){
+  disconnect(s);
+  s.ended=true;s.working.textContent='';controls(s);
+ }
+ function retry(s){
+  if(s.failures>=3){
+   s.unavailable=true;
+   if(!active(s.run)){controls(s);return}
+  }
+  s.retry=win.setTimeout(()=>{
+   s.retry=null;
+   if(current===s&&s.area===find())connect(s);
+  },Math.min(10000,1000*2**s.failures++));
+  controls(s);
+ }
+ // EventSource hides HTTP status. Older servers can have SSE without the
+ // new progress endpoint. Only Fastify's missing *events route* confirms
+ // that the backend lacks execution details, not a missing task or proxy 404.
+ async function missingRoute(response,url){
+  if(response.status!==404)return false;
+  const data=await response.json();
+  return data?.statusCode===404&&data.message==='Route GET:'+url+' not found';
+ }
+ function poll(s){
+  disconnect(s);
+  if(!win.fetch||s.streamOnly){s.unavailable=true;controls(s);return}
+  let timer,request;
+  const reader=s.source={close(){win.clearTimeout(timer);request?.abort()}};
+  async function read(){
+   const controller=request=new win.AbortController();
+   const options={method:'GET',cache:'no-store',signal:controller.signal};
+   const url=path(s)+'/progress?after='+s.after;
+   timer=win.setTimeout(()=>controller.abort(),10000);
+   try{
+    const response=await win.fetch(url,options);
+    if(s.source!==reader)return;
+    if(!response.ok){
+     if(await missingRoute(response,url)&&s.source===reader){
+      const stream=streamUrl(s);
+      const probe=await win.fetch(stream,options);
+      const missing=await missingRoute(probe,stream);
+      if(s.source!==reader)return;
+      if(missing){
+       disconnect(s);s.missing=true;s.unavailable=true;controls(s);return;
+      }
+      if(probe.ok&&probe.headers.get('content-type')?.startsWith('text/event-stream'))s.streamOnly=true;
+     }
+     throw Error('progress');
+    }
+    const page=await response.json();
+    if(s.source!==reader)return;
+    if(!Array.isArray(page?.events)||page.events.length>128||typeof page.more!=='boolean'||
+     typeof page.ended!=='boolean'||page.more&&page.ended)throw Error('page');
+    const rows=page.events.map(readEvent);
+    if(rows.some(row=>!row)||page.more&&!(rows.at(-1)?.sequence>s.after))throw Error('events');
+    win.clearTimeout(timer);
+    ready(s);s.failures=0;
+    for(const row of rows)receive(s,row);
+    if(rows.some(row=>row.kind==='stage'||row.kind==='error'))stages(s);
+    if(page.ended){complete(s);return}
+    controls(s);
+    timer=win.setTimeout(read,page.more?0:2000);
+   }catch{
+    if(s.source!==reader)return;
+    disconnect(s);retry(s);
+   }
+  }
+  void read();
+ }
+ function watch(s,source){
+  if(!win.fetch||s.streamOnly)return;
+  win.clearTimeout(s.watch);
+  s.watch=win.setTimeout(()=>{if(s.source===source)poll(s)},6000);
+ }
  function connect(s){
-  if(!win.EventSource){s.unavailable=true;controls(s);return}
+  if(!win.EventSource)return poll(s);
   let source,opened=false;
-  try{source=s.source=new win.EventSource('/api/issues/runs/'+encodeURIComponent(s.run.seq)+'/events?tail=1&after='+s.after)}
-  catch{s.unavailable=true;controls(s);return}
+  try{source=s.source=new win.EventSource(streamUrl(s))}
+  catch{return poll(s)}
+  // A buffering proxy may forward the headers but never deliver a first row.
+  watch(s,source);
   source.onopen=()=>{
    if(s.source!==source)return;
-   opened=true;s.unavailable=false;
-   if(!s.conversation.length)s.thread.replaceChildren();
-   controls(s);
+   // The cursor may already be caught up. A running command can be quiet
+   // for minutes without producing a new tool or stage event.
+   if(s.after&&active(s.run))win.clearTimeout(s.watch);
+   opened=true;ready(s);controls(s);
   };
   source.onmessage=e=>{
    if(s.source!==source)return;
-   opened=true;
    const row=readEvent(e.data);
    if(!row||row.sequence<=s.after)return;
-   s.after=row.sequence;s.rows.push(row);s.failures=0;
-   if(row.kind==='stage'){
-    s.stage=row.title;s.stageAt=Date.parse(row.time);
-    elapsed(s);
-   }
-   const taskFailure=row.kind==='error'&&!analyzing(s.run);
-   if(!taskFailure&&(row.kind!=='stage'||introduction(row))){
-    s.conversation.push(row);
-    append(s,row,active(s.run)&&analyzing(s.run));
-   }else s.working.textContent='';
+   opened=true;
+   if(active(s.run))win.clearTimeout(s.watch);
+   else watch(s,source);
+   ready(s);receive(s,row);
    if(row.kind==='stage'||row.kind==='error')stages(s);
    controls(s);
   };
   // Earlier revisions can have their own completion rows. Only the server
   // knows when every batch has drained, including an empty history.
   source.addEventListener('end',e=>{
-   if(s.source!==source||e.data!==String(s.after))return;
-   source.close();s.source=null;
-   s.ended=true;s.working.textContent='';controls(s);
+   if(s.source===source&&e.data===String(s.after))complete(s);
   });
   source.onerror=()=>{
    if(s.source!==source)return;
    const closed=source.readyState===2;
-   source.close();s.source=null;
-   if(closed&&!opened&&s.failures>=3){s.unavailable=true;controls(s);return}
-   s.retry=win.setTimeout(()=>{
-    s.retry=null;
-    if(current===s&&s.area===find())connect(s);
-   },Math.min(10000,1000*2**s.failures++));
-   controls(s);
+   if(!s.streamOnly&&(closed&&!opened||s.failures>=2))return poll(s);
+   disconnect(s);retry(s);
   };
  }
  function stop(){
   if(!current)return;
   const s=current;current=null;
-  observer.disconnect();
-  s.source?.close();s.source=null;
-  win.clearInterval(s.clock);
-  win.clearTimeout(s.retry);win.clearTimeout(s.playTimer);finishText(s);
+  observer.disconnect();disconnect(s);
+  win.clearInterval(s.clock);win.clearTimeout(s.playTimer);finishText(s);
  }
  const observer=new win.MutationObserver(()=>{
   if(current&&(!current.area.isConnected||!current.area.closest('#ixdialog[open]')))stop();
@@ -270,13 +356,14 @@ export function createIssuePi({root,esc,icon}){
   if(changed&&s.replaying)replay(s,false);
   if(changed)finishText(s);
   if(initialView(s.run)!==initialView(run))s.view=initialView(run);
-  // A hold or a fast revision can start and finish between two list reads.
-  // Even when both snapshots are idle the cursor may have advanced.
-  if(changed&&!active(s.run)){
-   s.source?.close();s.source=null;
-   win.clearTimeout(s.retry);s.retry=null;
+  // A revision can finish between list reads. Discard the previous reader
+  // even if its final page is still in flight when a newer plan appears.
+  const newer=run.plan?.version!==s.run.plan?.version&&
+   (active(run)||run.plan?.version>(s.rows.at(-1)?.version??0));
+  if(changed&&(!active(s.run)||s.ended&&active(run)||newer)){
+   disconnect(s);s.failures=0;
    if(!s.conversation.length)s.thread.replaceChildren();
-   s.ended=false;s.unavailable=false;s.stage='';
+   s.ended=false;s.unavailable=!!s.missing;s.stage='';
    if(active(run))s.follow=true;
   }
   // Reuse the current thread, including open groups and any partially revealed
@@ -296,7 +383,8 @@ export function createIssuePi({root,esc,icon}){
    s.clock=win.setInterval(()=>elapsed(s),1000);
   }
   observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
-  if(!s.source&&!s.retry&&!s.ended)connect(s);
+  if(changed&&!active(run)&&s.source?.addEventListener)watch(s,s.source);
+  if(!s.source&&!s.retry&&!s.ended&&!s.missing)connect(s);
  }
  root.addEventListener('toggle',e=>{
   const s=current;
