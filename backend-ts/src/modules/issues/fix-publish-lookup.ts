@@ -6,7 +6,8 @@ import {branchName,checkedUrl,repo} from './fix-repositories.js';
 import type {Run} from './fixes.js';
 
 type Task=Pick<Run,'repo'|'branch'|'source'|'sha'>;
-export type PublishLookup={kind:'upload';closedIids?:string[]}|{kind:'opened'|'merged';iid:string;url:string};
+export type PushedBranch=Pick<Task,'branch'|'source'|'sha'>&{closedIids:string[];createAccepted?:true;reportedIid?:string};
+export type PublishLookup={kind:'upload';closedIids?:string[];pushed?:true}|{kind:'opened'|'merged';iid:string;url:string};
 
 const hash=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const columns='iid,state,source_branch,target_branch,sha,diff_refs,web_url,mr_url';
@@ -65,14 +66,23 @@ function checkIdentity(m:MrView,r:Task,target:ReturnType<typeof project>,detail:
  return {iid,kind:m.state};
 }
 
+export async function remoteRepairBranch(r:Pick<Task,'source'|'sha'>,run:Execute){
+ const ref='refs/heads/'+r.source;
+ const remote=(await run(['git','ls-remote','--heads','origin',ref],'核对远端修复分支')).replace(/\r?\n$/,'');
+ if(remote&&(!r.sha||remote!==r.sha+'\t'+ref))throw new FixError('远端修复分支与本地提交不一致，请人工核对');
+ return !!remote;
+}
+
 // Read-only. The caller checks the local workspace and origin before calling this
 // and repeats the lookup after compilation, immediately before a confirmed upload.
-export async function lookupPublish(r:Task,origin:string,run:Execute):Promise<PublishLookup>{
+export async function lookupPublish(r:Task,origin:string,run:Execute,pushed?:PushedBranch):Promise<PublishLookup>{
  const {source,branch,sha}=r;
  if(!branch||branchName.safeParse(branch).data!==branch||
     !source?.startsWith(branch+'_')||!/^[a-zA-Z0-9_]+$/.test(source.slice(branch.length+1))||sha!==''&&!hash.test(sha))
   throw new FixError('任务的分支或提交无效，无法核对远端');
  const target=project(r.repo,origin);
+ if(pushed&&(!sha||pushed.sha!==sha||pushed.source!==source||pushed.branch!==branch||!Array.isArray(pushed.closedIids)))
+  throw mismatch();
  async function read(args:string[],label:string){
   try{return await run(args,label);}
   catch(error){
@@ -80,9 +90,7 @@ export async function lookupPublish(r:Task,origin:string,run:Execute):Promise<Pu
    throw new FixError(label+'失败，请检查连接和访问权限');
   }
  }
- const ref='refs/heads/'+r.source;
- const remote=(await read(['git','ls-remote','--heads','origin',ref],'核对远端修复分支')).replace(/\r?\n$/,'');
- if(remote&&(!r.sha||remote!==r.sha+'\t'+ref))throw new FixError('远端修复分支与本地提交不一致，请人工核对');
+ const remote=await remoteRepairBranch(r,read);
  const query=(args:string[],label:string)=>read(['codehub-cli','mr',...args,'-p',target.name,'--no-cache','--format','json','--columns',columns],label);
  // The CLI has no "all" state. Include other targets and require all three queries to succeed.
  let match:MrView|undefined;
@@ -112,10 +120,11 @@ export async function lookupPublish(r:Task,origin:string,run:Execute):Promise<Pu
  if(match){
   const found=await detail(match);
   if(found.kind==='closed'||!found.url)throw mismatch();
+  if(pushed?.closedIids.includes(found.iid))throw new FixError('核对到原已关闭的 MR 编号，已停止关联，请人工核对');
+  if(pushed?.reportedIid&&pushed.reportedIid!==found.iid)throw new FixError('新建和查询返回的 MR 编号不一致，请人工核对');
   return {kind:found.kind,iid:found.iid,url:found.url};
  }
- if(remote)throw new FixError('远端已有修复分支，未查到对应 MR，请人工核对');
- if(!closed.length)return {kind:'upload'};
+ if(remote&&!pushed)throw new FixError('远端已有修复分支，未查到对应 MR，请人工核对');
  // Recreate only on the exact original commit. Bind the complete, stable set
  // of old numbers to the confirmation and recheck it after compilation.
  const closedIids:string[]=[];
@@ -124,5 +133,8 @@ export async function lookupPublish(r:Task,origin:string,run:Execute):Promise<Pu
   if(found.kind!=='closed')throw mismatch();
   closedIids.push(found.iid);
  }
- return {kind:'upload',closedIids:closedIids.sort((a,b)=>Number(a)-Number(b))};
+ closedIids.sort((a,b)=>Number(a)-Number(b));
+ if(pushed&&JSON.stringify(closedIids)!==JSON.stringify(pushed.closedIids))
+  throw new FixError('推送后已关闭的 MR 记录发生变化，请人工核对');
+ return {kind:'upload',...closedIids.length?{closedIids}:{},...remote?{pushed:true}:{}};
 }

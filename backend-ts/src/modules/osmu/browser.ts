@@ -48,15 +48,16 @@ function onOrigin(url:string,origin:string){
  return parsed.origin===origin&&!parsed.username&&!parsed.password;
 }
 async function launch(signal:AbortSignal,headless=false){
- const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
- if(pin&&(!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
+ const configured=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
+ const pins=configured?configured.split(',').map(value=>value.trim()):[];
+ if(pins.some(pin=>!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
   throw new AccessError('OSMU 公钥指纹配置无效。','web_pin');
  const {chromium}=await import('playwright-core');
- for(const channel of ['msedge','chrome']){
+ for(const channel of headless?['chrome','msedge']:['msedge','chrome']){
   signal.throwIfAborted();
   try{
    return await chromium.launch({channel,chromiumSandbox:true,headless,timeout:15000,
-    args:pin?['--ignore-certificate-errors-spki-list='+pin]:[]});
+    args:pins.length?['--ignore-certificate-errors-spki-list='+pins.join(',')]:[]});
   }catch{/* Do not surface browser diagnostics, URLs or launch arguments. */}
  }
  throw new CollectionError('无法打开 OSMU 窗口，请检查本机 Edge 或 Chrome。');
@@ -91,48 +92,111 @@ function navigationFailure(error:unknown):WebProbeFailure{
  return 'web_connection';
 }
 
-async function verifyLogin(page:Page,tab:Locator){
- // Only a visible, explicit rejection is evidence of failed authentication.
- // A lingering form, a redirect or a missing success marker is inconclusive.
- const rejected=page.getByText(/^\s*(?:认证失败|身份验证失败|(?:(?:用户名|账号|帐号|账户)(?:或|或者|和))?密码(?:错误|不正确)|invalid (?:credentials|username or password)|incorrect username or password|authentication failed)[。.!！]?\s*$/i).first();
- const success=page.locator('#username').waitFor({state:'hidden',timeout:30000})
-  .then(()=>tab.waitFor({timeout:30000})).then(()=>true);
- const denied=rejected.waitFor({state:'visible',timeout:30000}).then(()=>false,()=>success);
- if(!await Promise.race([success,denied]))throw new AccessError('网页认证失败。','web_auth');
+const managementEntry='/adminhomeui/index.html#/data-collection';
+const formControls=['#username','#value','div.loginformbutton'];
+
+function checkLoginOrigin(page:Page,origin:string,signal:AbortSignal){
+ signal.throwIfAborted();
+ if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。','web_origin');
 }
 
-async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},probe?:WebLogin['channel']){
- const business=probe==='business';
- let status=0;
- try{
-  const path=business?new URL(input.url).pathname:'/adminhomeui/index.html#/data-collection';
-  const response=await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:30000});
-  if(probe&&response)status=response.status();
- }catch(error){
-  const reason=navigationFailure(error);
-  if(reason==='web_certificate'||reason==='web_tls')
-   throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。',reason);
-  throw new AccessError('无法连接 OSMU 管理面，本批已停止。',reason);
+function httpFailure(status:number):WebProbeFailure{
+ return status===401?'web_http_auth':status===403?'web_http_denied':status===404?'web_http_missing':
+  status===429?'web_http_limit':status>=500?'web_http_server':'web_http_client';
+}
+
+// Both planes may have a custom entry, the management portal or only a root
+// redirect. Do not carry tokens from a pasted URL into a background probe.
+export function probeAddress(url:URL){
+ const route=/^#\/[\w./-]*$/.test(url.hash)?url.hash:'';
+ return url.origin+url.pathname+route;
+}
+
+async function openProbe(page:Page,origin:string,input:Login){
+ const url=new URL(input.url);
+ const entries=new Set<string>();
+ const configured=probeAddress(url);
+ if(configured!==origin+'/')entries.add(configured);
+ entries.add(origin+managementEntry);
+ entries.add(origin+'/');
+ let failure:WebProbeFailure='web_form';
+ for(const entry of entries){
+  input.signal.throwIfAborted();
+  let response;
+  try{response=await page.goto(entry,{waitUntil:'domcontentloaded',timeout:30000});}
+  catch(error){
+   failure=navigationFailure(error);
+   if(failure==='web_timeout'||failure==='web_connection')continue;
+   break;
+  }
+  checkLoginOrigin(page,origin,input.signal);
+  if(response&&response.status()>=400){
+   failure=httpFailure(response.status());
+   if(failure==='web_http_limit')break;
+   continue;
+  }
+  try{
+   await Promise.all(formControls.map(selector=>page.locator(selector).waitFor({state:'visible',timeout:8000})));
+   return;
+  }catch{failure='web_form';}
  }
- // Playwright resolves HTTP errors normally. Do not enter credentials on
- // an error page or classify a failed navigation as a bad password.
- if(status>=400){
-  const reason=status===401?'web_http_auth':status===403?'web_http_denied':status===404?'web_http_missing':
-   status===429?'web_http_limit':status>=500?'web_http_server':'web_http_client';
-  throw new AccessError('无法访问登录入口。',reason);
- }
- const tab=probe?page.locator('#run-log-tab:visible').or(
+ throw new AccessError('未能打开 OSMU 登录入口。',failure);
+}
+
+const rejection=/认证失败|身份验证失败|密码(?:错误|不正确)(?!时|的情况下)|(?:账号|帐号|账户|用户名)或密码(?:有误|无效)|\b(?:authentication failed|(?:invalid|incorrect) (?:credentials|user(?:name)?|password))\b/i;
+const loginOrError=/(?:login|sign[-_]?in|\/(?:error|forbidden|unauthorized|denied|40[134]|5\d\d)(?:[/.?#]|$))/i;
+
+function pageRoute(address:string){
+ const url=new URL(address);
+ return url.pathname+url.hash.split('?')[0];
+}
+
+async function verifyProbe(page:Page,origin:string,signal:AbortSignal,before:string,landing:{status:number}){
+ const marker=page.locator('#run-log-tab:visible').or(
   page.locator('button:visible,a:visible,[role=button]:visible,[role=menuitem]:visible')
    .filter({hasText:/^\s*(?:退出登录|退出系统|注销|注销登录|log\s*out|sign\s*out)\s*$/i})
- ).first():page.locator('#run-log-tab');
- await page.locator(probe?'#username:visible':'#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
-  .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');});
- const check=()=>{
-  input.signal.throwIfAborted();
-  if(!onOrigin(page.url(),origin))throw new AccessError('OSMU 登录页面地址不匹配，本批已停止。','web_origin');
- };
+ ).first();
+ const form=page.locator('#username:visible,#value:visible,div.loginformbutton:visible').first();
+ let previous='';
+ for(let i=0;i<30;i++){
+  await page.waitForTimeout(500);
+  checkLoginOrigin(page,origin,signal);
+  const current=page.url(),route=pageRoute(current);
+  // A navigation can replace the document between two reads. Never interpret
+  // that transient state, a rejected login or an HTTP error as success.
+  const text=await page.locator('body').innerText({timeout:500}).catch(()=>'');
+  const visible=await form.isVisible();
+  if(rejection.test(text)||visible&&/\b(?:incorrect|invalid)\b/i.test(text))throw new AccessError('网页认证失败。','web_auth');
+  if(landing.status>=400)throw new AccessError('无法打开登录后的页面。',httpFailure(landing.status));
+  if(visible||current!==page.url()){previous='';continue;}
+  if(await marker.isVisible())return;
+  // The business portal may have neither a log tab nor a visible logout
+  // button. Require a stable new same-origin page, not just an absent form.
+  if(route!==pageRoute(before)&&!loginOrError.test(route)&&text.trim()){
+   if(current===previous)return;
+   previous=current;
+  }else previous='';
+ }
+ throw new AccessError('未确认网页登录结果。','web_unverified');
+}
+
+async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},probe=false){
+ if(probe)await openProbe(page,origin,input);
+ else{
+  try{await page.goto(origin+managementEntry,{waitUntil:'domcontentloaded',timeout:30000});}
+  catch(error){
+   const reason=navigationFailure(error);
+   if(reason==='web_certificate'||reason==='web_tls')
+    throw new AccessError('管理面证书验证失败，请检查信任链或预置公钥指纹，本批已停止。',reason);
+   throw new AccessError('无法连接 OSMU 管理面，本批已停止。',reason);
+  }
+  await page.locator('#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
+   .catch(()=>{throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');});
+ }
+ const tab=page.locator('#run-log-tab');
+ const check=()=>checkLoginOrigin(page,origin,input.signal);
  check();
- const needsLogin=!!probe||!await tab.isVisible();
+ const needsLogin=probe||!await tab.isVisible();
  if(needsLogin&&session.submitted){
   // A new page can briefly render the sign-in form while checking its session.
   await tab.waitFor({timeout:10000}).catch(()=>{throw new AccessError('OSMU 会话已失效，本批已停止，未重复登录。');});
@@ -143,10 +207,15 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    await page.locator('#username').fill(input.username);
    check();
    await page.locator('#value').fill(input.password);
+   if(probe)await page.waitForTimeout(500);
    check();
+   const before=page.url(),landing={status:0};
+   if(probe)page.on('response',response=>{
+    if(response.request().isNavigationRequest()&&response.frame()===page.mainFrame())landing.status=response.status();
+   });
    await page.locator('div.loginformbutton').click();
    submitted=true;
-   if(probe)await verifyLogin(page,tab);
+   if(probe)await verifyProbe(page,origin,input.signal,before,landing);
    else await tab.waitFor({timeout:30000});
   }catch(error){
    if(error instanceof AccessError)throw error;
@@ -517,7 +586,7 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
   page.setDefaultTimeout(15000);
   page.on('popup',popup=>{void popup.close().catch(()=>{});});
   stage='web_login';
-  await signIn(page,origin,input,{submitted:false},input.channel);
+  await signIn(page,origin,input,{submitted:false},true);
   return true;
  }catch(error){
   report?.(error instanceof AccessError?error.reason:stage);

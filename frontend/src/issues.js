@@ -604,7 +604,7 @@ function reviewMarkup(){
  const hint=editing?'调整要求后会重新生成方案。':`<details><summary>验证及服务编译通过后提交，创建 MR 并关联问题单。</summary>${checkPolicy}</details>`;
  const footer=`<div role="alert" id="ip-alert" class="iq-hint iq-error">${esc(blockedReason)}</div>
   ${blockedReason?'':'<div class="iq-hint">'+hint+'</div>'}<div class="iq-actions">${actions}</div>`;
- const command=blockedReason||editing?'':taskDrawer.compileField(r.repo,planReview.command??r.compileCommand);
+ const command=blockedReason||editing?'':taskDrawer.compileField(r,planReview.command);
  return taskDrawer.panel(r,{...drawerHeading(r,t,editing),stage:'review',primary:issueDiagnostics.run(r)+adjustment+command+taskDrawer.plan(r,true),source,footer});
 }
 function preserveTyping(dialog){
@@ -656,7 +656,7 @@ async function decidePlan(action){
  }
  const next=action==='approve-next'?nextReview(run):null;
  if(action==='approve-next')action='approve';
- if(action==='approve')Object.assign(body,taskDrawer.compileChoice(panel,run.compileCommand));
+ if(action==='approve')Object.assign(body,taskDrawer.compileChoice(panel,run));
  if(action==='revise'){
   body.note=panel.querySelector('#ip-note').value.trim();
   if(!body.note||body.note===run.note){alert.innerHTML=issueDiagnostics.validation('请先调整修复要求。',{action:'调整方案',id:run.id,seq:run.seq});return;}
@@ -1104,7 +1104,7 @@ root.addEventListener('click',async e=>{
  if(action==='runs'){location.hash='#/runs';return;}
  if(action==='leave-plan')return dismissDetail(root.querySelector('#ixdialog'));
  if(action==='adjust'||action==='cancel-adjust'){
-  if(action==='adjust')planReview.command=root.querySelector('.ip-review [data-publish-command]')?.value;
+  if(action==='adjust')planReview.command=taskDrawer.compileDraft(root.querySelector('.ip-review'));
   planReview.editing=action==='adjust';
   const input=root.querySelector('[data-plan-input]');
   root.querySelector('.ip-review').outerHTML=reviewMarkup();
@@ -1476,7 +1476,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.305 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.306 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

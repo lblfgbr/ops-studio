@@ -915,6 +915,35 @@ test('任务明细保留展开的执行信息，未知 MR 状态仅提示核对�
  assert.match(d.querySelector('.it-info').textContent,/feature\/branch/);
 });
 
+test('确认方案可拖选默认编译命令，混合项目清空自定义后恢复两步且不覆盖 UT 配置',async t=>{
+ const {w,get,open,poll,runs,set,api,writes,path}=await discussionPage(t,{state:'分析中',turns:[]});
+ const command='mvn -B -ntp -U test-compile -DskipTests -Djacoco.skip=true';
+ Object.assign(runs[0],{compileCommand:command.replace(' -U',' -U -s .ci/settings.xml'),compileFromUt:true,
+  compileDefaults:[{dir:'.',command},{dir:'website',command:'mvn clean install'}]});
+ set(0,'待确认',[],discussionPlan(1));
+ await poll();await open();
+ const field=get('textarea[data-publish-command]'),extra=get('.iq-compile-extra');
+ assert.equal(field.value,command);
+ assert.ok(field.hasAttribute('data-inherited'));
+ assert.doesNotMatch(get('.iq-compile-field').textContent,/编译命令示例|复制命令|留空沿用/);
+ assert.match(extra.textContent,/website\//);
+ assert.equal(extra.querySelector('textarea[readonly]').value,'mvn clean install');
+ input(w,field,'mvn test-compile');
+ assert.ok(!field.hasAttribute('data-inherited')&&extra.hidden);
+ input(w,field,'');
+ assert.ok(field.hasAttribute('data-inherited')&&!extra.hidden);
+ assert.equal(field.value,command);
+ assert.equal(field.selectionEnd,command.length);
+ field.blur();
+ field.dispatchEvent(new w.PointerEvent('pointerdown',{pointerType:'mouse',button:0}));
+ assert.equal(field.selectionEnd,0);
+ field.setSelectionRange(0,3);
+ assert.equal(field.value.slice(field.selectionStart,field.selectionEnd),'mvn');
+ api.post=()=>set(0,'执行中',[]);
+ get('[data-fx=approve]').click();await pause();
+ assert.deepEqual(writes,[[path+'/approve',{version:1}]]);
+});
+
 test('发布前只读核对允许取消，确认后只投递一次原任务并展示编译结果',async t=>{
  const {w,d,data,action,poll}=await runList(t,['待核对']);
  const run=Object.assign(data.runs[0],{step:4,sha:'e'.repeat(40),diagnostic:{code:'MR_RESULT_UNKNOWN',hint:'CodeHub 拒绝推送，上传参数数量超过 64 个'}});
@@ -975,7 +1004,7 @@ test('历史 MR 已关闭可确认编译后新建，拒绝错误编号，取消�
  closedIids=['2000'];
  action('publish-check');await pause();
  assert.match(get('.iq-publish').textContent,/MR !2000 已关闭/);
- assert.match(get('.iq-publish').textContent,/本地提交 a{12}/);
+ assert.match(get('.iq-publish').textContent,/用原提交 a{12} 推送修复分支，再创建 MR/);
  assert.match(get('.iq-publish').textContent,/MR !2000 保持关闭/);
  assert.equal(get('[data-publish-confirm]').textContent,'编译并新建 MR');
  get('[data-publish-close]').click();await pause();
@@ -985,6 +1014,41 @@ test('历史 MR 已关闭可确认编译后新建，拒绝错误编号，取消�
  const button=get('[data-publish-confirm]');button.click();button.click();await pause();
  assert.deepEqual(retries,[{token:'test',command}]);
  assert.match(get('.it-callout').textContent,/MR !2001 已创建/);
+});
+
+test('接续已推送分支必须核对完整提交，只确认创建 MR，未改默认命令不写服务配置',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['待核对']);
+ const run=Object.assign(data.runs[0],{step:4,sha:'a'.repeat(40),publishRetry:true});
+ const get=selector=>d.querySelector(selector),original=w.fetch,retries=[];
+ const check={action:'create',token:'checked',title:run.title,description:'修复',command:'',
+  compileDefaults:[{dir:'.',command:'npm run build'}],compileFromUt:false};
+ let result;
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  if(url.endsWith('/publish-check'))return Response.json(result);
+  retries.push(JSON.parse(options.body));
+  return Response.json({ids:[run.seq]});
+ };
+ await poll();action('detail');
+ for(const fields of [{},{sha:'a'.repeat(12)},{sha:'a'.repeat(39)+'b'},{sha:run.sha,closedIids:['bad']}]){
+  result={...check,...fields};
+  action('publish-check');await pause();
+  assert.equal(get('[data-publish-confirm]'),null);
+  get('[data-publish-close]').click();await pause();
+ }
+ result={...check,sha:run.sha};
+ action('publish-check');await pause();
+ assert.match(get('.iq-publish').textContent,/提交 a{12} 一致/);
+ assert.doesNotMatch(get('.iq-publish').textContent,/保持关闭/);
+ get('[data-publish-close]').click();await pause();
+ result.closedIids=['2000'];
+ action('publish-check');await pause();
+ assert.match(get('.iq-publish').textContent,/不重复推送。MR !2000 保持关闭/);
+ assert.equal(get('.iq-publish textarea[data-publish-command][data-inherited]').value,'npm run build');
+ const button=get('[data-publish-confirm]');
+ assert.equal(button.textContent,'编译并继续创建 MR');
+ button.click();button.click();await pause();
+ assert.deepEqual(retries,[{token:'checked'}]);
 });
 
 test('核对命中原 MR 时不编译上传，冲突或回包不全时禁止提交，中断不重放',async t=>{
@@ -1031,14 +1095,17 @@ test('编译失败保留修改或原提交，继续提交可以清空该服务�
  const get=selector=>d.querySelector(selector),original=w.fetch,retries=[];
  w.fetch=async(url,options)=>{
   if(options.method==='GET')return original(url,options);
-  if(url.endsWith('/publish-check'))return Response.json({action:'commit',token:'checked',title:run.title,description:'简短修复',command:'npm run build'});
+  if(url.endsWith('/publish-check'))return Response.json({action:'commit',token:'checked',title:run.title,description:'简短修复',
+   command:'mvn test-compile',compileFromUt:false,compileDefaults:[{dir:'.',command:'npm run build'}]});
   retries.push(JSON.parse(options.body));return Response.json({ids:[run.seq]});
  };
  await poll();action('detail');
  assert.match(get('.issue-diagnostic').textContent,/服务编译失败[\s\S]*尚未提交/);
  action('publish-check');await pause();
  assert.equal(get('[data-publish-confirm]').textContent,'编译并继续提交');
+ assert.equal(get('[data-publish-command]').value,'mvn test-compile');
  input(w,get('[data-publish-command]'),'');
+ assert.equal(get('[data-publish-command][data-inherited]').value,'npm run build');
  get('[data-publish-confirm]').click();await pause();
  assert.deepEqual(retries,[{token:'checked',command:''}]);
  action('publish-check');await pause();

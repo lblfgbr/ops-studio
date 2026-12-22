@@ -342,7 +342,8 @@
 .ix #ixdialog .iq-panel .iq-publish .iq-actions{margin-top:18px}
 .ix #ixdialog .iq-panel .iq-compile-field{margin:12px 0 16px;font-size:13px}
 .ix #ixdialog .iq-panel .iq-compile-field label{display:block;font-weight:500}
-.ix #ixdialog .iq-panel .iq-compile-field input{display:block;margin:6px 0;width:100%;font-weight:400}
-.ix #ixdialog .iq-panel .iq-compile-field small{color:var(--iq-dim);font-size:12px}
-.ix #ixdialog .iq-panel .iq-compile-field details{margin-top:4px;overflow-wrap:anywhere;font-size:12px}
-.ix #ixdialog .iq-panel .iq-compile-field summary{color:var(--iq-green);cursor:pointer}
+.ix #ixdialog .iq-panel .iq-compile-field textarea{display:block;margin:6px 0 5px;width:100%;box-sizing:border-box;min-height:38px;max-height:155px;field-sizing:content;resize:none;overflow-wrap:anywhere;border-radius:6px;font:400 13px/1.55 ui-monospace,Consolas,monospace}
+.ix #ixdialog .iq-panel .iq-compile-field textarea:is([data-inherited],[readonly]){color:#72837b}
+.ix #ixdialog .iq-panel .iq-compile-field small{color:var(--iq-dim);font-size:12px;overflow-wrap:anywhere}
+.ix #ixdialog .iq-panel .iq-compile-extra{margin-top:8px}
+.ix #ixdialog .iq-panel .iq-compile-extra[hidden]{display:none}
