@@ -21,7 +21,8 @@ import {remoteBases,reviewReads,type ReviewScope} from './fix-remote.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
-import {applyReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
+import {applyReview,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {designSnapshots} from './fix-design.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
@@ -387,7 +388,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      previous.message=previous.branch===jobs[0]?.r.branch?'已重新发起分析，旧方案已失效，未执行修复':'目标分支已更换，旧方案已失效，未执行修复';
     }
     save(previous);
-    store.deleteRecord(draftDomain,previous.seq);
+    store.deleteRecord(draftDomain,previous.seq);history.discard(previous.seq);
    }
    for(const {r,info,sources,choice} of jobs){
     if(r.review){
@@ -465,7 +466,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(action==='approve')materials.checkEvidence(info.materials);
     const held=r.state==='已暂缓';
     // Claim this version synchronously before waiting for a worker.
-    r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
+    transaction(()=>{
+     if(action==='approve'&&r.diagnostic?.correction){
+      delete r.diagnostic;
+      history.discard(r.seq);
+     }
+     r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
+    });
     enqueue(r,sources,info,body.data.type==='revise'?{...body.data,held}:{type:'approve'});
    }
    return {ids:[seq]};
@@ -535,6 +542,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  async function work(r:Run,sources:Source[],info:WorkInput|undefined,action:Action,slot?:Round){
   const previous=action.type==='start'?action.previous:undefined;
   const initialTurn=r.discussionTurn;
+  let recovery:ReturnType<typeof history.read>['recovery'];
+  let resumed=false;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
   let incomplete:string|undefined,planned=false;
@@ -565,7 +574,12 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-tree','merge-base'].includes(args[1]!);
-    const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>reads.observe(cwd,path)):undefined;
+    const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>{
+     const multi=sources.length>1&&label.startsWith('Agent 自动纠正');
+     if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
+     else reads.observe(cwd,path);
+    }):undefined;
+    if(pi&&label.startsWith('Agent 自动纠正'))stage(label,'仅核对失败片段，保留其余修改。');
     if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
     let stdout='',observed=false;
@@ -693,12 +707,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      '我会结合问题描述和目标分支的代码，查找原因和需要修改的位置。');
     const dir=sources.length>1?parent:r.dir;
     const discussionContext=()=>action.type==='discuss'||r.discussionTurn!==initialTurn?history.context(r.seq):undefined;
+    const savedRecovery=action.type==='discuss'?history.read(r.seq).recovery:undefined;
     let partial:{answer:string}|(ReturnType<typeof publicAnalysis>&{repo:string})|undefined;
     let analysis:Awaited<ReturnType<typeof discussCode>>;
     for(;;){
      signal.throwIfAborted();
      const discussion=discussionContext();
      const resume=first&&discussion?.接续要求==='';
+     const retry=savedRecovery?.retryable&&discussion?.接续要求===''&&/^(继续|继续分析|接着分析)[。！!]*$/.test(discussion.本轮消息)
+      &&r.discussionTurn===initialTurn?savedRecovery:undefined;
+     resumed=!!retry;
      const context=()=>{
       signal.throwIfAborted();checkEvidence(names);
       if(!info.agent&&first){
@@ -706,14 +724,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
        saveInput(r,info);
       }
       return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,
-       上次详细设计:lastDesign,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&action.type!=='discuss'?true:undefined});
+       上次详细设计:lastDesign,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&(action.type!=='discuss'||savedRecovery&&discussion.接续要求==='')?true:undefined});
      };
      const inbox=slot?discussionInbox():undefined;
      if(slot&&inbox)slot.inbox=inbox;
      let result:typeof analysis|undefined;
      try{
       result=await withKnowledgeChannel(search,signal,async env=>{
-       if(discussion&&!resume)return discussCode(dir,run,context,names,env);
+       if(retry)return continueReview(dir,run,names,retry.candidate,inbox);
+       if(discussion&&(!resume||savedRecovery))return discussCode(dir,run,context,names,env,inbox);
        if(inbox)return liveReview(dir,run,context,names,env,inbox);
        return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
       },inbox?.subscribe);
@@ -735,7 +754,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      stage('接续分析','已保留前面核实的资料，正在结合补充消息分析。');
     }
     const current=discussionContext();
-    const instruction=current?.接续要求??current?.本轮消息;
+    const instruction=resumed?savedRecovery?.instruction:current?.接续要求??current?.本轮消息;
     if('answer' in analysis){
      if(!slot)throw new FixError('缺少讨论轮次');
      slot.reply=analysis.answer;
@@ -743,10 +762,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      r.message=r.plan?'已答复，保留原方案':'已答复，等待补充';
      stage('Agent 已答复',r.message);return;
     }
+    if(analysis.attempts||analysis.escaped){
+     const summary=[analysis.attempts?'已自动纠正 '+analysis.attempts+' 次':'',analysis.escaped?'已保留 '+analysis.escaped+' 处国际化资源转义':''].filter(Boolean).join('，');
+     stage('方案校验通过',summary+'。');
+     log('plan_correction',{attempts:analysis.attempts,escaped:analysis.escaped,validated:true});
+    }
     const selected=bases.find(base=>base.name===analysis.repo);
     if(!selected)throw new FixError('分析未定位到唯一的关联仓库');
     version=(r.plan?.version??0)+1;
     const next:Run={...r,repo:selected.name,dir:resolve(parent,selected.name)};
+    if(next.diagnostic?.correction)delete next.diagnostic;
     if(instruction){
      const updated=[action.type==='revise'?'':r.note,instruction].filter(Boolean).join('\n');
      // The input summary field has a 4,000 character limit. Full messages
@@ -765,7 +790,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(r.plan)next.previousPlan=r.plan;
      next.plan={...analysis.summary,baseSha:selected.sha,version,repo:selected.name,hasDesign:true};
      designs.write({...publicAnalysis(analysis.summary),...analysis.detail,seq:r.seq,repo:selected.name,baseSha:selected.sha,version});
-     const inputs=reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
+     // A resumed draft may depend on reads made in the earlier turn.
+     // Keep the strict remote-baseline check when that read set is incomplete.
+     const inputs=resumed?[]:reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
      store.putRecord(draftDomain,r.seq,{...analysis.draft,scope:inputs,binding:bind(next,sources,info,bases,inputs)});
      stage('方案 V'+version+' 已生成','计划修改 '+next.plan.files.length+' 个文件，等待确认。');
      next.state='待确认';next.message='只读分析完成，等待确认方案';
@@ -842,6 +869,20 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     stage('本轮已停止',r.message);return;
    }
    reason=failureReason(error,signal.aborted);
+   if(error instanceof CorrectionBlocked&&!signal.aborted&&slot){
+    const detail=error.correction;
+    const prior=history.read(r.seq);
+    const instruction=resumed?prior.recovery?.instruction:action.type==='revise'?action.note:
+     action.type==='discuss'||r.discussionTurn!==initialTurn?history.context(r.seq).本轮消息:'';
+    recovery={candidate:error.candidate,instruction:instruction??'',retryable:error.retryable};
+    r.state=slot.restore;
+    r.diagnostic=diagnosis(r,reason,true,failedCommand,reports,undefined,detail);
+    r.message=r.plan?'新草案待修正，保留原方案':'已保留分析草案，可发送消息继续修正';
+    slot.reply=error.reply;
+    log('plan_correction',{index:detail.index,matches:detail.matches,attempts:detail.attempts,validated:false,reason});
+    stage('方案待修正',describeCorrection(detail));
+    return;
+   }
    // A stale baseline cannot be fixed by resending a chat message. Keep the
    // original history, but expose the existing manual reanalysis action.
    const changed=action.type==='discuss'&&!r.plan&&error instanceof FixError&&/已变化|已变更|工作区有其他改动/.test(error.message);
@@ -852,7 +893,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    const analyzing=r.state==='分析中';
    r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2?'UT 失败':'失败';
-   const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined);
+   const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined,
+    error instanceof CorrectionBlocked?error.correction:undefined);
    r.message=diagnostic.hint?reason+' · '+diagnostic.hint:reason;
    if(automatic&&r.mrRecovery){
     // Keep the original failure and a separate safe explanation of the last check.
@@ -872,7 +914,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      else if(r.step===5)stage(r.state,r.message);
      if(slot){
       const status=slot.intent??(signal.aborted?'interrupted':reason?'failed':'answered');
-      history.finish(r,status,slot.reply);
+      history.finish(r,status,slot.reply,recovery);
      }
      if(r.review&&!pending(r))store.deleteRecord(draftDomain,r.seq);
     });
