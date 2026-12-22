@@ -951,6 +951,42 @@ test('发布前只读核对允许取消，确认后只投递一次原任务并�
  assert.match(get('.it-callout').textContent,/MR !123 已创建/);
 });
 
+test('历史 MR 已关闭可确认编译后新建，拒绝错误编号，取消和重复点击不重复上传',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['待核对']);
+ const run=Object.assign(data.runs[0],{step:4,sha:'a'.repeat(40),publishRetry:true});
+ const get=selector=>d.querySelector(selector),original=w.fetch,retries=[];
+ let closedIids;
+ const command='mvn test-compile';
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  if(url.endsWith('/publish-check'))return Response.json({action:'recreate',closedIids,token:'test',title:run.title,description:'修复',command:''});
+  retries.push(JSON.parse(options.body));
+  Object.assign(run,{state:'已创建 MR',step:5,iid:'2001',publishRetry:false});
+  return Response.json({ids:[run.seq]});
+ };
+ await poll();action('detail');
+ for(const ids of [undefined,[],['<img>'],['2000','2000']]){
+  closedIids=ids;
+  action('publish-check');await pause();
+  assert.equal(get('[data-publish-confirm]'),null);
+  assert.equal(get('.iq-publish img'),null);
+  get('[data-publish-close]').click();await pause();
+ }
+ closedIids=['2000'];
+ action('publish-check');await pause();
+ assert.match(get('.iq-publish').textContent,/MR !2000 已关闭/);
+ assert.match(get('.iq-publish').textContent,/本地提交 a{12}/);
+ assert.match(get('.iq-publish').textContent,/MR !2000 保持关闭/);
+ assert.equal(get('[data-publish-confirm]').textContent,'编译并新建 MR');
+ get('[data-publish-close]').click();await pause();
+ assert.deepEqual(retries,[]);
+ action('publish-check');await pause();
+ input(w,get('[data-publish-command]'),command);
+ const button=get('[data-publish-confirm]');button.click();button.click();await pause();
+ assert.deepEqual(retries,[{token:'test',command}]);
+ assert.match(get('.it-callout').textContent,/MR !2001 已创建/);
+});
+
 test('核对命中原 MR 时不编译上传，冲突或回包不全时禁止提交，中断不重放',async t=>{
  const {w,d,data,action,poll}=await runList(t,['待核对']);
  const run=Object.assign(data.runs[0],{step:4,sha:'a'.repeat(40),publishRetry:true});

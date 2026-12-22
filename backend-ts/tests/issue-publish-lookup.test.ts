@@ -76,7 +76,7 @@ test('查询失败、空白、解析错误、部分列表和重复候选均不�
 
 test('打开、已合入和已关闭的查询都要成功，状态互斥且与查询条件一致',async()=>{
  const merged=JSON.stringify([{...mr,state:'merged'}]),closed=JSON.stringify([{...mr,state:'closed'}]);
- await assert.rejects(lookup({list:'[]',closed}).result,/已关闭/);
+ await assert.rejects(lookup({list:'[]',closed}).result,blocked);
  for(const value of [{merged},{closed},{list:'[]',merged,closed},{list:'[]',merged:closed},
   {list:'[]',closed:merged},{merged:'null'},{closed:'private-output'},{list:'[]',closed:'{}'}]){
   const {calls,result}=lookup(value);
@@ -84,6 +84,53 @@ test('打开、已合入和已关闭的查询都要成功，状态互斥且与�
   assert.ok(!calls.some(args=>args[2]==='view'));
  }
  for(const fail of [2,3,4])await assert.rejects(lookup({fail,list:'[]'}).result,blocked);
+});
+
+const prior={iid:2000,state:'closed',source_branch:task.source,target_branch:task.branch};
+const history={list:'[]',closed:JSON.stringify([prior])};
+const oldDetail={...prior,sha:task.sha,diff_refs:{head_sha:task.sha}};
+test('已关闭列表省略 SHA 时必须查详情，原提交匹配且远端无分支才能提议新建',async()=>{
+ for(const detail of [oldDetail,{...oldDetail,sha:undefined}]){
+  const {calls,result}=lookup({...history,detail:JSON.stringify(detail)});
+  assert.deepEqual(await result,{kind:'upload',closedIids:['2000']});
+  assert.deepEqual(calls[4]!.slice(0,4),['codehub-cli','mr','view','2000']);
+  assert.ok(calls.every(args=>args[1]==='ls-remote'||['list','view'].includes(args[2]??'')));
+ }
+});
+test('关闭记录未确认、提交不一致、已锁定、同名远端分支或无原提交时不允许新建',async()=>{
+ const detail=JSON.stringify(oldDetail);
+ for(const item of [prior,{...oldDetail,sha:'c'.repeat(40)},{...oldDetail,diff_refs:{head_sha:'c'.repeat(40)}},
+  {...oldDetail,target_branch:'other'},{...oldDetail,source_branch:'other'},{...oldDetail,iid:2001},
+  {...oldDetail,state:'opened'},{...oldDetail,state:'locked'},{...oldDetail,web_url:url},
+  {...oldDetail,source_project_id:7,target_project_id:8}]){
+  await assert.rejects(lookup({...history,detail:JSON.stringify(item)}).result,blocked);
+ }
+ for(const options of [{git:head},{r:{...task,sha:''}},{fail:5},{detail:'null'},
+  {closed:JSON.stringify([prior,prior])},{closed:JSON.stringify(Array.from({length:100},(_,i)=>({...prior,iid:i+1})))}])
+  await assert.rejects(lookup({...history,detail,...options}).result,blocked);
+});
+test('多条已关闭记录都要回读并稳定排序，任何一条状态改变均阻止新建',async()=>{
+ const closed=[{...prior,iid:2002},prior];
+ let locked=false;
+ const run:Execute=async args=>{
+  if(args[0]==='git')return '';
+  if(args[2]==='list')return JSON.stringify(args[4]==='closed'?closed:[]);
+  const iid=Number(args[3]);
+  return JSON.stringify({...oldDetail,iid,...locked&&iid===2000?{state:'locked'}:{}});
+ };
+ assert.deepEqual(await lookupPublish(task,origin,run),{kind:'upload',closedIids:['2000','2002']});
+ locked=true;
+ await assert.rejects(lookupPublish(task,origin,run),/已锁定/);
+});
+
+test('独立的已关闭记录不妨碍接管同一提交的唯一打开或已合入 MR',async()=>{
+ const {closed}=history;
+ assert.deepEqual(await lookup({closed}).result,opened);
+ const merged={...mr,state:'merged'};
+ assert.deepEqual(await lookup({...history,merged:JSON.stringify([merged]),detail:JSON.stringify(merged)}).result,
+  {...opened,kind:'merged'});
+ await assert.rejects(lookup({closed,detail:JSON.stringify({...mr,sha:undefined})}).result,blocked);
+ await assert.rejects(lookup({closed,merged:JSON.stringify([{...merged,iid:42}])}).result,blocked);
 });
 
 test('同名孤立分支、提交不一致、多条引用和目标分支错误均禁止上传或接管',async()=>{

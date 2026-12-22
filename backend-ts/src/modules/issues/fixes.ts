@@ -545,8 +545,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const token=randomUUID(),build=remote.kind==='upload'?serviceCommandSnapshot(store,r.repo):{command:'',fromUt:false};
    const details=metadata(r);
    previews.set(seq,{token,expires:Date.now()+300000,state,publication,build});
-   return {...details,token,command:build.command,...remote.kind==='upload'?{action:r.sha?'upload':'commit'}:
-    {action:remote.kind==='opened'?'attach':'merged',iid:remote.iid}};
+   const response={...details,token,command:build.command};
+   if(remote.kind!=='upload')return {...response,action:remote.kind==='opened'?'attach':'merged',iid:remote.iid};
+   if(remote.closedIids)return {...response,action:'recreate',closedIids:remote.closedIids};
+   return {...response,action:r.sha?'upload':'commit'};
   }catch(error){throw fail('核对未通过，'+failureReason(error));}
  });
  app.post(base+'/:seq/publish-retry',async(req,reply)=>{
@@ -716,7 +718,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     log('command_end',{tool,label,durationMs:Date.now()-started,...outcome});
     if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||pi&&!reply){
      failedCommand={tool,operation,exitCode:outcome.exitCode,timedOut:outcome.timedOut,...(outcome.hint?{hint:outcome.hint}:{})};
-    }else if(operation!=='核对已有MR')failedCommand=undefined;
+    }else if(failedCommand?.operation!=='上传 CodeHub MR'||!['核对已有MR','核对远端修复分支','核对远端 MR 详情'].includes(operation)){
+     // Successful read-only checks must not erase the original upload diagnostic.
+     failedCommand=undefined;
+    }
     if(pi&&result.outputTruncated)throw new FixError('Agent 输出超过 60 万字符，请缩小修复范围');
     if(pi&&result.terminationReason==='timeout')throw new FixError('Agent 分析超过 30 分钟，请缩小修复范围');
     if(result.exitCode!==0&&args[0]==='codehub-cli'&&/^配置MR(reviewers|approvers|assignees)$/.test(label)&&!outcome.timedOut&&!outcome.truncated)
@@ -766,7 +771,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      await inspectPublication(r,run,action.publication);
     }
     stage('推送并创建 MR','已复核原提交及远端，正在上传。');
-    await publish(r,run,checkpoint.origin,{type:'upload'},config,store,save,log);
+    const upload=remote.closedIids?{type:'recreate' as const,closedIids:remote.closedIids}:{type:'upload' as const};
+    await publish(r,run,checkpoint.origin,upload,config,store,save,log);
     return;
    }
    if(!info)throw new FixError('缺少问题单信息');

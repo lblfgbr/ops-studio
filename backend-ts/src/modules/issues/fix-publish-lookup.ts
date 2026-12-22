@@ -6,11 +6,12 @@ import {branchName,checkedUrl,repo} from './fix-repositories.js';
 import type {Run} from './fixes.js';
 
 type Task=Pick<Run,'repo'|'branch'|'source'|'sha'>;
-export type PublishLookup={kind:'upload'}|{kind:'opened'|'merged';iid:string;url:string};
+export type PublishLookup={kind:'upload';closedIids?:string[]}|{kind:'opened'|'merged';iid:string;url:string};
 
 const hash=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const columns='iid,state,source_branch,target_branch,sha,diff_refs,web_url,mr_url';
 const invalid=()=>new FixError('远端 MR 信息不完整，无法确认上传结果，请人工核对');
+const locked=()=>new FixError('远端 MR 已锁定，请人工核对');
 const mismatch=()=>new FixError('远端 MR 与任务的仓库、分支或提交不一致，请人工核对');
 
 function project(repoName:string,origin:string){
@@ -48,9 +49,12 @@ function checkIdentity(m:MrView,r:Task,target:ReturnType<typeof project>,detail:
  if(!iid||!/^[1-9]\d{0,11}$/.test(iid)||!m.state||!m.source_branch||!m.target_branch||m.error||m.errors)throw invalid();
  if(m.source_branch!==r.source||m.target_branch!==r.branch||
     m.source_project_id!==undefined&&m.target_project_id!==undefined&&m.source_project_id!==m.target_project_id)throw mismatch();
+ if(m.state==='locked')throw locked();
  const urls=[m.web_url,m.mr_url].filter(v=>v!==undefined);
  const shas=[m.sha,m.diff_refs?.head_sha].filter(v=>v!==undefined);
- if(detail&&(!urls.length||!shas.length))throw invalid();
+ // Closed records are never linked or opened. Their detail still needs an
+ // exact commit even if CodeHub does not supply a web URL.
+ if(detail&&(!shas.length||m.state!=='closed'&&!urls.length))throw invalid();
  if(!r.sha||shas.some(sha=>sha!==r.sha))throw mismatch();
  for(const value of urls){
   const url=URL.parse(value);
@@ -58,7 +62,6 @@ function checkIdentity(m:MrView,r:Task,target:ReturnType<typeof project>,detail:
      !['/','/-/'].some(separator=>value.replace(/\/$/,'')===url.origin+'/'+target.name+separator+'merge_requests/'+iid))
    throw mismatch();
  }
- if(m.state!=='opened'&&m.state!=='merged')throw new FixError('远端 MR 已关闭或锁定，请人工核对');
  return {iid,kind:m.state};
 }
 
@@ -83,20 +86,43 @@ export async function lookupPublish(r:Task,origin:string,run:Execute):Promise<Pu
  const query=(args:string[],label:string)=>read(['codehub-cli','mr',...args,'-p',target.name,'--no-cache','--format','json','--columns',columns],label);
  // The CLI has no "all" state. Include other targets and require all three queries to succeed.
  let match:MrView|undefined;
+ const closed:MrView[]=[],seen=new Set<string>();
  for(const state of ['opened','merged','closed']){
   const items=parse(list,await query(['list','--state',state,'--source-branch',source,'--limit','100'],'核对已有MR'));
-  if(!items.length)continue;
-  if(match||items.length!==1)throw new FixError('修复分支匹配到多个 MR，请人工核对');
-  if(items[0]?.state!==state)throw invalid();
-  match=items[0];
+  // A full page cannot prove that the confirmation covers the entire history.
+  if(items.length>=100)throw invalid();
+  for(const item of items){
+   if(item.state==='locked')throw locked();
+   if(item.state!==state||!item.iid)throw invalid();
+   if(seen.has(item.iid)||state!=='closed'&&match)
+    throw new FixError('修复分支匹配到多个 MR，请人工核对');
+   seen.add(item.iid);
+   if(state==='closed')closed.push(item);
+   else match=item;
+  }
  }
- if(!match){
-  if(remote)throw new FixError('远端已有修复分支，未查到对应 MR，请人工核对');
-  return {kind:'upload'};
+ async function detail(item:MrView){
+  const candidate=checkIdentity(item,r,target,false);
+  const view=parse(mrSchema,await query(['view',candidate.iid],'核对远端 MR 详情'));
+  const found=checkIdentity(view,r,target,true);
+  if(found.iid!==candidate.iid||found.kind!==candidate.kind)throw mismatch();
+  return {...found,url:view.web_url??view.mr_url};
  }
- const candidate=checkIdentity(match,r,target,false);
- const view=parse(mrSchema,await query(['view',candidate.iid],'核对远端 MR 详情'));
- const found=checkIdentity(view,r,target,true);
- if(found.iid!==candidate.iid||found.kind!==candidate.kind)throw mismatch();
- return {...found,url:view.web_url??view.mr_url!};
+ // A distinct, previously closed MR is not a second open or merged MR.
+ if(match){
+  const found=await detail(match);
+  if(found.kind==='closed'||!found.url)throw mismatch();
+  return {kind:found.kind,iid:found.iid,url:found.url};
+ }
+ if(remote)throw new FixError('远端已有修复分支，未查到对应 MR，请人工核对');
+ if(!closed.length)return {kind:'upload'};
+ // Recreate only on the exact original commit. Bind the complete, stable set
+ // of old numbers to the confirmation and recheck it after compilation.
+ const closedIids:string[]=[];
+ for(const item of closed){
+  const found=await detail(item);
+  if(found.kind!=='closed')throw mismatch();
+  closedIids.push(found.iid);
+ }
+ return {kind:'upload',closedIids:closedIids.sort((a,b)=>Number(a)-Number(b))};
 }
