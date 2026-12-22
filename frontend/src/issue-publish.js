@@ -13,15 +13,23 @@ export function compileChoice(container,saved){
 
 // The check is read-only. Keep its proof in this dialog's closure, never in markup or logs.
 function proposal(run,check,esc){
- const {action,iid,title,description,token}=check;
- const existing=action==='attach'||action==='merged',create=action==='commit';
- if(!['attach','merged','commit','upload'].includes(action)||typeof token!=='string'||!token.trim()||
+ const {action,iid,title,description,token,closedIids}=check;
+ const existing=action==='attach'||action==='merged',create=action==='commit',recreate=action==='recreate';
+ if(!['attach','merged','commit','upload','recreate'].includes(action)||typeof token!=='string'||!token.trim()||
     typeof title!=='string'||!title.trim()||(existing?!/^[1-9]\d{0,11}$/.test(iid):typeof description!=='string'||!description.trim()||typeof check.command!=='string'||iid))return;
+ if(recreate){
+  if(!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(run.sha)||!Array.isArray(closedIids)||!closedIids.length||
+     closedIids.length>=100||new Set(closedIids).size!==closedIids.length||
+     !closedIids.every(id=>typeof id==='string'&&/^[1-9]\d{0,11}$/.test(id)))return;
+ }else if(closedIids!==undefined)return;
+ const history=recreate?'MR !'+closedIids.join('、!'):'';
  const merged=action==='merged';
- const ok=merged?'同步已合入状态':existing?'关联并同步标题':create?'编译并继续提交':'编译并重试上传';
- const result=existing?'已找到同一提交的 MR !'+iid+'，目标分支和提交均一致。':
+ const ok=recreate?'编译并新建 MR':merged?'同步已合入状态':existing?'关联并同步标题':create?'编译并继续提交':'编译并重试上传';
+ const result=recreate?history+' 已关闭。未找到远端修复分支，也没有打开或已合入的 MR。':
+  existing?'已找到同一提交的 MR !'+iid+'，目标分支和提交均一致。':
   (create?'本地修改与已验证内容一致。':'本地提交 '+esc(run.sha?.slice(0,12))+' 已核对。')+'未找到远端修复分支或 MR。';
- const next=merged?'原 MR 已合入。只同步本地任务状态，不修改远端。':
+ const next=recreate?'确认后重新核对并编译。通过后沿用原分支和本地提交 '+esc(run.sha.slice(0,12))+'，尝试创建新 MR 并关联问题单。'+history+' 保持关闭。':
+  merged?'原 MR 已合入。只同步本地任务状态，不修改远端。':
   existing?'仅关联问题单、同步标题并补齐人员配置，不会重新上传。':
   '重新核对后编译服务。通过后'+(create?'提交现有修改':'复用原提交')+'，上传一次并创建 MR，关联问题单并核对人员配置。';
  return {ok,copy:`<span class="iv-tag iv-good">只读核对通过</span><p>${result}</p>

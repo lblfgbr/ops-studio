@@ -79,8 +79,9 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   compiles:0,compileArgs:new Array<string[]>(),compileFail:false,commitFail:false,uploadFail:false,emptyEdits:false,omitImages:false,hasScreenshots:false,
   imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
- const hooks:{beforeClone?:(target:string,signal:AbortSignal)=>Promise<void>}={};
+ const hooks:{beforeClone?:(target:string,signal:AbortSignal)=>Promise<void>;afterCompile?:()=>void;afterUpload?:()=>void}={};
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:'',
+  closed:new Map<number,string>(),number:0,reported:0,duplicate:false,requests:new Array<string[]>(),
   uploadArgs:new Array<string>(),manual:false,linked:true,title,issueTitle:title,setup:new Array<string[]>(),warnings:false,missingViewSha:false};
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
@@ -160,6 +161,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
    if(args.includes('test-compile')){
     state.compiles++;
     state.compileArgs.push([...args]);
+    hooks.afterCompile?.();
     return state.compileFail?{exitCode:1,output:'compilation failure private-compile'}:ok({});
    }
    state.tests++;
@@ -170,12 +172,20 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
    return ok({});
   }
   assert.equal(args[1],'mr');
+  mr.requests.push([...args]);
   if(args[2]==='upload'){
    state.uploads++;mr.sha=await git(cwd,'rev-parse','HEAD');mr.members=new Set(options.existing);
    mr.uploadArgs=[...args];
    if(state.uploadFail)return {exitCode:1,output:'remote: too many arguments: max 64\nprivate-output token=private-token'};
+   hooks.afterUpload?.();
+   if(mr.reported)return ok({iid:mr.reported});
   }
-  const iid=8+state.uploads;
+  const iid=mr.number||8+state.uploads;
+  if(args[2]==='view'&&mr.closed.has(Number(args[3]))){
+   const number=Number(args[3]),sha=mr.closed.get(number)!;
+   return checked(ok({iid:number,state:'closed',source_branch:source,target_branch:'main',sha,diff_refs:{head_sha:sha},
+    web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+number}));
+  }
   if(args[2]==='update'){
    assert.equal(args[3],String(iid));
    const value=args[5]!;
@@ -199,7 +209,11 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   if(args[2]==='list'){
    const requested=args[args.indexOf('--state')+1]!;
    assert.ok(['opened','merged','closed'].includes(requested));
-   return checked(ok(mr.manual&&requested===result.state?[result]:[]));
+   // The list response may omit the SHA even when explicitly requested.
+   if(requested==='closed'&&mr.closed.size)
+    return checked(ok([...mr.closed.keys()].map(iid=>({iid,state:'closed',source_branch:source,target_branch:'main'}))));
+   if(!mr.manual||requested!==result.state)return checked(ok([]));
+   return checked(ok(mr.duplicate?[result,{...result,iid:iid+1,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+(iid+1)}]:[result]));
   }
   if(args[2]==='view')return checked(ok(mr.missingViewSha?{...result,sha:undefined}:result));
   return ok(result);
@@ -312,7 +326,7 @@ async function publicationFailure(t:TestContext,failure:'compileFail'|'commitFai
  async function preview(action:string){
   const res=await check();
   assert.equal(res.statusCode,200,res.body);
-  const plan=res.json<{action:string;token:string;title:string;description:string;iid?:string;command:string}>();
+  const plan=res.json<{action:string;token:string;title:string;description:string;iid?:string;command:string;closedIids?:string[]}>();
   assert.equal(plan.action,action);
   assert.ok(plan.token);
   return plan;
@@ -352,6 +366,88 @@ test('上传参数超限时保留诊断，旧任务远端无分支和 MR 经确�
  assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-D')+1],plan.description);
  assert.equal((await retry(plan.token)).statusCode,409);
 });
+
+async function closedPublication(t:TestContext){
+ const f=await publicationFailure(t,'uploadFail');
+ const {run,store,mr,state,hooks}=f;
+ store.deleteRecord(publicationDomain,run.seq);
+ mr.closed.set(2000,run.sha);
+ mr.linked=false;mr.requests.length=0;
+ hooks.afterUpload=()=>{mr.number=2001;mr.manual=true;};
+ const plan=await f.preview('recreate');
+ assert.deepEqual(plan.closedIids,['2000']);
+ assert.ok(mr.requests.some(args=>args[2]==='view'&&args[3]==='2000'));
+ assert.ok(mr.requests.every(args=>args[2]==='list'||args[2]==='view'));
+ assert.deepEqual([state.compiles,state.uploads],[1,1]);
+ return {...f,plan};
+}
+
+test('旧任务仅有已关闭 MR 且远端分支不存在，确认后重新编译原提交并只关联回读到的新 MR',async t=>{
+ const {state,mr,run,plan,retry,wait}=await closedPublication(t);
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.iid,'2001');assert.equal(done.sha,run.sha);
+ assert.equal(await git(run.dir,'rev-parse','HEAD'),run.sha);
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,2,2]);
+ assert.ok(!mr.calls.includes('git commit')&&!mr.uploadArgs.includes('--force'));
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('--br')+1],source);
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-T')+1],plan.title);
+ const upload=mr.requests.findIndex(args=>args[2]==='upload');
+ const update=mr.requests.findIndex(args=>args[2]==='update');
+ assert.ok(upload>=0&&update>upload);
+ const reads=mr.requests.slice(upload+1,update);
+ assert.deepEqual(new Set(reads.filter(args=>args[2]==='list').map(args=>args[args.indexOf('--state')+1])),
+  new Set(['opened','merged','closed']));
+ assert.ok(reads.some(args=>args[2]==='view'&&args[3]==='2001'));
+ assert.ok(mr.requests.filter(args=>args[2]==='update').every(args=>args[3]==='2001'));
+ assert.deepEqual(mr.setup,[['--e2e-issues',item.id]]);
+ assert.equal((await retry(plan.token)).statusCode,409);
+});
+
+test('重建上传被拒绝，成功回读已关闭记录后仍保留上传原因，不自动重复提交',async t=>{
+ const {state,mr,run,plan,retry,wait}=await closedPublication(t);
+ state.uploadFail=true;
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const stopped=await wait(run.seq);
+ assert.equal(stopped.state,'待核对',stopped.message);
+ assert.match(stopped.diagnostic?.hint??'',/64/);
+ assert.equal(stopped.diagnostic?.operation,'上传 CodeHub MR');
+ assert.equal(stopped.publishRetry,true);
+ assert.equal(state.uploads,2);
+ assert.deepEqual(mr.setup,[]);
+ assert.doesNotMatch(JSON.stringify([stopped,mr.events]),/private-output|private-token/);
+});
+
+test('确认重建 MR 后编译期间已关闭编号变化，旧确认不能继续上传',async t=>{
+ const {state,mr,run,hooks,plan,retry,wait}=await closedPublication(t);
+ hooks.afterCompile=()=>{mr.closed.delete(2000);mr.closed.set(2002,run.sha);};
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const stopped=await wait(run.seq);
+ assert.equal(stopped.state,'待核对',stopped.message);
+ assert.deepEqual([state.compiles,state.uploads],[2,1]);
+ assert.ok(!mr.calls.includes('git commit')&&!mr.calls.includes('codehub-cli mr update'));
+});
+
+for(const outcome of ['旧编号','查无新 MR','多个新 MR','与上传回包不同的编号'])
+ test('重建 MR 上传后回读到'+outcome+'，保留待核对且不关联或重复上传',async t=>{
+  const {state,mr,run,hooks,plan,retry,wait}=await closedPublication(t);
+  hooks.afterUpload=()=>{
+   mr.number=outcome==='旧编号'?2000:2001;
+   if(outcome==='旧编号')mr.closed.delete(2000);
+   if(outcome==='与上传回包不同的编号')mr.reported=2002;
+   mr.manual=outcome!=='查无新 MR';mr.duplicate=outcome==='多个新 MR';
+  };
+  assert.equal((await retry(plan.token)).statusCode,200);
+  const stopped=await wait(run.seq);
+  assert.equal(stopped.state,'待核对',stopped.message);
+  assert.equal(stopped.iid,'');assert.equal(stopped.url,'');
+  assert.equal(stopped.sha,run.sha);assert.equal(stopped.publishRetry,true);
+  assert.equal(stopped.diagnostic?.code,'MR_RESULT_UNKNOWN');
+  assert.deepEqual([state.compiles,state.uploads],[2,2]);
+  assert.ok(!mr.calls.includes('git commit')&&!mr.calls.includes('codehub-cli mr update'));
+  assert.equal((await retry(plan.token)).statusCode,409);
+ });
 
 test('JS 初始化生成的清单须匹配编译快照，不能借忽略规则替换构建入口',async t=>{
  const {run,store,check,preview}=await publicationFailure(t,'uploadFail');

@@ -5,7 +5,7 @@ import {type AutoUtTask,mrUploadCommand} from '../autout/autout.js';
 import {issueTitle,mrIid,parseMr} from '../autout/mr-codehub.js';
 import {type MrConfiguration,type MrRoles} from '../autout/mr-settings.js';
 import {MrWorkflow,newTracking,type MrTracking} from '../autout/mr-workflow.js';
-import {publishProject} from './fix-publish-lookup.js';
+import {lookupPublish,publishProject} from './fix-publish-lookup.js';
 import {metadata} from './fix-publication.js';
 import {checkedUrl} from './fix-repositories.js';
 import type {Execute} from './fix-code.js';
@@ -20,7 +20,7 @@ export type MrRecovery={attempts:number;paused:boolean;readOnly?:true;lastError?
 export const maxChecks=3;
 export class PauseRecovery extends FixError {}
 class ConfirmedMerge extends Error {}
-type Publish={type:'upload'|'attach'}|Resume;
+type Publish={type:'upload'|'attach'}|{type:'recreate';closedIids:string[]}|Resume;
 
 export function attached(r:Run){
  const url=URL.parse(r.url);
@@ -73,7 +73,7 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
   if(!automatic)mr.setup=action.snapshot.setup;
   if(action.snapshot.rejectedRoles)mr.rejectedRoles=action.snapshot.rejectedRoles;
  }
- if(action.type!=='upload')mr.iid=r.iid;
+ if(action.type!=='upload'&&action.type!=='recreate')mr.iid=r.iid;
  const task:AutoUtTask={id:r.seq,repository:r.repo,username:'',ticket:r.id,baseBranch:r.branch,repairBranch:r.source,
   reportedFailedTests:0,lineGoal:0,branchGoal:0,workspaceRoot:r.dir,executionMode:'AUTOMATIC',status:'PR_CREATING',
   nextStage:'PUBLISH',progress:80,attempts:1,message:'',pullRequestUrl:r.url,createdAt:r.created,updatedAt:r.created,
@@ -113,14 +113,28 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
   event:(_,message)=>{if(message.startsWith('MR 上传已返回成功'))log('upload_recovery',{reason:'上传响应缺少可确认的 MR 信息，查询远端'});},
   state:()=>{},loginWelink:async()=>false,notifySelf:async()=>{},repair:async()=>{throw new FixError('仅创建 MR');}
  });
- if(action.type==='upload'){
+ if(action.type==='upload'||action.type==='recreate'){
   const {title,description}=metadata(r);
-  try{
-   const output=await run([...mrUploadCommand(task,title,description),'-p',project],'上传 CodeHub MR');
-   await workflow.confirmUpload(task,output);
-  }catch(error){
-   log('upload_recovery',{reason:failureReason(error)});
-   if(!await workflow.recoverUpload(task))throw new FixError('上传结果未确认，请核对远端，不会重复上传');
+  const upload=()=>run([...mrUploadCommand(task,title,description),'-p',project],'上传 CodeHub MR');
+  if(action.type==='recreate'){
+   // Upload can return an existing review. Never bind its response directly,
+   // even on success. Only a fresh, verified and distinct MR may be updated.
+   let reported:string|undefined;
+   try{
+    const output=await upload();
+    try{reported=mrIid(parseMr(output));}
+    catch{/* The CLI may omit the MR in its upload response. Verify by branch below. */}
+   }catch(error){log('upload_recovery',{reason:failureReason(error)});}
+   const current=await lookupPublish(r,origin,run);
+   if(current.kind==='upload'||action.closedIids.includes(current.iid)||reported&&reported!==current.iid)
+    throw new FixError('未确认新 MR 编号，请核对远端，不会重复上传');
+   workflow.attach(task,{iid:current.iid,web_url:current.url});
+  }else{
+   try{await workflow.confirmUpload(task,await upload());}
+   catch(error){
+    log('upload_recovery',{reason:failureReason(error)});
+    if(!await workflow.recoverUpload(task))throw new FixError('上传结果未确认，请核对远端，不会重复上传');
+   }
   }
  }else if(!automatic)remember();
  let merged=false;
