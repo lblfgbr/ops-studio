@@ -1229,6 +1229,42 @@ async function discussionPage(t,...histories){
   path:base+'/'+runs[0].seq,send:()=>get('.cd-box [data-cd=send]'),stop:()=>get('.cd-box [data-cd=stop]')};
 }
 
+for(const wide of [false,true])test((wide?'展开审阅':'普通分析')+'模式下 Enter 只发送一次，换行和输入法选词不提交',async t=>{
+ const plan=wide?discussionPlan(1):undefined,version=plan?.version??0;
+ const first=wide?discussionTurn(1,0,'planned',{plan}):discussionTurn(1,0,'running');
+ const {w,get,open,field,type,stop,send,api,set,writes,path}=await discussionPage(t,{state:wide?'待确认':'分析中',turns:[first]});
+ await open();
+ if(wide)get('[data-pi=expand]').click();
+ const enter=(options={})=>{
+  const event=new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options});
+  field().dispatchEvent(event);
+  return event.defaultPrevented;
+ };
+ assert.equal(field().getAttribute('enterkeyhint'),'send');
+ assert.equal(enter(),true);
+ type('  \n');
+ assert.equal(enter(),true);
+ if(!wide)assert.ok(stop()&&!stop().disabled);
+ const message='核对授权条件\n保留通用问答';
+ type(message);
+ for(const options of [{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true},{isComposing:true},{keyCode:229}]){
+  assert.equal(enter(options),false);
+ }
+ assert.equal(enter({repeat:true}),true);
+ assert.deepEqual(writes,[]);
+ assert.equal(field().value,message);
+ const gate=Promise.withResolvers();
+ api.post=()=>gate.promise;
+ assert.equal(enter(),true);
+ assert.ok(send().disabled);
+ type('下一条草稿');
+ enter();
+ set(0,'分析中',[wide?first:discussionTurn(1,0,'continued'),discussionTurn(2,version,'running',{message})],plan);
+ gate.resolve();await pause();
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version,message}]]);
+ assert.equal(field().value,'下一条草稿');
+});
+
 test('普通模式可直接对话，快捷定位切回输出并聚焦，展开和返回共享草稿',async t=>{
  const first=discussionTurn(1,0,'planned',{plan:discussionPlan(1)});
  const {d,w,api,set,get,open,field,type,send,stop,writes,path}=await discussionPage(t,{state:'待确认',turns:[first]});
