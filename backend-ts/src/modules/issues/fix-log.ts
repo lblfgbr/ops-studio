@@ -1,10 +1,11 @@
+import type {Correction} from './fix-correction.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import type {ProcessResult} from '../../infrastructure/process.js';
 import {redactDiagnostic} from '../autout/diagnostics.js';
 
 type LogRun={id:string;iid?:string;seq:string;step:number;state:string;attempt:number};
 const stages=['拉取代码','修改代码','变更验证','提交代码','推送并创建 MR','已完成'];
-type Event='queued'|'started'|'stage'|'repository_knowledge_failed'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'mr_heartbeat'|'mr_people_excluded'|'finished'|'interrupted';
+type Event='plan_correction'|'queued'|'started'|'stage'|'repository_knowledge_failed'|'command_start'|'command_end'|'command_error'|'test_report'|'upload_recovery'|'mr_heartbeat'|'mr_people_excluded'|'finished'|'interrupted';
 export type TestReport={label:string;tests:number;passed:number;failures:number;errors:number;skipped:number;missing:number};
 export type CommandFailure={tool:string;operation:string;exitCode?:number;timedOut?:boolean;hint?:string};
 const setupLabels=new Map([
@@ -20,14 +21,14 @@ const localHints:Record<string,string>={
 
 // The caller supplies a controlled failure reason and command metadata, never stdout, argv or paths.
 export type CandidateFile={repository:string;path:string;line?:number};
-export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:CommandFailure,reports:TestReport[]=[],candidates?:CandidateFile[]){
+export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:CommandFailure,reports:TestReport[]=[],candidates?:CandidateFile[],correction?:Correction){
  const caseFailed=reports.some(r=>r.errors||r.failures)||command?.hint==='测试用例失败';
  const code=run.state==='待核对'?'MR_RESULT_UNKNOWN':run.state==='已中断'?'TASK_INTERRUPTED':
   run.step===0?'CHECKOUT_FAILED':run.step===1?(analyzing?'ANALYSIS_FAILED':'REPAIR_FAILED'):
   run.step===2?(caseFailed?'UT_CASE_FAILED':'UT_CHECK_FAILED'):run.step===4?'MR_SETUP_FAILED':'COMMIT_FAILED';
  const stage=code==='MR_SETUP_FAILED'?'完善 MR 信息':run.step===1&&analyzing?'只读分析':stages[run.step]??'任务处理';
  const hint=command?.hint??localHints[reason];
- return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{}),...(candidates?.length?{candidates}:{})};
+ return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{}),...(candidates?.length?{candidates}:{}),...(correction?{correction}:{})};
 }
 
 // Only messages constructed by this workflow may be recorded verbatim.
@@ -86,9 +87,10 @@ export function commandResult(result:ProcessResult,emptyReply:boolean){
 export function fixLogger(logs:LogSink,r:LogRun){
  return (event:Event,fields:Record<string,string|number|boolean|undefined>={})=>{
   try{
+   const analyzing=r.step===1&&['分析中','等待补充','待确认','已暂缓'].includes(r.state);
    logs.task('issues','solutions',{
     time:new Date().toISOString(),id:r.id,seq:r.seq,attempt:r.attempt,event,state:r.state,
-    stage:event==='queued'?'排队':r.state==='分析中'&&r.step===1?'只读分析':r.step===4&&r.iid?'完善 MR 信息':stages[r.step],...fields
+    stage:event==='queued'?'排队':analyzing?'只读分析':r.step===4&&r.iid?'完善 MR 信息':stages[r.step],...fields
    });
   }catch{
    // A broken diagnostic sink must never turn an upload into a retry.

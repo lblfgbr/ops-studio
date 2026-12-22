@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {TaskStore} from '../../platform/store.js';
+import type {ReviewCandidate} from './fix-code.js';
 import type {Run} from './fixes.js';
 import {publicSummary} from './fix-events.js';
 import {evidenceText} from './agent-input.js';
@@ -11,6 +12,8 @@ type Turn={
 };
 type History={
  turns:Turn[];held?:boolean;
+ // Local only. Never return the unvalidated replacements with public turns.
+ recovery?:{candidate:ReviewCandidate;instruction:string;retryable:boolean};
  // Pin the scope before a draft exists. These fields stay local to the scheduler.
  binding?:string;scope?:{services:string[];logId?:string;fingerprint:string};
 };
@@ -30,6 +33,12 @@ export function publicAnalysis(plan:Omit<NonNullable<Run['plan']>,'version'|'bas
 export function discussionHistory(store:TaskStore,latest:(seq:string)=>number){
  const read=(seq:string)=>store.getRecord<History>(domain,seq)??{turns:[]};
  const write=(seq:string,data:History)=>store.putRecord(domain,seq,data);
+ function discard(seq:string){
+  const data=read(seq);
+  if(!data.recovery)return;
+  delete data.recovery;
+  write(seq,data);
+ }
  function start(run:Run,message:string,held:boolean){
   const data=read(run.seq);
   const id=(run.discussionTurn??0)+1;
@@ -39,7 +48,7 @@ export function discussionHistory(store:TaskStore,latest:(seq:string)=>number){
   run.discussionTurn=id;
   write(run.seq,data);
  }
- function finish(run:Run,status:Turn['status'],reply?:string){
+ function finish(run:Run,status:Turn['status'],reply?:string,recovery?:History['recovery']){
   const data=read(run.seq),turn=data.turns.at(-1);
   if(!turn||turn.status!=='running'||turn.id!==run.discussionTurn)return;
   turn.end=latest(run.seq);
@@ -47,8 +56,9 @@ export function discussionHistory(store:TaskStore,latest:(seq:string)=>number){
   turn.status=status;
   if(status==='planned'&&run.plan){
    turn.plan={...publicPlan(run.plan),repo:run.repo};
-   delete data.binding;delete data.scope;
+   delete data.binding;delete data.scope;delete data.recovery;
   }
+  if(recovery)data.recovery=recovery;
   if(reply)turn.reply=evidenceText(reply);
   write(run.seq,data);
  }
@@ -91,7 +101,7 @@ export function discussionHistory(store:TaskStore,latest:(seq:string)=>number){
   }
   return {本轮消息:message,接续要求:continuation,历史对话:history};
  }
- return {read,write,start,finish,context,remove:(seq:string)=>store.deleteRecord(domain,seq)};
+ return {read,write,start,finish,context,discard,remove:(seq:string)=>store.deleteRecord(domain,seq)};
 }
 
 // Each Pi invocation has its own inbox. A write to the local socket is not
