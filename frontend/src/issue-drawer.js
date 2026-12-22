@@ -65,8 +65,8 @@ export function createIssueDrawer(options){
  const designs=createDesignReader(options);
  const pi=createIssuePi({...options,designs}),size=drawerResize(root);
  function track(r,stage,setup){
-  const current=stage==='done'?5:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
-   stage==='review'?1:setup||r.step>=3?4:r.step===2?3:2;
+  const current=stage==='done'?5:stage==='review'?1:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
+   setup||r.step>=3?4:r.step===2?3:2;
   const steps=['Agent 分析','方案审阅','执行修改',r.tests?.includes('文件校验')?'文件校验':'变更验证',setup?'配置 MR':'提交与 MR'];
   return `<ol class="iq-track" aria-label="任务进度">${steps.map((label,i)=>{
    const past=i<current,here=i===current,failed=here&&stage==='failed',skipped=i===1&&!r.review&&!r.plan;
