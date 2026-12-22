@@ -107,6 +107,7 @@ async function mavenCommand(dir:string,selection=defaultCompileCommand){
  return args;
 }
 
+const npmBuild=['npm','run','build'];
 const packageSchema=z.object({scripts:z.object({build:z.string().trim().min(1)})});
 async function compileNpm(dir:string,run:Execute){
  if(!await present(dir,'package.json'))throw new FixError('缺少前端依赖清单，无法编译');
@@ -116,7 +117,31 @@ async function compileNpm(dir:string,run:Execute){
  if(!await present(dir,'node_modules',true)){
   await run(['npm','install','--force','--ignore-engines','--package-lock=false'],'安装前端编译依赖',dir);
  }
- await run(['npm','run','build'],'编译前端',dir);
+ await run([...npmBuild],'编译前端',dir);
+}
+
+// Both the read-only preview and the publication gate use the same project
+// detection. Only execution may install dependencies or invoke a build tool.
+type BuildStep={dir:'.'|'website';args:string[]};
+async function* defaultSteps(dir:string,files:readonly string[],selection:()=>string[]|undefined):AsyncGenerator<BuildStep>{
+ const maven=await present(dir,'pom.xml');
+ const requireWeb=!maven||files.some(path=>path.startsWith('website/'));
+ let web:BuildStep['dir']|undefined;
+ if((requireWeb||!files.length)&&await present(dir,'website',true)&&
+  (await present(dir,'website/package.json')||await present(dir,'website/pom.xml')))web='website';
+ else if(requireWeb&&await present(dir,'package.json'))web='.';
+ if(!web&&requireWeb)throw new FixError('未找到可用的编译入口，请检查服务构建配置');
+ if(maven)yield {dir:'.',args:await mavenCommand(dir,selection())};
+ if(web)yield {dir:web,args:web==='website'&&await present(dir,'website/pom.xml')?['mvn','clean','install']:npmBuild};
+}
+
+// Show the fallback even when a custom service command is currently saved.
+export async function compileDefaults(dir:string,repo:string,store:Settings,files:readonly string[]){
+ if(!(await lstat(dir)).isDirectory())throw new FixError('服务编译目录无效');
+ const commands=[];
+ for await(const step of defaultSteps(dir,files,()=>utCommand(store,repo)))
+  commands.push({dir:step.dir,command:step.args.join(' ')});
+ return commands;
 }
 
 // Compilation is a publication gate even for file-only changes and old
@@ -132,28 +157,28 @@ export async function compileService(dir:string,repo:string,store:Settings,run:E
   await compileNpm(dir,run);
   return '前端编译通过';
  }
- const maven=await present(dir,'pom.xml');
  if(configured){
-  if(!maven)throw new FixError('服务根目录缺少 pom.xml，请检查编译命令');
+  if(!await present(dir,'pom.xml'))throw new FixError('服务根目录缺少 pom.xml，请检查编译命令');
   const args=configured.split(' ');
   if(args.includes('-s')&&!await present(dir,'.ci/settings.xml'))throw new FixError('服务根目录缺少 .ci/settings.xml，请检查编译命令');
   await run(args,'编译服务',dir);
   return '服务编译通过';
  }
- const webChange=files.some(path=>path.startsWith('website/'));
- const requireWeb=!maven||webChange;
- let web:string|undefined;
- if((requireWeb||!files.length)&&await present(dir,'website',true)&&
-  (await present(dir,'website/package.json')||await present(dir,'website/pom.xml')))web=join(dir,'website');
- else if(requireWeb&&await present(dir,'package.json'))web=dir;
- if(!web&&requireWeb)throw new FixError('未找到可用的编译入口，请检查服务构建配置');
- if(maven)await run(await mavenCommand(dir,command===undefined?utCommand(store,repo):inherited),'编译服务',dir);
- if(web){
-  if(web!==dir&&await present(dir,'website/pom.xml')){
+ let service=false,web=false;
+ for await(const step of defaultSteps(dir,files,()=>command===undefined?utCommand(store,repo):inherited)){
+  const cwd=join(dir,step.dir);
+  if(step.args[0]==='npm'){
+   await compileNpm(cwd,run);
+   web=true;
+  }else if(step.dir==='website'){
    // runSuite already built this website during this attempt. A retry cannot
    // reuse the earlier build, even if generated dependencies still exist.
-   if(!builtWebsite)await run(['mvn','clean','install'],'编译前端',web);
-  }else await compileNpm(web,run);
+   if(!builtWebsite)await run(step.args,'编译前端',cwd);
+   web=true;
+  }else{
+   await run(step.args,'编译服务',cwd);
+   service=true;
+  }
  }
- return maven?web?'服务和前端编译通过':'服务编译通过':'前端编译通过';
+ return service?web?'服务和前端编译通过':'服务编译通过':'前端编译通过';
 }

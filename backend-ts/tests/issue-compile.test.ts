@@ -6,7 +6,7 @@ import {dirname,join} from 'node:path';
 import {TaskStore} from '../src/platform/store.js';
 import {defaultCompileCommand} from '../src/modules/autout/compile-command.js';
 import type {Execute} from '../src/modules/issues/fix-code.js';
-import {compileService,saveServiceCommand,serviceCommand,serviceCommandSnapshot,validateServiceCommand} from '../src/modules/issues/fix-compile.js';
+import {compileDefaults,compileService,saveServiceCommand,serviceCommand,serviceCommandSnapshot,validateServiceCommand} from '../src/modules/issues/fix-compile.js';
 import {FixError} from '../src/modules/issues/fix-log.js';
 
 const build='{"scripts":{"build":"vite build"}}';
@@ -21,8 +21,37 @@ async function fixture(t:TestContext){
  const calls:{args:string[];cwd:string|undefined}[]=[];
  const run:Execute=async(args,_label,cwd)=>{calls.push({args,cwd});return '';};
  const compile=(files:string[]=[],execute=run)=>compileService(dir,'MyService',store,execute,files);
- return {dir,store,file,calls,run,compile};
+ const defaults=(files:string[]=[])=>compileDefaults(dir,'MyService',store,files);
+ return {dir,store,file,calls,run,compile,defaults};
 }
+
+test('默认命令预览只读且与实际编译顺序、工作目录和 UT 模块选择一致',async t=>{
+ const {dir,store,file,calls,defaults,compile}=await fixture(t);
+ const files=['website/src/Page.vue'];
+ await file('package.json',build);
+ assert.deepEqual(await defaults(files),[{dir:'.',command:'npm run build'}]);
+ await file('website/package.json',build);
+ assert.deepEqual(await defaults(files),[{dir:'website',command:'npm run build'}]);
+ await file('website/pom.xml');
+ const website={dir:'website',command:'mvn clean install'};
+ assert.deepEqual(await defaults(files),[website]);
+ await file('pom.xml');
+ const baseline={dir:'.',command:defaultCompileCommand.join(' ').replace('-s .ci/settings.xml ','')};
+ assert.deepEqual(await defaults(['tables.gs']),[baseline]);
+ assert.deepEqual(await defaults(files),[baseline,website]);
+ const inherited=defaultCompileCommand.join(' ')+' -pl core,web -am';
+ store.putRecord('auto-ut-service-compile','myservice',{command:inherited});
+ saveServiceCommand(store,'MyService','npm run build');
+ assert.deepEqual(await defaults(files),[{dir:'.',command:baseline.command+' -pl core,web -am'},website]);
+ await file('.ci/settings.xml');
+ const preview=await defaults(files);
+ assert.deepEqual(preview,[{dir:'.',command:inherited},website]);
+ assert.deepEqual(calls,[]);
+ assert.equal(serviceCommand(store,'MyService'),'npm run build');
+ saveServiceCommand(store,'MyService','');
+ await compile(files);
+ assert.deepEqual(calls,preview.map(step=>({args:step.command.split(' '),cwd:join(dir,step.dir)})));
+});
 
 test('文档和建表脚本也必须编译服务，沿用 UT 治理的安全模块选择',async t=>{
  const {dir,file,store,calls,compile}=await fixture(t);
@@ -98,13 +127,15 @@ test('根目录前端入口缺失、清单无效或只有测试脚本时阻止�
 });
 
 test('拒绝链接重定向的构建目录和清单',async t=>{
- const {dir,file,calls,compile}=await fixture(t);
+ const {dir,file,calls,compile,defaults}=await fixture(t);
  await file('other/package.json',build);
  await symlink(join(dir,'other'),join(dir,'website'),'junction');
+ await assert.rejects(defaults(),/链接/);
  await assert.rejects(compile(),/链接/);
  await file('pom.xml');
  await mkdir(join(dir,'.ci'));
  await link(join(dir,'other','package.json'),join(dir,'.ci','settings.xml'));
+ await assert.rejects(defaults(['src/Logic.java']),/链接/);
  await assert.rejects(compile(['src/Logic.java']),/链接/);
  assert.deepEqual(calls,[]);
 });

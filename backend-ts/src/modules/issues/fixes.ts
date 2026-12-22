@@ -15,6 +15,7 @@ import {jsExecutionCommand} from '../autout/js-shell.js';
 import {utRepairBranch} from '../autout/languages.js';
 import {MrConfiguration} from '../autout/mr-settings.js';
 import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type MrRecovery,type MrSnapshot,type Resume} from './fix-mr.js';
+import {createRepairMr,pushRepairBranch} from './fix-mr-create.js';
 import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
@@ -25,7 +26,7 @@ import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
 import {applyReview,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {canPublish,checkPublication,commitSubject,commitVerified,metadata,publicationDomain,websiteOutputs,type Checkpoint,type Publication} from './fix-publication.js';
-import {compileService,saveServiceCommand,serviceCommand,serviceCommandSnapshot,validateServiceCommand} from './fix-compile.js';
+import {compileDefaults,compileService,saveServiceCommand,serviceCommandSnapshot,validateServiceCommand} from './fix-compile.js';
 import {designSnapshots} from './fix-design.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
@@ -193,6 +194,18 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  },60_000);
  heartbeat.unref();
  app.addHook('onClose',async()=>{clearInterval(heartbeat);controller.abort();await Promise.allSettled(running);});
+ async function defaults(r:Run,files:string[]){
+  try{
+   const root=workspace();
+   if(!target.shape.id.safeParse(r.id).success||!runId.safeParse(r.seq).success||repo.safeParse(r.repo).data!==r.repo||
+      r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||
+      await realpath(r.dir)!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo))return [];
+   return await compileDefaults(r.dir,r.repo,store,files);
+  }catch{
+   // An unavailable checkout must not hide other tasks or suggest a guessed command.
+   return [];
+  }
+ }
  app.get(base,async()=>{
   const repositories=store.records<{url:string}>('auto-ut-repository').map(t=>t.url.split('/').pop()?.replace(/\.git$/,''));
   const username=configuredUser();
@@ -205,15 +218,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
   }
   const seen=new Set<string>();
-  const visible=runs.map(r=>{
+  const visible=await Promise.all(runs.map(async r=>{
    const {discussionTurn,...run}=r;
    const current=!r.superseded&&!seen.has(r.id);
    if(current)seen.add(r.id);
-   const canConfigure=current&&pending(r)&&r.repo;
+   const build=current&&pending(r)&&r.repo?serviceCommandSnapshot(store,r.repo):undefined;
    return {...run,...discussionTurn||r.review&&pending(r)?{discussion:controls(r)}:{},
     ...current&&canPublish(r,store)?{publishRetry:true}:{},
-    ...canConfigure?{compileCommand:serviceCommand(store,r.repo)}:{}};
-  });
+    ...build?{compileCommand:build.command,compileFromUt:build.fromUt,compileDefaults:await defaults(r,r.plan?.files??r.files)}:{}};
+  }));
   return {runs:visible,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
  });
  app.get(base+'/:seq/plans/:version/design',async(req,reply)=>{
@@ -539,14 +552,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   };
   try{
    const publication=await inspectPublication(r,inspect),remote=publication.remote;
+   const commands=remote.kind==='upload'?await defaults(r,r.files):undefined;
    const state=JSON.stringify(r);
    if(JSON.stringify(latestPublication(seq))!==state)throw new FixError('任务已变化，请刷新后重试');
    for(const [key,preview] of previews)if(preview.expires<=Date.now())previews.delete(key);
    const token=randomUUID(),build=remote.kind==='upload'?serviceCommandSnapshot(store,r.repo):{command:'',fromUt:false};
    const details=metadata(r);
    previews.set(seq,{token,expires:Date.now()+300000,state,publication,build});
-   const response={...details,token,command:build.command};
+   const response={...details,token,command:build.command,...commands?{compileFromUt:build.fromUt,compileDefaults:commands}:{}};
    if(remote.kind!=='upload')return {...response,action:remote.kind==='opened'?'attach':'merged',iid:remote.iid};
+   if(remote.pushed)return {...response,action:'create',closedIids:remote.closedIids,sha:r.sha};
    if(remote.closedIids)return {...response,action:'recreate',closedIids:remote.closedIids};
    return {...response,action:r.sha?'upload':'commit'};
   }catch(error){throw fail('核对未通过，'+failureReason(error));}
@@ -672,8 +687,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     signal.throwIfAborted();
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
-    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-files','ls-tree','merge-base'].includes(args[1]!)||
-     args[0]==='codehub-cli'&&['list','view'].includes(args[2]!);
+    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-files','ls-tree','merge-base','push'].includes(args[1]!)||
+     args[0]==='codehub-cli'&&['list','view','create'].includes(args[2]!);
     const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>{
      const multi=sources.length>1&&label.startsWith('Agent 自动纠正');
      if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
@@ -718,7 +733,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     log('command_end',{tool,label,durationMs:Date.now()-started,...outcome});
     if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||pi&&!reply){
      failedCommand={tool,operation,exitCode:outcome.exitCode,timedOut:outcome.timedOut,...(outcome.hint?{hint:outcome.hint}:{})};
-    }else if(failedCommand?.operation!=='上传 CodeHub MR'||!['核对已有MR','核对远端修复分支','核对远端 MR 详情'].includes(operation)){
+    }else if(!['上传 CodeHub MR','创建 CodeHub MR'].includes(failedCommand?.operation??'')||!['核对已有MR','核对远端修复分支','核对远端 MR 详情'].includes(operation)){
      // Successful read-only checks must not erase the original upload diagnostic.
      failedCommand=undefined;
     }
@@ -754,25 +769,36 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(action.type==='publish'){
     await inspectPublication(r,run,action.publication);
     const {checkpoint,remote}=action.publication;
-    if(remote.kind!=='upload'){
-     r.iid=remote.iid;r.url=remote.url;r.step=4;
-     if(remote.kind==='merged'){
+    const attach=async(found:Extract<Publication['remote'],{iid:string}>)=>{
+     r.iid=found.iid;r.url=found.url;r.step=4;
+     if(found.kind==='merged'){
       r.step=5;r.state='已合入';r.message='已核对同一提交的 MR 已合入。';save(r);
      }else{
       stage('核对已有 MR','复用原提交，仅完善关联、标题和人员配置。');
       await publish(r,run,checkpoint.origin,{type:'attach'},config,store,save,log);
      }
-     return;
-    }
+    };
+    if(remote.kind!=='upload')return await attach(remote);
     await compile(checkpoint,action.build);
     await inspectPublication(r,run,action.publication);
     if(!r.sha){
      await commit(checkpoint);
      await inspectPublication(r,run,action.publication);
     }
-    stage('推送并创建 MR','已复核原提交及远端，正在上传。');
-    const upload=remote.closedIids?{type:'recreate' as const,closedIids:remote.closedIids}:{type:'upload' as const};
-    await publish(r,run,checkpoint.origin,upload,config,store,save,log);
+    const persist=()=>store.putRecord(publicationDomain,r.seq,checkpoint,r.created);
+    if(!remote.pushed){
+     stage('推送修复分支','仅新建分支，不覆盖已有分支。');
+     await pushRepairBranch(r,run);
+     checkpoint.pushed={source:r.source,branch:r.branch,sha:r.sha,closedIids:remote.closedIids??[]};
+     // Persist the receipt before the next network call, including on legacy
+     // tasks which did not previously have a publication checkpoint.
+     persist();
+     await inspectPublication(r,run,{checkpoint,remote:{...remote,pushed:true}});
+    }
+    if(!checkpoint.pushed)throw new FixError('未核实本任务推送的分支，已停止创建 MR');
+    stage('创建 MR','已核对远端修复分支及提交，正在创建 MR。');
+    const created=await createRepairMr(r,checkpoint.origin,checkpoint.pushed,run,persist,log);
+    await attach(created);
     return;
    }
    if(!info)throw new FixError('缺少问题单信息');

@@ -1,41 +1,84 @@
-export function compileField(repo,command,esc){
- return `<div class="iq-compile-field"><label>编译命令（选填）<input type="text" data-publish-command autocomplete="off" spellcheck="false" maxlength="4096" placeholder="留空沿用 UT 治理规则" value="${esc(command)}"></label>
-  <small>在 ${esc(repo)} 根目录执行，确认后按服务记住。留空沿用 UT 治理规则。</small>
-  <details><summary>编译命令示例</summary>默认按项目选择。前端有 website/pom.xml 时在 website 执行 mvn clean install，纯 npm 项目执行 npm run build。<br>自定义示例<br><code>mvn -B -ntp -U -s .ci/settings.xml test-compile -DskipTests -Djacoco.skip=true</code><br><code>npm run build</code></details></div>`;
+function savedCommand(settings){
+ return settings.compileFromUt?'':settings.compileCommand??settings.command??'';
+}
+
+export function compileField(repo,settings,esc,draft){
+ const [first,extra]=settings.compileDefaults??[];
+ const saved=draft??savedCommand(settings);
+ const fallback=first?.command??'';
+ return `<div class="iq-compile-field">
+  <label>编译命令（选填）<textarea rows="1" data-publish-command data-default="${esc(fallback)}" ${saved?'':'data-inherited'} maxlength="4096" autocomplete="off" spellcheck="false">${esc(saved||fallback)}</textarea></label>
+  <small>在 ${esc(repo)} ${first?.dir==='website'?`<span data-compile-dir>${saved?'根目录':'website/'}</span>`:'根目录'}执行，自定义命令按服务保存。</small>
+  ${extra?`<label class="iq-compile-extra" ${saved?'hidden':''}>前端编译 · ${extra.dir==='website'?'website/':'根目录'}
+   <textarea rows="1" readonly>${esc(extra.command)}</textarea></label>`:''}</div>`;
+}
+
+export function mountCompile(container){
+ const field=container.querySelector('[data-publish-command]');
+ if(!field)return;
+ // After restoring the default, a drag should select a range instead of moving the whole selection.
+ field.onpointerdown=event=>{
+  if(event.pointerType!=='mouse'||event.button!==0||event.shiftKey||!field.hasAttribute('data-inherited'))return;
+  if(field.selectionStart===0&&field.selectionEnd===field.value.length){
+   field.focus({preventScroll:true});
+   field.setSelectionRange(0,0);
+  }
+ };
+ field.oninput=event=>{
+  if(event.isComposing)return;
+  if(!field.value.trim()){
+   field.value=field.dataset.default;
+   field.select();
+  }
+  const inherited=field.value.trim()===field.dataset.default;
+  field.toggleAttribute('data-inherited',inherited);
+  const extra=container.querySelector('.iq-compile-extra'),dir=container.querySelector('[data-compile-dir]');
+  if(extra)extra.hidden=!inherited;
+  if(dir)dir.textContent=inherited?'website/':'根目录';
+ };
+}
+
+// The displayed default is selectable text. Never save it as a service override.
+export function compileDraft(container){
+ const field=container.querySelector('[data-publish-command]');
+ return field?.hasAttribute('data-inherited')?'':field?.value.trim();
 }
 
 // An explicit empty value clears a previously saved command. Old requests omit this field.
-export function compileChoice(container,saved){
- const field=container.querySelector('[data-publish-command]');
- const command=field?.value.trim();
- return field&&command!==(saved??'')?{command}:{};
+export function compileChoice(container,settings){
+ const command=compileDraft(container);
+ return command!==undefined&&command!==savedCommand(settings)?{command}:{};
 }
 
 // The check is read-only. Keep its proof in this dialog's closure, never in markup or logs.
 function proposal(run,check,esc){
  const {action,iid,title,description,token,closedIids}=check;
- const existing=action==='attach'||action==='merged',create=action==='commit',recreate=action==='recreate';
- if(!['attach','merged','commit','upload','recreate'].includes(action)||typeof token!=='string'||!token.trim()||
+ const existing=action==='attach'||action==='merged',commit=action==='commit',recreate=action==='recreate',pushed=action==='create';
+ if(!['attach','merged','commit','upload','recreate','create'].includes(action)||typeof token!=='string'||!token.trim()||
     typeof title!=='string'||!title.trim()||(existing?!/^[1-9]\d{0,11}$/.test(iid):typeof description!=='string'||!description.trim()||typeof check.command!=='string'||iid))return;
- if(recreate){
-  if(!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(run.sha)||!Array.isArray(closedIids)||!closedIids.length||
+ if((recreate||pushed)&&!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(run.sha))return;
+ if(pushed?check.sha!==run.sha:check.sha!==undefined)return;
+ if(recreate||pushed&&closedIids!==undefined){
+  if(!Array.isArray(closedIids)||!closedIids.length||
      closedIids.length>=100||new Set(closedIids).size!==closedIids.length||
      !closedIids.every(id=>typeof id==='string'&&/^[1-9]\d{0,11}$/.test(id)))return;
  }else if(closedIids!==undefined)return;
- const history=recreate?'MR !'+closedIids.join('、!'):'';
+ const history=closedIids?'MR !'+closedIids.join('、!'):'';
  const merged=action==='merged';
- const ok=recreate?'编译并新建 MR':merged?'同步已合入状态':existing?'关联并同步标题':create?'编译并继续提交':'编译并重试上传';
- const result=recreate?history+' 已关闭。未找到远端修复分支，也没有打开或已合入的 MR。':
+ const ok=pushed?'编译并继续创建 MR':recreate?'编译并新建 MR':merged?'同步已合入状态':existing?'关联并同步标题':commit?'编译并继续提交':'编译并重试上传';
+ const result=pushed?'已核对本任务推送的修复分支，提交 '+esc(run.sha.slice(0,12))+' 一致。未找到打开或已合入的 MR。':
+  recreate?history+' 已关闭。未找到远端修复分支，也没有打开或已合入的 MR。':
   existing?'已找到同一提交的 MR !'+iid+'，目标分支和提交均一致。':
-  (create?'本地修改与已验证内容一致。':'本地提交 '+esc(run.sha?.slice(0,12))+' 已核对。')+'未找到远端修复分支或 MR。';
- const next=recreate?'确认后重新核对并编译。通过后沿用原分支和本地提交 '+esc(run.sha.slice(0,12))+'，尝试创建新 MR 并关联问题单。'+history+' 保持关闭。':
+  (commit?'本地修改与已验证内容一致。':'本地提交 '+esc(run.sha?.slice(0,12))+' 已核对。')+'未找到远端修复分支或 MR。';
+ const next=pushed?'重新核对并编译后，只创建 MR 并关联问题单，不重复推送。'+(history?history+' 保持关闭。':''):
+  recreate?'重新核对并编译后，用原提交 '+esc(run.sha.slice(0,12))+' 推送修复分支，再创建 MR 并关联问题单。'+history+' 保持关闭。':
   merged?'原 MR 已合入。只同步本地任务状态，不修改远端。':
   existing?'仅关联问题单、同步标题并补齐人员配置，不会重新上传。':
-  '重新核对后编译服务。通过后'+(create?'提交现有修改':'复用原提交')+'，上传一次并创建 MR，关联问题单并核对人员配置。';
+  '重新核对后编译服务。通过后'+(commit?'提交现有修改':'复用原提交')+'，推送修复分支，再创建 MR、关联问题单并核对人员配置。';
  return {ok,copy:`<span class="iv-tag iv-good">只读核对通过</span><p>${result}</p>
   <h3>${esc(run.repo)} · ${esc(run.branch)}</h3>
   ${merged?'':'<p>关联单号　'+esc(run.id)+'<br>MR 标题　'+esc(title)+(existing?'':'<br>简短描述　'+esc(description))+'</p>'}
-  ${existing?'':compileField(run.repo,check.command,esc)}<p>${next}</p>`};
+  ${existing?'':compileField(run.repo,check,esc)}<p>${next}</p>`};
 }
 
 export async function confirmPublish(panel,run,{request,esc,icon}){
@@ -57,6 +100,7 @@ export async function confirmPublish(panel,run,{request,esc,icon}){
   <div class="iq-actions"><button type="button" class="kc-btn" data-publish-close>${view?'取消':'关闭'}</button>
    ${view?'<button type="button" class="kc-btn primary" data-publish-confirm>'+view.ok+'</button>':''}</div>`;
  panel.querySelector('.iq-panel').append(dialog);
+ mountCompile(dialog);
  dialog.showModal();
  return new Promise(resolve=>{
   function finish(body){
@@ -68,6 +112,6 @@ export async function confirmPublish(panel,run,{request,esc,icon}){
   win.addEventListener('hashchange',cancel);
   dialog.oncancel=cancel;
   for(const close of dialog.querySelectorAll('[data-publish-close]'))close.onclick=cancel;
-  if(view)dialog.querySelector('[data-publish-confirm]').onclick=()=>finish({token:check.token,...compileChoice(dialog,check.command)});
+  if(view)dialog.querySelector('[data-publish-confirm]').onclick=()=>finish({token:check.token,...compileChoice(dialog,check)});
  });
 }

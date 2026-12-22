@@ -1,6 +1,6 @@
 import {createDesignReader} from './issue-design-reader.js';
 import {createAgentInput} from './issue-agent-input.js';
-import {confirmPublish,compileField,compileChoice} from './issue-publish.js';
+import {confirmPublish,compileField,compileChoice,compileDraft,mountCompile} from './issue-publish.js';
 import {createIssuePi} from './issue-pi.js';
 
 // Refreshes can replace the content while the handle is being dragged.
@@ -133,6 +133,7 @@ export function createIssueDrawer(options){
  function mount(dialog,run){
   if(!dialog.querySelector('.iq-resize'))dialog.insertAdjacentHTML('beforeend',edge('task'));
   size(dialog);
+  mountCompile(dialog);
   inputs.mount(dialog.querySelector('[data-fix-input],[data-plan-input]'));
   designs.mount(dialog.querySelector('.iq-primary'),run.seq);
   pi.mount(run);
@@ -149,5 +150,5 @@ export function createIssueDrawer(options){
  }
  return {panel,plan,mount,ticket,input:inputs.input,stop,canDecide:pi.canDecide,
   confirmPublish:(panel,run)=>confirmPublish(panel,run,options),
-  compileField:(repo,command)=>compileField(repo,command,esc),compileChoice};
+  compileField:(run,draft)=>compileField(run.repo,run,esc,draft),compileChoice,compileDraft};
 }

@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import type {SshOperations,SshTarget} from '../../infrastructure/ssh.js';
 import type {TaskStore} from '../../platform/store.js';
-import {probeWebLogin,type WebLogin,type WebProbeFailure} from '../osmu/browser.js';
+import {probeAddress,probeWebLogin,type WebLogin,type WebProbeFailure} from '../osmu/browser.js';
 import type {EnvironmentService} from './environment.js';
 
 const hour=3_600_000;
@@ -128,7 +128,7 @@ export function environmentProbeRoutes(app:FastifyInstance,store:TaskStore,
    [env.businessPlaneUrl,env.businessPlaneUser,env.businessPlanePassword];
   const address=webAddress(url);
   if(!address||!username||!password)return;
-  return {channel:kind,url:address.origin+address.pathname,username,password};
+  return {channel:kind,url:probeAddress(address),username,password};
  }
  function view(env:Environment,kind:Channel){
   const row=record(env.id,kind),configured=!!target(env,kind);

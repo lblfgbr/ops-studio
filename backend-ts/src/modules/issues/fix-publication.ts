@@ -7,10 +7,10 @@ import type {Execute} from './fix-code.js';
 import {FixError} from './fix-log.js';
 import {branchName,inspectSources,repo,type Baseline,type Source} from './fix-repositories.js';
 import {remoteBases} from './fix-remote.js';
-import {lookupPublish,type PublishLookup} from './fix-publish-lookup.js';
+import {lookupPublish,type PublishLookup,type PushedBranch} from './fix-publish-lookup.js';
 
 export const publicationDomain='issue-fix-publication';
-export type Checkpoint={origin:string;base:string;tree:string;subject:string;bases:Baseline[];sources?:Source[];generated?:JsInitialization};
+export type Checkpoint={origin:string;base:string;tree:string;subject:string;bases:Baseline[];sources?:Source[];generated?:JsInitialization;pushed?:PushedBranch};
 export type Publication={checkpoint:Checkpoint;remote:PublishLookup};
 const hash=/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const singleLine=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
@@ -62,11 +62,14 @@ export async function checkPublication(r:Run,root:string,origin:string,run:Execu
  // source of the tree and parent. Never infer a checkpoint from a dirty index.
  const base=r.sha?await git('rev-parse','HEAD^'):saved!.base;
  const tree=r.sha?await git('rev-parse','HEAD^{tree}'):saved!.tree;
- const checkpoint=saved??{base,tree,origin,subject:'',bases:[{name:r.repo,sha:base}]};
+ const checkpoint:Checkpoint=saved??{base,tree,origin,subject:'',bases:[{name:r.repo,sha:base}]};
  if(!hash.test(base)||!hash.test(tree)||checkpoint.base!==base||checkpoint.tree!==tree||checkpoint.origin!==origin||
     await git('diff','--cached','--name-only',tree)||await git('diff','--name-only'))throw changed();
- const remote=await lookupPublish(r,origin,run);
+ const remote=await lookupPublish(r,origin,run,checkpoint.pushed);
  if(remote.kind==='upload'){
+  // A previous create was accepted. Never create a second review while
+  // that review is missing from the project's branch index.
+  if(checkpoint.pushed?.createAccepted)throw new FixError('创建 MR 已返回成功，远端列表尚未确认，请稍后重新核对');
   if(checkpoint.sources&&checkpoint.sources.length>1)
    await inspectSources(dirname(r.dir),checkpoint.sources,r.branch,run,{name:r.repo,branch:r.source});
   const others=await git('ls-files','--others','--exclude-standard','-z',

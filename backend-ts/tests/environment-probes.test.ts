@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -304,84 +305,152 @@ test('应用关闭时中止登录，迟到的成功结果不得解除暂停，�
  assert.ok((await next.items()).some(r=>r.channel==='management'&&r.state==='paused'));
 });
 
-test('前台使用独立无头登录，核实成功标志且不进入采集，明文、跨源与登录未成功均停止',async t=>{
+const site='https://test.invalid',custom=site+'/app',admin=site+'/adminhomeui/index.html#/data-collection';
+const login=site+'/login',home=site+'/home';
+type WebPage={
+ url?:string;entry?:string;landing?:string;form?:boolean;marker?:string;notice?:string;
+ status?:number;entries?:(number|'incomplete')[];navigationError?:string;landingStatus?:number;
+};
+
+function webFixture(t:TestContext){
  const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256;
  delete process.env.OPS_OSMU_TLS_SPKI_SHA256;
  t.after(()=>{if(pin===undefined)delete process.env.OPS_OSMU_TLS_SPKI_SHA256;else process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;});
- const submitted:string[]=[],filled:string[]=[],visited:string[]=[],checks:string[]=[],reasons:string[]=[];
- let foreign=false,rejected=false,closed=0,marker='',notice='',navigationError='',missingForm=false,httpStatus=200;
+ let current:WebPage={},closed=0;
+ const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
+  assert.equal(options.headless,true);assert.equal(options.chromiumSandbox,true);
+  return {newContext:async({acceptDownloads,ignoreHTTPSErrors}:{acceptDownloads:boolean;ignoreHTTPSErrors?:boolean})=>{
+   assert.equal(acceptDownloads,false);assert.ok(!ignoreHTTPSErrors);return context;
+  },close:async()=>{closed++;}};
+ });
+ const actions:string[]=[],visited:string[]=[];
+ const events=new EventEmitter(),frame={};
+ let submitted=false;
  const locator=(selector:string)=>{
   const control={
-   selector,or:(alt:{selector:string})=>locator(selector===marker?selector:alt.selector),
+   selector,or:(alt:{selector:string})=>locator(selector===current.marker?selector:alt.selector),
    first:()=>control,filter:({hasText}:{hasText:RegExp})=>locator(hasText.test('退出登录')?'logout':'other'),
-   fill:async(value:string)=>{filled.push(selector+':'+value);},click:async()=>{submitted.push(selector);},
-   waitFor:async({state}:{state?:string})=>{
-    if(missingForm&&selector.startsWith('#username'))throw Error('private-diagnostic');
-    if(!selector.startsWith('#username')){
-     if(marker!==selector)throw Error('unavailable');
-     checks.push(selector);
-    }
-    if(rejected&&state==='hidden')throw Error('private-diagnostic');
-   }
+   fill:async(value:string)=>{actions.push(selector+':'+value);},
+   click:async()=>{
+    actions.push(selector);submitted=true;
+    events.emit('response',{request:()=>({isNavigationRequest:()=>true}),frame:()=>frame,status:()=>current.landingStatus??200});
+   },
+   waitFor:async()=>{
+    if(selector==='#value'&&current.entries?.[visited.length-1]==='incomplete')throw Error('private-diagnostic');
+   },
+   isVisible:async()=>selector.startsWith('#username')?!!current.form:selector===current.marker,
+   innerText:async()=>current.notice??'首页'
   };
   return control;
  };
  const page={
-  context:()=>context,locator,on:()=>{},setDefaultTimeout:()=>{},
-  getByText:(pattern:RegExp)=>({first:()=>({waitFor:async()=>{if(!pattern.test(notice))throw Error('unavailable');}})}),
+  context:()=>context,locator,on:events.on.bind(events),mainFrame:()=>frame,setDefaultTimeout:()=>{},
+  waitForTimeout:async(ms:number)=>{actions.push('wait:'+ms);},
   goto:async(url:string)=>{
-   if(navigationError)throw Error('net::'+navigationError+' private-diagnostic');
    visited.push(url);
-   return {status:()=>httpStatus};
-  },url:()=>foreign?'https://other.invalid':visited.at(-1)
+   if(current.navigationError)throw Error('net::'+current.navigationError+' private-diagnostic');
+   const status=current.entries?.[visited.length-1]??current.status??200;
+   return {status:()=>status==='incomplete'?200:status};
+  },
+  url:()=>submitted&&current.landing?current.landing:current.entry??visited.at(-1)
  };
  const context={newPage:async()=>page,route:async()=>{},routeWebSocket:async()=>{},
   newCDPSession:async()=>({on:()=>{},send:async()=>{}})};
- const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
-  assert.equal(options.headless,true);assert.equal(options.chromiumSandbox,true);
-  return {newContext:async({acceptDownloads}:{acceptDownloads:boolean})=>{
-   assert.equal(acceptDownloads,false);return context;
-  },close:async()=>{closed++;}};
- });
- const input={url:'https://test.invalid/app?token=secret#hash',username:'test-user',password:'secret',signal:new AbortController().signal};
- const probe=(channel:'business'|'management',url=input.url)=>probeWebLogin({...input,channel,url},reason=>reasons.push(reason));
- assert.equal(await probe('business','http://test.invalid'),false);
- assert.equal(await probe('management','https://user:secret@test.invalid'),false);
- assert.equal(launch.mock.callCount(),0);
- reasons.length=0;
- for(marker of ['#run-log-tab:visible','logout']){
-  assert.equal(await probe('management'),true);assert.equal(await probe('business'),true);
-  assert.deepEqual(visited.splice(0),['https://test.invalid/adminhomeui/index.html#/data-collection','https://test.invalid/app']);
-  assert.deepEqual(checks.splice(0),[marker,marker]);
-  assert.deepEqual(submitted.splice(0),['div.loginformbutton','div.loginformbutton']);
-  assert.deepEqual(filled.splice(0),['#username:test-user','#value:secret','#username:test-user','#value:secret']);
+ async function probe(input:WebPage,expected='success',channel:'business'|'management'='business'){
+  current=input;submitted=false;visited.length=0;actions.length=0;
+  events.removeAllListeners();
+  const reasons:string[]=[];
+  const ok=await probeWebLogin({channel,url:input.url??custom+'?token=secret#hash',username:'test-user',password:'secret',
+   signal:new AbortController().signal},reason=>reasons.push(reason));
+  assert.deepEqual({ok,reasons},{ok:expected==='success',reasons:expected==='success'?[]:[expected]});
+  const attempt=['#username:test-user','#value:secret','wait:500','div.loginformbutton'];
+  assert.deepEqual(actions.slice(0,4),submitted?attempt:[]);
+  assert.ok(actions.slice(4).every(step=>step==='wait:500'));
+  return {visited:[...visited],polls:actions.length-4,submitted};
  }
- assert.deepEqual(reasons,[]);
- const failure=async(expected:string)=>{
-  assert.equal(await probe('business'),false);
-  assert.deepEqual(reasons.splice(0),[expected]);
- };
- foreign=true;await failure('web_origin');
- foreign=false;missingForm=true;await failure('web_form');
- missingForm=false;
+ return {probe,launch,closed:()=>closed};
+}
+
+test('管理面和业务面均从指定路径查找完整表单，缺失时依次检查管理入口和根路径，只提交一次',async t=>{
+ const {probe,launch,closed}=webFixture(t);
+ for(const channel of ['management','business'] as const){
+  for(const marker of ['#run-log-tab:visible','logout']){
+   const direct=await probe({marker},'success',channel);
+   assert.deepEqual(direct.visited,[custom]);
+   assert.ok(direct.submitted);
+  }
+  const fallback=await probe({entries:[404,'incomplete'],entry:login,landing:home},'success',channel);
+  assert.deepEqual(fallback.visited,[custom,admin,site+'/']);
+  assert.equal(fallback.polls,2);
+  const root=await probe({url:site,entries:[404],entry:login,landing:home},'success',channel);
+  assert.deepEqual(root.visited,[admin,site+'/']);
+  const route=await probe({url:admin,entries:[404],entry:login,landing:home},'success',channel);
+  assert.deepEqual(route.visited,[admin,site+'/']);
+  const fromLogin=await probe({entry:login,landing:home+'?from=login'},'success',channel);
+  assert.equal(fromLogin.polls,2);
+ }
+ assert.equal(closed(),launch.mock.callCount());
+});
+
+test('探测提交后必须确认同源落地且表单已消失，认证失败和超时均不换入口重试',async t=>{
+ const {probe,closed,launch}=webFixture(t);
+ for(const notice of ['用户名或密码错误','登录失败：账号或密码错误，请重试','Incorrect username or password']){
+  const result=await probe({entry:login,form:true,notice},'web_auth');
+  assert.deepEqual(result.visited,[custom]);assert.equal(result.polls,1);
+ }
+ const denied=await probe({entry:login,landing:home,notice:'登录失败：账号或密码错误，请重试'},'web_auth');
+ assert.deepEqual(denied.visited,[custom]);assert.equal(denied.polls,1);
+ for(const input of [
+  {entry:login,form:true,notice:'用户名或密码错误时请重试'},
+  {entry:custom},{entry:login,landing:home,form:true,marker:'logout'},{entry:login,landing:home,notice:''}
+ ]){
+  const result=await probe(input,'web_unverified');
+  assert.deepEqual(result.visited,[custom]);assert.equal(result.polls,30);
+ }
+ const foreign=await probe({entry:login,landing:'https://other.invalid/home'},'web_origin');
+ assert.deepEqual(foreign.visited,[custom]);assert.ok(foreign.submitted);
+ const failed=await probe({entry:login,landing:home,landingStatus:503,marker:'logout'},'web_http_server');
+ assert.deepEqual(failed.visited,[custom]);assert.ok(failed.submitted);
+ assert.equal(closed(),launch.mock.callCount());
+});
+
+test('探测禁止明文、跨源和异常入口提交凭据，保留访问失败原因，证书错误及限流立即停止',async t=>{
+ const {probe,launch,closed}=webFixture(t);
+ for(const url of ['http://test.invalid','https://user:secret@test.invalid','test.invalid']){
+  await probe({url},'web_origin');
+ }
+ assert.equal(launch.mock.callCount(),0);
+ const foreign=await probe({entry:'https://other.invalid'},'web_origin');
+ assert.deepEqual(foreign.visited,[custom]);assert.ok(!foreign.submitted);
+ const missing=await probe({entries:['incomplete','incomplete','incomplete']},'web_form');
+ assert.ok(!missing.submitted);
  for(const [status,reason] of [[401,'web_http_auth'],[403,'web_http_denied'],[404,'web_http_missing'],
   [429,'web_http_limit'],[503,'web_http_server'],[400,'web_http_client']] as const){
-  httpStatus=status;await failure(reason);
+  const result=await probe({status},reason);
+  assert.ok(!result.submitted);
+  if(status===429)assert.deepEqual(result.visited,[custom]);
  }
- httpStatus=200;
- for(const [error,reason] of [
+ for(const [navigationError,reason] of [
   ['ERR_CERT_AUTHORITY_INVALID','web_certificate'],['ERR_NAME_NOT_RESOLVED','web_dns'],['ERR_SSL_PROTOCOL_ERROR','web_tls'],
   ['ERR_CONNECTION_REFUSED','web_refused'],['ERR_CONNECTION_TIMED_OUT','web_timeout'],
   ['ERR_FAILED at https://test.invalid/ERR_CERT_AUTHORITY_INVALID','web_connection']
  ] as const){
-  navigationError=error;await failure(reason);
+  const result=await probe({navigationError},reason);
+  assert.ok(!result.submitted);
+  if(reason==='web_certificate')assert.deepEqual(result.visited,[custom]);
  }
- assert.equal(filled.length,0);
- navigationError='';rejected=true;notice='用户名或密码错误时请重试';await failure('web_unverified');
- marker='';notice='用户名或密码错误';await failure('web_auth');
- assert.equal(submitted.length,2);assert.equal(closed,launch.mock.callCount());
+ assert.equal(closed(),launch.mock.callCount());
  launch.mock.mockImplementation(async()=>{throw Error('private-diagnostic');});
- await failure('web_browser');
- process.env.OPS_OSMU_TLS_SPKI_SHA256='private-invalid-pin';
- await failure('web_pin');
+ await probe({},'web_browser');
+});
+
+test('前台探测允许两个已核实的公钥指纹，任一配置无效则不启动浏览器',async t=>{
+ const {probe,launch}=webFixture(t);
+ const pins=[Buffer.alloc(32,1).toString('base64'),Buffer.alloc(32,2).toString('base64')];
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=' '+pins.join(', ')+' ';
+ await probe({marker:'logout'});
+ assert.deepEqual(launch.mock.calls[0]?.arguments[0]?.args,['--ignore-certificate-errors-spki-list='+pins.join(',')]);
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=pins[0]+',private-invalid-pin';
+ await probe({},'web_pin');
+ assert.equal(launch.mock.callCount(),1);
 });
