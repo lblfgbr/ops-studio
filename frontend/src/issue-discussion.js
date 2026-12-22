@@ -200,12 +200,20 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    });
    composer.className='cd-composer';
    composer.innerHTML=`<div class="cd-box">
-    <textarea rows="2" maxlength="4000" aria-label="给 Agent 的消息"></textarea>
+    <textarea rows="2" maxlength="4000" aria-label="给 Agent 的消息" enterkeyhint="send" title="Enter 发送，Shift+Enter 换行"></textarea>
     <div class="cd-feedback" role="alert"></div>
     <div class="cd-actions"><span></span><button type="button"></button></div></div>`;
    const field=composer.querySelector('textarea');
    field.value=drafts.get(s.run.seq)||'';
    const c=current={s,transcript,composer,field,turns:[],request:0};
+   field.onkeydown=event=>{
+    if(event.key!=='Enter'||event.defaultPrevented||event.shiftKey||event.ctrlKey||event.metaKey||
+     event.altKey||event.isComposing||event.keyCode===229)return;
+    event.preventDefault();
+    if(event.repeat||!field.value.trim())return;
+    // The same button becomes Stop when the draft is empty.
+    composer.querySelector('button[data-cd=send]:enabled')?.click();
+   };
    field.oninput=()=>{
     if(field.value)drafts.set(s.run.seq,field.value);else drafts.delete(s.run.seq);
     controls(c);
