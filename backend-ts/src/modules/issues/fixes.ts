@@ -11,6 +11,7 @@ import {noFileLogs,type LogSink} from '../../infrastructure/file-logs.js';
 import {AnalysisError,commandResult,diagnosis,failureReason,FixError,fixLogger,MrRoleFailure,mrSetupLabel,type CommandFailure,type TestReport} from './fix-log.js';
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
 import {durableSse} from '../../infrastructure/sse.js';
+import {jsExecutionCommand} from '../autout/js-shell.js';
 import {utRepairBranch} from '../autout/languages.js';
 import {MrConfiguration} from '../autout/mr-settings.js';
 import {attached,checkWorkspace,publish,mrDomain,maxChecks,PauseRecovery,type MrRecovery,type MrSnapshot,type Resume} from './fix-mr.js';
@@ -23,6 +24,8 @@ import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
 import {applyReview,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {canPublish,checkPublication,commitSubject,commitVerified,metadata,publicationDomain,websiteOutputs,type Checkpoint,type Publication} from './fix-publication.js';
+import {compileService,saveServiceCommand,serviceCommand,serviceCommandSnapshot,validateServiceCommand} from './fix-compile.js';
 import {designSnapshots} from './fix-design.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
@@ -42,6 +45,9 @@ const mrControl=z.object({action:z.enum(['retry','apply-settings'])}).strict();
 const round=z.object({turn:z.int().nonnegative(),version:z.int().nonnegative()}).strict();
 const send=round.extend({message:note.transform(evidenceText).pipe(z.string().min(1).max(4000))});
 const decision=z.object({version:z.number().int().positive()}).strict();
+const compileInput=z.string().max(4096).refine(value=>{
+ try{validateServiceCommand(value);return true;}catch{return false;}
+}).optional();
 const branchChoice=z.object({branch:branchName.nullable()}).strict();
 const retarget=branchChoice.extend({version:decision.shape.version.optional()});
 const reanalyze=decision.extend({item:selection,note});
@@ -53,10 +59,11 @@ const removable=new Set(['已创建 MR','已合入','失败','UT 失败','已中
 type Analysis=Awaited<ReturnType<typeof reviewCode>>;
 type Draft=Analysis['draft']&{binding:string;scope?:ReviewScope};
 type Plan=Analysis['summary']&{version:number;baseSha:string;hasDesign?:true;repo?:string};
-type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve'}|
+type Build=ReturnType<typeof serviceCommandSnapshot>;
+type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve';build:Build}|{type:'publish';publication:Publication;build:Build}|
  {type:'mr';origin:string|undefined;operation:Resume};
 export type Run=z.infer<typeof target>&{
- discussionTurn?:number;
+ discussionTurn?:number;compilation?:string;
  suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;
  repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
@@ -197,9 +204,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(run.diagnostic.operation)run.diagnostic.operation=agentMessage(run.diagnostic.operation);
    }
   }
+  const seen=new Set<string>();
   const visible=runs.map(r=>{
    const {discussionTurn,...run}=r;
-   return discussionTurn||r.review&&pending(r)?{...run,discussion:controls(r)}:run;
+   const current=!r.superseded&&!seen.has(r.id);
+   if(current)seen.add(r.id);
+   const canConfigure=current&&pending(r)&&r.repo;
+   return {...run,...discussionTurn||r.review&&pending(r)?{discussion:controls(r)}:{},
+    ...current&&canPublish(r,store)?{publishRetry:true}:{},
+    ...canConfigure?{compileCommand:serviceCommand(store,r.repo)}:{}};
   });
   return {runs:visible,username,repositories:[...new Set([...repositories,...config.get().repositories.map(t=>t.repository),...store.records<{repository:string}>('auto-ut-governance').map(t=>t.repository)])].filter(v=>repo.safeParse(v).success)};
  });
@@ -448,11 +461,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   });
  }
  for(const action of ['approve','revise','hold'] as const){
-  const schema=action==='revise'?revision:decision.transform(data=>({...data,type:action}));
+  const schema=action==='revise'?revision:action==='approve'?
+   decision.extend({command:compileInput}).transform(data=>({...data,type:'approve' as const})):
+   decision.transform(data=>({...data,type:'hold' as const}));
   app.post(base+'/:seq/'+action,async(req,reply)=>{
    const params=z.object({seq:runId}).safeParse(req.params);
    const body=schema.safeParse(req.body);
-   if(!params.success||!body.success)return reply.code(400).send({message:'请核对任务编号、方案版本与调整要求'});
+   if(!params.success||!body.success)return reply.code(400).send({message:action==='approve'?
+    '请检查方案版本及编译命令，仅支持 Maven 编译或 npm run build':'请核对任务编号、方案版本与调整要求'});
    const {seq}=params.data,r=store.getRecord<Run>(domain,seq);
    if(!r)throw Object.assign(Error('解决任务记录不存在，请刷新后重试'),{statusCode:404});
    if(!r.review||!pending(r)||r.plan?.version!==body.data.version)throw fail('任务状态或方案版本已改变，请刷新后重试');
@@ -465,19 +481,99 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(action==='revise'&&info.materials)materials.checkRevision(info.materials,sources.map(s=>s.name));
     if(action==='approve')materials.checkEvidence(info.materials);
     const held=r.state==='已暂缓';
+    const command=body.data.type==='approve'?body.data.command:undefined;
+    let build:Build={command:'',fromUt:false};
     // Claim this version synchronously before waiting for a worker.
     transaction(()=>{
+     if(action==='approve'){
+      if(command!==undefined)saveServiceCommand(store,r.repo,command);
+      build=serviceCommandSnapshot(store,r.repo);
+     }
      if(action==='approve'&&r.diagnostic?.correction){
       delete r.diagnostic;
       history.discard(r.seq);
      }
      r.state='排队中';r.message=action==='approve'?'已确认，等待执行':'等待重新分析';save(r);
     });
-    enqueue(r,sources,info,body.data.type==='revise'?{...body.data,held}:{type:'approve'});
+    enqueue(r,sources,info,body.data.type==='revise'?{...body.data,held}:{type:'approve',build});
    }
    return {ids:[seq]};
   });
  }
+ // The preview grants a short-lived, single-use confirmation for one immutable
+ // action. A client cannot choose the checkout, command arguments, MR or SHA.
+ const previews=new Map<string,{token:string;expires:number;state:string;publication:Publication;build:Build}>();
+ function latestPublication(seq:string){
+  const r=store.getRecord<Run>(domain,seq);
+  if(!r||controller.signal.aborted||!canPublish(r,store)||all().find(t=>t.id===r.id&&!t.superseded)?.seq!==seq)
+   throw fail('仅可恢复最近一次有验证记录或本地提交的失败任务，请刷新后核对');
+  checkSource(r);
+  return r;
+ }
+ async function inspectPublication(r:Run,run:Execute,expected?:Publication){
+  checkSource(r);
+  const saved=store.getRecord<Checkpoint>(publicationDomain,r.seq);
+  const origin=saved?.origin??resolveSources(store,read(r.id,undefined,true).dependencies,{repo:r.repo})[0]!.url;
+  const result=await checkPublication(r,workspace(),origin,run,saved);
+  if(expected&&JSON.stringify(expected)!==JSON.stringify(result))
+   throw new FixError('核对后提交或远端 MR 已变化，请重新核对');
+  return result;
+ }
+ app.post(base+'/:seq/publish-check',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const params=z.object({seq:runId}).safeParse(req.params);
+  if(!params.success||!z.strictObject({}).safeParse(req.body??{}).success)
+   return reply.code(400).send({message:'请核对任务编号及请求参数'});
+  const {seq}=params.data,r=latestPublication(seq);
+  const inspect:Execute=async(args,label,cwd=r.dir)=>{
+   let stdout='',observed=false;
+   const result=await execute(args,cwd,30000,undefined,(line,stderr)=>{
+    observed=true;
+    if(!stderr&&stdout.length<600000)stdout+=line+'\n';
+   },undefined,controller.signal,600000,true);
+   const outcome=commandResult(result,false);
+   if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated)
+    throw new FixError(label+'失败，'+(outcome.hint??'请核对工作区与远端连接'));
+   const output=observed?stdout:result.output;
+   return args.includes('-z')?output.trimEnd():output.trim();
+  };
+  try{
+   const publication=await inspectPublication(r,inspect),remote=publication.remote;
+   const state=JSON.stringify(r);
+   if(JSON.stringify(latestPublication(seq))!==state)throw new FixError('任务已变化，请刷新后重试');
+   for(const [key,preview] of previews)if(preview.expires<=Date.now())previews.delete(key);
+   const token=randomUUID(),build=remote.kind==='upload'?serviceCommandSnapshot(store,r.repo):{command:'',fromUt:false};
+   const details=metadata(r);
+   previews.set(seq,{token,expires:Date.now()+300000,state,publication,build});
+   return {...details,token,command:build.command,...remote.kind==='upload'?{action:r.sha?'upload':'commit'}:
+    {action:remote.kind==='opened'?'attach':'merged',iid:remote.iid}};
+  }catch(error){throw fail('核对未通过，'+failureReason(error));}
+ });
+ app.post(base+'/:seq/publish-retry',async(req,reply)=>{
+  const params=z.object({seq:runId}).safeParse(req.params);
+  const body=z.strictObject({token:z.string().uuid(),command:compileInput}).safeParse(req.body);
+  if(!params.success||!body.success)return reply.code(400).send({message:'请检查核对凭据和编译命令，仅支持 Maven 编译或 npm run build'});
+  const {seq}=params.data,r=latestPublication(seq),preview=previews.get(seq);
+  if(!preview||preview.token!==body.data.token||preview.expires<=Date.now()||preview.state!==JSON.stringify(r))
+   throw fail('核对已过期或任务已变化，请重新核对');
+  const {publication}=preview;
+  if(publication.remote.kind!=='upload'&&body.data.command!==undefined)
+   return reply.code(400).send({message:'已有 MR 无需编译'});
+  if(publication.remote.kind==='upload'&&JSON.stringify(serviceCommandSnapshot(store,r.repo))!==JSON.stringify(preview.build))
+   throw fail('服务编译命令已变化，请重新核对');
+  previews.delete(seq);
+  let build=preview.build;
+  transaction(()=>{
+   if(body.data.command!==undefined){
+    saveServiceCommand(store,r.repo,body.data.command);
+    build=serviceCommandSnapshot(store,r.repo);
+   }
+   delete r.diagnostic;
+   r.state='排队中';r.message='等待复核提交及远端 MR';save(r);
+  });
+  enqueue(r,[],undefined,{type:'publish',publication,build});
+  return {ids:[seq]};
+ });
  app.post(base+'/:seq/mr-control',async(req,reply)=>{
   const params=z.object({seq:runId}).safeParse(req.params),body=mrControl.safeParse(req.body);
   if(!params.success||!body.success)return reply.code(400).send({message:'请核对任务编号和 MR 操作'});
@@ -521,10 +617,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
     if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
    }
-   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);history.remove(seq);store.deleteRecord(mrDomain,seq);forgetExperiencePlan(store,seq);}
+   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);history.remove(seq);store.deleteRecord(mrDomain,seq);store.deleteRecord(publicationDomain,seq);previews.delete(seq);forgetExperiencePlan(store,seq);}
    // Removing a newer attempt must not reactivate an older failure.
    for(const r of all()){
-    if((r.state==='UT 失败'||setupFailed(r))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
+    if((r.state==='UT 失败'||setupFailed(r)||canPublish(r,store))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
      delete r.mrRecovery;save({...r,superseded:true});
     }
    }
@@ -543,7 +639,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const previous=action.type==='start'?action.previous:undefined;
   const initialTurn=r.discussionTurn;
   let recovery:ReturnType<typeof history.read>['recovery'];
-  let resumed=false;
+  let resumed=false,compiling=false;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
   let incomplete:string|undefined,planned=false;
@@ -564,16 +660,18 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   try{
    release=await queue.acquire(signal);
    signal.throwIfAborted();
-   r.state=r.review&&action.type!=='approve'&&action.type!=='mr'?'分析中':'执行中';save(r);
+   r.state=r.review&&action.type!=='approve'&&action.type!=='mr'&&action.type!=='publish'?'分析中':'执行中';save(r);
    log('started',{waitMs:Date.now()-queued});
    if(action.type==='mr')stage('核对已有 MR','检查原合并请求及人员配置。');
    else stage('核对目标分支',checkout?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
    const reads=reviewReads();
+   let websiteBuilt=false;
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     signal.throwIfAborted();
     const normalized=mrSetupLabel(label)??label;
     r.message=normalized;save(r);
-    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-tree','merge-base'].includes(args[1]!);
+    const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-files','ls-tree','merge-base'].includes(args[1]!)||
+     args[0]==='codehub-cli'&&['list','view'].includes(args[2]!);
     const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>{
      const multi=sources.length>1&&label.startsWith('Agent 自动纠正');
      if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
@@ -596,7 +694,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     log('command_start',{tool,label,timeoutMs});
     let result:ProcessResult;
     try{
-     result=await execute(args,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true,knowledge);
+     const web=args[0]==='npm'||args[0]==='mvn'&&cwd===resolve(r.dir,'website');
+     const command=web?await jsExecutionCommand(args,cwd).catch(()=>{throw new FixError('未找到可用的 Git Bash，请检查 Git for Windows 和 AUTO_UT_GIT_BASH');}):args;
+     result=await execute(command,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true,knowledge);
     }catch(error){
      failedCommand={tool,operation};
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
@@ -623,11 +723,50 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      throw new MrRoleFailure(normalized+'失败，退出码 '+result.exitCode,result.output);
     if(result.exitCode!==0||outcome.timedOut||result.outputTruncated&&['pi','git','codehub-cli'].includes(args[0]!))
      throw new FixError(normalized+' 失败，退出码 '+result.exitCode);
+    if(args[0]==='mvn'&&cwd===resolve(r.dir,'website')&&args.includes('install'))websiteBuilt=true;
     return reply;
    };
    if(action.type==='mr'){
     const origin=await checkWorkspace(workspace(),r,action.origin,run);
     await publish(r,run,origin,action.operation,config,store,save,log);
+    return;
+   }
+   const compile=async(checkpoint:Checkpoint,build?:Build)=>{
+    compiling=true;r.step=2;delete r.compilation;save(r);
+    log('stage',{stage:'服务编译'});
+    r.compilation=await compileService(r.dir,r.repo,store,run,r.files,build?.command,websiteBuilt,build?.fromUt);
+    if(websiteBuilt&&!checkpoint.generated){
+     checkpoint.generated=await websiteOutputs(r.dir,run);
+     store.putRecord(publicationDomain,r.seq,checkpoint,r.created);
+    }
+    compiling=false;r.step=r.sha?4:3;save(r);log('stage',{tests:r.tests,compilation:r.compilation});
+   };
+   const commit=async(checkpoint:Checkpoint)=>{
+    stage('提交代码',r.tests+'，'+r.compilation);
+    await commitVerified(r,checkpoint,run);
+    r.step=4;save(r);log('stage',{sha:checkedSha(r.sha)});
+   };
+   if(action.type==='publish'){
+    await inspectPublication(r,run,action.publication);
+    const {checkpoint,remote}=action.publication;
+    if(remote.kind!=='upload'){
+     r.iid=remote.iid;r.url=remote.url;r.step=4;
+     if(remote.kind==='merged'){
+      r.step=5;r.state='已合入';r.message='已核对同一提交的 MR 已合入。';save(r);
+     }else{
+      stage('核对已有 MR','复用原提交，仅完善关联、标题和人员配置。');
+      await publish(r,run,checkpoint.origin,{type:'attach'},config,store,save,log);
+     }
+     return;
+    }
+    await compile(checkpoint,action.build);
+    await inspectPublication(r,run,action.publication);
+    if(!r.sha){
+     await commit(checkpoint);
+     await inspectPublication(r,run,action.publication);
+    }
+    stage('推送并创建 MR','已复核原提交及远端，正在上传。');
+    await publish(r,run,checkpoint.origin,{type:'upload'},config,store,save,log);
     return;
    }
    if(!info)throw new FixError('缺少问题单信息');
@@ -834,11 +973,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const tree=await git('write-tree');
    await git('diff','--cached','--check');
    r.tests=await verify(r.dir,run,changes,fields=>{reports.push(fields);log('test_report',fields);});
-   r.step=3;save(r);log('stage',{tests:r.tests});
-   stage('提交代码',r.tests);
-   const description=clean(changes.solution).slice(0,150).trim();
-   if(!description)throw new FixError('缺少有效的修改内容，无法提交');
-   const title='['+r.id+'][fix]'+description;
+   const checkpoint:Checkpoint={base:head,tree,origin:url,subject:commitSubject(r,changes.solution),bases:accepted,sources};
+   if(websiteBuilt)checkpoint.generated=await websiteOutputs(r.dir,run);
+   store.putRecord(publicationDomain,r.seq,checkpoint,r.created);
+   await compile(checkpoint,action.type==='approve'?action.build:undefined);
    if(action.type==='approve'){
     const local=await inspectSources(parent,sources,r.branch,run,{name:r.repo,branch:r.source});
     if(local.some(({name,sha},i)=>sha!==(name===r.repo?head:bases[i]!.sha)))
@@ -850,13 +988,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
       await git('diff','--name-only')||await git('remote','get-url','--all','origin')!==url||await git('remote','get-url','--push','--all','origin')!==url)
     throw new FixError('验证期间工作区或分支发生变化');
    checkEvidence();
-   await git('commit','-m',title);
-   if(await git('rev-parse','HEAD^{tree}')!==tree||await git('rev-parse','HEAD^')!==head)throw new FixError('提交与验证快照不一致');
-   if(await git('show','-s','--format=%s','HEAD')!==title)throw new FixError('提交信息与修复内容不一致，已停止上传');
-   r.sha=await git('rev-parse','HEAD');r.step=4;save(r);log('stage',{sha:checkedSha(r.sha)});
+   await commit(checkpoint);
    checkEvidence();
    stage('推送并创建 MR','提交已生成，正在创建合并请求。');
-   await publish(r,run,url,{type:'upload',title},config,store,save,log);
+   await publish(r,run,url,{type:'upload'},config,store,save,log);
   }catch(error){
    if(incomplete&&(slot?.intent||action.type==='discuss')){
     // Never reuse a cancelled or failed partial checkout as a trusted baseline.
@@ -892,7 +1027,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     return;
    }
    const analyzing=r.state==='分析中';
-   r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2?'UT 失败':'失败';
+   r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2&&!compiling&&action.type!=='publish'?'UT 失败':'失败';
    const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined,
     error instanceof CorrectionBlocked?error.correction:undefined);
    r.message=diagnostic.hint?reason+' · '+diagnostic.hint:reason;
@@ -910,6 +1045,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    try{
     if(!planned)transaction(()=>{
      save(r);
+     if(r.step===5)store.deleteRecord(publicationDomain,r.seq);
      if(reason)events.append(r.seq,action.type==='discuss'?r.plan?.version??1:version,{kind:'error',title:r.state==='失败'&&r.diagnostic?r.diagnostic.stage+'失败':r.state,body:r.message});
      else if(r.step===5)stage(r.state,r.message);
      if(slot){

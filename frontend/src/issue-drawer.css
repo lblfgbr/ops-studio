@@ -332,3 +332,17 @@
  .ix #ixdialog .iq-resize{display:none}
  .ix #ixdialog:has(.iq-resize){width:100vw;border-radius:0}
 }
+
+/* The publish confirmation stays in the task drawer while the user checks the result. */
+.ix #ixdialog .iq-panel .iq-publish{width:min(520px,94vw);max-height:88dvh;padding:23px 25px;color:var(--iq-ink);background:var(--kc-card)}
+.ix #ixdialog .iq-panel .iq-publish .iq-line{margin:0 0 16px;color:var(--iq-ink)}
+.ix #ixdialog .iq-panel .iq-publish h2{font-size:18px}
+.ix #ixdialog .iq-panel .iq-publish h3{margin-top:14px;font-size:15px}
+.ix #ixdialog .iq-panel .iq-publish p{margin-top:10px;font-size:13px;line-height:1.65;white-space:pre-line}
+.ix #ixdialog .iq-panel .iq-publish .iq-actions{margin-top:18px}
+.ix #ixdialog .iq-panel .iq-compile-field{margin:12px 0 16px;font-size:13px}
+.ix #ixdialog .iq-panel .iq-compile-field label{display:block;font-weight:500}
+.ix #ixdialog .iq-panel .iq-compile-field input{display:block;margin:6px 0;width:100%;font-weight:400}
+.ix #ixdialog .iq-panel .iq-compile-field small{color:var(--iq-dim);font-size:12px}
+.ix #ixdialog .iq-panel .iq-compile-field details{margin-top:4px;overflow-wrap:anywhere;font-size:12px}
+.ix #ixdialog .iq-panel .iq-compile-field summary{color:var(--iq-green);cursor:pointer}

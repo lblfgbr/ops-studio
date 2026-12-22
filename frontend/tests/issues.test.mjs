@@ -848,6 +848,8 @@ test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打�
    r.note=body.note;
   }
   if(url.endsWith('/hold'))r.state='已暂缓';
+  if(url.endsWith('/approve')&&body.command==='invalid-editor-text')return Response.json(
+   {message:'请检查方案版本及编译命令，仅支持 Maven 编译或 npm run build'},{status:400});
   if(url.endsWith('/approve'))Object.assign(r,{state:'已创建 MR',step:5,tests:'定向通过 2 条，全量通过 13 条',iid:'32',url:'https://example.com/merge_requests/32'});
   return {ok:true,json:async()=>({ids:[seq]})};
  };
@@ -867,9 +869,18 @@ test('只读分析支持调整版本、暂缓与确认，UT 通过后直接打�
  assert.equal(requests.at(-1)[0],'/api/issues/runs/'+seq+'/hold');
  assert.match(d.querySelector('#ixrows').textContent,/已暂缓/);
  action('plan');
+ const command=d.querySelector('[data-publish-command]');
+ assert.match(d.querySelector('.iq-compile-field').textContent,/Demo 根目录执行/);
+ input(w,command,'invalid-editor-text');
+ action('approve');await pause();
+ assert.match(d.querySelector('#ip-alert').textContent,/请检查方案版本及编译命令，仅支持 Maven 编译或 npm run build/);
+ assert.doesNotMatch(d.querySelector('#ip-alert').textContent,/invalid-editor-text/);
+ assert.equal(d.activeElement,command);
+ assert.equal(command.disabled,false);
+ input(w,command,'mvn test-compile');
  const approve=d.querySelector('[data-fx=approve]');approve.click();approve.click();await pause();
- assert.equal(requests.length,4);
- assert.deepEqual(requests.at(-1),['/api/issues/runs/'+seq+'/approve',{version:2}]);
+ assert.equal(requests.length,5);
+ assert.deepEqual(requests.at(-1),['/api/issues/runs/'+seq+'/approve',{version:2,command:'mvn test-compile'}]);
  assert.equal(d.querySelectorAll('.it-step.done').length,5);
  assert.equal(d.querySelector('.it-callout a').href,r.url);
  assert.match(d.querySelector('.it-info').textContent,/通过 13 条/);
@@ -902,6 +913,104 @@ test('任务明细保留展开的执行信息，未知 MR 状态仅提示核对�
  assert.equal(d.querySelectorAll('.it-view img,.it-view a,#fxrows a[href^="javascript:"],[data-fx=retry]').length,0);
  assert.ok(d.querySelector('[data-fix-locate]'));
  assert.match(d.querySelector('.it-info').textContent,/feature\/branch/);
+});
+
+test('发布前只读核对允许取消，确认后只投递一次原任务并展示编译结果',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['待核对']);
+ const run=Object.assign(data.runs[0],{step:4,sha:'e'.repeat(40),diagnostic:{code:'MR_RESULT_UNKNOWN',hint:'CodeHub 拒绝推送，上传参数数量超过 64 个'}});
+ const get=selector=>d.querySelector(selector),original=w.fetch,writes=[],base='/api/issues/runs/'+run.seq;
+ const token='proof.never-in-html',command='mvn -B -ntp -U -s .ci/settings.xml test-compile -DskipTests -Djacoco.skip=true';
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  writes.push([url,options.method,JSON.parse(options.body)]);
+  if(url===base+'/publish-check')return Response.json({action:'upload',token,title:run.title,description:'简短修复 <img>',command:'mvn test-compile'});
+  Object.assign(run,{state:'已创建 MR',step:5,compilation:'服务编译通过',tests:'文件校验通过',iid:'123',publishRetry:false});
+  return Response.json({ids:[run.seq]});
+ };
+ await poll();action('detail');await pause();
+ assert.equal(get('[data-fx=publish-check]'),null);
+ run.publishRetry=true;await poll();
+ assert.match(get('.issue-diagnostic').textContent,/上传参数数量超过 64 个/);
+ const retry=get('[data-fx=publish-check]');retry.click();retry.click();await pause();
+ assert.deepEqual(writes,[[base+'/publish-check','POST',{}]]);
+ assert.equal(get('.iq-publish img'),null);
+ assert.ok(get('.iq-publish').textContent.includes(run.title));
+ assert.ok(get('.iq-publish').textContent.includes(run.id));
+ assert.ok(!d.body.innerHTML.includes(token));
+ assert.equal(get('[data-publish-command]').value,'mvn test-compile');
+ assert.equal(get('[data-publish-confirm]').textContent,'编译并重试上传');
+ get('[data-publish-close]').click();await pause();
+ assert.equal(writes.length,1);
+ action('publish-check');await pause();
+ input(w,get('[data-publish-command]'),' '+command+' ');
+ const confirm=get('[data-publish-confirm]');confirm.click();confirm.click();await pause();
+ assert.deepEqual(writes.slice(1),[[base+'/publish-check','POST',{}],[base+'/publish-retry','POST',{token,command}]]);
+ assert.equal(get('[data-fx=publish-check]'),null);
+ assert.equal(get('[data-fix-detail]').dataset.fixDetail,run.seq);
+ assert.match(get('.it-info').textContent,/服务编译通过/);
+ assert.match(get('.it-callout').textContent,/MR !123 已创建/);
+});
+
+test('核对命中原 MR 时不编译上传，冲突或回包不全时禁止提交，中断不重放',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['待核对']);
+ const run=Object.assign(data.runs[0],{step:4,sha:'a'.repeat(40),publishRetry:true});
+ const get=selector=>d.querySelector(selector),original=w.fetch,retries=[];
+ let result;
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  if(url.endsWith('/publish-check'))return result;
+  retries.push(JSON.parse(options.body));
+  throw Error('response lost');
+ };
+ await poll();action('detail');
+ for(const response of [
+  Response.json({message:'远端已有修复分支，未查到对应 MR，请人工核对'},{status:409}),
+  Response.json({action:'upload',title:run.title,description:'简短修复'}),
+  Response.json({action:'attach',token:'bad',title:run.title})
+ ]){
+  result=response;action('publish-check');await pause();
+  assert.match(get('.iq-publish').textContent,/暂不能重试/);
+  if(response.status===409)assert.match(get('.iq-publish').textContent,/远端已有修复分支/);
+  assert.equal(get('[data-publish-confirm]'),null);
+  get('[data-publish-close]').click();await pause();
+ }
+ for(const [kind,label] of [['merged','同步已合入状态'],['attach','关联并同步标题']]){
+  result=Response.json({action:kind,title:run.title,token:kind,iid:'23',command:'npm run build'});
+  action('publish-check');await pause();
+  assert.match(get('.iq-publish').textContent,/MR !23/);
+  assert.equal(get('[data-publish-command]'),null);
+  assert.equal(get('[data-publish-confirm]').textContent,label);
+  get('[data-publish-confirm]').click();await pause();
+  assert.match(get('#fxerr').textContent,/publish-retry/);
+ }
+ await poll();
+ assert.deepEqual(retries,[{token:'merged'},{token:'attach'}]);
+ run.superseded=true;await poll();
+ assert.equal(get('[data-fx=publish-check]'),null);
+});
+
+test('编译失败保留修改或原提交，继续提交可以清空该服务编译命令',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['失败']);
+ const run=Object.assign(data.runs[0],{step:2,publishRetry:true,diagnostic:{code:'COMPILE_FAILED',stage:'服务编译'}});
+ const get=selector=>d.querySelector(selector),original=w.fetch,retries=[];
+ w.fetch=async(url,options)=>{
+  if(options.method==='GET')return original(url,options);
+  if(url.endsWith('/publish-check'))return Response.json({action:'commit',token:'checked',title:run.title,description:'简短修复',command:'npm run build'});
+  retries.push(JSON.parse(options.body));return Response.json({ids:[run.seq]});
+ };
+ await poll();action('detail');
+ assert.match(get('.issue-diagnostic').textContent,/服务编译失败[\s\S]*尚未提交/);
+ action('publish-check');await pause();
+ assert.equal(get('[data-publish-confirm]').textContent,'编译并继续提交');
+ input(w,get('[data-publish-command]'),'');
+ get('[data-publish-confirm]').click();await pause();
+ assert.deepEqual(retries,[{token:'checked',command:''}]);
+ action('publish-check');await pause();
+ get('[data-publish-confirm]').click();await pause();
+ assert.deepEqual(retries.at(-1),{token:'checked'});
+ run.sha='e'.repeat(40);await poll();
+ assert.match(get('.issue-diagnostic').textContent,/本地提交已保留，本轮未上传/);
+ assert.doesNotMatch(get('.issue-diagnostic').textContent,/尚未提交|本次未提交/);
 });
 
 const failedMr={state:'失败',step:4,iid:'821',url:'https://example.com/group/demo/merge_requests/821',

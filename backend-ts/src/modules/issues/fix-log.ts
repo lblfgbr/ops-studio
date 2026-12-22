@@ -25,8 +25,8 @@ export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:Comm
  const caseFailed=reports.some(r=>r.errors||r.failures)||command?.hint==='测试用例失败';
  const code=run.state==='待核对'?'MR_RESULT_UNKNOWN':run.state==='已中断'?'TASK_INTERRUPTED':
   run.step===0?'CHECKOUT_FAILED':run.step===1?(analyzing?'ANALYSIS_FAILED':'REPAIR_FAILED'):
-  run.step===2?(caseFailed?'UT_CASE_FAILED':'UT_CHECK_FAILED'):run.step===4?'MR_SETUP_FAILED':'COMMIT_FAILED';
- const stage=code==='MR_SETUP_FAILED'?'完善 MR 信息':run.step===1&&analyzing?'只读分析':stages[run.step]??'任务处理';
+  run.step===2&&run.state==='失败'?'COMPILE_FAILED':run.step===2?(caseFailed?'UT_CASE_FAILED':'UT_CHECK_FAILED'):run.step===4?'MR_SETUP_FAILED':'COMMIT_FAILED';
+ const stage=code==='COMPILE_FAILED'?'服务编译':code==='MR_SETUP_FAILED'?'完善 MR 信息':run.step===1&&analyzing?'只读分析':stages[run.step]??'任务处理';
  const hint=command?.hint??localHints[reason];
  return {at:new Date().toISOString(),stage,code,reason,...command,...(hint?{hint}:{}),...(reports.length?{reports}:{}),...(candidates?.length?{candidates}:{}),...(correction?{correction}:{})};
 }
@@ -64,6 +64,7 @@ export function failureReason(error:unknown,aborted=false){
 
 // Match diagnostics without persisting raw command lines, tool output, ticket text or code.
 const hints:Array<[RegExp,string]>=[
+ [/remote:\s*too many arguments:\s*max\s+64\b/i,'CodeHub 拒绝推送，上传参数数量超过 64 个'],
  [/context (?:window|length)|too many tokens|上下文窗口不足/i,'模型上下文不足'],
  [/rate limit|too many requests|\b429\b/i,'请求限流'],
  [/authentication failed|permission denied|unauthorized|forbidden|invalid api key|\b40[13]\b/i,'认证失败或权限不足'],

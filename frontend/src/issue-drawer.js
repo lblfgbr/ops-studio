@@ -1,5 +1,6 @@
 import {createDesignReader} from './issue-design-reader.js';
 import {createAgentInput} from './issue-agent-input.js';
+import {confirmPublish,compileField,compileChoice} from './issue-publish.js';
 import {createIssuePi} from './issue-pi.js';
 
 // Refreshes can replace the content while the handle is being dragged.
@@ -146,5 +147,7 @@ export function createIssueDrawer(options){
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,input:inputs.input,stop,canDecide:pi.canDecide};
+ return {panel,plan,mount,ticket,input:inputs.input,stop,canDecide:pi.canDecide,
+  confirmPublish:(panel,run)=>confirmPublish(panel,run,options),
+  compileField:(repo,command)=>compileField(repo,command,esc),compileChoice};
 }

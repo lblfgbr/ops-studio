@@ -224,7 +224,7 @@ function visible(includeAllStates=false){
 }
 let fixRuns=[],fixRepos=[],fixCards=[],fixTimer,fixError='',fixGeneration=0;
 const fixSteps=['拉取代码','应用修改','变更验证','提交代码','推送并创建 MR'];
-const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验。';
+const checkPolicy='业务代码运行适用的全量 UT，有测试文件时先运行定向测试。文案、配置等执行文件校验。提交前必须通过服务编译。';
 
 const {mrSetupFailed}=issueDiagnostics;
 const published=r=>r.state==='已创建 MR'||r.state==='已合入';
@@ -388,7 +388,7 @@ function runGroup(r){
 function failureGroup(r){
  if(r.state==='待核对')return 'verify';
  if(mrSetupFailed(r))return 'setup';
- if(r.state==='UT 失败'||['UT_CASE_FAILED','UT_CHECK_FAILED'].includes(r.diagnostic?.code))return 'tests';
+ if(r.state==='UT 失败'||['UT_CASE_FAILED','UT_CHECK_FAILED','COMPILE_FAILED'].includes(r.diagnostic?.code))return 'tests';
  if(r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<2)return 'analysis';
  return 'other';
 }
@@ -425,7 +425,7 @@ function fixRows(visible){
  return visible.map(r=>{
   const seq=esc(r.seq),id=esc(r.id),ticket=tickets.get(r.id),past=totals.get(r.id)-1;
   const group=runGroup(r),failure=group==='error'?failureGroup(r):'';
-  const label=r.superseded?'历史任务':group==='plan'?'待审方案':failure&&failure!=='other'?failureGroups[failure]:fixStatus(r);
+  const label=r.superseded?'历史任务':r.diagnostic?.code==='COMPILE_FAILED'?'编译失败':group==='plan'?'待审方案':failure&&failure!=='other'?failureGroups[failure]:fixStatus(r);
   const proof=r.step>2?'验证通过':r.state==='UT 失败'?'验证未通过':!r.plan?r.step+' / 5 步完成':'';
   const record=[r.plan?'方案 V'+r.plan.version:'',proof].filter(Boolean).join(' · ');
   const history=past&&ticket?` · <button data-ix="records" data-id="${id}">历史 ${past} 次</button>`:'';
@@ -601,10 +601,11 @@ function reviewMarkup(){
    ${r.discussion?r.discussion.canSend?discussionButton:'':`<button class="kc-btn" data-fx="adjust" ${blockedReason?'disabled':''}>调整方案</button>`}
    <button class="kc-btn primary" data-fx="approve" ${blockedReason?'disabled data-plan-blocked':''}>确认方案并修复</button>
    ${!blockedReason&&nextReview(r)?'<button class="kc-btn" data-fx="approve-next">确认并查看下一单</button>':''}`);
- const hint=editing?'调整要求后会重新生成方案。':`<details><summary>验证通过后自动提交、推送并创建 MR。</summary>${checkPolicy}</details>`;
+ const hint=editing?'调整要求后会重新生成方案。':`<details><summary>验证及服务编译通过后提交，创建 MR 并关联问题单。</summary>${checkPolicy}</details>`;
  const footer=`<div role="alert" id="ip-alert" class="iq-hint iq-error">${esc(blockedReason)}</div>
   ${blockedReason?'':'<div class="iq-hint">'+hint+'</div>'}<div class="iq-actions">${actions}</div>`;
- return taskDrawer.panel(r,{...drawerHeading(r,t,editing),stage:'review',primary:issueDiagnostics.run(r)+adjustment+taskDrawer.plan(r,true),source,footer});
+ const command=blockedReason||editing?'':taskDrawer.compileField(r.repo,planReview.command??r.compileCommand);
+ return taskDrawer.panel(r,{...drawerHeading(r,t,editing),stage:'review',primary:issueDiagnostics.run(r)+adjustment+command+taskDrawer.plan(r,true),source,footer});
 }
 function preserveTyping(dialog){
  const composer=dialog.querySelector('.cd-composer');
@@ -655,10 +656,12 @@ async function decidePlan(action){
  }
  const next=action==='approve-next'?nextReview(run):null;
  if(action==='approve-next')action='approve';
+ if(action==='approve')Object.assign(body,taskDrawer.compileChoice(panel,run.compileCommand));
  if(action==='revise'){
   body.note=panel.querySelector('#ip-note').value.trim();
   if(!body.note||body.note===run.note){alert.innerHTML=issueDiagnostics.validation('请先调整修复要求。',{action:'调整方案',id:run.id,seq:run.seq});return;}
  }
+ const enabled=panel.querySelectorAll('button:enabled,input:enabled,textarea:enabled');
  lock(panel,true);
  try{
   await request(base+'/runs/'+encodeURIComponent(run.seq)+'/'+action,'POST',body);
@@ -667,7 +670,11 @@ async function decidePlan(action){
  }catch(e){
   // An interrupted decision must be checked against the server before another approval.
   alert.innerHTML=errorHtml(e,'更新修复方案',{id:run.id,seq:run.seq});
-  panel.querySelector('[data-fx=leave-plan]').disabled=false;
+  if(action==='approve'&&e.status===400){
+   // Input validation rejected this request before claiming the plan.
+   for(const control of enabled)control.disabled=false;
+   panel.querySelector('[data-publish-command]')?.focus();
+  }else panel.querySelector('[data-fx=leave-plan]').disabled=false;
  }finally{
   busy=false;
  }
@@ -686,6 +693,8 @@ function canResumeMr(r){
  return !!url&&new URL(url).pathname.replace(/\/$/,'').endsWith('/merge_requests/'+r.iid);
 }
 const configuringMr=r=>mrSetupFailed(r)||r.step===4&&r.iid&&fixing(r);
+const canPublishRetry=r=>r.publishRetry===true&&!r.superseded&&latestFor(r)?.seq===r.seq&&
+ ['失败','已中断','待核对'].includes(r.state)&&!mrSetupFailed(r);
 function fixDetailAction(r){
  const url=safeMrUrl(r);
  if(configuringMr(r)){
@@ -697,6 +706,7 @@ function fixDetailAction(r){
  if(url&&(published(r)||r.state==='待核对')){
   return `<a class="kc-btn primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看 MR${r.iid?' !'+esc(r.iid):''} ${kcIcon('link')}</a>`;
  }
+ if(canPublishRetry(r))return '';
  if(r.state==='待核对'||r.step===4&&!fixing(r))return '<button class="kc-btn" data-fix-locate>查看分支</button>';
  if(['待确认','已暂缓'].includes(r.state)&&r.plan){
   return `<button class="kc-btn primary" data-fx="plan" data-seq="${esc(r.seq)}">审阅方案</button>`;
@@ -743,7 +753,7 @@ function fixDetail(r){
   queued?'有空闲执行位置后将自动开始。':check?'请在 CodeHub 核对修复分支和 MR 状态，避免重复推送。':
   analyzing?'只读检查目标分支并生成方案。确认前不会修改文件。':
   failed?'请查看下方诊断信息。':message||(ready?'请在 CodeHub 查看合并请求。':'关闭详情后，任务仍会在后台继续。');
- const reports=['已检出 '+r.branch+'。',r.summary,r.tests||'验证通过。','已提交通过验证的代码快照。',merged?'原 MR 已合入。':'已推送分支并关联 '+r.id+'。'];
+ const reports=['已检出 '+r.branch+'。',r.summary,[r.tests,r.compilation].filter(Boolean).join(' · ')||'验证通过。','已提交通过验证的代码快照。',merged?'原 MR 已合入。':'已推送分支并关联 '+r.id+'。'];
  const running=['正在准备独立工作目录。',r.review?'正在应用已确认的方案。':'正在修改文件。','根据本次改动执行适用的校验。','核对工作区与验证快照。',readOnly?'正在核对原 MR 状态。':setup?'正在核对并补齐原 MR 配置。':'正在向 CodeHub 提交合并请求。'];
  const timeline=steps.map((name,i)=>{
   const state=i<r.step?'done':i===r.step&&!queued?tone:'wait';
@@ -767,6 +777,7 @@ function fixDetail(r){
       <dt>目标仓库</dt><dd>${esc(r.repo||'尚未定位')}</dd><dt>目标分支</dt><dd>${runTarget(r)}</dd>
       ${r.plan?'<dt>修复方案</dt><dd>V'+esc(r.plan.version)+'</dd>':''}
       <dt>验证结果</dt><dd>${fixTestResults(r)}${!r.tests&&r.step<3?'<p>'+checkPolicy+'</p>':''}</dd>
+      ${r.compilation?'<dt>服务编译</dt><dd>'+esc(r.compilation)+'</dd>':''}
       ${r.files?.length?'<dt>修改文件</dt><dd>'+r.files.map(esc).join('<br>')+'</dd>':''}
      </dl>`}
    <details class="iq-fold" data-history="execution"><summary>执行信息</summary><dl>
@@ -779,7 +790,8 @@ function fixDetail(r){
   <details class="it-track iq-fold" data-history="workflow"><summary>执行流程<small>${esc(r.step)} / ${steps.length} 步完成</small></summary>${timeline}</details>`;
  const footer=`<div class="iq-hint">${fixing(r)?'关闭详情后，任务仍会在后台继续。':''}</div>
   <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${runNav(r,true)}
-   ${r.discussion?.canSend&&analysisPending?discussionButton:''}</div>`;
+   ${r.discussion?.canSend&&analysisPending?discussionButton:''}
+   ${canPublishRetry(r)?'<button type="button" class="kc-btn primary" data-fx="publish-check" data-seq="'+esc(r.seq)+'">核对并重试</button>':''}</div>`;
  return taskDrawer.panel(r,{...drawerHeading(r,ticket),stage,setup,primary,footer});
 }
 // Each drawer owns its request. A late response cannot populate a different task.
@@ -974,6 +986,33 @@ async function goToFixes(seq,previous){
  if(!seq&&location.hash!=='#/runs')history.pushState(null,'','#/runs');
  await refreshTaskView(seq);
 }
+async function retryPublish(button,r){
+ const panel=button.closest('[data-fix-detail]');
+ if(!canPublishRetry(r)||panel?.dataset.fixDetail!==r.seq)return;
+ const path=base+'/runs/'+encodeURIComponent(r.seq)+'/publish-retry';
+ const alert=panel.querySelector('#fxerr'),bar=button.closest('.iq-actions'),origin=location.hash;
+ // Freeze this drawer until the check is cancelled or its single confirmation is submitted.
+ fixGeneration++;clearTimeout(fixTimer);
+ alert.replaceChildren();lock(bar,true);button.textContent='核对中…';
+ try{
+  const body=await taskDrawer.confirmPublish(panel,r);
+  if(!body||!panel.isConnected||location.hash!==origin)return;
+  button.textContent='提交中…';
+  const {ids}=await request(path,'POST',body);
+  if(!Array.isArray(ids)||ids.length!==1||ids[0]!==r.seq)throw issueDiagnostics.http('未确认任务编号','POST',path,200);
+  const queued={...r,state:'排队中',publishRetry:false,diagnostic:undefined,message:'等待核对发布状态'};
+  fixRuns=fixRuns.map(run=>run.seq===r.seq?queued:run);
+  busy=false;
+  if(location.hash==='#/runs')refreshRuns();else repaint();
+  updateFixDetail(queued,r);
+ }catch(e){
+  alert.innerHTML=errorHtml(e,'核对并重试',{seq:r.seq,id:r.id});
+  alert.scrollIntoView?.({block:'nearest'});
+ }finally{
+  button.textContent='核对并重试';lock(bar,false);
+  if(location.hash!==origin)showPage();else await loadFixes();
+ }
+}
 async function controlMr(button,r){
  const {action}=button.dataset;
  if(!canResumeMr(r)||!(action==='apply-settings'||action==='retry'&&r.mrRetry===true))return;
@@ -1065,6 +1104,7 @@ root.addEventListener('click',async e=>{
  if(action==='runs'){location.hash='#/runs';return;}
  if(action==='leave-plan')return dismissDetail(root.querySelector('#ixdialog'));
  if(action==='adjust'||action==='cancel-adjust'){
+  if(action==='adjust')planReview.command=root.querySelector('.ip-review [data-publish-command]')?.value;
   planReview.editing=action==='adjust';
   const input=root.querySelector('[data-plan-input]');
   root.querySelector('.ip-review').outerHTML=reviewMarkup();
@@ -1092,6 +1132,7 @@ root.addEventListener('click',async e=>{
  const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
  if(!r)return;
  const d=root.querySelector('#ixdialog');
+ if(action==='publish-check')return retryPublish(btn,r);
  if(action==='mr-control')return controlMr(btn,r);
  if(action==='remove')return confirmFixRemoval(d,[r]);
  if(action==='plan')return openPlan(r);
@@ -1435,7 +1476,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.303 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.304 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

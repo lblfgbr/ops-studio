@@ -5,6 +5,8 @@ import {type AutoUtTask,mrUploadCommand} from '../autout/autout.js';
 import {issueTitle,mrIid,parseMr} from '../autout/mr-codehub.js';
 import {type MrConfiguration,type MrRoles} from '../autout/mr-settings.js';
 import {MrWorkflow,newTracking,type MrTracking} from '../autout/mr-workflow.js';
+import {publishProject} from './fix-publish-lookup.js';
+import {metadata} from './fix-publication.js';
 import {checkedUrl} from './fix-repositories.js';
 import type {Execute} from './fix-code.js';
 import {failureReason,FixError,MrRoleFailure,type fixLogger} from './fix-log.js';
@@ -18,7 +20,7 @@ export type MrRecovery={attempts:number;paused:boolean;readOnly?:true;lastError?
 export const maxChecks=3;
 export class PauseRecovery extends FixError {}
 class ConfirmedMerge extends Error {}
-type Publish={type:'upload';title:string}|Resume;
+type Publish={type:'upload'|'attach'}|Resume;
 
 export function attached(r:Run){
  const url=URL.parse(r.url);
@@ -61,9 +63,10 @@ function checkView(r:Run,output:string,action:Publish){
 
 export async function publish(r:Run,run:Execute,origin:string,action:Publish,config:MrConfiguration,
  store:TaskStore,save:(r:Run)=>void,log:ReturnType<typeof fixLogger>){
+ const project=publishProject(r.repo,origin);
  const mr=newTracking(config.snapshot(r.repo));mr.sha=r.sha;
  const automatic=action.type==='heartbeat';
- let updated=false,unverified=false;
+ let updated=false,unverified=false,recovered=false;
  if((action.type==='retry'||automatic)&&action.snapshot){
   mr.config.roles=action.snapshot.roles;
   // The heartbeat checks current remote membership even for steps previously marked complete.
@@ -98,9 +101,12 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
      throw new PauseRecovery('自动核对仅允许补齐原 MR 的人员配置');
     if(r.mrRecovery.readOnly)throw new FixError('远端人员配置尚未生效，请手动核对');
    }
+   // An MR found by branch after an upload error may belong to a
+   // concurrent push. Require its full identity before any setup write.
+   if(args[2]==='list')recovered=true;
    if(args[2]==='update'){updated=true;unverified=true;}
-   const output=await run(args,label);
-   if(args[2]==='view')checkView(r,output,action);
+   const output=await run([...args,'-p',project,'--no-cache'],label);
+   if(args[2]==='view')checkView(r,output,recovered?{type:'attach'}:action);
    return {exitCode:0,output};
   },
   save:remember,
@@ -108,8 +114,9 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
   state:()=>{},loginWelink:async()=>false,notifySelf:async()=>{},repair:async()=>{throw new FixError('仅创建 MR');}
  });
  if(action.type==='upload'){
+  const {title,description}=metadata(r);
   try{
-   const output=await run(mrUploadCommand(task,action.title,r.summary+'。'+r.tests),'上传 CodeHub MR');
+   const output=await run([...mrUploadCommand(task,title,description),'-p',project],'上传 CodeHub MR');
    await workflow.confirmUpload(task,output);
   }catch(error){
    log('upload_recovery',{reason:failureReason(error)});

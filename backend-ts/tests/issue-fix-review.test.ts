@@ -12,6 +12,7 @@ import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess,type PiKnowledgeEnv,type ProcessResult} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
+import {websiteOutputs,publicationDomain,type Checkpoint} from '../src/modules/issues/fix-publication.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {agentInput} from '../src/modules/issues/agent-input.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
@@ -24,7 +25,8 @@ const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
 const source='main_w00000001_DTS10001';
 const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
 const original='class Demo {int a=1;}';
-type MrPeople={
+type FixtureOptions={
+ ciSettings?:boolean;
  existing?:string[];
  readback?:(attempt:number)=>{username?:string}[]|undefined;
 };
@@ -33,8 +35,8 @@ type Run={
  discussion?:DiscussionState;
  recognitionStamp?:string;repo:string;repositories?:string[];
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
- branch:string;attempt:number;superseded?:boolean;iid:string;sha:string;mrRetry?:boolean;
- diagnostic?:{code:string;stage:string;reason:string;candidates?:unknown[];operation?:string;
+ branch:string;attempt:number;superseded?:boolean;iid:string;sha:string;mrRetry?:boolean;publishRetry?:boolean;compileCommand?:string;
+ diagnostic?:{code:string;stage:string;reason:string;candidates?:unknown[];operation?:string;hint?:string;
   correction?:{path?:string;index:number;matches?:number;attempts:number}};
  previousPlan?:{version:number;solution:string};
  plan?:{version:number;cause:string;solution:string;files:string[];evidence:string[];risks:string;validation:string;baseSha:string};
@@ -49,7 +51,7 @@ async function git(cwd:string,...args:string[]){
 type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];search?:(port:string,token:string)=>Promise<void>;
  occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
 type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>,signal:AbortSignal,input:string,env?:PiKnowledgeEnv)=>Promise<ProcessResult>;
-async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),people:MrPeople={},materials?:AnalysisFixture,pi?:PiFixture){
+async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),options:FixtureOptions={},materials?:AnalysisFixture,pi?:PiFixture){
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -60,6 +62,11 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  await git(origin,'init','-b','main');
  await writeFile(join(origin,'pom.xml'),'<project/>');
  await git(origin,'add','src','pom.xml');
+ if(options.ciSettings){
+  await mkdir(join(origin,'.ci'));
+  await writeFile(join(origin,'.ci/settings.xml'),'<settings/>');
+  await git(origin,'add','.ci/settings.xml');
+ }
  if(materials){
   await writeFile(join(origin,'AGENTS.md'),'[默认值](guide.md)');
   await writeFile(join(origin,'guide.md'),'# 默认值\n先核对初始化参数。');
@@ -69,11 +76,12 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  await git(origin,'branch','release/27A');
  const head=await git(origin,'rev-parse','HEAD');
  const state={analyses:0,tests:0,uploads:0,fail:false,context:'ticket-v1',recognitionStamp:'stamp-1',remoteHead:head,branchChecks:0,occupiedAt:0,testPath:ut,
-  emptyEdits:false,omitImages:false,hasScreenshots:false,
+  compiles:0,compileArgs:new Array<string[]>(),compileFail:false,commitFail:false,uploadFail:false,emptyEdits:false,omitImages:false,hasScreenshots:false,
   imageItems:new Array<ScreenshotItem>(),images:{model:'internal-model',status:'已识别 2 张',notes:['摘要一','摘要二']}};
  const title='修正默认值',ok=(value:unknown)=>({exitCode:0,output:JSON.stringify(value)});
  const hooks:{beforeClone?:(target:string,signal:AbortSignal)=>Promise<void>}={};
- const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:''};
+ const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:'',
+  uploadArgs:new Array<string>(),manual:false,linked:true,title,issueTitle:title,setup:new Array<string[]>(),warnings:false,missingViewSha:false};
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
  const dependencies=[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}];
@@ -86,6 +94,13 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   ...(prior&&!prior.hasMaterials&&materials?{legacyContext:context('private-doc-legacy')}:{})
  }),async(args,cwd,timeout,_file,_line,input,_signal,_limit,_close,env)=>{
   mr.calls.push(args.slice(0,args[0]==='codehub-cli'?3:2).join(' '));
+  const checked=(result:ProcessResult)=>{
+   if(!mr.warnings)return result;
+   const warning='warning: private-warning';
+   _line?.(warning,true);
+   if(result.output)_line?.(result.output.trimEnd(),false);
+   return {...result,output:warning+'\n'+result.output};
+  };
   const port=env?.OPS_ISSUE_KNOWLEDGE_PORT,token=env?.OPS_ISSUE_KNOWLEDGE_TOKEN;
   if(args[0]!=='pi')assert.ok(!port&&!token);
   if(args[0]==='git'){
@@ -102,12 +117,13 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
    if(args[1]==='ls-remote'){
     if(args.includes('--heads')){
      assert.deepEqual(args.slice(2),['--heads','origin','refs/heads/'+source]);
-     return {exitCode:0,output:++state.branchChecks===state.occupiedAt?head+'\trefs/heads/'+source+'\n':''};
+     return checked({exitCode:0,output:++state.branchChecks===state.occupiedAt?head+'\trefs/heads/'+source+'\n':''});
     }
     assert.deepEqual(args.slice(2),['--exit-code','--refs','origin','refs/heads/main']);
-    return {exitCode:0,output:state.remoteHead+'\trefs/heads/main\n'};
+    return checked({exitCode:0,output:state.remoteHead+'\trefs/heads/main\n'});
    }
-   assert.ok(['branch','rev-parse','switch','diff','status','remote','add','write-tree','commit','show'].includes(args[1]!));
+   if(args[1]==='commit'&&state.commitFail)return {exitCode:1,output:'private commit failure'};
+   assert.ok(['branch','rev-parse','switch','diff','status','ls-files','remote','add','write-tree','commit','show'].includes(args[1]!));
    return runProcess(args,cwd,timeout);
   }
   if(args[0]==='pi'){
@@ -141,6 +157,11 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
    ]});
   }
   if(args[0]==='mvn'){
+   if(args.includes('test-compile')){
+    state.compiles++;
+    state.compileArgs.push([...args]);
+    return state.compileFail?{exitCode:1,output:'compilation failure private-compile'}:ok({});
+   }
    state.tests++;
    if(state.fail)return {exitCode:1,output:'failed'};
    const dir=join(cwd,'target/surefire-reports');
@@ -150,21 +171,38 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   }
   assert.equal(args[1],'mr');
   if(args[2]==='upload'){
-   state.uploads++;mr.sha=await git(cwd,'rev-parse','HEAD');mr.members=new Set(people.existing);
+   state.uploads++;mr.sha=await git(cwd,'rev-parse','HEAD');mr.members=new Set(options.existing);
+   mr.uploadArgs=[...args];
+   if(state.uploadFail)return {exitCode:1,output:'remote: too many arguments: max 64\nprivate-output token=private-token'};
   }
   const iid=8+state.uploads;
   if(args[2]==='update'){
-   assert.deepEqual(args.slice(3,5),[String(iid),'--assignees']);
-   const value=args[5]!;mr.updates.push(value);
-   const failure=mr.errors.shift();
-   if(failure)return {exitCode:1,output:failure};
-   mr.members=new Set(value.split(','));
+   assert.equal(args[3],String(iid));
+   const value=args[5]!;
+   if(args[4]==='--e2e-issues'||args[4]==='--title'){
+    mr.setup.push(args.slice(4,6));
+    if(args[4]==='--e2e-issues')mr.linked=value===item.id;
+    else mr.title=value;
+   }else{
+    assert.equal(args[4],'--assignees');
+    mr.updates.push(value);
+    const failure=mr.errors.shift();
+    if(failure)return {exitCode:1,output:failure};
+    mr.members=new Set(value.split(','));
+   }
   }
-  const view=args[2]==='view'&&mr.updates.length&&people.readback?people.readback(++mr.reads):
+  const view=args[2]==='view'&&mr.updates.length&&options.readback?options.readback(++mr.reads):
    [...mr.members].map(username=>({username}));
-  return ok({iid,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+iid,state:'opened',
-   source_branch:source,target_branch:'main',sha:mr.sha,title,e2e_issues:[{id:item.id,title}],
-   merge_request_assignee_list:view,...mr.override});
+  const result={iid,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/'+iid,state:'opened',
+   source_branch:source,target_branch:'main',sha:mr.sha,title:mr.title,e2e_issues:mr.linked?[{id:item.id,title:mr.issueTitle}]:[],
+   merge_request_assignee_list:view,...mr.override};
+  if(args[2]==='list'){
+   const requested=args[args.indexOf('--state')+1]!;
+   assert.ok(['opened','merged','closed'].includes(requested));
+   return checked(ok(mr.manual&&requested===result.state?[result]:[]));
+  }
+  if(args[2]==='view')return checked(ok(mr.missingViewSha?{...result,sha:undefined}:result));
+  return ok(result);
  },{task:(_category,_id,event)=>mr.events.push(event)},id=>({suggestion:'main',save:targetBranch=>store.putRecord('issue-data',id,{id,targetBranch})}),screenshots);
  const post=(suffix:string,payload:object)=>app.inject({method:'POST',url:base+suffix,payload});
  async function wait(seq:string){
@@ -260,9 +298,273 @@ test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点�
  assert.equal(store.db.prepare('SELECT 1 FROM issue_fix_events WHERE run=?').get(seq),undefined);
 });
 
+async function publicationFailure(t:TestContext,failure:'compileFail'|'commitFail'|'uploadFail'){
+ const f=await fixture(t);
+ f.store.putRecord('auto-ut-repository','demo',{url:'https://szv.codehub.huawei.com/o/Demo.git'});
+ const {seq}=await f.begin();
+ f.state[failure]=true;
+ assert.equal((await f.post('/'+seq+'/approve',{version:1})).statusCode,200);
+ const run=await f.wait(seq);
+ assert.equal(run.publishRetry,true,run.message);
+ f.state[failure]=false;
+ f.mr.calls.length=0;
+ const check=()=>f.post('/'+seq+'/publish-check',{});
+ async function preview(action:string){
+  const res=await check();
+  assert.equal(res.statusCode,200,res.body);
+  const plan=res.json<{action:string;token:string;title:string;description:string;iid?:string;command:string}>();
+  assert.equal(plan.action,action);
+  assert.ok(plan.token);
+  return plan;
+ }
+ const retry=(token:string,command?:string)=>f.post('/'+seq+'/publish-retry',{token,command});
+ return {...f,run,check,preview,retry};
+}
+
+test('上传参数超限时保留诊断，旧任务远端无分支和 MR 经确认后仅重传一次原提交',async t=>{
+ const {state,mr,run,store,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ assert.equal(run.state,'待核对',run.message);
+ assert.equal(run.diagnostic?.code,'MR_RESULT_UNKNOWN');
+ assert.match(run.diagnostic.hint??'',/64/);
+ assert.doesNotMatch(JSON.stringify([run,mr.events]),/private-output|private-token/);
+ assert.equal(run.sha,await git(run.dir,'rev-parse','HEAD'));
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-T')+1],'修正默认值');
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,1,1]);
+ // An existing installation has a local commit and a run, but no publication checkpoint.
+ store.deleteRecord('issue-fix-publication',run.seq);
+ const plan=await preview('upload');
+ assert.equal(plan.title,'修正默认值');
+ assert.ok(plan.description.includes(item.id));
+ assert.doesNotMatch(plan.description,/默认值错误|使用 2/);
+ assert.ok(mr.calls.includes('git ls-remote'));
+ assert.equal(mr.calls.filter(op=>op==='codehub-cli mr list').length,3);
+ assert.equal(state.uploads,1);
+ const responses=await Promise.all([retry(plan.token),retry(plan.token)]);
+ assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,409]);
+ assert.deepEqual(responses.find(r=>r.statusCode===200)?.json(),{ids:[run.seq]});
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.publishRetry,undefined);
+ assert.equal(done.sha,run.sha);
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,2,2]);
+ assert.equal(mr.calls.includes('git commit'),false);
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-T')+1],plan.title);
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-D')+1],plan.description);
+ assert.equal((await retry(plan.token)).statusCode,409);
+});
+
+test('JS 初始化生成的清单须匹配编译快照，不能借忽略规则替换构建入口',async t=>{
+ const {run,store,check,preview}=await publicationFailure(t,'uploadFail');
+ const website=join(run.dir,'website'),manifest=join(website,'package.json');
+ await mkdir(website,{recursive:true});
+ await writeFile(manifest,'{"name":"generated"}');
+ await writeFile(join(run.dir,'.git/info/exclude'),'website/package.json\n');
+ assert.equal((await check()).statusCode,409);
+ const saved=store.getRecord<Checkpoint>(publicationDomain,run.seq)!;
+ const generated=await websiteOutputs(run.dir,async args=>git(run.dir,...args.slice(1)));
+ assert.ok(generated['website/package.json']?.hash);
+ store.putRecord(publicationDomain,run.seq,{...saved,generated});
+ await preview('upload');
+ await writeFile(manifest,'{"name":"changed"}');
+ assert.equal((await check()).statusCode,409);
+});
+
+test('核对凭据只能用于当次操作，更换配置、已替换凭据、过期任务和客户端覆盖参数都不能发起上传',async t=>{
+ const {run,store,post,preview,retry,state}=await publicationFailure(t,'uploadFail');
+ const old=await preview('upload'),latest=await preview('upload');
+ assert.equal((await retry(old.token)).statusCode,409);
+ assert.equal((await post('/'+run.seq+'/publish-retry',{token:latest.token,sha:run.sha})).statusCode,400);
+ store.putRecord('issue-service-compile','demo',{command:'mvn compile'});
+ assert.equal((await retry(latest.token)).statusCode,409);
+ const current=await preview('upload');
+ store.putRecord('issue-fix',run.seq,{...store.getRecord<Run>('issue-fix',run.seq),superseded:true});
+ assert.equal((await retry(current.token)).statusCode,409);
+ assert.deepEqual([state.compiles,state.uploads],[1,1]);
+});
+
+test('旧版任务补编译失败后仍能改命令继续上传同一提交',async t=>{
+ const {state,mr,run,store,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ store.deleteRecord('issue-fix-publication',run.seq);
+ state.compileFail=true;
+ const first=await preview('upload');
+ assert.equal((await retry(first.token)).statusCode,200);
+ const failure=await wait(run.seq);
+ assert.equal(failure.diagnostic?.code,'COMPILE_FAILED');
+ assert.equal(failure.publishRetry,true);
+ assert.equal(failure.sha,run.sha);assert.equal(state.uploads,1);
+ state.compileFail=false;
+ const second=await preview('upload'),command='mvn test-compile -pl model -am';
+ assert.equal((await retry(second.token,command)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.sha,run.sha);
+ assert.deepEqual(state.compileArgs.at(-1),command.split(' '));
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,3,2]);
+ assert.equal(mr.calls.includes('git commit'),false);
+});
+
+test('预检和确认复核时 Git 和 CodeHub 的 stderr 警告不混入分支或 MR 结果',async t=>{
+ const {state,mr,run,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ mr.warnings=true;
+ const plan=await preview('upload');
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.sha,run.sha);assert.equal(state.uploads,2);
+ assert.doesNotMatch(JSON.stringify([done,mr.events]),/private-warning/);
+});
+
+test('首次上传失败后列表命中同源 MR，但详情缺少提交时禁止任何配置写入',async t=>{
+ const {state,mr,store,begin,post,wait}=await fixture(t);
+ store.putRecord('auto-ut-repository','demo',{url:'https://szv.codehub.huawei.com/o/Demo.git'});
+ const {seq}=await begin();
+ mr.manual=true;mr.linked=false;mr.missingViewSha=true;state.uploadFail=true;
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,200);
+ const failed=await wait(seq);
+ assert.ok(mr.calls.includes('codehub-cli mr list')&&mr.calls.includes('codehub-cli mr view'));
+ assert.equal(mr.calls.includes('codehub-cli mr update'),false);
+ assert.equal(state.uploads,1);assert.notEqual(failed.state,'已创建 MR');
+});
+
+test('手工创建的同提交 MR 即使目标已前进也能接管，仅补关联并按 DTS 最新标题更新',async t=>{
+ const {state,mr,run,store,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ store.deleteRecord('issue-fix-publication',run.seq);
+ mr.manual=true;mr.linked=false;mr.title='手工短标题';mr.issueTitle='更新后的问题单标题';
+ state.remoteHead='b'.repeat(40);
+ const plan=await preview('attach');
+ assert.equal(plan.iid,'9');
+ assert.deepEqual(mr.setup,[]);
+ assert.ok(mr.calls.includes('codehub-cli mr view'));
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.iid,'9');assert.equal(done.sha,run.sha);
+ assert.deepEqual(mr.setup,[['--e2e-issues',item.id],['--title',mr.issueTitle]]);
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,1,1]);
+ assert.equal(mr.calls.includes('git commit'),false);
+});
+
+test('核对到已合入的 MR 只更新本地结果，不再编译、上传或修改远端',async t=>{
+ const {state,mr,run,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ mr.manual=true;mr.linked=false;mr.override={state:'merged'};
+ const plan=await preview('merged');
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已合入',done.message);
+ assert.equal(done.sha,run.sha);assert.equal(done.iid,'9');
+ assert.deepEqual([state.compiles,state.uploads],[1,1]);
+ assert.ok(!mr.calls.includes('codehub-cli mr update')&&!mr.calls.includes('git commit'));
+});
+
+test('预检后出现同源不同提交的 MR，确认时须再次检查并阻断写入',async t=>{
+ const {state,mr,run,preview,retry,wait}=await publicationFailure(t,'uploadFail');
+ const {token}=await preview('upload');
+ mr.manual=true;mr.override={sha:'a'.repeat(40)};
+ const response=await retry(token);
+ if(response.statusCode===200)assert.equal((await wait(run.seq)).state,'待核对');
+ else assert.equal(response.statusCode,409);
+ assert.equal(state.uploads,1);
+ assert.ok(!mr.calls.includes('codehub-cli mr update')&&!mr.calls.includes('git commit'));
+});
+
+test('重新上传前遇到同名远端分支、不同提交的 MR 或目标基线变化均中止',async t=>{
+ const {state,mr,check}=await publicationFailure(t,'uploadFail');
+ state.occupiedAt=state.branchChecks+1;
+ assert.equal((await check()).statusCode,409);
+ mr.manual=true;mr.override={sha:'a'.repeat(40)};
+ assert.equal((await check()).statusCode,409);
+ mr.manual=false;state.remoteHead='b'.repeat(40);
+ assert.equal((await check()).statusCode,409);
+ assert.equal(state.uploads,1);
+ assert.deepEqual(mr.setup,[]);
+});
+
+for(const [failure,code,step] of [['compileFail','COMPILE_FAILED',2],['commitFail','COMMIT_FAILED',3]] as const)
+ test(code+' 时阻断上传，原暂存内容经确认后重新编译并提交，不重复分析和 UT',async t=>{
+  const {state,mr,run,preview,retry,wait}=await publicationFailure(t,failure);
+  assert.equal(run.state,'失败',run.message);assert.equal(run.step,step);
+  assert.equal(run.diagnostic?.code,code);
+  assert.equal(await git(run.dir,'rev-parse','HEAD'),run.plan?.baseSha);
+  assert.deepEqual([state.compiles,state.uploads],[1,0]);
+  const {token}=await preview('commit');
+  assert.equal((await retry(token)).statusCode,200);
+  const done=await wait(run.seq);
+  assert.equal(done.state,'已创建 MR',done.message);
+  assert.equal(done.sha,await git(run.dir,'rev-parse','HEAD'));
+  assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,2,1]);
+  assert.equal(mr.calls.filter(c=>c==='git commit').length,1);
+ });
+
+test('提交失败后暂存文件内容被改写则禁止原地重试',async t=>{
+ const {state,run,check,mr}=await publicationFailure(t,'commitFail');
+ await writeFile(join(run.dir,src),'class Demo {int a=999;}');
+ await git(run.dir,'add','--',src);
+ assert.equal((await check()).statusCode,409);
+ assert.equal(mr.calls.includes('git commit'),false);
+ assert.equal(state.uploads,0);
+});
+
+test('编译失败后出现未跟踪源码时拒绝继续，正常测试报告不会触发此限制',async t=>{
+ const {state,run,check}=await publicationFailure(t,'compileFail');
+ assert.equal((await check()).statusCode,200);
+ await writeFile(join(run.dir,'src/main/java/Extra.java'),'class Extra {}');
+ assert.equal((await check()).statusCode,409);
+ assert.deepEqual([state.compiles,state.uploads],[1,0]);
+});
+
+const moduleCommand='mvn -B -ntp -U -s .ci/settings.xml test-compile -DskipTests -Djacoco.skip=true -pl model -am';
+test('确认方案显示 UT 默认编译命令，指定服务命令仅覆盖问题单，主动清空恢复默认设置',async t=>{
+ const {begin,post,state,store,wait}=await fixture(t,undefined,{ciSettings:true});
+ const utDefault=moduleCommand.replace('model','core');
+ store.putRecord('auto-ut-service-compile','demo',{command:utDefault});
+ const run=await begin();
+ assert.equal(run.compileCommand,utDefault);
+ const approve=(seq:string,command:string)=>post('/'+seq+'/approve',{version:1,command});
+ assert.equal((await approve(run.seq,moduleCommand+' && echo private')).statusCode,400);
+ assert.equal(store.getRecord('issue-service-compile','demo'),undefined);
+ assert.equal((await approve(run.seq,moduleCommand)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual(state.compileArgs,[moduleCommand.split(' ')]);
+ assert.deepEqual(store.getRecord('issue-service-compile','demo'),{command:moduleCommand});
+ const next=await begin();
+ assert.equal(next.compileCommand,moduleCommand);
+ assert.equal((await approve(next.seq,'')).statusCode,200);
+ const cleared=await wait(next.seq);
+ assert.equal(cleared.state,'已创建 MR',cleared.message);
+ assert.equal(store.getRecord('issue-service-compile','demo'),undefined);
+ assert.deepEqual(store.getRecord('auto-ut-service-compile','demo'),{command:utDefault});
+ assert.equal(state.compiles,2);
+ assert.ok(!state.compileArgs[1]?.includes('model'));
+ const restored=await begin();
+ assert.equal(restored.compileCommand,utDefault);
+ assert.equal((await post('/'+restored.seq+'/approve',{version:1})).statusCode,200);
+ const final=await wait(restored.seq);
+ assert.equal(final.state,'已创建 MR',final.message);
+ assert.deepEqual(state.compileArgs[2],utDefault.split(' '));
+ assert.equal(store.getRecord('issue-service-compile','demo'),undefined);
+});
+
+test('编译失败后允许在本次任务中调整模块，非法参数不能写入设置或发起重试',async t=>{
+ const {state,run,store,preview,retry,wait}=await publicationFailure(t,'compileFail');
+ const command=moduleCommand.replace('-s .ci/settings.xml ','');
+ const plan=await preview('commit');
+ assert.equal(plan.command,'');
+ assert.equal((await retry(plan.token,command+' -pl ../other')).statusCode,400);
+ assert.equal(store.getRecord('issue-service-compile','demo'),undefined);
+ assert.deepEqual([state.compiles,state.uploads],[1,0]);
+ const {token}=await preview('commit');
+ assert.equal((await retry(token,command)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.deepEqual(state.compileArgs[1],command.split(' '));
+ assert.deepEqual(store.getRecord('issue-service-compile','demo'),{command});
+ assert.deepEqual([state.analyses,state.tests,state.compiles,state.uploads],[1,2,2,1]);
+});
+
 const assignees=['x00000123','y00000456'];
 const denied='HTTP 400: The assignee user must be Committer or higher-level or setting in protected branches, or set the disable merge by self. Please check the following noAuthUsers: x00000123 (CH.00201400)';
-async function mrFixture(t:TestContext,error:string|string[],people=assignees,options:MrPeople={}){
+async function mrFixture(t:TestContext,error:string|string[],people=assignees,options:FixtureOptions={}){
  const {begin,post,wait,mr,state,store}=await fixture(t,undefined,options);
  const settings=new MrConfiguration(store);
  const configure=(people:string[])=>settings.save({...settings.get(),roles:{reviewers:[],approvers:[],assignees:[]},
@@ -2096,7 +2398,8 @@ test('空修改时传递可核对的候选文件和原因，忽略任意输出�
 
 test('旧接口扩大修改范围后也需先审阅，批准后精确暂存中文空格与方括号文件名',async t=>{
  const path='.config/配置 [abc].yaml';
- const {wait,post,state}=await fixture(t,{cause:'配置错误',solution:'补齐配置',edits:[{path,before:'',after:'enabled: true\n'}]});
+ const {wait,post,state,mr}=await fixture(t,{cause:'配置错误',solution:'补齐配置',edits:[{path,before:'',after:'enabled: true\n'}]});
+ mr.linked=false;
  const run=await wait((await post('',{items:[item]})).json().ids[0]);
  assert.equal(run.state,'待确认',run.message);
  assert.equal(run.review,true);
@@ -2107,6 +2410,9 @@ test('旧接口扩大修改范围后也需先审阅，批准后精确暂存中�
  assert.equal(done.state,'已创建 MR',done.message);
  assert.equal(await git(run.dir,'show','HEAD:'+path),'enabled: true');
  assert.equal(state.tests,0);
+ assert.equal(state.compiles,1);
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-T')+1],'修正默认值');
+ assert.deepEqual(mr.setup,[['--e2e-issues',item.id]]);
  assert.equal(state.analyses,1);
  assert.equal(state.uploads,1);
 });
