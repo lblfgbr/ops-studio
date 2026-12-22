@@ -264,7 +264,7 @@
  .ix #ixdialog .iq-review-grid{display:flex;flex-direction:column}
  .ix #ixdialog .iq-review-grid .iq-activity{background:#fbfcfb;border:0;border-block:1px solid var(--iq-stroke);margin-top:18px}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary{display:contents}
- .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-status{order:-2;margin:15px var(--task-pad) 0}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>:is(.iq-status,.issue-diagnostic){order:-2;margin:15px var(--task-pad) 0}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-plan-text{padding-inline:var(--task-pad)}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-activity{order:-1;margin:14px 0 0}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-fold{margin-inline:var(--task-pad)}

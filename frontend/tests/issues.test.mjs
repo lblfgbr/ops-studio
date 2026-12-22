@@ -1346,6 +1346,78 @@ test('普通模式空输入才停止，补充消息接续分析并保留前序�
  assert.equal(writes.length,3);
 });
 
+function correctionFailure(){
+ const cause='未找到原代码片段，请核对文件内容和前序修改';
+ return {code:'ANALYSIS_FAILED',stage:'只读分析',reason:cause,at:'2026-12-22T01:02:03Z',
+  correction:{repository:'Demo',path:'src/Flow.java',index:2,matches:0,attempts:2,cause}};
+}
+
+test('独立诊断卡随轮询出现，复制仅含诊断，继续后清除卡片并进入首版审阅',async t=>{
+ const {w,get,open,runs,api,set,poll,type,send,writes,path}=await discussionPage(t,{state:'分析中',turns:[discussionTurn(1,0,'running')]});
+ await open();
+ const failed=discussionTurn(1,0,'failed',{reply:'待核对的分析草案'});
+ runs[0].diagnostic=correctionFailure();
+ set(0,'等待补充',[failed]);await poll();
+ assert.equal(get('.iq-primary').querySelectorAll('.issue-diagnostic').length,1);
+ assert.equal(get('.issue-diagnostic h3').textContent.trim(),'方案待修正');
+ assert.equal(get('[data-fx=approve]'),null);
+ assert.match(get('.cd-reply').textContent,/待核对的分析草案/);
+ assert.equal(get('.cd-trace[data-status=draft] summary b').textContent,'分析过程');
+ const copied=[];
+ w.navigator.clipboard={writeText:async value=>copied.push(value)};
+ get('.issue-copy summary').click();
+ assert.ok(get('.issue-copy details').open);
+ const preview=get('.issue-copy textarea');
+ assert.ok(preview.readOnly);
+ assert.match(preview.value,/src\/Flow\.java[\s\S]*第 2 处修改[\s\S]*匹配 0 处[\s\S]*已自动纠正 2 次/);
+ assert.doesNotMatch(preview.value,/原始描述|待核对的分析草案/);
+ assert.ok(get('.issue-inputs textarea').value.includes(preview.value));
+ get('[data-issue-copy]').click();await pause();
+ assert.deepEqual(copied,[preview.value]);
+ assert.deepEqual(writes,[]);
+ const message='继续';
+ api.post=()=>set(0,'分析中',[failed,discussionTurn(2,0,'running',{message})]);
+ type(message);send().click();await pause();
+ assert.equal(get('.issue-diagnostic'),null);
+ delete runs[0].diagnostic;
+ set(0,'待确认',[failed,discussionTurn(2,0,'planned',{message,plan:discussionPlan(1)})]);await poll();
+ assert.equal(get('.issue-diagnostic'),null);
+ assert.doesNotMatch(get('.issue-inputs textarea').value,/方案待修正|src\/Flow\.java/);
+ assert.equal(get('.cd-trace[data-trace="1"] summary b').textContent,'分析过程');
+ assert.match(get('.ip-review .iq-plan-text').textContent,/V1/);
+ assert.equal(get('[data-fx=approve]').disabled,false);
+ assert.deepEqual(writes,[[path+'/discussion',{turn:1,version:0,message}]]);
+});
+
+test('没有保留草案的失败回合仍显示分析失败，不展示独立诊断卡',async t=>{
+ const {get,open}=await discussionPage(t,{state:'等待补充',turns:[discussionTurn(1,0,'failed')]});
+ await open();
+ assert.equal(get('.cd-trace[data-status=failed] summary b').textContent,'分析失败');
+ assert.equal(get('.issue-diagnostic'),null);
+});
+
+for(const state of ['待确认','已暂缓'])test('新草案校验失败时独立诊断卡保留在'+state+'方案上方，仅可批准原版本',async t=>{
+ const plan=discussionPlan(3),message='检查授权续期';
+ const {get,open,runs,api,set,type,send,writes,path}=await discussionPage(t,{state,turns:[],plan});
+ await open();
+ const failed=discussionTurn(1,3,'failed',{message,reply:'调整后的草案未通过'});
+ api.post=()=>{
+  runs[0].diagnostic=correctionFailure();
+  set(0,state,[failed],plan);
+ };
+ type(message);send().click();await pause();
+ const primary=get('.ip-review .iq-primary');
+ assert.equal(primary.querySelectorAll('.issue-diagnostic').length,1);
+ assert.match(get('.iq-track [aria-current=step]').textContent,/方案审阅/);
+ assert.equal(primary.querySelector('.issue-diagnostic,.iq-plan-text'),primary.querySelector('.issue-diagnostic'));
+ assert.match(primary.querySelector('.iq-plan-text').textContent,/V3/);
+ assert.doesNotMatch(primary.textContent,/V4/);
+ assert.equal(get('[data-fx=approve]').disabled,false);
+ api.post=()=>{delete runs[0].diagnostic;set(0,'执行中',[failed],plan)};
+ get('[data-fx=approve]').click();await pause();
+ assert.deepEqual(writes,[[path+'/discussion',{turn:0,version:3,message}],[path+'/approve',{version:3}]]);
+});
+
 test('分析中从普通及展开模式连续补充，沿用同一事件流并隐藏没有事件的空过程',async t=>{
  const {open,get,set,api,send,stop,type,path,sources,writes}=await discussionPage(t,{state:'分析中',turns:[discussionTurn(1,0,'running')]});
  await open();

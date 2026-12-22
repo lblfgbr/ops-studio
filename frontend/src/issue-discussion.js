@@ -38,9 +38,11 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   if(turn.status==='continued'&&turn.end<turn.start)return '';
   const events=traceRows(c,turn),live=turn.status==='running';
   const stopped=turn.status==='stopped'||turn.status==='interrupted';
-  return `<section class="cd-trace" data-trace="${turn.id}" data-status="${turn.status}">
+  // A blocked correction keeps its draft reply even after later turns clear the diagnostic.
+  const draft=turn.status==='failed'&&!!turn.reply;
+  return `<section class="cd-trace" data-trace="${turn.id}" data-status="${draft?'draft':turn.status}">
    <details ${last?'open':''} data-trace-body>
-    <summary>${icon('spark')}<b>${statuses[turn.status]}</b><small>${traceCount(c.s,turn,events.length)}</small>${icon('chev')}</summary>
+    <summary>${icon('spark')}<b>${draft?'分析过程':statuses[turn.status]}</b><small>${traceCount(c.s,turn,events.length)}</small>${icon('chev')}</summary>
     <div class="cd-events" aria-live="polite">${lines(events,live)}</div>
     ${stopped?'<p class="cd-interrupted">本轮已结束，未生成新方案。</p>':''}
    </details>

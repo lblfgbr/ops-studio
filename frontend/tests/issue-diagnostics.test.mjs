@@ -92,6 +92,44 @@ test('只读分析的范围错误按实际原因给出建议，复制时不为�
  }
 });
 
+const correction={repository:'Website',path:'src/i18n/zh.json',key:'/license/expired',index:3,line:12,attempts:0,
+ cause:'请保留国际化资源原有的 Unicode 转义编码'};
+const waiting={...context,review:true,step:1,state:'等待补充',branch:'master',repositories:['Service','Website'],
+ diagnostic:{code:'ANALYSIS_FAILED',stage:'只读分析',correction}};
+
+test('跨仓修正诊断只使用出错仓库的资源位置，保留上一版确认提示和实际纠正次数',t=>{
+ const task={...waiting,state:'待确认',repo:'Service',plan:{version:3}};
+ const {text}=render(t,diagnostics.run(task));
+ assert.match(text,/仓库　Website/);
+ assert.match(text,/文件　src\/i18n\/zh\.json\n第 3 处修改 · 资源键 \/license\/expired · 第 12 行\n未自动纠正/);
+ assert.match(text,/下方仍为方案 V3，确认仅对该版本生效/);
+ assert.doesNotMatch(text,/Service|V4|已自动纠正/);
+ const fault={cause:'原代码片段在文件中出现多次，无法确定替换位置',attempts:1,matches:9999};
+ const run={...waiting,diagnostic:{...waiting.diagnostic,correction:fault}};
+ assert.match(render(t,diagnostics.run(run)).text,/匹配 至少 9999 处\n已自动纠正 1 次/);
+});
+
+test('修正诊断屏蔽越界路径、敏感资源键、其他仓库和原始输出',()=>{
+ for(const data of [{repository:'Other'},{path:'../zh.json'},{path:'C:\\Users\\dev\\zh.json'},
+  {path:'src/账号.json'},{path:'data/session-key.json'},{key:'/home/user'},{key:'db.password'},{key:'secret'}]){
+  const fault={...correction,...data,lastError:'Bearer secret',cause:'密码：示例明文'};
+  const diagnostic={...waiting.diagnostic,correction:fault,reason:'示例明文',hint:'https://private.example/'};
+  const html=diagnostics.run({...waiting,diagnostic});
+  assert.match(html,/方案待修正/);
+  assert.doesNotMatch(html,/资源键|示例明文|Bearer|secret|private|账号|session-key|Users|Other/);
+  if(!data.key)assert.doesNotMatch(html,/文件　|第 12 行|zh\.json/);
+ }
+});
+
+test('只有仍可讨论且带有效修正记录的任务才展示待修正卡',()=>{
+ for(const change of [{state:'分析中'},{state:'待确认'},{plan:{version:1}},{step:2},{review:false},{superseded:true},
+  {diagnostic:{...waiting.diagnostic,correction:null}},{diagnostic:{...waiting.diagnostic,code:'REPAIR_FAILED'}},
+  {diagnostic:{...waiting.diagnostic,correction:{...correction,attempts:3}}}]){
+  assert.equal(diagnostics.run({...waiting,...change}),'');
+ }
+ assert.match(diagnostics.run({...waiting,state:'失败'}),/只读分析失败/);
+});
+
 test('旧任务不补造失败时间、工具信息或测试统计，未失败的任务无卡片',t=>{
  for(const state of ['已创建 MR','待确认','已暂缓','排队中','执行中','分析中'])assert.equal(diagnostics.run({...run,state}),'');
  assert.equal(diagnostics.run({state:'已中断',superseded:true,message:'目标分支已更换，旧方案已失效，未执行修复'}),'');

@@ -27,7 +27,12 @@ function safeRepository(value){
  return name.length<=120&&!name.includes('/')&&!name.includes('..')&&!name.endsWith('.')&&!/\d{5}/.test(name)?name:'';
 }
 const runRepositories=r=>Array.isArray(r.repositories)&&r.repositories.length?r.repositories:[r.repo];
-// Paths appear only in the editable report. Never include free-form tool output.
+function relativeFile(path){
+ if(typeof path!=='string'||path.length>260||sensitiveName.test(path)||!/^[\p{L}\p{M}\p{N}_./ -]+$/u.test(path))return '';
+ if(path.split('/').some(part=>!part||/^[. ]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))return '';
+ return path;
+}
+// Candidate paths appear only in the editable report. Never include free-form tool output.
 function candidateFiles(r){
  const files=r.diagnostic?.candidates;
  if(r.diagnostic?.code!=='ANALYSIS_FAILED'||!Array.isArray(files))return [];
@@ -35,8 +40,7 @@ function candidateFiles(r){
  return files.slice(0,5).flatMap(file=>{
   const repo=safeRepository(file?.repository),path=file?.path,line=file?.line;
   if(!repo||!scope.includes(repo))return [];
-  if(typeof path!=='string'||path.length>260||sensitiveName.test(path)||!/^[\p{L}\p{M}\p{N}_./ -]+$/u.test(path))return [];
-  if(path.split('/').some(part=>!part||/^[. ]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))return [];
+  if(!relativeFile(path))return [];
   const suffix=count(line)&&line>0&&line<=10000000?':'+line:'';
   return [repo+'/'+path+suffix];
  });
@@ -115,7 +119,50 @@ function setupAdvice(r,progress){
  if(progress&&r.mrRetry!==true)return '旧任务未保存原人员配置，自动核对会使用当前仓库的人员配置，也可手动应用最新人员配置。';
  return '先核对远端，仅补齐原 MR 缺少的配置，跳过已完成项。'+manual;
 }
+// Only the failed edit may be copied. The last valid plan and the
+// candidate file list can name different repositories.
+const privateLocation=/session[-_]?key|密钥|私钥|凭据|密码|令牌|工号|账号|\d{5}|\b\d{1,3}(?:\.\d{1,3}){3}\b|\.(?:pem|key|p12|jks|pfx|env)$/i;
+function resourceKey(path,key){
+ if(!path||typeof key!=='string'||key.length>120||sensitiveName.test(key)||privateLocation.test(key))return '';
+ if(!/^\/?[a-zA-Z_][\w./~-]*$/.test(key)||key.includes('..')||key.includes('//'))return '';
+ if(key.startsWith('/')&&(!/\.json$/i.test(path)||/^\/(?:home|users|root|private|var|tmp|etc|mnt|opt|usr|workspace)\//i.test(key)))return '';
+ return key;
+}
+function correctionDiagnostic(r){
+ const d=r.diagnostic,c=d.correction;
+ const prior=r.plan?.version;
+ const review=['待确认','已暂缓'].includes(r.state)&&count(prior)&&prior>0;
+ if(!review&&(r.state!=='等待补充'||r.plan))return '';
+ if(!c||!count(c.attempts)||c.attempts>2||typeof c.cause!=='string')return '';
+ const scope=runRepositories(r);
+ const name=safeRepository(c.repository??(scope.length===1?scope[0]:''));
+ const repo=name&&scope.includes(name)&&!privateLocation.test(name)?name:'';
+ const path=repo?relativeFile(c.path):'';
+ const file=privateLocation.test(path)?'':path;
+ const key=resourceKey(file,c.key);
+ const line=file&&count(c.line)&&c.line>0&&c.line<=10000000?'第 '+c.line+' 行':'';
+ const detail=[
+  count(c.index)&&c.index>0&&c.index<=40?'第 '+c.index+' 处修改':'',
+  count(c.matches)&&c.matches<=9999?'匹配 '+(c.matches===9999?'至少 ':'')+c.matches+' 处':'',
+  key?'资源键 '+key:'',line
+ ].filter(Boolean).join(' · ');
+ const attempts=c.attempts?'已自动纠正 '+c.attempts+' 次':'未自动纠正';
+ const cause=productMessage(c.cause)||'方案未通过校验';
+ const reasons=[cause,productMessage(c.lastError),productMessage(d.hint)].filter(Boolean);
+ const at=timestamp(d.at),created=timestamp(r.created);
+ return {title:'方案待修正',stage:'第 2 / 5 步 · 只读分析',code:d.code,context:r,uncertain:true,
+  cause:[...new Set(reasons)].join(' · '),evidence:file,reports:[[detail,attempts].filter(Boolean).join(' · ')],
+  copyDetails:[file&&'文件　'+file,detail,attempts],
+  impact:'已保留分析草案，未写入代码。'+(review?'下方仍为方案 V'+prior+'，确认仅对该版本生效。':''),
+  next:'与 Agent 讨论，补充要求或发送“继续”。',
+  extra:runContext({attempt:r.attempt,repo,branch:r.branch}),
+  time:at?'异常时间　'+at:created?'任务创建时间　'+created:''};
+}
 function runDiagnostic(r){
+ if(r?.review===true&&!r.superseded&&r.step===1&&r.diagnostic?.code==='ANALYSIS_FAILED'&&r.diagnostic.correction){
+  const correction=correctionDiagnostic(r);
+  if(correction)return correction;
+ }
  if(!['失败','UT 失败','已中断','待核对'].includes(r?.state))return '';
  if(r.superseded&&r.state==='已中断'&&!r.diagnostic&&r.message==='目标分支已更换，旧方案已失效，未执行修复')return '';
  const d=r.diagnostic||{},setup=mrSetupFailed(r),uncertain=r.state==='待核对'||r.step===4&&!setup;
@@ -193,9 +240,9 @@ function validation(message,context={}){
   impact:'本次操作未提交。',next:'请修改后再提交。',context,time:'校验时间　'+timestamp(new Date().toISOString()),compact:true,validation:true});
 }
 
-function diagnosticText({title,stage,code,cause,impact,progress,evidence,context,time,next,reports=[],extra=[]}){
+function diagnosticText({title,stage,code,cause,impact,progress,evidence,context,time,next,reports=[],extra=[],copyDetails=[evidence,...reports]}){
  return [appTitle,title,time,references(context),...extra,'阶段　'+stage,'错误标识　'+code,
-  '原因　'+cause,evidence,...reports,'操作结果　'+impact,progress&&'自动核对　'+progress,'建议　'+next].filter(Boolean).join('\n');
+  '原因　'+cause,...copyDetails,'操作结果　'+impact,progress&&'自动核对　'+progress,'建议　'+next].filter(Boolean).join('\n');
 }
 function card(diagnostic){
  const {title,code,cause,impact,progress,uncertain,evidence,context,time,next,reports=[],compact,validation}=diagnostic;
