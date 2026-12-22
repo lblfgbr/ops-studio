@@ -100,6 +100,7 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
     {path:src,before:'a=1',after:'a=2'},{path:ut,before:'',after:'class DemoTest { @Test void test(){assertEquals(2,new Demo().a);} }'}
    ]})};
   }
+  if(args[0]==='mvn'&&args.includes('test-compile')){assert.equal(basename(cwd),'Second');actions.push('compile');return {exitCode:0,output:''};}
   if(args[0]==='mvn'||args[0]==='npm'){checks.push(cwd);return {exitCode:1,output:'private-output'};}
   if(scenario==='translation'&&args[1]==='mr'){
    assert.equal(basename(cwd),'Second');
@@ -199,7 +200,7 @@ test('所有关联仓只读分析生成一个方案，确认后仅写入并验�
  assert.equal(await git(join(parent,'First'),'status','--porcelain'),'');
 });
 
-test('跨仓定位英文资源，确认后仅校验和提交一行翻译，不运行构建或新增 UT，只上传一次 MR',async t=>{
+test('跨仓定位英文资源，确认后仅校验和提交一行翻译，只构建目标服务且不新增 UT，只上传一次 MR',async t=>{
  const {parent,heads,checks,approve,analyses,actions}=await fixture(t,'translation');
  const dir=join(parent,'Second'),other=join(parent,'First');
  assert.deepEqual(actions,[]);
@@ -210,7 +211,7 @@ test('跨仓定位英文资源，确认后仅校验和提交一行翻译，不�
  assert.match(done.url,/merge_requests\/9$/);
  assert.deepEqual(analyses,[parent]);
  assert.deepEqual(checks,[]);
- assert.deepEqual(actions,['check','commit','upload']);
+ assert.deepEqual(actions,['check','compile','commit','upload']);
  assert.equal(await git(dir,'rev-parse','HEAD^'),heads.get('Second'));
  assert.equal(await git(dir,'diff','--numstat','HEAD^','HEAD'),'1\t1\t'+english);
  assert.equal(await readFile(join(dir,english),'utf8'),enText.replace(before,after));
@@ -228,7 +229,7 @@ for(const changed of [['First'],['Second'],repositories])test('无关快进时�
  const done=await approve();
  assert.equal(done.state,'已创建 MR',done.message);
  assert.deepEqual(analyses,[parent]);
- assert.deepEqual(actions,['check','commit','upload']);
+ assert.deepEqual(actions,['check','compile','commit','upload']);
  assert.equal(done.plan?.baseSha,old.get('Second'));
  assert.equal(await git(dir,'rev-parse','HEAD^'),heads.get('Second'));
  assert.equal(await git(dir,'diff','--name-only','HEAD^','HEAD'),english);
@@ -286,7 +287,7 @@ test('无关快进通过后，验证期间目标仓再次变化则停止提交�
  assert.equal(stopped.state,'失败',stopped.message);
  assert.notEqual(heads.get('Second'),verified);
  assert.equal(await git(join(parent,'Second'),'rev-parse','HEAD'),verified);
- assert.deepEqual(actions,['check']);
+ assert.deepEqual(actions,['check','compile']);
 });
 
 for(const [scenario,description] of [

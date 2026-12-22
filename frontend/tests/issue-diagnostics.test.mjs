@@ -470,3 +470,15 @@ test('混合修复保留第二套测试的失败统计，文件校验错误不�
  assert.ok(file.text.includes(reason));
  assert.doesNotMatch(file.text,/单元测试|测试用例失败|定向 UT|全量回归/);
 });
+
+test('发布命令校验只复制固定提示，不复制核对凭据或输入内容',t=>{
+ const message='请检查核对凭据和编译命令，仅支持 Maven 编译或 npm run build';
+ const diagnostic=text=>render(t,diagnostics.error(diagnostics.http(text,'POST','/api/issues/runs/'+context.seq+'/publish-retry',400),context)).text;
+ assert.ok(diagnostic(message).includes(message));
+ assert.match(diagnostic(message),/publish-retry/);
+ for(const suffix of [' token=proof',' mvn -Dsecret=private','，输入内容']){
+  const text=diagnostic(message+suffix);
+  assert.match(text,/请求参数未通过校验/);
+  assert.ok(!text.includes(suffix));
+ }
+});

@@ -7,7 +7,7 @@ const appTitle='【Ops Studio V'+appMetadata.version+' · 问题单自动化】'
 const copyIcon='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>';
 const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const count=n=>Number.isSafeInteger(n)&&n>=0;
-const codes=['UT_CASE_FAILED','UT_CHECK_FAILED','TASK_INTERRUPTED','MR_RESULT_UNKNOWN','CHECKOUT_FAILED','ANALYSIS_FAILED','REPAIR_FAILED','COMMIT_FAILED'];
+const codes=['UT_CASE_FAILED','UT_CHECK_FAILED','TASK_INTERRUPTED','MR_RESULT_UNKNOWN','CHECKOUT_FAILED','ANALYSIS_FAILED','REPAIR_FAILED','COMPILE_FAILED','COMMIT_FAILED'];
 const steps=['拉取代码','修复代码','变更验证','提交代码','推送并创建 MR'];
 const timeFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'});
 function timestamp(value){
@@ -49,6 +49,9 @@ function candidateFiles(r){
 // identifiers and arbitrary English text are never diagnostic categories.
 function productMessage(text){
  if(typeof text!=='string'||text.length>220||!text)return '';
+ if(['请检查方案版本及编译命令，仅支持 Maven 编译或 npm run build',
+     '请检查核对凭据和编译命令，仅支持 Maven 编译或 npm run build','编译命令无效，仅支持受控的 Maven 编译参数或 npm run build','服务根目录缺少 pom.xml，请检查编译命令',
+     '服务根目录缺少 .ci/settings.xml，请检查编译命令'].includes(text))return text;
  const normalized=text.replace(/DTS\d{5,24}|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
   .replace(/字段 (?:edits|evidence|validation|risks|solution|cause)(?:\.\d+)?(?:\.(?:before|after|path))? /g,'')
   .replace(/\b(?:DTS|Token|CodeHub|Pi|Agent|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|Unicode|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
@@ -169,7 +172,8 @@ function runDiagnostic(r){
  const step=uncertain||setup?4:count(r.step)&&r.step<4?r.step:null;
  const code=setup?d.code:codes.includes(d.code)?d.code:uncertain?'MR_RESULT_UNKNOWN':r.state==='已中断'?'TASK_INTERRUPTED':r.state==='UT 失败'?'UT_CHECK_FAILED':'TASK_FAILED';
  const phase=setup?mrOperation(r)||'完善 MR 信息':productMessage(d.stage)||(step===1&&r.review&&!r.plan?'只读分析与方案':steps[step])||'任务处理';
- const title=setup?'MR 配置失败':uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
+ const compile=code==='COMPILE_FAILED',retry=r.publishRetry===true&&!r.superseded;
+ const title=compile?'服务编译失败':setup?'MR 配置失败':uncertain?'远端结果待核对':r.state==='已中断'?'任务已中断':step===2?'验证未通过，已停止提交':phase+'失败';
  const stage=step===null?phase:'第 '+(step+1)+' / 5 步 · '+phase;
  const hint=productMessage(d.hint),reason=runReason(r,d.reason)||runReason(r,r.message);
  const outOfScope=step===1&&code==='ANALYSIS_FAILED'&&/^修改超出(?:工作区范围|源码或测试范围)/.test(reason);
@@ -181,12 +185,14 @@ function runDiagnostic(r){
  const evidence=[tool,operation,Number.isSafeInteger(d.exitCode)?'退出码 '+d.exitCode:'',d.timedOut===true?'已超时':''].filter(Boolean).join(' · ');
  const mr=/^\d{1,12}$/.test(r.iid)?'MR !'+r.iid:'MR';
  const progress=recoveryStatus(r);
- const impact=setup?'代码已推送，'+mr+' 已创建。不重跑 Agent、不重复上传或创建新 MR。':
+ const impact=compile?(r.sha?'本地提交已保留，本轮未上传。':'本地修改已保留，尚未提交。本轮未上传。'):
+  setup?'代码已推送，'+mr+' 已创建。不重跑 Agent、不重复上传或创建新 MR。':
   uncertain?((r.step===4?'本地已提交，':'')+'远端可能已有分支或 MR，系统不会自动重试。'):
   outOfScope?'方案未写入工作区。本次未提交、未推送、未创建 MR。':
   step===3?'请核对本地是否已提交。任务未进入推送阶段。':
   step===null?'执行结果尚未确认。':'本次未提交、未推送、未创建 MR。';
  const next=setup?setupAdvice(r,progress):
+  retry?compile?'检查依赖与构建环境后，核对并重试。':'核对本地提交和远端结果后，再确认下一步。':
   outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
   candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint);
  const at=timestamp(d.at),created=timestamp(r.created);
@@ -203,7 +209,7 @@ function run(r){
 // Only copy known local routes. Drop query strings and never include request bodies.
 function requestPath(path){
  const route=typeof path==='string'?path.split(/[?#]/,1)[0]:'';
- return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input|mr-control)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
+ return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input|mr-control|publish-check|publish-retry)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
 }
 const statusCauses={
  400:'请求参数未通过校验。',401:'当前身份认证失败。',403:'当前账号无权执行此操作。',

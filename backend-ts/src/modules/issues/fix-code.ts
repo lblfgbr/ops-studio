@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import type {PiKnowledgeEnv} from '../../infrastructure/process.js';
 import {isUtf8} from 'node:buffer';
 import {createHash,randomUUID} from 'node:crypto';
-import {lstat,mkdir,readFile,readdir,realpath,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,resolve} from 'node:path';
 import {z} from 'zod';
 import {readUtXml} from '../autout/governance.js';
@@ -489,7 +489,7 @@ async function runSuite(dir:string,run:Execute,change:Suite,reportResult?:(field
  const tests=change.tests.map(p=>change.js?p.slice(8):basename(p,'.java'));
  const maven=['mvn','-B','-ntp',...await exists(join(dir,'.ci','settings.xml'))?['-s','.ci/settings.xml']:[]];
  if(change.js){
-  if(await exists(join(website,'pom.xml')))await run(['mvn','-B','-ntp','clean','install'],'构建 website',website);
+  if(await exists(join(website,'pom.xml')))await run(['mvn','clean','install'],'构建 website',website);
   await run(['npm','install','--force','--ignore-engines','--package-lock=false'],'安装 website 依赖',website);
  }
  async function check(targeted:boolean){
@@ -497,7 +497,7 @@ async function runSuite(dir:string,run:Execute,change:Suite,reportResult?:(field
   const before=change.js?new Map<string,string>():await reportFiles(dir);
   const report=join(dirname(dir),randomUUID()+'.json');
   async function readSummary(){
-   const result=change.js?readJestReport(await readFile(report,'utf8'),website):await reports(dir,before);
+   const result=change.js?readJestReport(await readFile(report,'utf8').finally(()=>rm(report,{force:true})),website):await reports(dir,before);
    const missing=tests.filter(name=>!result.passedIds.some(id=>change.js?id.startsWith('jest:["'+name+'"'):id.split('::')[1]?.split('#')[0]?.split('.').pop()===name));
    return {label,tests:result.tests,passed:result.passedIds.length,failures:result.failures,errors:result.errors,skipped:result.skipped,missing:missing.length};
   }

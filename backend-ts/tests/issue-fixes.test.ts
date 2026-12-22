@@ -55,7 +55,7 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
     if(fail)return {exitCode:1,output:'failed: authorization=Bearer private-maven-key'};
     return ok({});
    }
-   const mr={iid:7,web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/7',state:'opened',target_branch:'main',source_branch:await git(cwd,'branch','--show-current'),title,e2e_issues:linked?[{id,title:'修复错误'}]:[]};
+   const mr={iid:7,sha:await git(cwd,'rev-parse','HEAD'),web_url:'https://szv.codehub.huawei.com/o/Demo/merge_requests/7',state:'opened',target_branch:'main',source_branch:await git(cwd,'branch','--show-current'),title,e2e_issues:linked?[{id,title:'修复错误'}]:[]};
    if(args[2]==='upload'){
     uploads++;
     uploadArgs=args.slice(3,11);
@@ -95,7 +95,7 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal(second.state,'已创建 MR',second.message);
   assert.notEqual(first.dir,second.dir);assert.equal(uploads,1);assert.equal(linked,true);assert.equal(title,'修复错误');
   assert.equal(first.source,source);assert.equal(second.source,source);
-  assert.deepEqual(uploadArgs,['--dest','main','--br',source,'--topic',source,'-T',subject]);
+  assert.deepEqual(uploadArgs,['--dest','main','--br',source,'--topic',source,'-T','修复错误']);
   assert.equal(await git(second.dir,'branch','--show-current'),source);
   assert.equal(await git(second.dir,'log','-1','--format=%s'),subject);
   assert.equal(await git(second.dir,'show','HEAD:'+src),'class Demo {int a=2;}');
@@ -246,6 +246,7 @@ test('Jest 定向和全量均需包含新增用例，越界编辑拒绝落盘',a
    return '';
   },changes);
   assert.equal(steps.length,3);assert.match(result,/全量通过 1/);
+  assert.deepEqual(await readdir(root),['repo'],'Jest 报告不应干扰多仓范围复核');
   edits[0]!.path='website/../../outside.js';
   await assert.rejects(editCode(dir,async()=>plan(),'test'),/范围/);
  }finally{await rm(root,{recursive:true,force:true});}
