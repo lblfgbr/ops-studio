@@ -91,6 +91,15 @@ test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内
  const empty=await start({...none,selection});
  assert.equal((await post('/osmu/summary',{...none,jobId:empty})).statusCode,409);
  assert.equal((await collect(prepare(ticket,none))).log,undefined);
+ const removed=await start(request);
+ const receipt=await post('/osmu/summary',{...item,jobId:removed});
+ assert.equal(receipt.statusCode,200);
+ const expired={...item,materials:{services,logId:receipt.json().logId}};
+ assert.ok(prepare(ticket,expired).log);
+ assert.equal((await app.inject({method:'DELETE',url:'/api/osmu/jobs/'+removed})).statusCode,204);
+ assert.equal((await post('/osmu/summary',{...item,jobId:removed})).statusCode,404);
+ assert.throws(()=>prepare(ticket,expired),/日志摘要已过期/);
+ assert.deepEqual(prepare(ticket,choice).log,log);
  await put('',{repository:true,knowledge:true,logs:false});
  assert.equal((await post('/osmu',request)).statusCode,409);
  assert.equal((await post('/osmu/summary',summary)).statusCode,409);

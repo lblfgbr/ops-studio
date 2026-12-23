@@ -92,6 +92,8 @@ test('后台任务按序去重，不过滤 js，授权中禁止重复启动，�
   assert.deepEqual(received.services,['api-one','api_two','测试服务.js','last']);
   assert.equal(jobs.read(id).items[0]?.state,'authorization');
   assert.equal((await app.inject({method:'POST',url:jobsUrl,payload:input})).statusCode,409);
+  assert.equal((await app.inject({method:'DELETE',url:jobsUrl+'/'+id})).statusCode,409);
+  assert.equal(jobs.read(id).status,'running');
   resume();
   const job=await finished(jobs,id);
   assert.deepEqual(job.items.map(item=>item.state),['skipped','failed','downloaded','failed']);
@@ -156,6 +158,77 @@ test('本地归档只持久化统计摘要，不写入日志正文或原始文�
   const job=await finished(jobs,jobs.start(input).id);
   assert.match(job.items[0]?.summary??'',/ERROR 1 行/);
   assert.doesNotMatch(JSON.stringify(store.records('osmu-job')),secrets);
+});
+
+test('删除已结束任务清理本地日志包和问题单临时摘要，保留其他任务，重复删除返回不存在',async t=>{
+  const {app,jobs,directory,store,restart}=await fixture(t,async({path,update})=>{
+    await writeFile(path(0),'archive');
+    update(0,'downloaded','已下载');
+    await writeFile(path(1),'');
+    update(1,'failed','下载失败');
+    update(2,'skipped','无匹配日志');
+  });
+  const batch={...input,services:['api','worker','frontend']};
+  const {id}=await finished(jobs,jobs.start(batch,'private-scope').id);
+  const other=await finished(jobs,jobs.start(batch).id);
+  const receipt={key:'private-scope',log:{source:'osmu',summary:'统计摘要'}};
+  store.putRecord('issue-analysis-log',id,receipt);
+  store.putRecord('issue-analysis-log',other.id,{log:{summary:'其他来源'}});
+  const url=jobsUrl+'/'+id;
+  const response=await app.inject({method:'DELETE',url});
+  assert.equal(response.statusCode,204);
+  assert.equal(response.body,'');
+  await assert.rejects(stat(join(directory,'osmu-logs',id)),{code:'ENOENT'});
+  assert.equal(store.getRecord('issue-analysis-log',id),undefined);
+  assert.throws(()=>jobs.read(id,'private-scope'),{statusCode:404});
+  for(const target of [url,url+'/files/0'])assert.equal((await app.inject(target)).statusCode,404);
+  for(const target of [url,jobsUrl+'/%2E%2E%2F'+other.id,jobsUrl+'/'+randomUUID()]){
+    assert.equal((await app.inject({method:'DELETE',url:target})).statusCode,404);
+  }
+  const reopened=await restart();
+  assert.deepEqual((await reopened.app.inject(jobsUrl)).json(),{items:[other]});
+  const remaining=jobsUrl+'/'+other.id;
+  assert.equal((await reopened.app.inject(remaining+'/files/0')).body,'archive');
+  await unlink(join(directory,'osmu-logs',other.id,'0.zip'));
+  assert.equal((await reopened.app.inject({method:'DELETE',url:remaining})).statusCode,204);
+  assert.deepEqual(reopened.store.getRecord('issue-analysis-log',other.id),{log:{summary:'其他来源'}});
+});
+
+test('非法目录项、文件链接和目录链接均拒绝删除，保留记录和原文件',async t=>{
+  const {app,jobs,directory,store}=await fixture(t,async({path,update})=>{
+    await writeFile(path(0),'archive');
+    update(0,'downloaded','已下载');
+  });
+  const {id}=await finished(jobs,jobs.start({...input,services:['api','worker']},'private-scope').id);
+  const base=join(directory,'osmu-logs'),folder=join(base,id),file=join(folder,'0.zip'),extra=join(folder,'1.zip');
+  const receipt={log:{source:'osmu'}};
+  store.putRecord('issue-analysis-log',id,receipt);
+  async function rejected(){
+    const response=await app.inject({method:'DELETE',url:jobsUrl+'/'+id});
+    assert.equal(response.statusCode,409);
+    assert.equal(response.body.includes(directory),false);
+    assert.equal(jobs.read(id).status,'finished');
+    assert.deepEqual(store.getRecord('issue-analysis-log',id),receipt);
+    assert.equal(await readFile(file,'utf8'),'archive');
+  }
+  await writeFile(join(folder,'other.zip'),'unrelated');
+  await rejected();
+  await unlink(join(folder,'other.zip'));
+  await link(file,extra);
+  await rejected();
+  await unlink(extra);
+  if(process.platform!=='win32'){
+    await symlink(file,extra);
+    await rejected();
+    await unlink(extra);
+    for(const path of [folder,base]){
+      await rename(path,path+'-old');
+      await symlink(path+'-old',path);
+      await rejected();
+      await unlink(path);
+      await rename(path+'-old',path);
+    }
+  }
 });
 
 test('只清理已核实的空归档，检查中不开放下载，未知内容保留原包',async t=>{
@@ -243,5 +316,9 @@ test('关闭中止浏览器，重启仅标记未完成任务，保留已下载�
     assert.deepEqual(result.items.map(item=>item.state),['downloaded','failed']);
   }
   assert.equal((await reopened.app.inject(jobsUrl+'/'+id+'/files/0')).body,'archive');
+  for(const key of [id,other]){
+    assert.equal((await reopened.app.inject({method:'DELETE',url:jobsUrl+'/'+key})).statusCode,204);
+  }
+  assert.deepEqual((await reopened.app.inject(jobsUrl)).json(),{items:[]});
   assert.equal(calls,1);
 });
