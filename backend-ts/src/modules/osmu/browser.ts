@@ -19,10 +19,10 @@ const failureHints={
  download_failed:'浏览器未能完成下载，请检查下载权限或浏览器的拦截提示。',
  unexpected:'出现未识别的异常，请按任务编号查看 OSMU 采集诊断日志。'
 };
-export type SelectionCounts={total:number;picked:number;matched:number;rows?:number;withService?:number};
-export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'filtered_service'|
- 'search_changed'|'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'service_mismatch'|'labels_incomplete'|'transfer_unavailable'|
- 'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
+export type SelectionCounts={total:number;picked:number;before?:number};
+export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'search_retry'|
+ 'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'transfer_unavailable'|
+ 'rejected'|'skipped'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
  'history_opened'|'history_empty'|'history_unstable'|'reopen_entry';
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
@@ -68,7 +68,6 @@ function failureCode(error:unknown):keyof typeof failureHints{
 }
 const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
 const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。',false,'task_mismatch');
-const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。',false,'selection_mismatch');
 // Normalize date punctuation only. Dropping all non-digits would silently
 // equate 07:00:00 PM with 07:00:00 or discard a time-zone marker.
 const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
@@ -376,163 +375,33 @@ async function runLogTab(page:Page,signal:AbortSignal,step:Step){
  }else step('选择显示方式','service_mode');
 }
 
-type Selection={summary:string;names:string[];busy?:boolean};
-function counters(text:string,after=false){
- // EUI may append the first page number directly to the count ("已选: 41/1").
- // In a two-panel transfer control the last footer belongs to the destination.
- const summary=text.replace(/((?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+)1\s*\/\s*[1-9]\d*\b/ig,'$1 ');
- const count=(pattern:RegExp)=>Number([...summary.matchAll(pattern)].at(after?-1:0)?.[1]);
- return {total:count(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*(\d+)/ig),
-  picked:count(/(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*(\d+)/ig)};
-}
-function compactLabel(text:string){
- return text.replace(/[\u200b\u00ad\ufeff]/g,'').trim().replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')');
-}
-// A service can occupy several rows, each with a category of its own.
-// Keep the service boundary exact even if another service contains the query.
-function serviceObject(label:string,service:string){
- const name=compactLabel(label).toLowerCase(),key=service.toLowerCase();
- if(name===key)return key;
- const pair=name.match(/^([^\s()/]+)(?:\(([^()]+)\)|(?:\s+|\s*\/\s*)([^\s()/]+))$/);
- if(pair&&pair[1]!==key)return;
- const category=pair?.[2]??pair?.[3]??name;
- if(category.startsWith(key+'-')&&/^[\w\u3400-\u9fff.-]+[.-]log$/.test(category))return category;
-}
-// A search result is a display label, not a history scope. Once OSMU has
-// narrowed the list, verify the service token without imposing a category
-// suffix, fixed column order or punctuation on the whole row.
-function displaysService(label:string,key:string){
- const text=compactLabel(label).toLowerCase();
- if(/^(?:搜索词|搜索关键字|搜索结果|关键字|关键词|search(?: term| results?)?|keyword)\s*[:：\s]/i.test(text))return false;
- const tokens:string[]=text.match(/[a-z0-9\u3400-\u9fff._-]+/g)??[];
- // A matching category inside another service's scope is not sufficient.
- for(const part of text.matchAll(/([a-z0-9\u3400-\u9fff._-]+)\(([^()]*)\)/g)){
-  const owner=part[1]!,detail=part[2]!;
-  if(!serviceObject(owner,key)&&(owner.includes(key)||detail.includes(key)))return false;
-  if(owner===key&&/^[a-z0-9_.]+-/.test(detail)&&!detail.startsWith(key+'-'))return false;
- }
- if(tokens.some(token=>/[.-]log$/.test(token)&&token!==key&&!token.startsWith(key+'-')))return false;
- if(tokens.includes(key))return true;
- // "api-admin | api-admin-access-log" belongs to api-admin. A category
- // alone can prove the service only if there is no separate owner field.
- const identifiers=tokens.filter(token=>/[a-z]/.test(token)||token.includes(key));
- return identifiers.length===1&&!!serviceObject(identifiers[0]!,key);
-}
-type SelectionCheck={names:Set<string>;counts:SelectionCounts;code:'success'|'filtered_service'};
-function checkSelection(state:Selection,service:string,expected:number|undefined,serviceMode:boolean,filtered:boolean):SelectionCheck{
- const {total,picked}=counters(state.summary,expected!==undefined);
- if(!serviceName.test(service))throw wrongSelection();
- if(state.busy)throw new CollectionError('采集对象列表仍在加载，请稍后核对。',false,'list_loading');
- if(expected===undefined&&(picked===0||Number.isNaN(picked))&&(total===0||Number.isNaN(total)&&emptyList.test(state.summary)))
-  throw new CollectionError('没有对应服务，已跳过。',true);
- if(!Number.isSafeInteger(total)||!Number.isSafeInteger(picked))
-  throw new CollectionError('未读到采集对象列表中的总数和已选数，未提交任务。',false,'counts_missing');
- // Include all rendered rows in diagnostics, including ancillary text.
- const key=service.toLowerCase();
- const containsService=(name:string)=>compactLabel(name).toLowerCase().includes(key);
- const candidates=state.names.filter(containsService);
- const labels=state.names.map(name=>serviceMode?serviceObject(name,key):containsService(name)?compactLabel(name):undefined);
- const matched=labels.filter((name):name is string=>!!name);
- const foreign=labels.length!==matched.length;
- const names=new Set(matched);
- const counts={total,picked,matched:matched.length,rows:state.names.length,withService:candidates.length};
- if(picked!==(expected??0))
-  throw new CollectionError('应选 '+(expected??0)+' 项，页面显示已选 '+picked+' 项，未提交任务。',false,'count_mismatch',counts);
- const required=expected??total;
- if(serviceMode&&filtered&&required>0&&(foreign||matched.length!==required)){
-  // EUI can expose an extra header or footer as a row. Count each result
-  // once, even when both its service and category contain the query.
-  const extra=state.names.filter(name=>!containsService(name));
-  const conflicting=extra.some(name=>/[.-]log\b|[\w.-]+\s*[(（][^()（）]+[）)]/i.test(name));
-  if(!conflicting&&candidates.length===required&&candidates.every(label=>displaysService(label,key))){
-   const identities=matched.length===required?names:new Set([key]);
-   return {names:identities,counts:{...counts,matched:required},code:'filtered_service'};
-  }
-  // A counters-only destination is useful only after the source objects
-  // were verified and the move changed the selected count from zero to N.
-  if(expected!==undefined&&(total===expected||total===0)&&state.names.every(name=>!name.trim()))
-   return {names:new Set([key]),counts,code:'filtered_service'};
- }
- if(serviceMode&&foreign)
-  throw new CollectionError('采集列表中有无法匹配目标服务的对象，未提交任务。',false,'service_mismatch',counts);
- // Count physical rows in service mode, but keep the full, distinct Pod
- // identity check when the transfer list is in Pod mode.
- if(!required||(serviceMode?matched.length:names.size)!==required)
-  throw new CollectionError('需要核对 '+required+' 项，识别到 '+matched.length+' 项匹配对象，未提交任务。',false,'labels_incomplete',counts);
- return {names,counts:{total,picked,matched:required},code:'success'};
-}
-export function selection(state:Selection,service:string,expected?:number,serviceMode=false){
- return checkSelection(state,service,expected,serviceMode,false).names;
-}
-export async function selected(control:Locator,after:boolean):Promise<Selection>{
- return control.evaluate((button,{emptyPattern,after})=>{
-  const empty=new RegExp(emptyPattern,'i');
-  const visible=(el:HTMLElement)=>el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
-  // Prefer the common transfer list, not a "no data" label in just its left
-  // pane after moving rows. Never use a history table or the entire page.
+// Only statistics cross the browser boundary. EUI can render one shared
+// footer, or a separate footer for each side of the transfer control.
+export async function listCounts(control:Locator,after:boolean){
+ return control.evaluate((button,after)=>{
   let root=button.closest<HTMLElement>('.eui_doubleSelect')??button.parentElement;
-  let absent='';
   while(root&&root!==document.body&&!root.querySelector('#run-log-tab, input.eui-datepicker-input')){
-   const text=root.innerText;
+   const footers=Array.from(root.querySelectorAll<HTMLElement>('.eui_doubleSelect_footer,footer'))
+    .filter(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden');
+   // Pick the pane before extracting either value. A missing number on
+   // the left must never be filled from the right-hand counter.
+   const text=footers.at(after?-1:0)?.innerText??root.innerText;
    if(/总计|Total/i.test(text)&&/已选|Selected/i.test(text)){
-    const busy=!!root.closest('[aria-busy=true]')||!!root.querySelector('[aria-busy=true]');
-    const side=root.querySelector<HTMLElement>(after?'.eui_doubleSelect_right':'.eui_doubleSelect_left');
-    // The pane can also contain a search echo, select-all header and a
-    // pagination UL. Only the data list describes the transfer objects.
-    const listSelector='[role=listbox],.eui_doubleSelect_list';
-    const lists=Array.from((side??root).querySelectorAll<HTMLElement>(listSelector)).filter(visible);
-    const panel=(lists.length===1?lists[0]:!side&&lists.length===2?lists[after?1:0]:undefined)??side??root;
-    const controls='footer,nav,thead,[class*="pagin" i],[class*="pager" i],[class*="eui_page" i],'+
-     '.eui_doubleSelect_page,.eui_doubleSelect_footer,.eui_doubleSelect_title,[aria-hidden=true]';
-    const dataRow=(el:HTMLElement)=>visible(el)&&!el.closest(controls);
-    const items='li,[role=option],[role=treeitem],tr:has(td),[class*="doubleSelect"][class$="_item"]';
-    // A layout table or tree node may enclose the entire list. Read the
-    // individual options, never a wrapper with all labels concatenated.
-    const rows=Array.from(panel.querySelectorAll<HTMLElement>(items)).filter(el=>dataRow(el)&&!el.querySelector(items));
-    const field=(el:HTMLElement)=>{
-     const text=el.innerText.trim().replace(/^[☐☑✓✔]\s*/,'');
-     const full=el.title||el.getAttribute('aria-label')||el.querySelector<HTMLElement>('[title]')?.title;
-     return full&&(!text||/…|\.\.\./.test(text)||/^(?:应用|服务|运行|访问|错误|其他)日志$/.test(text))?full.trim():text;
-    };
-    const label=(el:HTMLElement)=>{
-     // Keep a qualified object together, separate from the row number and
-     // namespace. A second qualified object is never auxiliary metadata.
-     if(el instanceof HTMLTableRowElement){
-      const cells=Array.from(el.cells).filter(dataRow).map(field).filter(Boolean);
-      if(cells.length>1&&/^\d+$/.test(cells[0]!))cells.shift();
-      if(cells.length===2&&/[)）]$/.test(cells[0]!)&&/^[\w.-]+$/.test(cells[1]!)&&!/[.-]log$/i.test(cells[1]!))return cells[0]!;
-      return cells.join(' ');
-     }
-     const text=field(el);
-     const name=el.querySelector<HTMLElement>('.eui_doubleSelect_item_name');
-     if(name&&visible(name)){
-      const object=field(name);
-      if(/[)）]$/.test(object)&&text.startsWith(object)&&/^(运行中|Running)$/i.test(text.slice(object.length).trim()))return object;
-     }
-     // Adjacent inline spans have no separator in innerText. Require the
-     // same prefix in both fields before interpreting the second as a log.
-     const fields=Array.from(el.querySelectorAll<HTMLElement>(':scope > span')).filter(dataRow).map(field);
-     if(fields.length===2&&fields.join('')===text&&fields[1]!.startsWith(fields[0]+'-'))return fields.join(' ');
-     return text;
-    };
-    if(rows.length)return {summary:text,names:rows.map(label),busy};
-    if(panel.matches(listSelector)){
-     const children=Array.from(panel.querySelectorAll<HTMLElement>(':scope > div,:scope > label')).filter(dataRow);
-     if(children.length)return {summary:text,names:children.map(label),busy};
-    }
-    // Plain div lists have no option role. Preserve row boundaries and
-    // remove only the actual footer and transfer controls.
-    const names=panel.innerText.replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')')
-     .replace(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*\d+[\s,，]*(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+(?:\s*\/\s*\d+)?/ig,'')
-     .split(/\r?\n/).map(v=>v.trim()).filter(v=>v&&!/^(?:[<>]{1,2}|\d+\s*\/\s*\d+|上一页|下一页|prev(?:ious)?|next)$/i.test(v));
-    return {summary:text,names,busy};
+    // The page indicator may be glued to the selected count, e.g. 41/1
+    // means four selected on page one of one.
+    const pane=text.split(/(?=总计|total\b)/i).filter(v=>/^(?:总计|total\b)/i.test(v)).at(after?-1:0)??text;
+    const summary=pane.replace(/((?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+)1\s*\/\s*[1-9]\d*\b/i,'$1 ');
+    return {total:Number(summary.match(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*(\d+)/i)?.[1]),
+     picked:Number(summary.match(/(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*(\d+)/i)?.[1]),
+     busy:!!root.closest('[aria-busy=true]')||!!root.querySelector('[aria-busy=true]')};
    }
-   if(empty.test(text)||/(?:总计|Total(?: records)?)\s*[:：]?\s*0\b/i.test(text))absent=text;
+   if(footers.length)break;
    root=root.parentElement;
   }
-  return {summary:absent,names:[]};
- },{emptyPattern:emptyList.source,after});
+  return {total:NaN,picked:NaN,busy:false};
+ },after);
 }
+
 async function searchField(page:Page){
  const editable=':visible:not(:disabled):not([readonly])';
  const search=page.locator('input.eui_searchInput'+editable);
@@ -556,88 +425,62 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  const prior=await baseline(page,originOf(input.url),input.signal,step);
  step('搜索采集对象');
  await dismissReminder(page);
- const serviceMode=!await page.locator(podMode).isVisible();
  const search=await searchField(page);
- const readSource=async()=>{
-  const transfer=await transferButton(page);
-  return selected(await transfer.count()===1?transfer:search,false);
- };
- // The service grid loads independently from the search field. A transient
- // empty grid cannot establish that Enter narrowed the original list.
- let before=await readSource();
- for(let pass=0;serviceMode&&pass<8;pass++){
-  const {total,picked}=counters(before.summary);
-  if(!before.busy&&Number.isSafeInteger(total)&&total>0&&Number.isSafeInteger(picked))break;
-  await pause(350,input.signal);
-  before=await readSource();
- }
- const initial=counters(before.summary);
- await search.fill(service);
- await pause(500,input.signal);
- await search.press('Enter');
- // The filter and the two panes render independently. Wait for two matching
- // observations; never replay the transfer or submit while the list changes.
- const observe=async(expected?:number)=>{
-  let stable='';
-  const after=expected!==undefined;
-  for(let pass=0;pass<18;pass++){
-   await pause(pass===0?(after?600:1500):350,input.signal);
+ // Wait for two settled readings. Polling never replays a transfer or a
+ // collection request. The search itself can be repeated once below.
+ const observe=async(expected?:number):Promise<SelectionCounts>=>{
+  let previous:SelectionCounts|undefined;
+  for(let pass=0;pass<12;pass++){
+   if(pass)await pause(300,input.signal);
    const move=await transferButton(page);
-   const state=await selected(await move.count()===1?move:search,after);
-   const {total,picked}=counters(state.summary,after);
-   try{
-    if(!after){
-     const query=(await search.inputValue()).trim();
-     if(query!==service&&(query||!(initial.total>total)))
-      throw new CollectionError('搜索框未保留指定关键字，未选择任何对象。',false,'search_changed');
-    }
-    const filtered=!before.busy&&initial.picked===0&&Number.isSafeInteger(initial.total)&&initial.total>(expected??total);
-    const result=checkSelection(state,service,expected,serviceMode,filtered);
-    const signature=JSON.stringify([result.counts,[...result.names].sort(),
-     result.code==='filtered_service'?state.names:undefined]);
-    if(stable===signature)return {...result,move};
-    stable=signature;
-   }catch(error){
-    if(!(error instanceof CollectionError))throw error;
-    stable='';
-    if(pass===17){
-     if(!after&&initial.total===total&&initial.picked===picked&&total>0&&!state.busy&&
-        error.code!=='search_changed'&&JSON.stringify(before.names)===JSON.stringify(state.names))
-      throw new CollectionError('搜索后列表未变化，无法确认过滤结果，未全选。',false,'search_unfiltered',error.counts);
-     throw error;
-    }
+   const {total,picked,busy}=await listCounts(await move.count()===1?move:search,expected!==undefined);
+   if(busy||!Number.isSafeInteger(total)||!Number.isSafeInteger(picked)){
+    previous=undefined;
+    if(pass<11)continue;
+    if(busy)throw new CollectionError('采集对象列表仍在加载，请稍后核对。',false,'list_loading');
+    throw new CollectionError('未读到采集对象列表中的总数和已选数，未提交任务。',false,'counts_missing');
    }
+   if(previous?.total===total&&previous.picked===picked&&(expected===undefined||picked===expected))return {total,picked};
+   previous={total,picked};
   }
+  if(expected!==undefined&&previous&&previous.picked!==expected)
+   throw new CollectionError('应选 '+expected+' 项，页面显示已选 '+previous.picked+' 项，未提交任务。',false,'count_mismatch',previous);
   throw new CollectionError('采集对象列表持续变化，未提交任务。',false,'list_loading');
  };
- const {names:found,counts,move,code}=await observe();
- let names=found;
- step('搜索采集对象',code,counts);
+ const {total:before}=await observe();
+ const filter=async()=>{
+  await search.fill(service);
+  await pause(500,input.signal);
+  await search.press('Enter');
+  await pause(3000,input.signal);
+  return {...await observe(),before};
+ };
+ let counts=await filter();
+ if(counts.total>0&&counts.total===before){
+  step('搜索采集对象','search_retry',counts);
+  counts=await filter();
+ }
+ if(counts.total===0)throw new CollectionError('没有对应服务，已跳过。',true,'skipped',counts);
+ if(counts.total===before)
+  throw new CollectionError('重搜后列表总数仍未变化，未全选。',false,'search_unfiltered',counts);
+ step('搜索采集对象','success',counts);
  step('选择采集对象');
+ const move=await transferButton(page);
  if(await move.count()!==1||!await move.isEnabled())
   throw new CollectionError('未找到唯一可用的全选按钮，未提交任务。',false,'transfer_unavailable',counts);
- const checkPicked=async(stage:'选择采集对象'|'核对采集参数')=>{
-  const picked=await observe(counts.total);
-  // The destination may display only the service while the source showed
-  // its log categories, or vice versa. Retain the more specific identities.
-  const bare=(labels:Set<string>)=>serviceMode&&labels.size===1&&labels.has(service.toLowerCase());
-  if(bare(names))names=picked.names;
-  else if(!bare(picked.names)&&(names.size!==picked.names.size||[...names].some(n=>!picked.names.has(n))))
-   throw new CollectionError('已选对象与搜索结果不一致，未提交任务。',false,'selection_mismatch',picked.counts);
-  step(stage,picked.code,picked.counts);
- };
  input.signal.throwIfAborted();
  await move.click();
- await checkPicked('选择采集对象');
+ await pause(2000,input.signal);
+ step('选择采集对象','success',{...await observe(counts.total),before});
  step('设置采集时间');
  await setTime(page,input,index,step);
  step('核对采集参数');
  await dismissReminder(page);
- await checkPicked('核对采集参数');
+ step('核对采集参数','success',{...await observe(counts.total),before});
  // Include tasks submitted by others while this form was being configured.
  for(const row of await readHistory(page)??[])prior.add(row.key);
  await checkTime(page,input);
- return {names,prior,serviceMode,objectCount:counts.total};
+ return prior;
 }
 async function timeMatches(page:Page,input:Input){
  // The HTML value attribute can still hold the page-load default after a
@@ -822,41 +665,23 @@ async function baseline(page:Page,origin:string,signal:AbortSignal,step:Step){
  throw new CollectionError('未能识别 OSMU 历史任务列表，请核对表头和查看权限。未开始采集。',false,'history_missing');
 }
 
-type Target=Pick<Input,'username'|'start'|'end'>&{names:Set<string>;prior:Set<string>;taskId:string;service?:string;objectCount?:number};
-function sameObjects(label:string,target:Target){
- const objects=compactLabel(label).replace(/\)(?=[\w\u3400-\u9fff])/g,') ').split(/[\s,，、;；]+/).filter(Boolean);
- if(!target.service)return objects.length===target.names.size&&objects.every(name=>target.names.has(name))&&
-  new Set(objects).size===objects.length;
- // A service-only installation may summarize several log categories in a
- // single cell. Verify the exact service and any categories we could read.
- const service=target.service.toLowerCase();
- const expected=new Set([...target.names].map(name=>serviceObject(name,service)));
- if(!expected.size||expected.has(undefined)||!objects.length)return false;
- const actual=objects.map(name=>{
-  const exact=serviceObject(name,service);
-  if(exact||!expected.has(service))return exact;
-  // A custom category may lack a "-log" suffix. Require both the explicit
-  // service owner and its exact prefix inside the history parentheses.
-  const pair=name.toLowerCase().match(/^([^()]+)\(([\w\u3400-\u9fff.-]+)\)$/);
-  if(pair?.[1]===service&&pair[2]!.startsWith(service+'-'))return pair[2];
- });
- if(actual.some(name=>!name))return false;
- if(objects.length===1){
-  if(expected.has(actual[0]))return true;
-  return expected.has(service)&&objects[0]!.includes('(');
- }
- if(expected.size===1&&expected.has(service))return actual.length===target.objectCount;
- return new Set(actual).size===expected.size&&actual.length===expected.size&&actual.every(name=>expected.has(name));
-}
+type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;taskId:string;keyword:string};
 function inScope(row:HistoryRow,target:Target){
  return !target.prior.has(row.key)&&!!row.created&&(!row.user||row.user===target.username)&&
-  (!target.taskId||row.id===target.taskId)&&sameObjects(row.objects,target);
+  (!target.taskId||row.id===target.taskId);
 }
 export function matchTask(rows:HistoryRow[],target:Target){
  const matches=rows.filter(row=>sameRange(row.range,target)&&inScope(row,target));
  if(matches.length>1)throw mismatch();
  const row=matches[0];
  if(!row)return;
+ // Without a receipt ID, guard against downloading another job's archive.
+ // Check the single new task's scope as a whole, never parse individual
+ // search results, Pod names or log categories.
+ if(!target.taskId){
+  const keyword=target.keyword.replace(/\./g,'\\.');
+  if(!new RegExp('(?:^|[^a-z0-9_.])'+keyword+'(?=$|[^a-z0-9_.])','i').test(row.objects))return;
+ }
  if(emptyLogs.test(row.status)||emptyLogs.test(row.file))throw noLogs();
  if(failed.test(row.status))throw new CollectionError('OSMU 采集失败，未下载文件。');
  return row;
@@ -916,7 +741,7 @@ async function start(page:Page,input:Input,index:number,step:Step){
 const readyToDownload=(row:HistoryRow)=>success.test(row.status)||row.downloadable===true;
 async function waitForTask(page:Page,target:Target,signal:AbortSignal){
  const until=Date.now()+300000;
- let key='',otherRange=false;
+ let key='',otherRange=false,otherTask=false;
  for(let pass=0;pass<60&&Date.now()<until;pass++){
   signal.throwIfAborted();
   const rows=await readHistory(page);
@@ -928,11 +753,15 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
     if(!row.file||!/^.+\.zip$/i.test(row.file))throw mismatch();
     return row;
    }
-  }else if(rows?.some(r=>inScope(r,target)&&/\d{2}:\d{2}:\d{2}/.test(r.range))){
+  }else if(rows){
    // With no receipt ID another user's task may appear before ours.
-   // Keep looking for the requested range but never download the default.
-   otherRange=true;
-   if(target.taskId)break;
+   // A different task in the same interval is not a time picker failure.
+   for(const candidate of rows){
+    if(!inScope(candidate,target))continue;
+    if(sameRange(candidate.range,target))otherTask=true;
+    else if(/\d{2}:\d{2}:\d{2}/.test(candidate.range))otherRange=true;
+   }
+   if(target.taskId&&otherRange)break;
   }
   if(pass%3===0){
    const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
@@ -942,6 +771,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
   }
   await pause(5000,signal);
  }
+ if(!key&&otherTask)throw mismatch();
  if(!key&&otherRange)throw new CollectionError('OSMU 历史任务中的时间与指定范围不一致，未下载文件。',false,'range_mismatch');
  throw new CollectionError('等待本次采集完成超时，未下载文件。',false,'timeout');
 }
@@ -1015,16 +845,16 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  const cdp=await restrict(page,origin);
  page.setDefaultTimeout(15000);
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
- input.update(index,'running','正在打开管理面并核实服务。');
+ input.update(index,'running','正在打开管理面并搜索采集对象。');
  step('登录管理面');
  await signIn(page,origin,input,session);
  await runLogTab(page,input.signal,step);
- const {names,prior,serviceMode,objectCount}=await configure(page,service,input,index,step);
+ const prior=await configure(page,service,input,index,step);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在采集，等待本次任务完成。');
  const taskId=await start(page,input,index,step);
- const target={username:input.username,start:input.start,end:input.end,names,prior,taskId,...(serviceMode?{service,objectCount}:{})};
+ const target={username:input.username,start:input.start,end:input.end,prior,taskId,keyword:service};
  step('等待采集完成');
  const row=await waitForTask(page,target,signal);
  signal.throwIfAborted();
@@ -1119,7 +949,7 @@ export const collect:Collector=async input=>{
    try{page=await context.newPage();}
    catch(error){report(error,true);return;}
    try{
-    if(!serviceName.test(service))throw wrongSelection();
+    if(!serviceName.test(service))throw new CollectionError('请检查服务名或 Pod 关键字格式。');
     await collectService(page,input,index,service,origin,login,step);
    }catch(error){
     const stop=error instanceof AccessError;
