@@ -562,7 +562,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const items = visibleEnvironments();
       const locked = selectedReleaseVersion().locked;
       if (!items.length) return `<div class="environment-empty"><h2>没有匹配的环境</h2><p style="margin-top:5px">${locked ? '历史版本为只读，可调整筛选条件查看已有环境。' : '调整筛选条件，或在当前发布版本下新增环境。'}</p></div>`;
-      return `<div class="environment-table"><div class="environment-row head"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style="text-align:right">操作</span></div>${items.map(item => { const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size); return `<div class="environment-row"><div class="environment-row-name"><span class="environment-kind-icon">${item.type === 'build' ? '构' : '容'}</span><div><strong>${escapeHtml(item.name)}</strong><span class="mono">${escapeHtml(item.workdir)}</span></div></div><div><strong class="mono">${escapeHtml(item.ip)}:${escapeHtml(item.port)}</strong><span class="environment-cell-copy">${item.user}</span></div><div><span class="badge ${item.architecture === 'aarch64' ? 'violet' : 'brand'}">${item.architecture === 'aarch64' ? 'ARM' : item.architecture === 'x86_64' ? 'x86' : '待检测'}</span></div><div>${environmentStatus(item)}</div><div><strong>${escapeHtml(item.lastTest)}</strong><span class="environment-cell-copy">${escapeHtml(item.latency)}</span></div><div class="environment-actions"><button class="button small" data-test-environment="${item.id}" ${unavailable ? 'disabled' : ''}>测试连接</button><button class="button small ghost" data-edit-environment="${item.id}" ${unavailable ? 'disabled' : ''}>编辑</button><button class="button small ghost" data-history-environment="${item.id}">记录</button><select class="environment-filter" data-more-environment="${item.id}" aria-label="更多操作" ${unavailable ? 'disabled' : ''}><option value="">更多</option><option value="copy">复制 SSH 命令</option><option value="delete">删除环境</option></select></div></div>`; }).join('')}</div>`;
+      return `<div class="environment-table"><div class="environment-row head"><span>环境</span><span>SSH 地址</span><span>系统架构</span><span>连接状态</span><span>最近测试</span><span style="text-align:right">操作</span></div>${items.map(item => { const unavailable = locked || Boolean(state.batch) || Boolean(testTokens.size); return `<div class="environment-row"><div class="environment-row-name"><span class="environment-kind-icon">${item.type === 'build' ? '构' : '容'}</span><div><strong>${escapeHtml(item.name)}</strong><span class="mono">${escapeHtml(item.workdir)}</span></div></div><div><strong class="mono">${escapeHtml(item.ip)}:${escapeHtml(item.port)}</strong><span class="environment-cell-copy">${item.user}</span></div><div><span class="badge ${item.architecture === 'aarch64' ? 'violet' : 'brand'}">${item.architecture === 'aarch64' ? 'ARM' : item.architecture === 'x86_64' ? 'x86' : '待检测'}</span></div><div>${environmentStatus(item)}</div><div><strong>${escapeHtml(item.lastTest)}</strong><span class="environment-cell-copy">${escapeHtml(item.latency)}</span></div><div class="environment-actions"><button class="button small" data-test-environment="${item.id}" ${unavailable ? 'disabled' : ''}>测试连接</button><button class="button small ghost" data-edit-environment="${item.id}" ${unavailable ? 'disabled' : ''}>编辑</button><button class="button small ghost" data-history-environment="${item.id}">记录</button><button type="button" class="button small ghost" data-copy-environment="${item.id}" ${unavailable ? 'disabled' : ''}>复制 SSH 命令</button><button type="button" class="button small ghost" data-delete-environment="${item.id}" ${unavailable ? 'disabled' : ''}>删除</button></div></div>`; }).join('')}</div>`;
     }
 
     let studioDialogActive=false;
@@ -1066,14 +1066,14 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
       const nav=`<nav class="variant-a-nav" aria-label="容器运维导航">${navItem('dashboard','工作台','home')}<div class="nav-section">研发流程</div>${navItem('build','构建','build')}${navItem('deploy','部署','deploy')}<div class="nav-section">容器运维</div>${navItem('operations','服务资源','operations')}${navItem('logs','日志采集','tasks')}</nav>`;
       const portal=['portal','environments'].includes(state.platformDomain);
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.307</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.307</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.308</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.308</div>':''}</div>`;
     }
 
     let toastTimer;
     let searchTimer;
     const testTokens = new Map();
 
-    function showToast(copy) {
+    function showToast(copy, selectable = false) {
       let toast = document.querySelector('#global-toast');
       if (!toast) {
         toast = document.createElement('div');
@@ -1082,6 +1082,7 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
         document.body.appendChild(toast);
       }
       toast.textContent = copy;
+      toast.toggleAttribute('data-selectable', selectable === true);
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
         toast.remove();
@@ -1250,11 +1251,11 @@ body:has(.qw-drawer) #global-toast{pointer-events:none}
           button.disabled = false;
         }, 700);
       });
-      document.querySelectorAll('[data-more-environment]').forEach(item => item.addEventListener('change', () => {
-        const environment = environments.find(record => record.id === item.dataset.moreEnvironment);
-        if (!environment || !item.value) return;
-        if (item.value === 'copy') copySshCommand(environment);
-        if (item.value === 'delete') deleteEnvironment(environment);
+      document.querySelectorAll('[data-delete-environment], [data-copy-environment]').forEach(item => item.addEventListener('click', () => {
+        const environment = environments.find(record => record.id === (item.dataset.deleteEnvironment || item.dataset.copyEnvironment));
+        if (!environment || item.disabled) return;
+        if (item.hasAttribute('data-delete-environment')) deleteEnvironment(environment);
+        else copySshCommand(environment);
       }));
     }
 

@@ -71,15 +71,19 @@ test('file URL demo renders production routes, edits mock state and isolates ext
 });
 
 test('reopening the demo restores seed data and resets browser-only demo changes',async()=>{
+  const environmentIds=async app=>Array.from(await (await app.w.fetch('/api/environments')).json(),item=>item.id);
   const first=await openDemo();
+  let initial;
   try{
+    initial=await environmentIds(first);
+    assert.ok(initial.includes(1));
     await first.w.fetch('/api/environments/1',{method:'DELETE'});
     first.w.localStorage.setItem('demo-session-check','changed');
-    assert.equal((await(await first.w.fetch('/api/environments')).json()).length,8);
+    assert.deepEqual(await environmentIds(first),initial.filter(id=>id!==1));
   }finally{first.close()}
   const second=await openDemo();
   try{
-    assert.equal((await(await second.w.fetch('/api/environments')).json()).length,9);
+    assert.deepEqual(await environmentIds(second),initial);
     assert.equal(second.w.localStorage.getItem('demo-session-check'),null);
     assert.deepEqual(second.errors,[]);
   }finally{second.close()}

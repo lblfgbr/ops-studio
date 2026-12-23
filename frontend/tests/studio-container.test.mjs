@@ -11,7 +11,7 @@ const planes={businessPlaneUrl:'https://business.example.test',businessPlaneUser
 const coordinates={namespace:'team-a',group:'apps',version:'v1',resource:'deployments',name:'gateway'};
 const originalYaml='apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: gateway\nspec:\n  replicas: 2\n';
 
-async function scene(route,{storageFailure=false,search=''}={}){
+async function scene(route,{storageFailure=false,search='',locked=false}={}){
   const calls=[],streams=[];
   const environment=(id,type,name)=>({id,type,name,host:`192.0.2.${id}`,sshPort:22,releaseVersion:release,version:1,workDirectory:'/srv/build',architecture:'X86_64',connectionStatus:'REACHABLE',rootPasswordConfigured:true});
   const task={id:buildId,mode:'SINGLE',environmentId:1,environmentName:'验证构建机',module:'mae-access',baseline:{cbbWebDevBranch:'main',archDesignBranch:'main',businessRepositories:[]},candidate:null,status:'RUNNING',progress:0,createdAt:now,workspaceRoot:'/srv/build/'+buildId,events:[],directories:[]};
@@ -34,7 +34,7 @@ async function scene(route,{storageFailure=false,search=''}={}){
       const body=typeof options.body==='string'?JSON.parse(options.body):options.body;
       const record={path,search:url.search,method,body};
       const reply=(value,status=200)=>{calls.push(record);return new Response(status===204?null:JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}})};
-      if(path==='/api/release-versions')return reply([release]);
+      if(path==='/api/release-versions')return reply([locked?{...release,locked:true}:release]);
       if(path==='/api/environments'&&method==='POST')return reply({id:4});
       if(path==='/api/environments')return reply([environment(1,'BUILD','验证构建机'),
         {...environment(2,'CONTAINER','验证集群'),...planes,password:'container-secret',rootPassword:'root-secret'},
@@ -145,22 +145,133 @@ test('服务资源保留真实坐标、版本校验、草稿和创建流程，�
  }finally{app.close()}
 });
 
-test('环境管理保留账号测试、详情和删除确认，失败不自动重试',async()=>{
+test('环境列表直接展示工作路径、两面入口和账号测试，展开详情后可复制 SSH 命令和查看账号',async()=>{
  const app=await scene('container/resources');
  try{
-  const {find,d,click,input,repaint}=app;
+  const {find,d,w,click,input}=app;
+  const copied=[];
+  Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async text=>copied.push(text)}});
   await click('[data-resource-type=container]');
+  assert.equal(find('#extra-db-2').hidden,true);
+  const row=find('[data-env-probes="2"]').closest('.environment-row');
+  assert.match(row.querySelector('.el-path').textContent,/\/srv\/build.*x86.*sopuser/);
+  assert.doesNotMatch(row.outerHTML,/-secret/);
+  const links=[...row.querySelectorAll('.el-entry a')];
+  assert.deepEqual(links.map(a=>a.href),[planes.businessPlaneUrl+'/',planes.managementPlaneUrl+'/']);
+  for(const link of links){
+   assert.equal(link.closest('[hidden]'),null);
+   assert.equal(link.target,'_blank');
+   assert.ok(link.relList.contains('noopener')&&link.relList.contains('noreferrer'));
+  }
+  await input('[data-test-user="db-2"]','ROOT','change');
+  await click('.env-quick [data-test-environment="db-2"]');
+  assert.deepEqual(count(app,'/api/environments/2/connection-test','POST')[0].body,{user:'ROOT'});
+  assert.match(find('.el-path').textContent,/ARM/);
   assert.equal(find('#extra-db-2').hidden,true);
   await click('[data-env-expand="db-2"]');
   assert.equal(find('#extra-db-2').hidden,false);
-  assert.match(find('#extra-db-2 .environment-kind-icon').textContent,/容/);
-  await input('[data-test-user="db-2"]','ROOT','change');await click('[data-test-environment="db-2"]');assert.deepEqual(count(app,'/api/environments/2/connection-test','POST')[0].body,{user:'ROOT'});
+  assert.match(find('#extra-db-2').textContent,/SSH 测试.*18 ms/);
+  assert.equal(find('[data-test-user="db-2"]').value,'ROOT');
+  await click('#extra-db-2 [data-copy-environment="db-2"]');
+  assert.deepEqual(copied,['ssh root@192.0.2.2 -p 22']);
+  w.navigator.clipboard.writeText=async()=>{throw Error('denied')};
+  d.execCommand=()=>false;
+  await click('#extra-db-2 [data-copy-environment="db-2"]');
+  assert.match(find('#global-toast[data-selectable]').textContent,/手动复制.*ssh root@192\.0\.2\.2 -p 22/);
   await click('[data-toggle-container-details="db-2"]');assert.ok(find('.container-detail-grid'));
   await click('[data-env-expand="db-2"]');
   assert.equal(find('#extra-db-2').hidden,true);assert.equal(d.querySelector('.container-detail-grid'),null);
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('同一环境修改 SSH 端口后，不沿用旧地址的 root 测试选择',async()=>{
+ const app=await scene('environments/container');
+ try{
+  const {find,w,input,click}=app;
+  const original=w.fetch;
+  w.fetch=async(url,options)=>{
+   const response=await original(url,options);
+   if(url!=='/api/environments')return response;
+   const rows=await response.json();
+   rows.find(item=>item.id===2).sshPort=2222;
+   return Response.json(rows);
+  };
+  await input('[data-test-user="db-2"]','ROOT','change');
+  await click('[data-edit-environment="db-2"]');
+  await input('#environment-form [name=port]','2222');
+  await click('[data-save-environment]');
+  assert.equal(count(app,'/api/environments/2','PUT')[0].body.sshPort,2222);
+  assert.match(find('.environment-row-name').textContent,/:2222/);
+  assert.equal(find('[data-test-user="db-2"]').value,'SOPUSER');
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('行末删除明确标识环境，取消不发请求，确认失败后不自动重试',async()=>{
+ const app=await scene('environments/container');
+ const pending=Promise.withResolvers();
+ try{
+  const {find,d,w,click,repaint}=app;
+  const remove='.env-quick [data-delete-environment="db-2"]';
+  assert.equal(find(remove).closest('[hidden]'),null);
+  assert.equal(d.querySelector('[data-more-environment]'),null);
+  find(remove).focus();
+  await click(remove);
+  assert.match(find('#studio-confirm-message').textContent,/验证集群.*无法恢复/);
+  assert.equal(d.activeElement,find('[data-studio-cancel]'));
+  await click('[data-studio-cancel]');
+  assert.equal(count(app,'/api/environments/2','DELETE').length,0);
+  assert.equal(d.activeElement,find(remove));
+  const originalFetch=w.fetch;
+  let attempts=0;
+  w.fetch=async(url,options)=>{
+   if(options?.method==='DELETE'){attempts++;await pending.promise}
+   return originalFetch(url,options);
+  };
+  await click(remove);await click('[data-studio-confirm]');
+  await click('[data-resource-type=vm]');await click('[data-resource-type=container]');
+  await click(remove);
+  assert.equal(d.querySelector('[data-studio-confirm]'),null);
+  assert.equal(attempts,1);
+  pending.resolve();await repaint();
+  assert.equal(count(app,'/api/environments/2','DELETE').length,1);
+  assert.match(d.body.textContent,/模拟删除失败/);
+  assert.equal(find(remove).disabled,false);
+  assert.ok(find('[data-edit-environment="db-2"]'));
+  assert.deepEqual(app.errors,[]);
+ }finally{pending.resolve();app.close()}
+});
+
+test('连接测试期间禁用行末删除，测试结束恢复操作',async()=>{
+ const app=await scene('environments/container');
+ const pending=Promise.withResolvers();
+ try{
+  const {find,d,w,click,wait}=app;
+  const originalFetch=w.fetch;
+  w.fetch=async(url,options)=>{
+   if(url==='/api/environments/2/connection-test')await pending.promise;
+   return originalFetch(url,options);
+  };
+  const remove='[data-delete-environment="db-2"]';
+  await click('[data-test-environment="db-2"]');
+  assert.equal(find(remove).disabled,true);
+  find(remove).click();
+  assert.equal(d.querySelector('[data-studio-confirm]'),null);
+  pending.resolve();await wait(60);
+  assert.equal(find(remove).disabled,false);
+  assert.equal(count(app,'/api/environments/2','DELETE').length,0);
+  assert.deepEqual(app.errors,[]);
+ }finally{pending.resolve();app.close()}
+});
+
+test('后端标为只读的版本禁用行末删除、编辑和测试连接，仍可展开详情',async()=>{
+ const app=await scene('environments/container',{locked:true});
+ try{
+  const {find,click}=app;
+  for(const action of ['delete','edit','test'])assert.equal(find('[data-'+action+'-environment="db-2"]').disabled,true);
   await click('[data-env-expand="db-2"]');
-  await input('[data-more-environment="db-2"]','delete','change');assert.equal(count(app,'/api/environments/2','DELETE').length,0);await click('[data-studio-cancel]');
-  await input('[data-more-environment="db-2"]','delete','change');await click('[data-studio-confirm]');await repaint();assert.equal(count(app,'/api/environments/2','DELETE').length,1);assert.match(d.body.textContent,/模拟删除失败/);assert.ok(find('[data-edit-environment="db-2"]'));
+  assert.equal(find('#extra-db-2').hidden,false);
   assert.deepEqual(app.errors,[]);
  }finally{app.close()}
 });
@@ -191,11 +302,13 @@ test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()
   assert.equal(find('.cc-tabs [aria-current]').textContent,'环境配置');
   await click('[data-resource-type=vm]');
   assert.equal(w.location.hash,'#/environments/vm');
-  await click('[data-env-expand="db-3"]');
-  assert.match(find('.environment-table').textContent,/ossuser/);
+  assert.equal(find('.env-quick [data-delete-environment="db-3"]').closest('[hidden]'),null);
+  assert.match(find('.el-path').textContent,/ossuser/);
+  assert.equal(d.querySelectorAll('.el-entry a').length,2);
   assert.doesNotMatch(find('.environment-table').textContent,/验证集群|验证构建机/);
   await click('[data-test-all]');
   assert.deepEqual(count(app,'/api/environments/3/connection-test','POST')[0].body,{user:'VM'});
+  assert.match(find('.el-path').textContent,/ARM/);
   assert.equal(count(app,'/api/environments/2/connection-test','POST').length,0);
   await click('[data-edit-environment="db-3"]');
   assert.equal(find('[name=sshUser]').value,'ossuser');
@@ -204,6 +317,9 @@ test('虚机环境独立路由、按类型批测和自定义 SSH 账号',async()
   await click('.drawer-header [data-close-drawer]');
   await click('[data-resource-type=build]');
   assert.equal(w.location.hash,'#/environments/build');
+  assert.equal(find('.env-quick [data-delete-environment="db-1"]').closest('[hidden]'),null);
+  assert.equal(d.querySelector('.el-entry'),null);
+  assert.match(find('.el-path').textContent,/\/srv\/build.*huawei/);
   await click('[data-new-environment]');
   assert.equal(d.querySelector('[name=businessPlaneUrl],[name=managementPlaneUrl]'),null);
   assert.deepEqual(app.errors,[]);
