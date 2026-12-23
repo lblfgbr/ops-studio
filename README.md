@@ -294,6 +294,19 @@ SSO 返回 `status: "ok"` 时，后端优先使用 `result.newToken`，缺省或
 - 有效的日志摘要自动加入本次分析，提交前可移除。摘要仅包含文件数、非空行数、错误及超时等分类计数，15 分钟内可提交。原始日志内容不会发给模型。没有可用摘要时仍可继续分析。
 - 原包可能包含敏感数据，独立保存在 `PLATFORM_DATA_DIR/osmu-logs/<任务编号>/` 下，默认位于 `data/platform/osmu-logs/`。删除问题单分析任务不会删除原包。请按本地保留策略管理磁盘空间和访问权限。单包最大 512 MiB，仅对 64 MiB 以内且满足解压限制的受支持 ZIP 文本日志生成摘要，其他非空包可下载核对。
 
+**排查采集失败**　先在「容器运维 → 日志采集 → 采集记录 → 查看明细」查看每个服务的结果。任务 `finished` 只表示本批已结束，服务是否成功以各自的 `state` 和 `message` 为准。V0.2.313 起，新发起的任务会在后端电脑上写入 `data/logs/osmu/<任务编号>.jsonl`。如需保留，请在下次运行 `start.bat` 清空默认日志目录前复制出来。旧任务无法补写诊断日志。
+
+在项目根目录的 PowerShell 中查看最近一批的步骤。若修改了后端端口或日志根目录，请使用后端实际配置。
+
+```powershell
+$job = (Invoke-RestMethod 'http://127.0.0.1:8080/api/osmu/jobs').items[0]
+$job.items | Format-Table service, state, message -Wrap
+$logRoot = if ($env:PLATFORM_LOG_DIR) { $env:PLATFORM_LOG_DIR } else { '.\data\logs' }
+Get-Content (Join-Path $logRoot "osmu\$($job.id).jsonl") -Encoding UTF8
+```
+
+诊断中的 `item` 从 1 开始，对应明细中的服务顺序。`stage` 标识操作步骤，`elapsedMs` 是从任务创建到该步骤的毫秒数。关注出错步骤的 `code`，如 `multiple_matches` 表示存在多个匹配控件，`blocked` 表示控件被遮挡，`range_mismatch` 表示时段核对失败。日志不含账号密码、管理面地址、服务名称、网页正文或 Playwright 原始异常。
+
 **从 V0.2.309 起，容器日志和问题单中的 OSMU 采集默认兼容自签名证书。** 未配置指纹时，采集使用独立的浏览器会话，和环境探测一样忽略 HTTPS 证书错误。连接仍加密，但无法靠证书确认服务器身份。请仅在可信内网使用，核对管理面地址和端口，避免将账号密码发给冒充的站点或下载不可信文件。登录和下载必须在同一个 HTTPS 站点完成。SSH 和只读日志网关的校验方式保持不变。
 
 已设置 `OPS_OSMU_TLS_SPKI_SHA256` 的部署继续使用浏览器的正常证书校验和显式公钥指纹例外。此时不会自动跳过校验。指纹应为管理员核实的证书公钥 SPKI 的 SHA-256 摘要（Base64 编码），多项用英文逗号分隔。若指纹格式错误，采集会在打开浏览器前停止。该变量仅供日志采集使用。
@@ -508,6 +521,7 @@ SQLite 默认写入 `data/platform/tasks.sqlite`。数据库使用进程独占�
 - `startup/startup.log`：依赖安装、数据迁移、编译和 RAG 自检
 - `backend/process.log`：Node.js 后端进程启动输出
 - `backend/backend.jsonl`：Fastify 请求与服务异常，JSON Lines 格式
+- 容器运维和问题单采集的分步诊断保存在 `osmu/<任务编号>.jsonl`，可通过 `PLATFORM_LOG_DIR` 指定日志根目录。
 - `frontend/frontend.log`：Vite 前端进程输出
 - `platform/{taskId}.jsonl`：通用平台任务事件
 - `build/{taskId}.jsonl`：构建步骤和远程命令输出

@@ -4,9 +4,28 @@ import timers from 'node:timers/promises';
 import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright-core';
 
 export const maxArchiveBytes=512*1024*1024;
+export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
+ '读取历史列表'|'搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
+ '等待采集完成'|'定位下载链接'|'点击下载'|'等待下载授权'|'核对下载文件'|'保存日志包';
+const failureHints={
+ multiple_matches:'发现多个可见的同名控件，请检查页面是否重复打开。',
+ blocked:'目标控件被遮挡，请检查 OSMU 窗口中的提示框。',
+ not_editable:'控件不可编辑，请检查页面是否加载完成。',
+ closed:'浏览器窗口或会话已关闭，请保持 OSMU 窗口打开。',
+ navigating:'页面正在跳转或控件已被替换，请核对当前页面。',
+ timeout:'等待页面或控件响应超时，请检查 OSMU 窗口。',
+ disk_full:'本地磁盘空间不足。',file_denied:'本地文件被占用或无写入权限。',
+ file_missing:'本地临时文件或目录不存在。',file_exists:'目标文件已存在，未覆盖。',
+ download_failed:'浏览器未能完成下载，请检查下载权限或浏览器的拦截提示。',
+ unexpected:'出现未识别的异常，请按任务编号查看 OSMU 采集诊断日志。'
+};
+export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|
+ 'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt';
+type Step=(stage:CollectionStage,code?:DiagnosticCode)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
  signal:AbortSignal;path:(index:number)=>string;
+ diagnose?:(index:number,stage:CollectionStage,code:DiagnosticCode)=>void;
  update:(index:number,state:'running'|'authorization'|'skipped'|'failed'|'downloaded',message:string)=>void;
 })=>Promise<void>;
 type Input=Parameters<Collector>[0];
@@ -17,14 +36,36 @@ export type WebProbeFailure='web_origin'|'web_pin'|'web_browser'|'web_certificat
  'web_dns'|'web_refused'|'web_connection'|'web_form'|'web_auth'|'web_unverified'|'web_login';
 
 class CollectionError extends Error {
- constructor(message:string,readonly skip=false){super(message);}
+ constructor(message:string,readonly skip=false,readonly code:DiagnosticCode=skip?'skipped':'rejected'){super(message);}
 }
 class AccessError extends CollectionError {
- constructor(message:string,readonly reason:WebProbeFailure='web_login'){super(message);}
+ constructor(message:string,readonly reason:WebProbeFailure='web_login',code:DiagnosticCode=reason){super(message,false,code);}
+}
+// Only classify locally. Playwright call logs can include credentials, page
+// text and URLs, so neither the error object nor its strings may be persisted.
+function failureCode(error:unknown):keyof typeof failureHints{
+ if(!(error instanceof Error))return 'unexpected';
+ if('code' in error){
+  switch(error.code){
+   case 'ENOSPC':return 'disk_full';
+   case 'EACCES':case 'EPERM':case 'EBUSY':return 'file_denied';
+   case 'ENOENT':return 'file_missing';
+   case 'EEXIST':return 'file_exists';
+  }
+ }
+ const text=error.message;
+ if(/strict mode violation/i.test(text))return 'multiple_matches';
+ if(/target .*closed|page (?:has been )?closed|browser has been closed/i.test(text))return 'closed';
+ if(/intercepts pointer events|obscured by/i.test(text))return 'blocked';
+ if(/not editable|not an? .*input.*element/i.test(text))return 'not_editable';
+ if(/execution context was destroyed|detached from|not attached to/i.test(text))return 'navigating';
+ if(error.name==='TimeoutError'||/timeout \d+ms exceeded/i.test(text))return 'timeout';
+ if(/^download\.(?:path|saveAs):/i.test(text))return 'download_failed';
+ return 'unexpected';
 }
 const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
-const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。');
-const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。');
+const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。',false,'task_mismatch');
+const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。',false,'selection_mismatch');
 // Normalize date punctuation only. Dropping all non-digits would silently
 // equate 07:00:00 PM with 07:00:00 or discard a time-zone marker.
 const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
@@ -107,6 +148,7 @@ const managementEntry='/adminhomeui/index.html#/data-collection';
 // OSMU can keep a hidden copy of the login button in the DOM. Filter before
 // Playwright's strict match, and never pick the first of two visible controls.
 const userField='#username:visible',passwordField='#value:visible',loginButton='div.loginformbutton:visible';
+const logTab='#run-log-tab:visible',podMode='#show-type_radio_1:visible';
 const formControls=[userField,passwordField,loginButton];
 
 function checkLoginOrigin(page:Page,origin:string,signal:AbortSignal){
@@ -169,7 +211,7 @@ function pageRoute(address:string){
 }
 
 function loginMarker(page:Page){
- return page.locator('#run-log-tab:visible').or(
+ return page.locator(logTab).or(
   page.locator('button:visible,a:visible,[role=button]:visible,[role=menuitem]:visible')
    .filter({hasText:/^\s*(?:退出登录|退出系统|注销|注销登录|log\s*out|sign\s*out)\s*$/i})
  ).first();
@@ -250,7 +292,7 @@ async function openLogPage(page:Page,origin:string,signal:AbortSignal){
  checkLoginOrigin(page,origin,signal);
  if(response?.status()===404)return false;
  if(response&&response.status()>=400)throw new AccessError('无法连接 OSMU 管理面，本批已停止。',httpFailure(response.status()));
- return page.locator('#run-log-tab:visible,'+userField).first().waitFor({timeout:30000})
+ return page.locator(logTab+','+userField).first().waitFor({timeout:30000})
   .then(()=>true,()=>false);
 }
 
@@ -261,7 +303,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   if(session.submitted)throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');
   await openLoginForm(page,origin,input,true);
  }
- const tab=page.locator('#run-log-tab');
+ const tab=page.locator(logTab);
  const check=()=>checkLoginOrigin(page,origin,input.signal);
  check();
  const needsLogin=probe||!await tab.isVisible();
@@ -299,6 +341,9 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    }
   }catch(error){
    if(error instanceof AccessError)throw error;
+   const code=failureCode(error);
+   if(!probe&&code!=='unexpected')
+    throw new AccessError('登录管理面失败，'+failureHints[code],submitted?'web_unverified':'web_form',code);
    throw new AccessError('OSMU 登录未成功，请核实管理面账号和登录状态，本批已停止。',submitted?'web_unverified':'web_form');
   }
  }
@@ -309,17 +354,21 @@ async function dismissReminder(page:Page){
   .getByRole('button',{name:/^(确定|OK)$/i});
  if(await reminder.count()===1)await reminder.click();
 }
-async function runLogTab(page:Page,signal:AbortSignal){
+async function runLogTab(page:Page,signal:AbortSignal,step:Step){
+ step('打开运行日志');
  await dismissReminder(page);
- await page.locator('#run-log-tab').click();
- await page.locator('#log-type_radio_1').click();
+ await page.locator(logTab).click();
+ step('选择服务日志');
+ await page.locator('#log-type_radio_1:visible').click();
  // The optional Pod mode is rendered asynchronously after choosing service logs.
- const pods=page.locator('#show-type_radio_1');
+ step('选择显示方式');
+ const pods=page.locator(podMode);
  await pause(1000,signal);
  if(await pods.isVisible()){
   await pods.click();
   await pause(500,signal);
- }
+  step('选择显示方式','pod_mode');
+ }else step('选择显示方式','service_mode');
 }
 
 type Selection={summary:string;names:string[]};
@@ -361,12 +410,15 @@ async function selected(control:Locator){
   return {summary:'',names:[]};
  },emptyList.source);
 }
-async function configure(page:Page,service:string,input:Input,index:number){
- const prior=await baseline(page,input.signal);
+async function configure(page:Page,service:string,input:Input,index:number,step:Step){
+ step('读取历史列表');
+ const prior=await baseline(page,input.signal,step);
+ step('搜索采集对象');
  await dismissReminder(page);
- let search=page.locator('input.eui_searchInput:visible').first();
+ const editable=':visible:not(:disabled):not([readonly])';
+ let search=page.locator('input.eui_searchInput'+editable).first();
  if(!await search.count())search=page.locator(
-  'input[placeholder*="名称"]:visible,input[placeholder*="name" i]:visible,input[placeholder*="pod" i]:visible,input[type=search]:visible').first();
+  'input:is(.eui_searchInput,[placeholder*="名称"],[placeholder*="name" i],[placeholder*="pod" i],[type=search])'+editable).first();
  await search.fill(service);
  await pause(500,input.signal);
  await search.press('Enter');
@@ -377,17 +429,26 @@ async function configure(page:Page,service:string,input:Input,index:number){
  if(await search.inputValue()!==service)throw wrongSelection();
  const count=await move.count();
  const names=selection(await selected(count===1?move:search),service);
- if(!prior)throw new CollectionError('无法核实历史任务列表，未开始采集。');
+ if(!prior){
+  step('读取历史列表');
+  throw new CollectionError('无法核实历史任务列表，未开始采集。',false,'history_missing');
+ }
+ step('选择采集对象');
  if(count!==1||!await move.isEnabled())throw wrongSelection();
- const serviceMode=!await page.locator('#show-type_radio_1').isVisible();
+ const serviceMode=!await page.locator(podMode).isVisible();
  const checkPicked=async()=>{
-  const picked=selection(await selected(move),service,names.size);
+  // EUI can remove the transfer button once the left list becomes empty.
+  // Re-read the same counters and names from the search control in that case.
+  const anchor=await move.count()===1?move:search;
+  const picked=selection(await selected(anchor),service,names.size);
   if([...names].some(n=>!picked.has(n)))throw wrongSelection();
  };
  await move.click();
  await pause(2000,input.signal);
  await checkPicked();
- await setTime(page,input,index);
+ step('设置采集时间');
+ await setTime(page,input,index,step);
+ step('核对采集参数');
  await dismissReminder(page);
  // Include tasks submitted by others while this form was being configured.
  for(const row of await readHistory(page)??[])prior.add(row.key);
@@ -402,7 +463,7 @@ async function timeMatches(page:Page,input:Input){
   el instanceof HTMLInputElement&&el!==document.activeElement?el.value:''));
  return actual.length===2&&wallTime(actual[0]!)===input.start&&wallTime(actual[1]!)===input.end;
 }
-async function setTime(page:Page,input:Input,index:number){
+async function setTime(page:Page,input:Input,index:number,step:Step){
  const times=page.locator(collectionTimes);
  if(await times.count()!==2)throw new CollectionError('无法定位采集时间范围，已停止。');
  // Commit each editable EUI field with a real focus change. Never overwrite
@@ -413,8 +474,9 @@ async function setTime(page:Page,input:Input,index:number){
    if(!await field.isEditable())continue;
    await field.fill(value,{timeout:3000});
    await field.press('Tab',{timeout:3000});
-  }catch{
+  }catch(error){
    input.signal.throwIfAborted();
+   step('设置采集时间',failureCode(error));
    if(page.isClosed())throw new CollectionError('OSMU 窗口已关闭，未开始采集。');
    // A picker may switch to read-only or replace its input while editing.
    break;
@@ -423,6 +485,7 @@ async function setTime(page:Page,input:Input,index:number){
  await pause(1000,input.signal);
  if(await timeMatches(page,input))return;
  await page.bringToFront();
+ step('设置采集时间','manual');
  input.update(index,'authorization','请在 2 分钟内将 OSMU 时间设为 '+input.start+' 至 '+input.end+' 并点击空白处。校准后自动开始，请勿手动提交。');
  let stable=false;
  for(let attempt=0;attempt<120;attempt++){
@@ -431,11 +494,11 @@ async function setTime(page:Page,input:Input,index:number){
   if(matches&&stable)return;
   stable=matches;
  }
- throw new CollectionError('未能在 2 分钟内确认指定时间范围，未开始采集。');
+ throw new CollectionError('未能在 2 分钟内确认指定时间范围，未开始采集。',false,'timeout');
 }
 async function checkTime(page:Page,input:Input){
  if(!await timeMatches(page,input))
-  throw new CollectionError('时间范围回读不一致，未开始采集。');
+  throw new CollectionError('时间范围回读不一致，未开始采集。',false,'range_mismatch');
 }
 
 type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string};
@@ -481,7 +544,7 @@ async function readHistory(page:Page){
  })));
 }
 const historyButton=/^(?:历史任务列表|历史任务|Historical Tasks|Historical Task List|History Task List)$/i;
-async function baseline(page:Page,signal:AbortSignal){
+async function baseline(page:Page,signal:AbortSignal,step:Step){
  let rows=await readHistory(page);
  const toggle=page.getByRole('button',{name:historyButton});
  const opened=!rows&&await toggle.count()===1;
@@ -502,9 +565,9 @@ async function baseline(page:Page,signal:AbortSignal){
  }
  if(opened){
   const modal=page.locator(dialogSelector).filter({has:page.locator('table:visible')});
-  const close=modal.getByRole('button',{name:/^(关闭|返回|Close|Back)$/i});
+  const close=modal.getByRole('button',{name:/^(关闭(?:历史任务(?:列表)?)?|返回|Close(?: History)?|Back)$/i});
   if(await close.count()===1)await close.click();
-  if(!await page.locator(collectionTimes).first().isVisible())await runLogTab(page,signal);
+  if(!await page.locator(collectionTimes).first().isVisible())await runLogTab(page,signal,step);
  }
  return prior;
 }
@@ -541,9 +604,14 @@ export function matchTask(rows:HistoryRow[],target:Target){
  if(failed.test(row.status))throw new CollectionError('OSMU 采集失败，未下载文件。');
  return row;
 }
-const confirmation='#testid-create-task-2nd-confirm-dialog-ok-btn';
-async function start(page:Page,input:Input,index:number){
- await page.getByRole('button',{name:/^(开始采集|Start Collection)$/i}).click();
+const confirmation='#testid-create-task-2nd-confirm-dialog-ok-btn:visible';
+async function start(page:Page,input:Input,index:number,step:Step){
+ step('提交采集任务');
+ const startLabel=/^\s*(?:开\s*始\s*采\s*集|Start\s+Collection)\s*$/i;
+ // A different aria-label can mask the button's visible EUI text. Resolve
+ // the union before clicking so two actionable buttons still fail strict mode.
+ await page.getByRole('button',{name:startLabel}).or(page.locator('button:visible').filter({hasText:startLabel})).click();
+ step('核对创建提示');
  const dialogs=page.locator(dialogSelector);
  const confirm=page.locator(confirmation);
  const receipt=dialogs.filter({hasText:/任务创建成功|成功创建任务|task (?:has been )?created successfully|successfully created (?:the )?task/i});
@@ -567,9 +635,10 @@ async function start(page:Page,input:Input,index:number){
     await confirm.click();
    }else{
     await page.bringToFront();
+    step('核对创建提示','manual');
     input.update(index,'authorization','请在 OSMU 窗口核对采集提示并自行处理，勿更改时间范围。');
     await confirm.waitFor({state:'hidden',timeout:120000})
-     .catch(()=>{throw new CollectionError('等待采集确认超时，未下载文件。');});
+     .catch(()=>{throw new CollectionError('等待采集确认超时，未下载文件。',false,'timeout');});
     input.update(index,'running','正在核对本次采集任务。');
    }
    attempt=0;
@@ -581,8 +650,10 @@ async function start(page:Page,input:Input,index:number){
   const taskId=text.match(/(?:任务(?:编号|ID|号)|task (?:id|number|no\.?))\s*[:：#]\s*([a-z0-9_-]+)/i)?.[1]??'';
   const ok=receipt.getByRole('button',{name:/^(确定|OK)$/i});
   if(await ok.count()===1)await ok.click();
+  step('核对创建提示','success');
   return taskId;
  }
+ step('核对创建提示','no_receipt');
  return '';
 }
 async function waitForTask(page:Page,target:Target,signal:AbortSignal){
@@ -613,8 +684,8 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
   }
   await pause(5000,signal);
  }
- if(!key&&otherRange)throw new CollectionError('OSMU 历史任务中的时间与指定范围不一致，未下载文件。');
- throw new CollectionError('等待本次采集完成超时，未下载文件。');
+ if(!key&&otherRange)throw new CollectionError('OSMU 历史任务中的时间与指定范围不一致，未下载文件。',false,'range_mismatch');
+ throw new CollectionError('等待本次采集完成超时，未下载文件。',false,'timeout');
 }
 async function save(download:Download,path:string,signal:AbortSignal){
  const cancel=()=>{void download.cancel().catch(()=>{});};
@@ -638,7 +709,7 @@ async function save(download:Download,path:string,signal:AbortSignal){
   await download.delete().catch(()=>{});
  }
 }
-async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target,input:Input,index:number,origin:string){
+async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target,input:Input,index:number,origin:string,step:Step){
  // The history table can reorder or be replaced between polling and clicking.
  // Check for concurrent matches again and keep the locator bound to every field.
  await page.bringToFront();
@@ -647,7 +718,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  if(fresh?.key!==row.key||fresh.file!==row.file||!success.test(fresh.status))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
  for(const name of [row.file,row.created,row.range,row.objects,row.user,row.id,fresh.status]){
-  if(name)rows=rows.filter({has:page.getByRole('cell',{name,exact:true})});
+  if(name)rows=rows.filter({has:page.getByRole('cell',{name,exact:true}).or(page.getByRole('gridcell',{name,exact:true}))});
  }
  const link=rows.locator('a:visible,button:visible').filter({hasText:/^\s*(下载|Download)\s*$/i});
  if(await rows.count()!==1||await link.count()!==1||!onOrigin(page.url(),origin))throw mismatch();
@@ -658,40 +729,51 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  });
  input.signal.throwIfAborted();
  input.update(index,'authorization','如 OSMU 显示授权提示，请在原窗口核实并亲自确认下载。');
+ step('点击下载');
+ let clicked=false;
  try{
-  const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),link.click()]);
+  const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),link.click().then(()=>{
+   clicked=true;
+   step('等待下载授权');
+  })]);
+  step('核对下载文件');
   if(!onOrigin(file.url(),origin)||file.suggestedFilename()!==row.file){
    await file.cancel();
-   throw mismatch();
+   throw new CollectionError('下载来源或文件名与本次任务不一致，未保存文件。',false,'file_mismatch');
   }
+  step('保存日志包');
   input.update(index,'running','正在保存本次采集的日志包。');
   await save(file,input.path(index),signal);
  }catch(error){
   if(limit.signal.aborted)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
-  if(timeout.aborted||error instanceof Error&&error.name==='TimeoutError')
-   throw new CollectionError('等待授权或下载超时，未保存文件。');
+  if(timeout.aborted||clicked&&error instanceof Error&&error.name==='TimeoutError')
+   throw new CollectionError('等待授权或下载超时，未保存文件。',false,'timeout');
   throw error;
  }
 }
 
-async function collectService(page:Page,input:Input,index:number,service:string,origin:string,session:{submitted:boolean}){
+async function collectService(page:Page,input:Input,index:number,service:string,origin:string,session:{submitted:boolean},step:Step){
  const {signal}=input;
  const cdp=await restrict(page,origin);
  page.setDefaultTimeout(15000);
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
  input.update(index,'running','正在打开管理面并核实服务。');
+ step('登录管理面');
  await signIn(page,origin,input,session);
- await runLogTab(page,input.signal);
- const {names,prior,serviceMode}=await configure(page,service,input,index);
+ await runLogTab(page,input.signal,step);
+ const {names,prior,serviceMode}=await configure(page,service,input,index,step);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在采集，等待本次任务完成。');
- const taskId=await start(page,input,index);
+ const taskId=await start(page,input,index,step);
  const target={username:input.username,start:input.start,end:input.end,names,prior,taskId,...(serviceMode?{service}:{})};
+ step('等待采集完成');
  const row=await waitForTask(page,target,signal);
  signal.throwIfAborted();
- await downloadRow(page,cdp,row,target,input,index,origin);
+ step('定位下载链接');
+ await downloadRow(page,cdp,row,target,input,index,origin,step);
  signal.throwIfAborted();
+ step('保存日志包','success');
  input.update(index,'downloaded','日志包已保存。');
 }
 
@@ -741,12 +823,25 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
 
 export const collect:Collector=async input=>{
  const {signal}=input,origin=originOf(input.url);
+ let stage:CollectionStage='启动浏览器';
+ let current=0;
+ const step:Step=(next,code='start')=>{
+  stage=next;
+  input.diagnose?.(current,next,code);
+ };
+ function report(error:unknown,stopBatch:boolean){
+  signal.throwIfAborted();
+  const known=error instanceof CollectionError,code=failureCode(error);
+  step(stage,known?error.code:code);
+  const message=known?error.message:stage+'失败，'+failureHints[code];
+  const end=stopBatch?input.services.length:current+1;
+  for(let i=current;i<end;i++)input.update(i,known&&error.skip?'skipped':'failed',message);
+ }
  let session:BrowserSession;
+ step('启动浏览器');
  try{session=await launch(signal,'collection');}
  catch(error){
-  signal.throwIfAborted();
-  const reason=error instanceof CollectionError?error.message:'无法启动浏览器，本批已停止。';
-  input.services.forEach((_,i)=>input.update(i,'failed',reason));
+  report(error,true);
   return;
  }
  const login={submitted:false};
@@ -754,21 +849,24 @@ export const collect:Collector=async input=>{
  signal.addEventListener('abort',close,{once:true});
  try{
   signal.throwIfAborted();
-  const context=await isolatedContext(session,origin);
+  step('初始化会话');
+  let context;
+  try{context=await isolatedContext(session,origin);}
+  catch(error){report(error,true);return;}
   for(const [index,service] of input.services.entries()){
    signal.throwIfAborted();
-   const page=await context.newPage();
+   current=index;
+   step('打开采集页面');
+   let page;
+   try{page=await context.newPage();}
+   catch(error){report(error,true);return;}
    try{
     if(!serviceName.test(service))throw wrongSelection();
-    await collectService(page,input,index,service,origin,login);
+    await collectService(page,input,index,service,origin,login,step);
    }catch(error){
-    signal.throwIfAborted();
-    if(error instanceof AccessError){
-     for(let i=index;i<input.services.length;i++)input.update(i,'failed',error.message);
-     return;
-    }
-    const known=error instanceof CollectionError;
-    input.update(index,known&&error.skip?'skipped':'failed',known?error.message:'请检查管理面连接、证书、登录状态及页面控件。');
+    const stop=error instanceof AccessError;
+    report(error,stop);
+    if(stop)return;
    }finally{await page.close().catch(()=>{});}
   }
  }finally{
