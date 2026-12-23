@@ -5,7 +5,7 @@ import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright
 
 export const maxArchiveBytes=512*1024*1024;
 export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
- '读取历史列表'|'搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
+ '读取历史列表'|'返回采集表单'|'搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
  '等待采集完成'|'定位下载链接'|'点击下载'|'等待下载授权'|'核对下载文件'|'保存日志包';
 const failureHints={
  multiple_matches:'发现多个可见的同名控件，请检查页面是否重复打开。',
@@ -20,7 +20,8 @@ const failureHints={
  unexpected:'出现未识别的异常，请按任务编号查看 OSMU 采集诊断日志。'
 };
 export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|
- 'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt';
+ 'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
+ 'history_opened'|'history_empty'|'history_unstable'|'reopen_entry';
 type Step=(stage:CollectionStage,code?:DiagnosticCode)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
@@ -69,9 +70,11 @@ const wrongSelection=()=>new CollectionError('采集对象与服务不一致或�
 // Normalize date punctuation only. Dropping all non-digits would silently
 // equate 07:00:00 PM with 07:00:00 or discard a time-zone marker.
 const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
+function rangeKey(value:string){
+ return wallTime(value).replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s*(?:[-~～–—至到]|to)\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$/i,'$1~$2');
+}
 function sameRange(value:string,{start,end}:Pick<Input,'start'|'end'>){
- const range=wallTime(value);
- return range.startsWith(start)&&range.endsWith(end)&&/^(?:[-~～–—至到]|to)$/i.test(range.slice(start.length,-end.length).trim());
+ return rangeKey(value)===start+'~'+end;
 }
 const pause=(ms:number,signal:AbortSignal)=>timers.setTimeout(ms,undefined,{signal});
 const emptyLogs=/(?:无|没有|未找到|不存在|未查询到|未采集到|未收集到)(?:可采集的?|相关|匹配的|任何|对应的)?日志|\bno (?:matching |available |corresponding )?logs?\b/i;
@@ -410,15 +413,18 @@ async function selected(control:Locator){
   return {summary:'',names:[]};
  },emptyList.source);
 }
+async function searchField(page:Page){
+ const editable=':visible:not(:disabled):not([readonly])';
+ const search=page.locator('input.eui_searchInput'+editable).first();
+ if(await search.count())return search;
+ return page.locator(
+  'input:is(.eui_searchInput,[placeholder*="名称"],[placeholder*="name" i],[placeholder*="pod" i],[type=search])'+editable).first();
+}
 async function configure(page:Page,service:string,input:Input,index:number,step:Step){
- step('读取历史列表');
- const prior=await baseline(page,input.signal,step);
+ const prior=await baseline(page,originOf(input.url),input.signal,step);
  step('搜索采集对象');
  await dismissReminder(page);
- const editable=':visible:not(:disabled):not([readonly])';
- let search=page.locator('input.eui_searchInput'+editable).first();
- if(!await search.count())search=page.locator(
-  'input:is(.eui_searchInput,[placeholder*="名称"],[placeholder*="name" i],[placeholder*="pod" i],[type=search])'+editable).first();
+ const search=await searchField(page);
  await search.fill(service);
  await pause(500,input.signal);
  await search.press('Enter');
@@ -429,10 +435,6 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  if(await search.inputValue()!==service)throw wrongSelection();
  const count=await move.count();
  const names=selection(await selected(count===1?move:search),service);
- if(!prior){
-  step('读取历史列表');
-  throw new CollectionError('无法核实历史任务列表，未开始采集。',false,'history_missing');
- }
  step('选择采集对象');
  if(count!==1||!await move.isEnabled())throw wrongSelection();
  const serviceMode=!await page.locator(podMode).isVisible();
@@ -501,10 +503,25 @@ async function checkTime(page:Page,input:Input){
   throw new CollectionError('时间范围回读不一致，未开始采集。',false,'range_mismatch');
 }
 
-type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string};
+type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string;downloadable?:boolean};
 const statusColumn=/^(?:(?:采集)?(?:任务)?状态|(?:collection )?(?:task )?status)$/i;
 const fileColumn=/^(?:日志包名称|(?:日志|压缩)?文件(?:名|名称)?|(?:log |archive )?file(?:\s*name)?)$/i;
-const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v));
+// EUI can omit the status, progress and duration labels while still rendering
+// those three cells. Only infer their positions for this exact history layout.
+const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
+function scopeHeader(row:string[]){
+ if(row.length!==8&&row.length!==11)return false;
+ const labels=row.map(v=>v.replace(/\s+/g,''));
+ const columns=labels.length===8?[0,1,2,3,4,5,6,7]:[0,1,2,5,7,8,9,10];
+ if(!columns.every((n,i)=>labels[n]===scopeHead[i]))return false;
+ return labels.length===8||(!labels[3]||statusColumn.test(labels[3]))&&(!labels[4]||/^(?:采集)?进度$/.test(labels[4]))&&
+  (!labels[6]||/^(?:采集)?(?:耗时|时长|用时)$/.test(labels[6]));
+}
+const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v))||scopeHeader(row);
+function historyRow(id:string,user:string,objects:string,range:string,created:string,file:string,status:string):HistoryRow{
+ const key=JSON.stringify([id,user,objects,rangeKey(range),wallTime(created)]);
+ return {key,id,user,objects,range,created,file,status};
+}
 export function history(tables:string[][][]){
  const records:HistoryRow[]=[];
  let found=false;
@@ -512,64 +529,116 @@ export function history(tables:string[][][]){
   const header=table.findIndex(isHeader);
   if(header<0)continue;
   const head=table[header]!;
+  const scoped=scopeHeader(head);
   const col=(rx:RegExp)=>head.findIndex(h=>rx.test(h));
   const status=col(statusColumn),file=col(fileColumn);
   const created=col(/创建时间|创建于|^created(?: at| on| time)?$|create time|creation time/i);
-  const objects=col(/对象|服务名|object|service name|pod name/i);
+  const objects=col(/对象|服务名|^采集范围$|object|service name|pod name/i);
   const range=col(/时间范围|时间段|采集时间|日志时间|time range|time period|collection time/i);
   const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
   const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
-  if([created,objects,range].includes(-1))continue;
+  if(!scoped&&[created,objects,range].includes(-1))continue;
   found=true;
   // EUI can put column labels and data in separate, adjacent tables.
   // A title row, a header for another table or an arbitrary 11-column
   // table is not sufficient evidence of a task's identity.
   let data=table.slice(header+1);
   const adjacent=tables[index+1]??[];
-  if(!data.length&&adjacent[0]?.length===head.length&&!adjacent.some(isHeader))data=adjacent;
+  if(!data.length&&adjacent.length&&!adjacent.some(isHeader)&&(scoped||adjacent[0]?.length===head.length))data=adjacent;
   for(const cells of data){
+   if(scoped){
+    if(!cells.length||cells.length===1&&emptyList.test(cells[0]!)||isHeader(cells))continue;
+    const expanded=cells.length===11;
+    if(!expanded&&cells.length!==8)return;
+    const row=historyRow('','',cells[0]!,cells[2]!,cells[expanded?5:3]!,cells[expanded?7:4]!,expanded?cells[3]!:'');
+    if(!row.objects||!row.range||!row.created)return;
+    // In the eight-cell view require an explicit download action and no
+    // reported exception. The unique visible link is checked again at click.
+    if(!expanded)row.downloadable=/^(?:--?|—)?$/.test(cells[6]!)&&/^下载(?:\s*删除)?$/.test(cells[7]!);
+    records.push(row);
+    continue;
+   }
    if(cells.length!==head.length||isHeader(cells)||user>=0&&!cells[user])continue;
-   const identity=[cells[id]??'',cells[user]??'',cells[objects]!,cells[range]!,cells[created]!];
-   records.push({key:JSON.stringify(identity),id:cells[id]??'',user:cells[user]??'',objects:cells[objects]!,range:cells[range]!,
-    created:cells[created]!,status:cells[status]!,file:cells[file]!});
+   records.push(historyRow(cells[id]??'',cells[user]??'',cells[objects]!,cells[range]!,cells[created]!,cells[file]!,cells[status]!));
   }
  }
  return found?records:undefined;
 }
 async function readHistory(page:Page){
- return history(await page.locator('table:visible').evaluateAll(tables=>tables.map(table=>{
-  if(table.closest('[aria-busy=true]'))return [];
-  return Array.from(table.querySelectorAll('tr'),row=>Array.from(row.querySelectorAll(':scope > th,:scope > td'),cell=>
-   (cell.textContent??'').trim().replace(/\s+/g,' ')));
- })));
+ const snapshot=await page.locator('table:visible').evaluateAll(tables=>{
+  // A visible header with a separate, still-loading body is not an empty
+  // history. Keep this distinct from a page with no history section.
+  if(tables.some(table=>table.closest('[aria-busy=true]')||table.querySelector('tbody[aria-busy=true]')))return null;
+  return tables.map(table=>Array.from(table.querySelectorAll('tr'),row=>Array.from(row.querySelectorAll(':scope > th,:scope > td'),cell=>
+   (cell.textContent??'').trim().replace(/\s+/g,' '))));
+ });
+ return snapshot===null?null:history(snapshot);
 }
 const historyButton=/^(?:历史任务列表|历史任务|Historical Tasks|Historical Task List|History Task List)$/i;
-async function baseline(page:Page,signal:AbortSignal,step:Step){
+async function restoreForm(page:Page,origin:string,signal:AbortSignal,step:Step){
+ step('返回采集表单');
+ checkLoginOrigin(page,origin,signal);
+ const modal=page.locator(dialogSelector+',[class*="drawer"]:visible').filter({has:page.locator('table:visible')});
+ const close=modal.getByRole('button',{name:/^(关闭(?:历史任务(?:列表)?)?|返回|Close(?: History)?|Back)$/i});
+ if(await close.count()===1){
+  await close.click();
+  await modal.first().waitFor({state:'hidden',timeout:3000}).catch(()=>{});
+ }
+ // Some installations replace the entire form, others cover it with an
+ // unclosable history view. Do not click a stale tab through the overlay.
+ if(!await modal.count()&&await page.locator(collectionTimes).count()===2){
+  const search=await searchField(page);
+  if(await search.isVisible()&&await search.click({trial:true,timeout:1000}).then(()=>true,()=>false))return;
+ }
+ checkLoginOrigin(page,origin,signal);
+ step('返回采集表单','reopen_entry');
+ // A hash-only goto may leave the history DOM intact. Start a fresh GET
+ // in this tab, keeping its session storage without replaying a login POST.
+ await page.goto('about:blank',{waitUntil:'commit'});
+ signal.throwIfAborted();
+ if(!await openLogPage(page,origin,signal))
+  throw new AccessError('读取历史后无法返回 OSMU 采集页面，本批已停止。','web_form');
+ const tab=page.locator(logTab);
+ await tab.waitFor({timeout:10000}).catch(()=>{
+  throw new AccessError('读取历史后未能恢复运行日志页，请检查会话是否过期。未重复登录。','web_unverified');
+ });
+ checkLoginOrigin(page,origin,signal);
+ await runLogTab(page,signal,step);
+}
+async function baseline(page:Page,origin:string,signal:AbortSignal,step:Step){
+ step('读取历史列表');
  let rows=await readHistory(page);
+ // Give the inline history a chance to render before leaving the form.
+ for(let attempt=0;!rows&&attempt<3;attempt++){
+  await pause(400,signal);
+  rows=await readHistory(page);
+ }
  const toggle=page.getByRole('button',{name:historyButton});
- const opened=!rows&&await toggle.count()===1;
- if(opened)await toggle.click();
+ const opened=rows===undefined&&await toggle.count()===1;
+ if(opened){
+  checkLoginOrigin(page,origin,signal);
+  await toggle.click();
+  step('读取历史列表','history_opened');
+ }
  // Rendering the header can precede listing existing tasks. Do not accept
  // the first transient empty frame as proof that all later rows are new.
- let prior:Set<string>|undefined;
- for(let attempt=0;attempt<10;attempt++){
+ let seen=rows!==undefined;
+ for(let attempt=0;attempt<25;attempt++){
   const previous=rows;
   await pause(400,signal);
   rows=await readHistory(page);
-  if(rows&&previous&&(rows.length||attempt>=3)&&rows.length===previous.length&&
+  if(rows!==undefined)seen=true;
+  if(rows&&previous&&(rows.length||attempt===24)&&rows.length===previous.length&&
    rows.every((row,i)=>row.key===previous[i]?.key)){
-   prior=new Set(rows.map(r=>r.key));
-   break;
+   step('读取历史列表',rows.length?'success':'history_empty');
+   const prior=new Set(rows.map(r=>r.key));
+   if(opened)await restoreForm(page,origin,signal,step);
+   checkLoginOrigin(page,origin,signal);
+   return prior;
   }
-  if(!opened&&!rows&&attempt>=2)break;
  }
- if(opened){
-  const modal=page.locator(dialogSelector).filter({has:page.locator('table:visible')});
-  const close=modal.getByRole('button',{name:/^(关闭(?:历史任务(?:列表)?)?|返回|Close(?: History)?|Back)$/i});
-  if(await close.count()===1)await close.click();
-  if(!await page.locator(collectionTimes).first().isVisible())await runLogTab(page,signal,step);
- }
- return prior;
+ if(seen)throw new CollectionError('OSMU 历史任务列表持续变化，无法核对已有任务，未开始采集。',false,'history_unstable');
+ throw new CollectionError('未能识别 OSMU 历史任务列表，请核对表头和查看权限。未开始采集。',false,'history_missing');
 }
 
 type Target=Pick<Input,'username'|'start'|'end'>&{names:Set<string>;prior:Set<string>;taskId:string;service?:string};
@@ -656,6 +725,7 @@ async function start(page:Page,input:Input,index:number,step:Step){
  step('核对创建提示','no_receipt');
  return '';
 }
+const readyToDownload=(row:HistoryRow)=>success.test(row.status)||row.downloadable===true;
 async function waitForTask(page:Page,target:Target,signal:AbortSignal){
  const until=Date.now()+300000;
  let key='',otherRange=false;
@@ -666,7 +736,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
   if(row){
    if(key&&key!==row.key)throw mismatch();
    key=row.key;
-   if(success.test(row.status)){
+   if(readyToDownload(row)){
     if(!row.file||!/^.+\.zip$/i.test(row.file))throw mismatch();
     return row;
    }
@@ -679,8 +749,8 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
   if(pass%3===0){
    const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
    const history=page.getByRole('button',{name:historyButton});
-   if(!rows&&await history.count()===1)await history.click();
-   else if(await refresh.count()===1)await refresh.click();
+   if(rows===undefined&&await history.count()===1)await history.click();
+   else if(rows!==null&&await refresh.count()===1)await refresh.click();
   }
   await pause(5000,signal);
  }
@@ -715,7 +785,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  await page.bringToFront();
  await dismissReminder(page);
  const fresh=matchTask(await readHistory(page)??[],target);
- if(fresh?.key!==row.key||fresh.file!==row.file||!success.test(fresh.status))throw mismatch();
+ if(fresh?.key!==row.key||fresh.file!==row.file||!readyToDownload(fresh))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
  for(const name of [row.file,row.created,row.range,row.objects,row.user,row.id,fresh.status]){
   if(name)rows=rows.filter({has:page.getByRole('cell',{name,exact:true}).or(page.getByRole('gridcell',{name,exact:true}))});

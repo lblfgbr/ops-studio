@@ -19,6 +19,38 @@ const group='swmfrontendservice';
 const categories=['others','app','access','error'].map(kind=>group+'('+group+'-'+kind+'-log)');
 const euiHead=['采集对象','命名空间','时间范围','采集状态','进度','创建时间','耗时','文件名称','大小','备注','操作'];
 const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026-04-26 07:19:39','1s','fixture.zip','110 KB','--','下载删除'];
+const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
+const scopeTarget={...target,service:group,names:new Set(categories)};
+const compact=euiRow.filter((_,index)=>![3,4,6].includes(index));
+test('采集范围表头可含八个标签、三个无名表头或全部十一列，行按实际表格核对',()=>{
+ for(const head of [scopeHead,
+  ['采集范围','命名空间','采集时间范围','','','创建时间','','文件名','包大小','异常原因','操作'],
+  ['采集范围','命名空间','采集时间范围','状态','进度','创建时间','采集耗时','文件名','包大小','异常原因','操作']]){
+  for(const tables of [[[head,euiRow]],[[head],[euiRow]]]){
+   const row=matchTask(history(tables)!,scopeTarget)!;
+   assert.equal(row.status,'采集成功');assert.equal(row.file,'fixture.zip');
+   assert.equal(row.created,euiRow[5]);assert.equal(row.range,euiRow[2]);
+   const oldView=[...compact];
+   oldView[2]=(start+' ~ '+end).replaceAll('-','/');
+   const prior=new Set(history([[scopeHead,oldView]])!.map(r=>r.key));
+   assert.equal(matchTask([row],{...scopeTarget,prior}),undefined);
+  }
+ }
+ assert.deepEqual(history([[scopeHead],[['暂无数据']]]),[]);
+ assert.equal(history([[scopeHead],[euiRow.slice(0,-1)]]),undefined);
+ assert.equal(history([[scopeHead],[euiRow,euiRow.slice(0,-1)]]),undefined);
+ assert.equal(history([[scopeHead.map(v=>v==='文件名'?'未知':v)],[euiRow]]),undefined);
+ assert.equal(history([[euiRow]]),undefined);
+});
+test('八列历史仅允许无异常且提供下载操作的日志包，仍须核对唯一记录和指定时段',()=>{
+ const rows=history([[scopeHead,compact]])!;
+ assert.equal(matchTask(rows,scopeTarget)?.downloadable,true);
+ assert.equal(matchTask(rows,{...scopeTarget,end:start}),undefined);
+ assert.throws(()=>matchTask([...rows,...rows],scopeTarget),/无法核对/);
+ for(const tail of [['失败','下载删除'],['--','删除']]){
+  assert.equal(matchTask(history([[scopeHead,[...compact.slice(0,6),...tail]]])!,scopeTarget)?.downloadable,false);
+ }
+});
 test('服务列表上紧贴已选数量的页码不计入已选数，仍须逐项核对',()=>{
  const names=categories;
  for(const summary of ['总计: 4，已选: 01/1','Total records: 4 Selected: 01/4']){
@@ -101,7 +133,8 @@ const prompts={
  'empty-prompt':'该时间范围内没有日志'
 };
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
- 'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown';
+ 'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
+ 'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -115,10 +148,11 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const visits:string[]=[];
  const diagnostics:{index:number;stage:string;code:string}[]=[];
  const edits:string[]=[];
- const grouped=mode==='service-mode'||mode==='default-range';
+ const scope=mode.startsWith('history-')&&mode!=='history-changed';
+ const grouped=mode==='service-mode'||mode==='default-range'||scope;
  const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
- let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false;
+ let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
  const message=Object.entries(prompts).find(([key])=>key===mode)?.[1];
  const input:Parameters<Collector>[0]={
   url:'https://management.invalid',username:target.username,password:'private-password',
@@ -136,7 +170,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
    isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
    count:async()=>mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
-    selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
+    selector==='input.eui-datepicker-input:visible'?inHistory?0:2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
     if(selector==='#show-type_radio_1:visible')return !grouped;
     if(selector===confirmButton)return !!message&&started&&!confirmed;
@@ -145,7 +179,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     return true;
    },
    waitFor:async()=>{
-    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
+    if((mode==='login'||mode==='expired'||mode==='history-expired'&&visits.length>1)&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
    fill:async()=>{
@@ -154,6 +188,8 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);
    },press:async()=>{},inputValue:async()=>grouped?group:service,
    click:async()=>{
+    if(selector==='history')inHistory=true;
+    if(inHistory&&selector==='#run-log-tab:visible')throw Object.assign(Error('stale tab'),{name:'TimeoutError'});
     if(selector==='#log-type_radio_1:visible'&&mode==='two-radios')throw Error('strict mode violation: private-dom '+input.url);
     if(selector==='start'&&mode==='blocked')throw Object.assign(Error('private-dialog intercepts pointer events'),{name:'TimeoutError'});
     if(selector==='start'&&mode==='unknown')throw Error('private-error '+input.password);
@@ -174,6 +210,15 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    evaluateAll:async()=>{
     if(selector==='table:visible'){
      if(mode==='history-changed'&&started)throw Error('Execution context was destroyed, private-url');
+     if(scope){
+      if(!inHistory&&!started&&mode!=='history-inline')return [];
+      if(mode==='history-unknown')return [[['未知列'],euiRow]];
+      if(mode==='history-busy'&&!started&&++checks<7)return null;
+      const previous=[...euiRow];
+      previous[5]=mode==='history-unstable'?String(++checks):'2026-04-26 07:19:00';
+      previous[7]='old.zip';
+      return [[scopeHead],started&&mode!=='history-old'&&mode!=='history-busy'?[previous,mode==='history-compact'?compact:euiRow]:[previous]];
+     }
      if(grouped){
       const task=[...euiRow];
       if(mode==='default-range')task[2]='2026-12-23 05:19:28 至 2026-12-23 07:19:28';
@@ -195,9 +240,11 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  };
  const cdp={on:()=>{},send:async()=>{}},events=new EventEmitter(),frame={};
  const page={
-  context:()=>context,locator:api,getByRole:(_role:string,{name}:{name:RegExp})=>api(name instanceof RegExp&&name.test('Start Collection')?'start':'other'),
+  context:()=>context,locator:api,getByRole:(_role:string,{name}:{name:RegExp})=>api(name instanceof RegExp&&name.test('Start Collection')?'start':
+   name instanceof RegExp&&name.test('历史任务列表')?'history':'other'),
   goto:async(url:string)=>{
    visits.push(url);
+   inHistory=false;
    if(mode==='certificate')throw Error('net::ERR_CERT_AUTHORITY_INVALID: private-info');
    if(mode==='portal'&&visits.length===1){
     events.emit('response',{request:()=>({isNavigationRequest:()=>true}),frame:()=>frame,url:()=>url,status:()=>404});
@@ -263,6 +310,34 @@ test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选�
  assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
  assert.ok(result.diagnostics.some(event=>event.code==='pod_mode'));
  assert.deepEqual(result.diagnostics.at(-1),{index:0,stage:'保存日志包',code:'success'});
+});
+for(const mode of ['history-page','history-compact','history-inline'] as const)
+test('服务模式兼容独立历史页面和内联采集范围表，不重复登录或提交 · '+mode,async t=>{
+ const {input,run}=fixture(t,mode);
+ const result=await run();
+ const entry=input.url+'/adminhomeui/index.html#/data-collection';
+ const inline=mode==='history-inline';
+ assert.deepEqual(result.visits,inline?[entry]:[entry,'about:blank',entry]);
+ assert.equal(result.clicks.filter(s=>s==='history').length,inline?0:1);
+ assert.equal(result.clicks.filter(s=>s==='div.loginformbutton:visible').length,1);
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ assert.equal(result.clicks.filter(s=>s==='a:visible,button:visible').length,1);
+ assert.ok(result.diagnostics.some(e=>e.stage==='读取历史列表'&&e.code==='success'));
+ assert.equal(result.diagnostics.some(e=>e.code==='reopen_entry'),!inline);
+ assert.equal(result.states.at(-1),'downloaded');
+});
+for(const [mode,stage,code] of [
+ ['history-unknown','读取历史列表','history_missing'],['history-unstable','读取历史列表','history_unstable'],
+ ['history-expired','返回采集表单','web_unverified'],['history-old','等待采集完成','timeout'],['history-busy','等待采集完成','timeout']
+] as const)test('未能确认历史或返回会话时不重登、不把旧任务作为结果 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.equal(result.states.at(-1),'failed');
+ assert.deepEqual(result.diagnostics.at(-1),{index:0,stage,code});
+ assert.equal(result.clicks.filter(s=>s==='div.loginformbutton:visible').length,1);
+ const submitted=stage==='等待采集完成';
+ assert.equal(result.clicks.filter(s=>s==='start').length,submitted?1:0);
+ assert.equal(result.clicks.filter(s=>s==='#run-log-tab:visible').length,submitted?2:1);
+ assert.ok(!result.clicks.includes('a:visible,button:visible')&&!existsSync(result.file));
 });
 test('无 Pod 切换时从四项服务日志找到本次汇总任务，并使用焦点切换提交两个时间',async t=>{
  const result=await fixture(t,'service-mode').run();
