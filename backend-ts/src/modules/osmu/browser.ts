@@ -19,7 +19,7 @@ const failureHints={
  download_failed:'浏览器未能完成下载，请检查下载权限或浏览器的拦截提示。',
  unexpected:'出现未识别的异常，请按任务编号查看 OSMU 采集诊断日志。'
 };
-export type SelectionCounts={total:number;picked:number;matched:number};
+export type SelectionCounts={total:number;picked:number;matched:number;rows?:number;withService?:number};
 export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|
  'search_changed'|'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'service_mismatch'|'labels_incomplete'|'transfer_unavailable'|
  'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
@@ -376,7 +376,7 @@ async function runLogTab(page:Page,signal:AbortSignal,step:Step){
  }else step('选择显示方式','service_mode');
 }
 
-type Selection={summary:string;names:string[];busy?:boolean;unstructured?:boolean};
+type Selection={summary:string;names:string[];busy?:boolean};
 function counters(text:string,after=false){
  // EUI may append the first page number directly to the count ("已选: 41/1").
  // In a two-panel transfer control the last footer belongs to the destination.
@@ -386,17 +386,17 @@ function counters(text:string,after=false){
   picked:count(/(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*(\d+)/ig)};
 }
 function compactLabel(text:string){
- return text.trim().replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')');
+ return text.replace(/[\u200b\u00ad\ufeff]/g,'').trim().replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')');
 }
 // A service can occupy several rows, each with a category of its own.
 // Keep the service boundary exact even if another service contains the query.
 function serviceObject(label:string,service:string){
  const name=compactLabel(label).toLowerCase(),key=service.toLowerCase();
  if(name===key)return key;
- const pair=name.match(/^([^\s()]+)(?:\(([^()]+)\)|\s+([^\s()]+))$/);
+ const pair=name.match(/^([^\s()/]+)(?:\(([^()]+)\)|(?:\s+|\s*\/\s*)([^\s()/]+))$/);
  if(pair&&pair[1]!==key)return;
  const category=pair?.[2]??pair?.[3]??name;
- if(category.startsWith(key+'-')&&category.endsWith('-log')&&/^[\w\u3400-\u9fff.-]+$/.test(category))return category;
+ if(category.startsWith(key+'-')&&/^[\w\u3400-\u9fff.-]+[.-]log$/.test(category))return category;
 }
 export function selection(state:Selection,service:string,expected?:number,serviceMode=false){
  const {total,picked}=counters(state.summary,expected!==undefined);
@@ -406,17 +406,15 @@ export function selection(state:Selection,service:string,expected?:number,servic
   throw new CollectionError('没有对应服务，已跳过。',true);
  if(!Number.isSafeInteger(total)||!Number.isSafeInteger(picked))
   throw new CollectionError('未读到采集对象列表中的总数和已选数，未提交任务。',false,'counts_missing');
- const source=state.unstructured?state.names.filter(name=>name.toLowerCase().includes(service.toLowerCase())||/\(|-log$/i.test(name)):state.names;
- const labels=serviceMode?source.map(name=>serviceObject(name,service)):
-  state.names.map(name=>name.toLowerCase().includes(service.toLowerCase())?compactLabel(name):undefined);
- let matched=labels.filter((name):name is string=>!!name);
+ // Never discard unrecognized rows before checking the total. A search
+ // echo elsewhere in the pane could otherwise hide a different service.
+ const key=service.toLowerCase();
+ const containsService=(name:string)=>compactLabel(name).toLowerCase().includes(key);
+ const labels=state.names.map(name=>serviceMode?serviceObject(name,key):containsService(name)?compactLabel(name):undefined);
+ const matched=labels.filter((name):name is string=>!!name);
  const foreign=labels.length!==matched.length;
- if(serviceMode&&state.unstructured){
-  const categories=matched.filter(name=>name!==service.toLowerCase());
-  if(categories.length===(expected??total))matched=categories;
- }
  const names=new Set(matched);
- const counts={total,picked,matched:matched.length};
+ const counts={total,picked,matched:matched.length,rows:state.names.length,withService:state.names.filter(containsService).length};
  if(picked!==(expected??0))
   throw new CollectionError('应选 '+(expected??0)+' 项，页面显示已选 '+picked+' 项，未提交任务。',false,'count_mismatch',counts);
  if(serviceMode&&foreign)
@@ -428,7 +426,7 @@ export function selection(state:Selection,service:string,expected?:number,servic
   throw new CollectionError('需要核对 '+required+' 项，识别到 '+matched.length+' 项匹配对象，未提交任务。',false,'labels_incomplete',counts);
  return names;
 }
-async function selected(control:Locator,after:boolean):Promise<Selection>{
+export async function selected(control:Locator,after:boolean):Promise<Selection>{
  return control.evaluate((button,{emptyPattern,after})=>{
   const empty=new RegExp(emptyPattern,'i');
   const visible=(el:HTMLElement)=>el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
@@ -441,26 +439,55 @@ async function selected(control:Locator,after:boolean):Promise<Selection>{
    if(/总计|Total/i.test(text)&&/已选|Selected/i.test(text)){
     const busy=!!root.closest('[aria-busy=true]')||!!root.querySelector('[aria-busy=true]');
     const side=root.querySelector<HTMLElement>(after?'.eui_doubleSelect_right':'.eui_doubleSelect_left');
-    const lists=Array.from(root.querySelectorAll<HTMLElement>('[role=listbox],.eui_doubleSelect_list'));
-    const panel=side??(lists.length===2?lists[after?1:0]:undefined)??root;
-    const items='li,[role=option],[role=treeitem],tr:has(td),[class*="doubleSelect"][class*="_item"]';
-    const rows=Array.from(panel.querySelectorAll<HTMLElement>(items)).filter(el=>visible(el)&&
-     !el.parentElement?.closest(items)&&!el.closest('footer,nav,[class*="pagin" i],[class*="pager" i],[class*="eui_page" i]'));
-    const label=(el:HTMLElement)=>{
-     const text=el.innerText.trim();
+    // The pane can also contain a search echo, select-all header and a
+    // pagination UL. Only the data list describes the transfer objects.
+    const listSelector='[role=listbox],.eui_doubleSelect_list';
+    const lists=Array.from((side??root).querySelectorAll<HTMLElement>(listSelector)).filter(visible);
+    const panel=(lists.length===1?lists[0]:!side&&lists.length===2?lists[after?1:0]:undefined)??side??root;
+    const controls='footer,nav,thead,[class*="pagin" i],[class*="pager" i],[class*="eui_page" i],'+
+     '.eui_doubleSelect_page,.eui_doubleSelect_footer,.eui_doubleSelect_title,[aria-hidden=true]';
+    const dataRow=(el:HTMLElement)=>visible(el)&&!el.closest(controls);
+    const items='li,[role=option],[role=treeitem],tr:has(td),[class*="doubleSelect"][class$="_item"]';
+    // A layout table or tree node may enclose the entire list. Read the
+    // individual options, never a wrapper with all labels concatenated.
+    const rows=Array.from(panel.querySelectorAll<HTMLElement>(items)).filter(el=>dataRow(el)&&!el.querySelector(items));
+    const field=(el:HTMLElement)=>{
+     const text=el.innerText.trim().replace(/^[☐☑✓✔]\s*/,'');
      const full=el.title||el.getAttribute('aria-label')||el.querySelector<HTMLElement>('[title]')?.title;
-     return full&&(!text||/…|\.\.\./.test(text))?full.trim():text;
+     return full&&(!text||/…|\.\.\./.test(text)||/^(?:应用|服务|运行|访问|错误|其他)日志$/.test(text))?full.trim():text;
+    };
+    const label=(el:HTMLElement)=>{
+     // Keep a qualified object together, separate from the row number and
+     // namespace. A second qualified object is never auxiliary metadata.
+     if(el instanceof HTMLTableRowElement){
+      const cells=Array.from(el.cells).filter(dataRow).map(field).filter(Boolean);
+      if(cells.length>1&&/^\d+$/.test(cells[0]!))cells.shift();
+      if(cells.length===2&&/[)）]$/.test(cells[0]!)&&/^[\w.-]+$/.test(cells[1]!)&&!/[.-]log$/i.test(cells[1]!))return cells[0]!;
+      return cells.join(' ');
+     }
+     const text=field(el);
+     const name=el.querySelector<HTMLElement>('.eui_doubleSelect_item_name');
+     if(name&&visible(name)){
+      const object=field(name);
+      if(/[)）]$/.test(object)&&text.startsWith(object)&&/^(运行中|Running)$/i.test(text.slice(object.length).trim()))return object;
+     }
+     // Adjacent inline spans have no separator in innerText. Require the
+     // same prefix in both fields before interpreting the second as a log.
+     const fields=Array.from(el.querySelectorAll<HTMLElement>(':scope > span')).filter(dataRow).map(field);
+     if(fields.length===2&&fields.join('')===text&&fields[1]!.startsWith(fields[0]+'-'))return fields.join(' ');
+     return text;
     };
     if(rows.length)return {summary:text,names:rows.map(label),busy};
-    // Some EUI versions render plain divs with no option roles. Keep each
-    // parenthesized category together even if it wraps onto a second line.
-    const names:string[]=panel.innerText.replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')')
-     .replace(/(?:总计|total(?:\s+records)?|已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+/ig,' ')
-     .match(/[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]*(?:\([a-zA-Z0-9\u3400-\u9fff._-]+\))?/g)??[];
-    for(const el of panel.querySelectorAll<HTMLElement>('[title],[aria-label]')){
-     if(visible(el)&&!el.matches('input,button')&&/…|\.\.\./.test(el.innerText))names.push(label(el));
+    if(panel.matches(listSelector)){
+     const children=Array.from(panel.querySelectorAll<HTMLElement>(':scope > div,:scope > label')).filter(dataRow);
+     if(children.length)return {summary:text,names:children.map(label),busy};
     }
-    return {summary:text,names,busy,unstructured:true};
+    // Plain div lists have no option role. Preserve row boundaries and
+    // remove only the actual footer and transfer controls.
+    const names=panel.innerText.replace(/\s*[（(]\s*/g,'(').replace(/\s*[）)]/g,')')
+     .replace(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*\d+[\s,，]*(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+(?:\s*\/\s*\d+)?/ig,'')
+     .split(/\r?\n/).map(v=>v.trim()).filter(v=>v&&!/^(?:[<>]{1,2}|\d+\s*\/\s*\d+|上一页|下一页|prev(?:ious)?|next)$/i.test(v));
+    return {summary:text,names,busy};
    }
    if(empty.test(text)||/(?:总计|Total(?: records)?)\s*[:：]?\s*0\b/i.test(text))absent=text;
    root=root.parentElement;
