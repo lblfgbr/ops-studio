@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import timers from 'node:timers/promises';
 import {chromium,type BrowserContextOptions,type LaunchOptions} from 'playwright-core';
-import {collect,history,selection,matchTask,type Collector,type SelectionCounts} from '../src/modules/osmu/browser.js';
+import {collect,history,matchTask,type Collector,type SelectionCounts} from '../src/modules/osmu/browser.js';
 
 const start='2026-04-26 07:08:09',end='2026-04-26 07:18:09';
 const service='演示查询',pod='app-'+service+'-blue-01';
@@ -14,13 +14,13 @@ const headers=['Task ID','Created By','Object','Time Range','Created','File Name
 const current=['task1','test-user',pod,start+' - '+end,'2026-04-26 07:20:00','fixture.zip','Success'];
 const recent=['task2','someone-else',pod,start+' - '+end,'2026-04-26 07:21:00','later.zip','Success'];
 const old=['task0','test-user',pod,start+' - '+end,'2026-04-26 07:19:00','old.zip','Success'];
-const target={start,end,username:'test-user',taskId:'',names:new Set([pod]),prior:new Set(history([[headers,old]])!.map(r=>r.key))};
+const target={start,end,username:'test-user',taskId:'',keyword:service,prior:new Set(history([[headers,old]])!.map(r=>r.key))};
 const group='swmfrontendservice';
 const categories=['others','app','access','error'].map(kind=>group+'('+group+'-'+kind+'-log)');
 const euiHead=['采集对象','命名空间','时间范围','采集状态','进度','创建时间','耗时','文件名称','大小','备注','操作'];
 const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026-04-26 07:19:39','1s','fixture.zip','110 KB','--','下载删除'];
 const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
-const scopeTarget={...target,service:group,names:new Set(categories)};
+const scopeTarget={...target,keyword:group};
 const compact=euiRow.filter((_,index)=>![3,4,6].includes(index));
 test('采集范围表头可含八个标签、三个无名表头或全部十一列，行按实际表格核对',()=>{
  for(const head of [scopeHead,
@@ -51,80 +51,26 @@ test('八列历史仅允许无异常且提供下载操作的日志包，仍须�
   assert.equal(matchTask(history([[scopeHead,[...compact.slice(0,6),...tail]]])!,scopeTarget)?.downloadable,false);
  }
 });
-test('服务列表上紧贴已选数量的页码不计入已选数，仍须逐项核对',()=>{
- const names=categories;
- for(const summary of ['总计: 4，已选: 01/1','Total records: 4 Selected: 01/4']){
-  assert.deepEqual(selection({summary,names},group),new Set(categories));
- }
- assert.deepEqual(selection({summary:'总计: 4，已选: 41/1',names},group,4),new Set(categories));
- assert.throws(()=>selection({summary:'总计: 4，已选: 31/1',names},group,4),{skip:false});
- assert.throws(()=>selection({summary:'总计: 377，已选: 01/4',names},group),{skip:false});
- assert.throws(()=>selection({summary:'总计: 4，已选: 01/1',names:[...names.slice(1),'different']},group),{skip:false});
-});
-test('服务模式按列表行数核对同名服务，兼容分行、全角括号和左右栏独立统计',()=>{
- const summary='总计: 4，已选: 01/1';
- const names=categories.map(v=>v.replace('(',' \n（ ').replace(')',' ）'));
- const logs=categories.map(v=>v.slice(group.length+1,-1));
- assert.deepEqual(selection({summary,names},group,undefined,true),new Set(logs));
- assert.deepEqual(selection({summary,names:Array(4).fill(group)},group,undefined,true),new Set([group]));
- assert.deepEqual(selection({summary:'Total: 0 Selected: 01/1 Total records: 4 Selected records: 41/1',
-  names:logs.map(v=>group+'\n'+v)},group,4,true),new Set(logs));
- assert.throws(()=>selection({summary,names:Array(4).fill(group)},group),{code:'labels_incomplete'});
- assert.throws(()=>selection({summary,names:names.slice(1)},group,undefined,true),{code:'labels_incomplete'});
- assert.throws(()=>selection({summary,names:[...names.slice(1),'other-'+categories[0]]},group,undefined,true),{code:'service_mismatch'});
- assert.throws(()=>selection({summary:'总计: 4，已选: 31/1',names},group,4,true),{code:'count_mismatch'});
-});
-test('同名服务的汇总行和完整分类都要核实服务边界，不能只匹配子串',()=>{
- const rows=history([[scopeHead,euiRow]])!;
- const grouped={...scopeTarget,names:new Set([group]),objectCount:4};
- assert.equal(matchTask(rows,grouped)?.file,'fixture.zip');
- assert.equal(matchTask([{...rows[0]!,objects:categories.join('')}],grouped)?.file,'fixture.zip');
- assert.equal(matchTask([{...rows[0]!,objects:categories.slice(0,2).join('')}],grouped),undefined);
- const unrelated='other-'+categories[0];
- assert.equal(matchTask([{...rows[0]!,objects:unrelated}],{...grouped,names:new Set([unrelated])}),undefined);
- assert.equal(matchTask([{...rows[0]!,objects:group+'('+group+'-audit)'}],grouped)?.file,'fixture.zip');
- for(const objects of [group+'(other-audit)',group+'2('+group+'-audit)',group+'-audit',group+'(other)'])
-  assert.equal(matchTask([{...rows[0]!,objects}],grouped),undefined);
-});
-test('服务模式下核对分表汇总行，隔离不同服务、Pod、时段、旧任务及并发任务',()=>{
- const serviceTarget={...target,service:group,names:new Set(categories)};
+test('新历史任务按指定时段和任务身份定位，不依赖采集对象的显示格式',()=>{
  const rows=history([[euiHead],[euiRow]])!;
- assert.equal(matchTask(rows,serviceTarget)?.file,'fixture.zip');
- assert.equal(matchTask(rows,{...target,names:serviceTarget.names}),undefined);
- assert.equal(matchTask(rows,{...serviceTarget,start:end}),undefined);
+ for(const objects of [group,categories[0]!,categories.join('，'),group+'（其他日志）','【'+group+'】 运行日志']){
+  assert.equal(matchTask([{...rows[0]!,objects}],scopeTarget)?.file,'fixture.zip');
+ }
+ assert.equal(matchTask(rows,target),undefined);
+ assert.equal(matchTask(rows,{...scopeTarget,start:end}),undefined);
  for(const range of [start+' PM 至 '+end+' PM',start+' 至 '+end+' UTC',start+' 至 '+end.slice(0,-1)+'8']){
-  assert.equal(matchTask([{...rows[0]!,range}],serviceTarget),undefined);
+  assert.equal(matchTask([{...rows[0]!,range}],scopeTarget),undefined);
  }
  const english=(start+' to '+end).replaceAll('-','/');
- assert.equal(matchTask([{...rows[0]!,range:english}],serviceTarget)?.file,'fixture.zip');
- assert.equal(matchTask(rows,{...serviceTarget,prior:new Set([rows[0]!.key])}),undefined);
- assert.equal(matchTask(rows,{...serviceTarget,names:new Set([...categories,'other-'+group])}),undefined);
- assert.equal(matchTask(rows,{...serviceTarget,names:new Set(categories.slice(1))}),undefined);
- assert.equal(matchTask([{...rows[0]!,objects:categories.join('')}],serviceTarget)?.file,'fixture.zip');
- for(const objects of [group+'-other('+group+'-others-log)',group+'(different-others-log)',group+'(pod1)',group+'(other) '+group]){
-  assert.equal(matchTask([{...rows[0]!,objects}],serviceTarget),undefined);
- }
- assert.throws(()=>matchTask([...rows,{...rows[0]!,key:'another'}],serviceTarget),/无法核对/);
-});
-test('中英文统计须与实际对象逐一对应，空结果跳过，未核验时不全选',()=>{
- assert.deepEqual(selection({summary:'总计：1 已选：0',names:[pod]},service),target.names);
- assert.deepEqual(selection({summary:'Total records: 0 Selected: 1',names:[pod]},service,1),target.names);
- assert.throws(()=>selection({summary:'Total records: 0 Selected: 0',names:[]},service),{skip:true});
- for(const summary of ['暂无数据','没有对应服务','No matching services','No records found','Total: 0']){
-  assert.throws(()=>selection({summary,names:[]},service),{skip:true});
-  assert.throws(()=>selection({summary,names:[]},service,1),{skip:false});
- }
- assert.throws(()=>selection({summary:'总计: 1 已选: 0 暂无数据',names:[]},service),{skip:false});
- for(const summary of ['总计: 2 已选: 0','总计: 1 已选: 1','总计: 1','未知']){
-  assert.throws(()=>selection({summary,names:[pod]},service),{skip:false});
- }
- assert.throws(()=>selection({summary:'总计: 1 已选: 0',names:['other-pod']},service),{skip:false});
- assert.throws(()=>selection({summary:'总计: 1 已选: 0',names:[pod]},service,1),{skip:false});
+ assert.equal(matchTask([{...rows[0]!,range:english}],scopeTarget)?.file,'fixture.zip');
+ assert.equal(matchTask(rows,{...scopeTarget,prior:new Set([rows[0]!.key])}),undefined);
+ assert.equal(matchTask([{...rows[0]!,objects:group+'2'}],scopeTarget),undefined);
+ assert.throws(()=>matchTask([...rows,{...rows[0]!,key:'other',objects:'other'}],scopeTarget),/无法核对/);
 });
 test('历史表头和数据分表、同服务并发与相同时间的旧记录不能误匹配',()=>{
  const rows=history([[headers],[recent,old,current]])!;
  assert.equal(matchTask(rows,target)?.id,'task1');
- assert.equal(matchTask(rows,{...target,names:new Set(['other'])}),undefined);
+ assert.equal(matchTask(rows,{...target,keyword:'other'}),undefined);
  assert.equal(matchTask(rows,{...target,start:end}),undefined);
  assert.equal(matchTask(rows,{...target,taskId:'task2'}),undefined);
  const another=['task3',...current.slice(1)];
@@ -160,8 +106,8 @@ const prompts={
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
  'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
- 'list-repeated'|'list-delayed'|'list-condensed'|'list-expanded'|'list-mixed'|'list-changed'|'list-partial'|'list-stale'|'list-counter'|'list-query'|
- 'list-five'|'list-five-loading'|'list-five-stats'|'list-five-echo'|'list-five-other'|'list-five-similar'|'list-five-prefix'|'list-five-stale'|'list-five-changed'|'list-five-partial'|'list-five-empty';
+ 'list-increase'|'list-zero-start'|'list-delayed'|'list-retry'|'list-stale'|'list-counter'|'list-no-initial'|'list-empty-retry'|
+ 'list-partial'|'list-extra'|'list-changed'|'list-missing-picked'|'list-busy'|'list-loading'|'list-zero'|'list-hidden'|'other-task';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -177,7 +123,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const edits:string[]=[];
  const scope=mode.startsWith('history-')&&mode!=='history-changed';
  const grouped=mode==='service-mode'||mode==='default-range'||scope||mode.startsWith('list-');
- let samples=0;
+ let samples=0,searches=0;
  const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
  let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
@@ -214,7 +160,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(mode==='search-timeout'&&selector.startsWith('input.eui_searchInput'))
      throw Object.assign(Error('private-form '+input.password),{name:'TimeoutError'});
     filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);
-   },press:async()=>{},inputValue:async()=>mode==='list-query'?'private-search':grouped?group:service,
+   },press:async(key:string)=>{assert.equal(key,'Enter');searches++;},
    click:async()=>{
     if(selector==='history')inHistory=true;
     if(inHistory&&selector==='#run-log-tab:visible')throw Object.assign(Error('stale tab'),{name:'TimeoutError'});
@@ -232,31 +178,22 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    allTextContents:async()=>message&&started&&!confirmed?[message]:[],
    evaluate:async()=>{
     if(mode==='removed-transfer'&&selected&&selector.includes('all2R'))throw Error('private-removed');
-    if(mode.startsWith('list-')){
-     samples++;
-     if(mode.startsWith('list-five')){
-      if(mode==='list-five-loading'&&samples===1)return {summary:'总计: 0，已选: 01/1',names:[],busy:true};
-      if(samples===(mode==='list-five-loading'?2:1)&&mode!=='list-five-stale')return {summary:'总计: 377，已选: 01/4',names:['private-list']};
-      const summary='总计: 4，已选: '+(selected?mode==='list-five-partial'?'31/1':'41/1':'01/1');
-      if(mode==='list-five-empty'||mode==='list-five-stats'&&selected)return {summary,names:[]};
-      const names=['全选',...['应用日志','访问日志','错误日志','其他日志'].map(v=>group+'（'+v+'）')];
-      if(mode==='list-five-echo')names[0]='搜索词 '+group;
-      if(mode==='list-five-echo'||mode==='list-five-other'||mode==='list-five-changed'&&edits.length)
-       names[4]='private-other（其他日志）';
-      if(mode==='list-five-similar')names[4]=group+'2（其他日志）';
-      if(mode==='list-five-prefix')names[4]=group+'-admin | '+group+'-admin-access-log';
-      return {summary,names};
-     }
-     if(samples===1||mode==='list-stale'||mode==='list-delayed'&&samples<6)
-      return {summary:'总计: 377，已选: 01/4',names:['private-list'],busy:mode==='list-delayed'&&samples>1};
-     const summary=mode==='list-counter'?'总计: 4':'总计: 4，已选: '+(selected?mode==='list-partial'?'31/1':'41/1':'01/1');
-     const bare=mode==='list-repeated'||mode==='list-condensed'&&selected||mode==='list-expanded'&&!selected;
-     const names=bare?Array.from({length:4},()=>group):categories.map(s=>s.replace('(',' \n('));
-     if(mode==='list-mixed'||mode==='list-changed'&&edits.length)names[3]='private-foreign';
-     return {summary,names};
+    samples++;
+    const before=mode==='list-increase'?2:mode==='list-zero-start'?0:377;
+    if(!searches){
+     if(mode==='list-no-initial')return {total:NaN,picked:0};
+     if(mode==='list-loading'&&samples<4)return {total:0,picked:0,busy:true};
+     return {total:before,picked:0};
     }
-    return grouped?{summary:'总计: 4，已选: '+(selected?'41/1':'01/1'),names:categories}
-     :{summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]};
+    if(mode==='list-counter')return {total:4,picked:NaN};
+    if(mode==='list-busy'||mode==='list-delayed'&&samples<7)return {total:before,picked:0,busy:true};
+    if(mode==='list-stale'||(mode==='list-retry'||mode==='list-empty-retry')&&searches===1)return {total:before,picked:0};
+    if(mode==='empty'||mode==='list-zero'||mode==='list-empty-retry')return {total:0,picked:0};
+    const n=grouped?4:1;
+    const picked=!selected||mode==='selection'?0:mode==='list-partial'||mode==='list-changed'&&edits.length?3:
+     mode==='list-extra'?5:mode==='list-missing-picked'?NaN:n;
+    // OSMU can report counts without rendering any object rows.
+    return {total:selected&&mode==='list-hidden'?0:n,picked};
    },
    evaluateAll:async()=>{
     if(selector==='table:visible'){
@@ -278,7 +215,9 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
      const status=mode==='failure'?'Failed':mode==='no-logs'?'No logs':'Success';
      const rows=[headers,old,recent];
      if(started){
-      rows.push([...current.slice(0,-1),status]);checks++;
+      const task=[...current.slice(0,-1),status];
+      if(mode==='other-task')task[2]='unrelated';
+      rows.push(task);checks++;
       if(mode==='concurrent'&&checks>1)rows.push(['task3',...current.slice(1)]);
      }
      return [rows];
@@ -338,7 +277,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   await collect(input);
   assert.equal(launch.mock.callCount(),1);assert.ok(closed);
   assert.doesNotMatch(JSON.stringify({updates,diagnostics}),/test-user|private-|management\.invalid|fixture\.zip/);
-  return {pages,filled,started,clicks,updates,file,loginSteps,visits,edits,diagnostics,states:updates.map(u=>u.state)};
+  return {pages,filled,started,searches,clicks,updates,file,loginSteps,visits,edits,diagnostics,states:updates.map(u=>u.state)};
  }
  return {run,input,launch,controller};
 }
@@ -355,41 +294,36 @@ for(const [mode,stage,code] of [
  assert.ok(!existsSync(result.file));
  assert.ok(result.clicks.filter(s=>s==='start').length<=1);
 });
-for(const mode of ['list-repeated','list-delayed','list-condensed','list-expanded'] as const)test('搜索结果稳定后按四项核对，只移动和提交一次 · '+mode,async t=>{
+for(const mode of ['list-increase','list-zero-start','list-delayed','list-retry','list-loading','list-hidden','ok'] as const)
+test('仅按搜索前后总数判断，服务和 Pod 都只全选、提交一次 · '+mode,async t=>{
  const result=await fixture(t,mode).run();
  assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.searches,mode==='list-retry'?2:1);
  assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
- assert.deepEqual(result.diagnostics.filter(d=>d.counts).map(d=>d.counts),[
-  {total:4,picked:0,matched:4},{total:4,picked:4,matched:4},{total:4,picked:4,matched:4}
+ const before=mode==='list-increase'?2:mode==='list-zero-start'?0:377;
+ const total=mode==='ok'?1:4;
+ const chosen={before,total:mode==='list-hidden'?0:total,picked:total};
+ assert.deepEqual(result.diagnostics.filter(d=>d.counts&&d.code==='success').map(d=>d.counts),[
+  {before,total,picked:0},chosen,chosen
  ]);
 });
-for(const mode of ['list-five','list-five-loading','list-five-stats'] as const)test('列表从 377 项缩小为 4 项，5 行含 4 个目标服务，允许分类格式不同 · '+mode,async t=>{
- const result=await fixture(t,mode).run();
- assert.equal(result.states.at(-1),'downloaded');
- assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
- assert.equal(result.clicks.filter(s=>s==='start').length,1);
- const search={total:4,picked:0,matched:4,rows:5,withService:4};
- const chosen=mode==='list-five-stats'?{total:4,picked:4,matched:0,rows:0,withService:0}:{...search,picked:4};
- assert.deepEqual(result.diagnostics.filter(d=>d.code==='filtered_service').map(d=>d.counts),[search,chosen,chosen]);
-});
-for(const [mode,stage,code] of [
- ['list-five-echo','搜索采集对象','service_mismatch'],['list-five-other','搜索采集对象','service_mismatch'],
- ['list-five-prefix','搜索采集对象','service_mismatch'],
- ['list-five-similar','搜索采集对象','service_mismatch'],['list-five-stale','搜索采集对象','search_unfiltered'],
- ['list-five-changed','核对采集参数','service_mismatch'],['list-five-partial','选择采集对象','count_mismatch'],
- ['list-five-empty','搜索采集对象','labels_incomplete'],
- ['list-stale','搜索采集对象','search_unfiltered'],['list-mixed','搜索采集对象','service_mismatch'],
- ['list-counter','搜索采集对象','counts_missing'],['list-query','搜索采集对象','search_changed'],
- ['list-partial','选择采集对象','count_mismatch'],['list-changed','核对采集参数','service_mismatch']
-] as const)test('采集列表未核实时准确报告阶段，不提交、不重放全选 · '+mode,async t=>{
+for(const [mode,stage,code,attempts] of [
+ ['list-stale','搜索采集对象','search_unfiltered',2],['list-no-initial','搜索采集对象','counts_missing',0],
+ ['list-zero','搜索采集对象','skipped',1],['list-empty-retry','搜索采集对象','skipped',2],
+ ['list-busy','搜索采集对象','list_loading',1],['list-counter','搜索采集对象','counts_missing',1],
+ ['list-partial','选择采集对象','count_mismatch',1],['list-extra','选择采集对象','count_mismatch',1],
+ ['list-missing-picked','选择采集对象','counts_missing',1],['list-changed','核对采集参数','count_mismatch',1]
+] as const)test('总数未变、空结果或统计不符时不提交，不重放全选 · '+mode,async t=>{
  const result=await fixture(t,mode).run();
  assert.equal(result.diagnostics.at(-1)?.stage,stage);
  assert.equal(result.diagnostics.at(-1)?.code,code);
+ assert.equal(result.searches,attempts);
+ assert.equal(result.diagnostics.filter(d=>d.code==='search_retry').length,attempts===2?1:0);
  assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,stage==='搜索采集对象'?0:1);
  assert.ok(!result.started&&!existsSync(result.file));
 });
-test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选对象',async t=>{
+test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选数量',async t=>{
  const result=await fixture(t,'removed-transfer').run();
  assert.equal(result.states.at(-1),'downloaded');
  assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
@@ -437,6 +371,12 @@ for(const mode of ['readonly','picker-error'] as const)test('时间控件等待�
  assert.match(result.updates.find(item=>item.state==='authorization')!.message,/校准/);
  assert.equal(result.states.at(-1),'downloaded');
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
+});
+test('同一时段只有其他任务时不下载，不误报为时间校验失败',async t=>{
+ const result=await fixture(t,'other-task').run();
+ assert.equal(result.diagnostics.at(-1)?.code,'task_mismatch');
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ assert.ok(!result.states.includes('authorization')&&!existsSync(result.file));
 });
 test('输入框回读正确但管理面任务使用默认时段时，拒绝下载或重复创建',async t=>{
  const result=await fixture(t,'default-range').run();
