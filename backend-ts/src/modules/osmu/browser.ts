@@ -2,10 +2,11 @@ import {constants} from 'node:fs';
 import {copyFile,stat,unlink} from 'node:fs/promises';
 import timers from 'node:timers/promises';
 import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright-core';
+import {fillCollectionTime,timeMatches,wallTime,type TimeEditCode} from './time.js';
 
 export const maxArchiveBytes=512*1024*1024;
 export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
- '读取历史列表'|'返回采集表单'|'搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
+ '搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
  '等待采集完成'|'定位下载链接'|'点击下载'|'等待下载授权'|'核对下载文件'|'保存日志包';
 const failureHints={
  multiple_matches:'发现多个可见的同名控件，请检查页面是否重复打开。',
@@ -23,7 +24,7 @@ export type SelectionCounts={total:number;picked:number;before?:number};
 export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'search_retry'|
  'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'transfer_unavailable'|
  'rejected'|'skipped'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
- 'history_opened'|'history_empty'|'history_unstable'|'reopen_entry';
+ 'history_opened'|TimeEditCode;
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
@@ -68,9 +69,6 @@ function failureCode(error:unknown):keyof typeof failureHints{
 }
 const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
 const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。',false,'task_mismatch');
-// Normalize date punctuation only. Dropping all non-digits would silently
-// equate 07:00:00 PM with 07:00:00 or discard a time-zone marker.
-const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
 function rangeKey(value:string){
  return wallTime(value).replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s*(?:[-~～–—至到]|to)\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$/i,'$1~$2');
 }
@@ -82,7 +80,6 @@ const emptyLogs=/(?:无|没有|未找到|不存在|未查询到|未采集到|未
 const emptyList=/(?:暂无|没有|未查询到|未找到|无)(?:匹配的?|对应的?)?(?:记录|数据|结果|服务|对象|Pod)|\bno (?:matching )?(?:records?|data|results?|services?|pods?|objects?)\b/i;
 const dialogSelector='.eui-message-dialog-pro:visible,.eui-dialog:visible,[role=dialog]:visible,[class*="message-dialog"]:visible,[class*="modal"]:visible';
 const permission=/授权|书面|同意|许可|下载|authori[sz]|consent|permission|approval|download|agree/i;
-const collectionTimes='input.eui-datepicker-input:visible';
 const success=/^(?:采集成功|任务成功|成功|已完成|采集完成|完成|success(?:ful)?|succeed(?:ed)?|completed|finish(?:ed)?)$/i;
 const failed=/失败|异常|取消|中止|终止|fail|error|exception|cancel|abort|unsuccessful/i;
 const serviceName=/^[a-z0-9\u3400-\u9fff][a-z0-9\u3400-\u9fff._-]{0,127}$/i;
@@ -422,7 +419,6 @@ async function transferButton(page:Page){
  return await button.count()?button:page.locator('[class*="doubleSelect"] >> text=">>"');
 }
 async function configure(page:Page,service:string,input:Input,index:number,step:Step){
- const prior=await baseline(page,originOf(input.url),input.signal,step);
  step('搜索采集对象');
  await dismissReminder(page);
  const search=await searchField(page);
@@ -477,39 +473,23 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  step('核对采集参数');
  await dismissReminder(page);
  step('核对采集参数','success',{...await observe(counts.total),before});
- // Include tasks submitted by others while this form was being configured.
- for(const row of await readHistory(page)??[])prior.add(row.key);
+ // A history table may already be embedded in the form. Never navigate
+ // away to take a snapshot: that discards this selection on some versions.
+ const prior=new Set((await readHistory(page)??[]).map(row=>row.key));
  await checkTime(page,input);
  return prior;
 }
-async function timeMatches(page:Page,input:Input){
- // The HTML value attribute can still hold the page-load default after a
- // successful edit. Check the live values, then verify the actual task range.
- const actual=await page.locator(collectionTimes).evaluateAll(els=>els.map(el=>
-  el instanceof HTMLInputElement&&el!==document.activeElement?el.value:''));
- return actual.length===2&&wallTime(actual[0]!)===input.start&&wallTime(actual[1]!)===input.end;
-}
 async function setTime(page:Page,input:Input,index:number,step:Step){
- const times=page.locator(collectionTimes);
- if(await times.count()!==2)throw new CollectionError('无法定位采集时间范围，已停止。');
- // Commit each editable EUI field with a real focus change. Never overwrite
- // a read-only picker with JS: the displayed value can diverge from its model.
- for(const [i,value] of [input.start,input.end].entries()){
-  const field=times.nth(i);
-  try{
-   if(!await field.isEditable())continue;
-   await field.fill(value,{timeout:3000});
-   await field.press('Tab',{timeout:3000});
-  }catch(error){
-   input.signal.throwIfAborted();
-   step('设置采集时间',failureCode(error));
-   if(page.isClosed())throw new CollectionError('OSMU 窗口已关闭，未开始采集。');
-   // A picker may switch to read-only or replace its input while editing.
-   break;
+ try{
+  if(await fillCollectionTime(page,input,code=>step('设置采集时间',code))){
+   step('设置采集时间','success');
+   return;
   }
+ }catch(error){
+  input.signal.throwIfAborted();
+  step('设置采集时间',failureCode(error));
+  if(page.isClosed())throw new CollectionError('OSMU 窗口已关闭，未开始采集。');
  }
- await pause(1000,input.signal);
- if(await timeMatches(page,input))return;
  await page.bringToFront();
  step('设置采集时间','manual');
  input.update(index,'authorization','请在 2 分钟内将 OSMU 时间设为 '+input.start+' 至 '+input.end+' 并点击空白处。校准后自动开始，请勿手动提交。');
@@ -517,7 +497,10 @@ async function setTime(page:Page,input:Input,index:number,step:Step){
  for(let attempt=0;attempt<120;attempt++){
   await pause(1000,input.signal);
   const matches=await timeMatches(page,input);
-  if(matches&&stable)return;
+  if(matches&&stable){
+   step('设置采集时间','success');
+   return;
+  }
   stable=matches;
  }
  throw new CollectionError('未能在 2 分钟内确认指定时间范围，未开始采集。',false,'timeout');
@@ -599,76 +582,42 @@ async function readHistory(page:Page){
  return snapshot===null?null:history(snapshot);
 }
 const historyButton=/^(?:历史任务列表|历史任务|Historical Tasks|Historical Task List|History Task List)$/i;
-async function restoreForm(page:Page,origin:string,signal:AbortSignal,step:Step){
- step('返回采集表单');
- checkLoginOrigin(page,origin,signal);
- const modal=page.locator(dialogSelector+',[class*="drawer"]:visible').filter({has:page.locator('table:visible')});
- const close=modal.getByRole('button',{name:/^(关闭(?:历史任务(?:列表)?)?|返回|Close(?: History)?|Back)$/i});
- if(await close.count()===1){
-  await close.click();
-  await modal.first().waitFor({state:'hidden',timeout:3000}).catch(()=>{});
- }
- // Some installations replace the entire form, others cover it with an
- // unclosable history view. Do not click a stale tab through the overlay.
- if(!await modal.count()&&await page.locator(collectionTimes).count()===2){
-  const search=await searchField(page);
-  if(await search.isVisible()&&await search.click({trial:true,timeout:1000}).then(()=>true,()=>false))return;
- }
- checkLoginOrigin(page,origin,signal);
- step('返回采集表单','reopen_entry');
- // A hash-only goto may leave the history DOM intact. Start a fresh GET
- // in this tab, keeping its session storage without replaying a login POST.
- await page.goto('about:blank',{waitUntil:'commit'});
- signal.throwIfAborted();
- if(!await openLogPage(page,origin,signal))
-  throw new AccessError('读取历史后无法返回 OSMU 采集页面，本批已停止。','web_form');
- const tab=page.locator(logTab);
- await tab.waitFor({timeout:10000}).catch(()=>{
-  throw new AccessError('读取历史后未能恢复运行日志页，请检查会话是否过期。未重复登录。','web_unverified');
- });
- checkLoginOrigin(page,origin,signal);
- await runLogTab(page,signal,step);
-}
-async function baseline(page:Page,origin:string,signal:AbortSignal,step:Step){
- step('读取历史列表');
- let rows=await readHistory(page);
- // Give the inline history a chance to render before leaving the form.
- for(let attempt=0;!rows&&attempt<3;attempt++){
-  await pause(400,signal);
-  rows=await readHistory(page);
- }
- const toggle=page.getByRole('button',{name:historyButton});
- const opened=rows===undefined&&await toggle.count()===1;
- if(opened){
-  checkLoginOrigin(page,origin,signal);
-  await toggle.click();
-  step('读取历史列表','history_opened');
- }
- // Rendering the header can precede listing existing tasks. Do not accept
- // the first transient empty frame as proof that all later rows are new.
- let seen=rows!==undefined;
- for(let attempt=0;attempt<25;attempt++){
-  const previous=rows;
-  await pause(400,signal);
-  rows=await readHistory(page);
-  if(rows!==undefined)seen=true;
-  if(rows&&previous&&(rows.length||attempt===24)&&rows.length===previous.length&&
-   rows.every((row,i)=>row.key===previous[i]?.key)){
-   step('读取历史列表',rows.length?'success':'history_empty');
-   const prior=new Set(rows.map(r=>r.key));
-   if(opened)await restoreForm(page,origin,signal,step);
-   checkLoginOrigin(page,origin,signal);
-   return prior;
+// When history is a separate page, a receipt without a task ID cannot
+// distinguish an earlier download for the same interval. Observe the clock
+// on the submission itself. This never shifts the requested log interval.
+type CreationWindow={from:number;to:number};
+async function submit(page:Page,origin:string,input:Input,index:number,step:Step){
+ const before=Date.now();
+ let offset=0;
+ const observe=(response:Response)=>{
+  if(!onOrigin(response.url(),origin)||!response.ok()||
+     !['POST','PUT','PATCH'].includes(response.request().method()))return;
+  const date=Date.parse(response.headers().date??'');
+  if(Number.isFinite(date)){
+   const difference=date-Date.now();
+   // A rounded Date header alone must not move the lower bound back a second.
+   offset=Math.abs(difference)<1000?0:difference;
   }
- }
- if(seen)throw new CollectionError('OSMU 历史任务列表持续变化，无法核对已有任务，未开始采集。',false,'history_unstable');
- throw new CollectionError('未能识别 OSMU 历史任务列表，请核对表头和查看权限。未开始采集。',false,'history_missing');
+ };
+ page.on('response',observe);
+ try{
+  const taskId=await start(page,input,index,step);
+  // OSMU creation times and HTTP Date have one-second precision. Allow
+  // the server a short time to publish the job, never extend this while polling.
+  const from=Math.floor((before+offset)/1000)*1000;
+  return {taskId,created:{from,to:Date.now()+offset+5000}};
+ }finally{page.off('response',observe);}
 }
-
-type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;taskId:string;keyword:string};
+type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;taskId:string;keyword:string;created:CreationWindow};
 function inScope(row:HistoryRow,target:Target){
- return !target.prior.has(row.key)&&!!row.created&&(!row.user||row.user===target.username)&&
-  (!target.taskId||row.id===target.taskId);
+ if(target.prior.has(row.key)||!row.created||row.user&&row.user!==target.username)return false;
+ if(target.taskId)return row.id===target.taskId;
+ // Even an inline snapshot can be partial. A previously unseen row
+ // might be an old task which was still loading at submission time.
+ const stamp=wallTime(row.created);
+ if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(stamp))return false;
+ const when=Date.parse(stamp.replace(' ','T'));
+ return when>=target.created.from&&when<=target.created.to;
 }
 export function matchTask(rows:HistoryRow[],target:Target){
  const matches=rows.filter(row=>sameRange(row.range,target)&&inScope(row,target));
@@ -739,12 +688,18 @@ async function start(page:Page,input:Input,index:number,step:Step){
  return '';
 }
 const readyToDownload=(row:HistoryRow)=>success.test(row.status)||row.downloadable===true;
-async function waitForTask(page:Page,target:Target,signal:AbortSignal){
+async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step){
  const until=Date.now()+300000;
- let key='',otherRange=false,otherTask=false;
+ let key='',otherRange=false,otherTask=false,opened=false,seen=false;
+ // Give the success dialog time to transition to history by itself.
+ for(let attempt=0;attempt<5;attempt++){
+  if(await readHistory(page)!==undefined)break;
+  await pause(300,signal);
+ }
  for(let pass=0;pass<60&&Date.now()<until;pass++){
   signal.throwIfAborted();
   const rows=await readHistory(page);
+  if(rows)seen=true;
   const row=matchTask(rows??[],target);
   if(row){
    if(key&&key!==row.key)throw mismatch();
@@ -763,11 +718,20 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
    }
    if(target.taskId&&otherRange)break;
   }
-  if(pass%3===0){
-   const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
+  if(!seen&&!opened&&rows===undefined){
    const history=page.getByRole('button',{name:historyButton});
-   if(rows===undefined&&await history.count()===1)await history.click();
-   else if(rows!==null&&await refresh.count()===1)await refresh.click();
+   if(await history.count()===1){
+    opened=true;
+    await history.click();
+    step('等待采集完成','history_opened');
+    await pause(500,signal);
+    continue;
+   }
+  }
+  if(!seen&&rows===undefined&&pass>=3)throw new CollectionError('未能识别 OSMU 历史任务列表，请核对采集结果。未重复提交。',false,'history_missing');
+  if(rows&&pass%3===0){
+   const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
+   if(await refresh.count()===1)await refresh.click();
   }
   await pause(5000,signal);
  }
@@ -853,10 +817,10 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在采集，等待本次任务完成。');
- const taskId=await start(page,input,index,step);
- const target={username:input.username,start:input.start,end:input.end,prior,taskId,keyword:service};
+ const receipt=await submit(page,origin,input,index,step);
+ const target={username:input.username,start:input.start,end:input.end,prior,...receipt,keyword:service};
  step('等待采集完成');
- const row=await waitForTask(page,target,signal);
+ const row=await waitForTask(page,target,signal,step);
  signal.throwIfAborted();
  step('定位下载链接');
  await downloadRow(page,cdp,row,target,input,index,origin,step);

@@ -14,7 +14,8 @@ const headers=['Task ID','Created By','Object','Time Range','Created','File Name
 const current=['task1','test-user',pod,start+' - '+end,'2026-04-26 07:20:00','fixture.zip','Success'];
 const recent=['task2','someone-else',pod,start+' - '+end,'2026-04-26 07:21:00','later.zip','Success'];
 const old=['task0','test-user',pod,start+' - '+end,'2026-04-26 07:19:00','old.zip','Success'];
-const target={start,end,username:'test-user',taskId:'',keyword:service,prior:new Set(history([[headers,old]])!.map(r=>r.key))};
+const created={from:Date.parse('2026-04-26T07:19:39'),to:Date.parse('2026-04-26T07:20:00')};
+const target={start,end,username:'test-user',taskId:'',keyword:service,created,prior:new Set(history([[headers,old]])!.map(r=>r.key))};
 const group='swmfrontendservice';
 const categories=['others','app','access','error'].map(kind=>group+'('+group+'-'+kind+'-log)');
 const euiHead=['采集对象','命名空间','时间范围','采集状态','进度','创建时间','耗时','文件名称','大小','备注','操作'];
@@ -78,6 +79,22 @@ test('历史表头和数据分表、同服务并发与相同时间的旧记录�
  assert.throws(()=>matchTask(ambiguous,target),/无法核对/);
  assert.equal(matchTask(ambiguous,{...target,taskId:'task3'})?.id,'task3');
 });
+test('没有预先展示的历史时，只按回执编号或本次提交的创建时间判断新旧，采集时段仍精确匹配',()=>{
+ const when=Date.parse('2026-04-26T07:20:00');
+ const fresh={...target,prior:new Set<string>(),created:{from:when,to:when+5000}};
+ const rows=history([[headers,old,current]])!;
+ assert.equal(matchTask(rows,fresh)?.id,'task1');
+ assert.equal(matchTask(rows,{...fresh,taskId:'task0'})?.id,'task0');
+ assert.equal(matchTask(rows,{...fresh,taskId:'task0',end:start}),undefined);
+ assert.equal(matchTask(rows,{...fresh,taskId:'missing'}),undefined);
+ for(const created of ['2026-04-26 07:19:59','2026-04-26 07:20:06','--','2026-04-26 07:20:00 PM']){
+  assert.equal(matchTask([{...rows[1]!,created}],fresh),undefined);
+ }
+ // The inline table may have loaded another row before submission and
+ // reveal this old task only afterwards.
+ assert.equal(matchTask([rows[0]!],{...fresh,prior:new Set(['unrelated'])}),undefined);
+ assert.throws(()=>matchTask([rows[1]!,rows[1]!],fresh),/无法核对/);
+});
 test('多行标题、分离表头与旧版表格不混入相邻表和无身份的历史行',()=>{
  const head=['Task ID','Created By','Collection Objects','Collection Time Range','Created At','Log File Name','Collection Status'];
  assert.equal(matchTask(history([[['Historical Tasks'],head],[old,current]])!,target)?.id,'task1');
@@ -105,7 +122,7 @@ const prompts={
 };
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
- 'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
+ 'history-page'|'history-partial'|'history-auto'|'history-late'|'history-empty'|'history-future'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
  'list-increase'|'list-zero-start'|'list-delayed'|'list-retry'|'list-stale'|'list-counter'|'list-no-initial'|'list-empty-retry'|
  'list-partial'|'list-extra'|'list-changed'|'list-missing-picked'|'list-busy'|'list-loading'|'list-zero'|'list-hidden'|'other-task';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
@@ -137,7 +154,9 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  };
  const api=(selector:string)=>{
   const control={
-   nth:()=>({isEditable:async()=>mode!=='readonly',fill:async(value:string)=>{
+   nth:()=>({isEditable:async()=>mode!=='readonly',isEnabled:async()=>true,evaluate:async()=>false,
+    click:async()=>{if(mode==='picker-error')throw Error('private-picker-click');},
+    selectText:async()=>{},pressSequentially:async(value:string)=>edits.push(value),fill:async(value:string)=>{
     if(mode==='picker-error')throw Error('private-picker');
     edits.push(value);
    },press:async(key:string)=>edits.push(key)}),
@@ -153,7 +172,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     return true;
    },
    waitFor:async()=>{
-    if((mode==='login'||mode==='expired'||mode==='history-expired'&&visits.length>1)&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
+    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
    fill:async()=>{
@@ -162,7 +181,10 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);
    },press:async(key:string)=>{assert.equal(key,'Enter');searches++;},
    click:async()=>{
-    if(selector==='history')inHistory=true;
+    if(selector==='history'){
+     if(!started||inHistory)throw Error('unexpected history navigation');
+     inHistory=true;
+    }
     if(inHistory&&selector==='#run-log-tab:visible')throw Object.assign(Error('stale tab'),{name:'TimeoutError'});
     if(selector==='#log-type_radio_1:visible'&&mode==='two-radios')throw Error('strict mode violation: private-dom '+input.url);
     if(selector==='start'&&mode==='blocked')throw Object.assign(Error('private-dialog intercepts pointer events'),{name:'TimeoutError'});
@@ -173,7 +195,15 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     clicks.push(selector);
     if(selector===confirmButton)confirmed=true;
     if(selector.includes('all2R'))selected=true;
-    if(selector==='start'){started=true;if(mode==='cancelled')controller.abort();}
+    if(selector==='start'){
+     started=true;
+     if(mode==='cancelled')controller.abort();
+     const date=new Date(grouped?'2026-04-26T07:19:39':'2026-04-26T07:20:00').toUTCString();
+     events.emit('response',{url:()=>input.url,ok:()=>true,request:()=>({method:()=>'POST'}),headers:()=>({date})});
+     // A cached GET must not replace the time of the submission.
+     events.emit('response',{url:()=>input.url,ok:()=>true,request:()=>({method:()=>'GET'}),
+      headers:()=>({date:new Date('2026-04-26T07:19:00').toUTCString()})});
+    }
    },
    allTextContents:async()=>message&&started&&!confirmed?[message]:[],
    evaluate:async()=>{
@@ -199,13 +229,17 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(selector==='table:visible'){
      if(mode==='history-changed'&&started)throw Error('Execution context was destroyed, private-url');
      if(scope){
-      if(!inHistory&&!started&&mode!=='history-inline')return [];
+      if(mode==='history-empty'&&!started)return [[scopeHead]];
+      if(mode==='history-partial'&&!started)return [[scopeHead],[['unrelated',...euiRow.slice(1)]]];
+      if(!inHistory&&mode!=='history-inline'&&!(started&&mode==='history-auto'&&++checks>2))return [];
       if(mode==='history-unknown')return [[['未知列'],euiRow]];
-      if(mode==='history-busy'&&!started&&++checks<7)return null;
+      if(mode==='history-busy')return null;
       const previous=[...euiRow];
-      previous[5]=mode==='history-unstable'?String(++checks):'2026-04-26 07:19:00';
+      previous[5]=mode==='history-unstable'?String(++checks):mode==='history-future'?'2026-04-26 07:20:39':'2026-04-26 07:19:00';
       previous[7]='old.zip';
-      return [[scopeHead],started&&mode!=='history-old'&&mode!=='history-busy'?[previous,mode==='history-compact'?compact:euiRow]:[previous]];
+      const ready=started&&!['history-old','history-unstable','history-empty','history-future','history-partial'].includes(mode)&&
+       (mode!=='history-late'||++checks>3);
+      return [[scopeHead],ready?[previous,mode==='history-compact'?compact:euiRow]:[previous]];
      }
      if(grouped){
       const task=[...euiRow];
@@ -222,6 +256,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
      }
      return [rows];
     }
+    if(!edits.length&&!updates.some(item=>item.state==='authorization'))return ['2026-04-26 06:00:00','2026-04-26 08:00:00'];
     const manual=(mode==='readonly'||mode==='picker-error')&&!updates.some(item=>item.state==='authorization');
     return [manual||mode==='time'||mode==='changed-time'&&started?end:start,end];
    }
@@ -330,32 +365,30 @@ test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选�
  assert.ok(result.diagnostics.some(event=>event.code==='pod_mode'));
  assert.deepEqual(result.diagnostics.at(-1),{index:0,stage:'保存日志包',code:'success'});
 });
-for(const mode of ['history-page','history-compact','history-inline'] as const)
-test('服务模式兼容独立历史页面和内联采集范围表，不重复登录或提交 · '+mode,async t=>{
+for(const mode of ['history-page','history-compact','history-inline','history-auto','history-late'] as const)
+test('不预先打开历史，只在提交后按需打开一次，忽略先出现的旧包 · '+mode,async t=>{
  const {input,run}=fixture(t,mode);
  const result=await run();
- const entry=input.url+'/adminhomeui/index.html#/data-collection';
- const inline=mode==='history-inline';
- assert.deepEqual(result.visits,inline?[entry]:[entry,'about:blank',entry]);
- assert.equal(result.clicks.filter(s=>s==='history').length,inline?0:1);
+ assert.deepEqual(result.visits,[input.url+'/adminhomeui/index.html#/data-collection']);
+ const opened=mode!=='history-inline'&&mode!=='history-auto';
+ assert.equal(result.clicks.filter(s=>s==='history').length,opened?1:0);
+ if(opened)assert.ok(result.clicks.indexOf('history')>result.clicks.indexOf('start'));
  assert.equal(result.clicks.filter(s=>s==='div.loginformbutton:visible').length,1);
+ assert.equal(result.clicks.filter(s=>s==='#run-log-tab:visible').length,1);
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
  assert.equal(result.clicks.filter(s=>s==='a:visible,button:visible').length,1);
- assert.ok(result.diagnostics.some(e=>e.stage==='读取历史列表'&&e.code==='success'));
- assert.equal(result.diagnostics.some(e=>e.code==='reopen_entry'),!inline);
+ assert.equal(result.diagnostics.filter(e=>e.code==='history_opened').length,opened?1:0);
  assert.equal(result.states.at(-1),'downloaded');
 });
-for(const [mode,stage,code] of [
- ['history-unknown','读取历史列表','history_missing'],['history-unstable','读取历史列表','history_unstable'],
- ['history-expired','返回采集表单','web_unverified'],['history-old','等待采集完成','timeout'],['history-busy','等待采集完成','timeout']
-] as const)test('未能确认历史或返回会话时不重登、不把旧任务作为结果 · '+mode,async t=>{
+for(const mode of ['history-unknown','history-unstable','history-old','history-empty','history-busy','history-future','history-partial'] as const)
+test('独立历史缺失、数据不明或仅有旧包时，不重复打开历史、提交或下载 · '+mode,async t=>{
  const result=await fixture(t,mode).run();
  assert.equal(result.states.at(-1),'failed');
- assert.deepEqual(result.diagnostics.at(-1),{index:0,stage,code});
- assert.equal(result.clicks.filter(s=>s==='div.loginformbutton:visible').length,1);
- const submitted=stage==='等待采集完成';
- assert.equal(result.clicks.filter(s=>s==='start').length,submitted?1:0);
- assert.equal(result.clicks.filter(s=>s==='#run-log-tab:visible').length,submitted?2:1);
+ assert.equal(result.diagnostics.at(-1)?.code,mode==='history-unknown'?'history_missing':'timeout');
+ for(const selector of ['div.loginformbutton:visible','#run-log-tab:visible','start','history']){
+  assert.equal(result.clicks.filter(s=>s===selector).length,1);
+ }
+ assert.ok(result.clicks.indexOf('history')>result.clicks.indexOf('start'));
  assert.ok(!result.clicks.includes('a:visible,button:visible')&&!existsSync(result.file));
 });
 test('无 Pod 切换时从四项服务日志找到本次汇总任务，并使用焦点切换提交两个时间',async t=>{
@@ -369,6 +402,8 @@ for(const mode of ['readonly','picker-error'] as const)test('时间控件等待�
  const result=await fixture(t,mode).run();
  assert.deepEqual(result.edits,[]);
  assert.match(result.updates.find(item=>item.state==='authorization')!.message,/校准/);
+ assert.ok(result.diagnostics.some(e=>e.code===(mode==='readonly'?'not_editable':'time_keyboard')));
+ assert.ok(result.diagnostics.some(e=>e.stage==='设置采集时间'&&e.code==='success'));
  assert.equal(result.states.at(-1),'downloaded');
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
 });
@@ -450,6 +485,8 @@ for(const mode of ['empty','selection','time','failure','concurrent','no-logs','
   if(['empty','selection','failure','concurrent','no-logs'].includes(mode))assert.ok(!result.states.includes('authorization'));
   if(mode==='time'){
    assert.match(result.updates.at(-1)!.message,/未开始采集/);
+   assert.deepEqual(result.diagnostics.filter(d=>d.stage==='设置采集时间').map(d=>d.code),['start','time_keyboard','time_rejected','manual','timeout']);
+   assert.ok(!result.clicks.includes('history'));
    assert.ok(!result.clicks.includes('a:visible,button:visible'));
   }
   if(mode==='authorization-timeout')assert.match(result.updates.at(-1)!.message,/超时/);
