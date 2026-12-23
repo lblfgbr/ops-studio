@@ -152,7 +152,9 @@ async function openLoginForm(page:Page,origin:string,input:Login,alreadyTriedLog
  throw new AccessError('未能打开 OSMU 登录入口。',failure);
 }
 
-const rejection=/认证失败|身份验证失败|密码(?:错误|不正确)(?!时|的情况下)|(?:账号|帐号|账户|用户名)或密码(?:有误|无效)|\b(?:authentication failed|(?:invalid|incorrect) (?:credentials|user(?:name)?|password))\b/i;
+const credentialRejection=/密码(?:错误|不正确)(?!时|的情况下)|(?:账号|帐号|账户|用户名)或密码(?:有误|无效)|\b(?:invalid|incorrect) (?:credentials|user(?:name)?|password)\b/i;
+const authenticationFailure=/认证失败|身份验证失败|\bauthentication failed\b/i;
+const rejection=new RegExp(credentialRejection.source+'|'+authenticationFailure.source,'i');
 const loginOrError=/(?:login|sign[-_]?in|\/(?:error|forbidden|unauthorized|denied|40[134]|5\d\d)(?:[/.?#]|$))/i;
 
 function pageRoute(address:string){
@@ -167,29 +169,52 @@ function loginMarker(page:Page){
  ).first();
 }
 
-async function verifyProbe(page:Page,origin:string,signal:AbortSignal,before:string,landing:{status:number}){
+// Only retain matching lines for this attempt. Never persist page contents.
+function rejectionLines(text:string){
+ return text.split(/[\r\n]+/).map(line=>line.trim()).filter(line=>rejection.test(line)&&
+  !/^(?:上次|上一次|最近一次)(?:登录)?(?:认证|身份验证)失败(?:时间|日期|记录)/.test(line));
+}
+async function probeText(page:Page){
+ return page.locator('body').innerText({timeout:500}).catch(()=>'');
+}
+
+async function verifyProbe(page:Page,origin:string,signal:AbortSignal,before:string,landing:{status:number},initial:Set<string>){
  const marker=loginMarker(page);
  const form=page.locator(formControls.join(',')).first();
- let previous='';
+ const alert=page.locator('[role=alert]:visible,[aria-live=assertive]:visible').filter({hasText:rejection}).first();
+ const menu=page.locator('nav:visible,[role=navigation]:visible,[role=menubar]:visible').first();
+ const entry=pageRoute(before);
+ let previous='',deniedAt='';
  for(let i=0;i<30;i++){
   await page.waitForTimeout(500);
   checkLoginOrigin(page,origin,signal);
   const current=page.url(),route=pageRoute(current);
-  // A navigation can replace the document between two reads. Never interpret
-  // that transient state, a rejected login or an HTTP error as success.
-  const text=await page.locator('body').innerText({timeout:500}).catch(()=>'');
+  const text=await probeText(page);
   const visible=await form.isVisible();
-  if(rejection.test(text)||visible&&/\b(?:incorrect|invalid)\b/i.test(text))throw new AccessError('网页认证失败。','web_auth');
+  const signedIn=!visible&&await marker.isVisible();
+  const changed=route!==entry&&!loginOrError.test(route);
+  // The business dashboard can show authentication alarms as ordinary data.
+  // A URL alone is not evidence that the login completed.
+  const portal=changed&&new URL(current).pathname==='/ossfacewebsite/index.html';
+  const dashboard=!visible&&portal&&await menu.isVisible();
+  const errors=rejectionLines(text).filter(line=>!visible||!initial.has(line));
+  const explicit=errors.length>0&&(errors.some(line=>credentialRejection.test(line)||/登录失败/.test(line))||await alert.isVisible());
+  checkLoginOrigin(page,origin,signal);
+  if(current!==page.url()){previous='';continue;}
   if(landing.status>=400)throw new AccessError('无法打开登录后的页面。',httpFailure(landing.status));
-  if(visible||current!==page.url()){previous='';continue;}
-  if(await marker.isVisible())return;
-  // The business portal may have neither a log tab nor a visible logout
-  // button. Require a stable new same-origin page, not just an absent form.
-  if(route!==pageRoute(before)&&!loginOrError.test(route)&&text.trim()){
+  // A transient notice can precede the actual portal redirect. Observe this
+  // single submission until it settles, never click again or accept a mere
+  // disappearance of the notice as a successful login.
+  if(explicit)throw new AccessError('网页认证失败。','web_auth');
+  if(errors.length&&!signedIn&&!dashboard){deniedAt=route;previous='';continue;}
+  if(visible||loginOrError.test(route)){previous='';continue;}
+  if(deniedAt&&!signedIn&&!dashboard&&!(portal&&deniedAt!==route)){previous='';continue;}
+  if(signedIn||(changed&&text.trim())){
    if(current===previous)return;
    previous=current;
   }else previous='';
  }
+ if(deniedAt)throw new AccessError('网页认证失败。','web_auth');
  throw new AccessError('未确认网页登录结果。','web_unverified');
 }
 
@@ -246,6 +271,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    await page.locator(passwordField).fill(input.password);
    // The OSMU form debounces password input even when its submit control is visible.
    await page.waitForTimeout(500);
+   const initial=new Set(probe?rejectionLines(await probeText(page)):[]);
    check();
    const before=page.url(),landing={status:0};
    if(probe)page.on('response',response=>{
@@ -253,7 +279,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    });
    await page.locator(loginButton).click();
    submitted=true;
-   if(probe)await verifyProbe(page,origin,input.signal,before,landing);
+   if(probe)await verifyProbe(page,origin,input.signal,before,landing,initial);
    else{
     await loginMarker(page).waitFor({timeout:30000});
     check();
