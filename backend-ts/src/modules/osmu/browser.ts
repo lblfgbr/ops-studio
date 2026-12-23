@@ -98,7 +98,10 @@ function navigationFailure(error:unknown):WebProbeFailure{
 }
 
 const managementEntry='/adminhomeui/index.html#/data-collection';
-const formControls=['#username','#value','div.loginformbutton'];
+// OSMU can keep a hidden copy of the login button in the DOM. Filter before
+// Playwright's strict match, and never pick the first of two visible controls.
+const userField='#username:visible',passwordField='#value:visible',loginButton='div.loginformbutton:visible';
+const formControls=[userField,passwordField,loginButton];
 
 function checkLoginOrigin(page:Page,origin:string,signal:AbortSignal){
  signal.throwIfAborted();
@@ -166,7 +169,7 @@ function loginMarker(page:Page){
 
 async function verifyProbe(page:Page,origin:string,signal:AbortSignal,before:string,landing:{status:number}){
  const marker=loginMarker(page);
- const form=page.locator('#username:visible,#value:visible,div.loginformbutton:visible').first();
+ const form=page.locator(formControls.join(',')).first();
  let previous='';
  for(let i=0;i<30;i++){
   await page.waitForTimeout(500);
@@ -216,7 +219,7 @@ async function openLogPage(page:Page,origin:string,signal:AbortSignal){
  checkLoginOrigin(page,origin,signal);
  if(response?.status()===404)return false;
  if(response&&response.status()>=400)throw new AccessError('无法连接 OSMU 管理面，本批已停止。',httpFailure(response.status()));
- return page.locator('#run-log-tab:visible,#username:visible').first().waitFor({timeout:30000})
+ return page.locator('#run-log-tab:visible,'+userField).first().waitFor({timeout:30000})
   .then(()=>true,()=>false);
 }
 
@@ -238,9 +241,9 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   session.submitted=true;
   let submitted=false;
   try{
-   await page.locator('#username').fill(input.username);
+   await page.locator(userField).fill(input.username);
    check();
-   await page.locator('#value').fill(input.password);
+   await page.locator(passwordField).fill(input.password);
    // The OSMU form debounces password input even when its submit control is visible.
    await page.waitForTimeout(500);
    check();
@@ -248,7 +251,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    if(probe)page.on('response',response=>{
     if(response.request().isNavigationRequest()&&response.frame()===page.mainFrame())landing.status=response.status();
    });
-   await page.locator('div.loginformbutton').click();
+   await page.locator(loginButton).click();
    submitted=true;
    if(probe)await verifyProbe(page,origin,input.signal,before,landing);
    else{
@@ -256,7 +259,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
     check();
     // A signed-in portal is not a log page. Reuse its session, never resubmit.
     if(!await tab.isVisible()&&pageRoute(page.url())!==managementEntry&&
-       !await page.locator('#username:visible,#value:visible,div.loginformbutton:visible').first().isVisible()){
+       !await page.locator(formControls.join(',')).first().isVisible()){
      if(!await openLogPage(page,origin,input.signal))
       throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');
     }
