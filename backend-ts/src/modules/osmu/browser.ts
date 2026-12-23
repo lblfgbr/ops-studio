@@ -47,8 +47,10 @@ function onOrigin(url:string,origin:string){
  const parsed=new URL(url);
  return parsed.origin===origin&&!parsed.username&&!parsed.password;
 }
-async function launch(signal:AbortSignal,headless=false){
- const configured=process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim();
+type BrowserPurpose='probe'|'collection';
+async function launch(signal:AbortSignal,purpose:BrowserPurpose){
+ const headless=purpose==='probe';
+ const configured=purpose==='collection'?process.env.OPS_OSMU_TLS_SPKI_SHA256?.trim():undefined;
  const pins=configured?configured.split(',').map(value=>value.trim()):[];
  if(pins.some(pin=>!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
   throw new AccessError('OSMU 公钥指纹配置无效。','web_pin');
@@ -556,8 +558,12 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  input.update(index,'downloaded','日志包已保存。');
 }
 
-async function isolatedContext(browser:Browser,origin:string,acceptDownloads:boolean){
- const context=await browser.newContext({acceptDownloads,serviceWorkers:'block',viewport:null});
+async function isolatedContext(browser:Browser,origin:string,purpose:BrowserPurpose){
+ // Match the OSMU login check only in this disposable probe context.
+ // Collection and downloads still require a trusted certificate or configured SPKI.
+ const context=await browser.newContext({
+  ignoreHTTPSErrors:purpose==='probe',acceptDownloads:purpose==='collection',serviceWorkers:'block',viewport:null
+ });
  await context.route('**/*',route=>onOrigin(route.request().url(),origin)?route.continue():route.abort('blockedbyclient'));
  await context.routeWebSocket('**/*',socket=>{
   if(onOrigin(socket.url().replace(/^wss:/,'https:'),origin))socket.connectToServer();
@@ -577,10 +583,10 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
   const origin=originOf(input.url);
   signal.throwIfAborted();
   stage='web_browser';
-  browser=await launch(signal,true);
+  browser=await launch(signal,'probe');
   signal.addEventListener('abort',close,{once:true});
   signal.throwIfAborted();
-  const context=await isolatedContext(browser,origin,false);
+  const context=await isolatedContext(browser,origin,'probe');
   const page=await context.newPage();
   await restrict(page,origin);
   page.setDefaultTimeout(15000);
@@ -601,7 +607,7 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
 export const collect:Collector=async input=>{
  const {signal}=input,origin=originOf(input.url);
  let browser:Browser;
- try{browser=await launch(signal);}
+ try{browser=await launch(signal,'collection');}
  catch(error){
   signal.throwIfAborted();
   const reason=error instanceof CollectionError?error.message:'无法启动浏览器，本批已停止。';
@@ -613,7 +619,7 @@ export const collect:Collector=async input=>{
  signal.addEventListener('abort',close,{once:true});
  try{
   signal.throwIfAborted();
-  const context=await isolatedContext(browser,origin,true);
+  const context=await isolatedContext(browser,origin,'collection');
   for(const [index,service] of input.services.entries()){
    signal.throwIfAborted();
    const page=await context.newPage();

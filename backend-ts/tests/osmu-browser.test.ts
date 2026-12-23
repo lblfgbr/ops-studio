@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import timers from 'node:timers/promises';
-import {chromium,type LaunchOptions} from 'playwright-core';
+import {chromium,type BrowserContextOptions,type LaunchOptions} from 'playwright-core';
 import {collect,history,selection,matchTask,type Collector} from '../src/modules/osmu/browser.js';
 
 const start='2026-04-26 07:08:09',end='2026-04-26 07:18:09';
@@ -66,7 +66,7 @@ const prompts={
  'empty-prompt':'该时间范围内没有日志'
 };
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file';
-function fixture(t:TestContext,mode:Mode){
+function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
  const pin=process.env.OPS_OSMU_TLS_SPKI_SHA256;
@@ -134,8 +134,12 @@ function fixture(t:TestContext,mode:Mode){
  const context={newPage:async()=>{pages++;return page;},newCDPSession:async()=>cdp,route:async()=>{},routeWebSocket:async()=>{}};
  const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
   assert.equal(options.chromiumSandbox,true);assert.equal(options.headless,false);assert.equal(options.channel,'msedge');
-  assert.deepEqual(options.args,[]);
-  return {newContext:async()=>context,close:async()=>{closed=true;}};
+  assert.deepEqual(options.args,expectedArgs);
+  return {newContext:async(options:BrowserContextOptions)=>{
+   assert.equal(options.acceptDownloads,true);
+   assert.equal(options.ignoreHTTPSErrors,false);
+   return context;
+  },close:async()=>{closed=true;}};
  });
  t.mock.method(timers,'setTimeout',async()=>{});
  async function run(){
@@ -190,6 +194,12 @@ for(const mode of ['login','certificate','foreign'] as const){
   assert.ok(!result.started&&!existsSync(result.file));
  });
 }
+test('日志采集仍校验证书，仅允许配置的公钥指纹例外',async t=>{
+ const pins=[Buffer.alloc(32,1).toString('base64'),Buffer.alloc(32,2).toString('base64')];
+ const {run}=fixture(t,'ok',['--ignore-certificate-errors-spki-list='+pins.join(',')]);
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=' '+pins.join(', ')+' ';
+ assert.equal((await run()).states.at(-1),'downloaded');
+});
 test('拒绝 HTTP 与非法公钥指纹，不启动浏览器',async t=>{
  const {input,launch}=fixture(t,'ok');
  await assert.rejects(collect({...input,url:'http://management.invalid'}),/HTTPS/);
