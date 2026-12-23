@@ -203,6 +203,35 @@ test('OSMU 按任务写诊断日志，只含来源、序号、固定阶段和结
   assert.partialDeepStrictEqual(entries.at(-1),{code:'job_finished',downloaded:2,skipped:1,failed:2});
 });
 
+test('只在搜索、选择和核对阶段写入采集对象统计，逐项排除非法数字和额外字段',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'osmu-counts-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const {jobs}=await fixture(t,async({diagnose,update,username,url})=>{
+    const counts={total:4,picked:0,matched:1,username,url,labels:['private-service'],extra:1234};
+    diagnose?.(0,'搜索采集对象','success',counts);
+    diagnose?.(0,'选择采集对象','success',{...counts,picked:4});
+    diagnose?.(0,'核对采集参数','success',{total:4,picked:4,matched:1});
+    diagnose?.(0,'选择采集对象','selection_mismatch',{total:0,picked:-1,matched:1.5});
+    diagnose?.(0,'搜索采集对象','selection_mismatch',{total:Number.MAX_SAFE_INTEGER+1,picked:NaN,matched:Infinity});
+    // 模拟页面返回的字段类型与约定不符，数字字符串也不能转换后落盘。
+    const invalid={...counts};
+    Reflect.set(invalid,'total','private-content');
+    Reflect.set(invalid,'picked','4');
+    Reflect.set(invalid,'matched',{username});
+    diagnose?.(0,'核对采集参数','selection_mismatch',invalid);
+    diagnose?.(0,'提交采集任务','start',counts);
+    update(0,'failed','未提交');
+  },new FileLogs(root));
+  const job=await finished(jobs,jobs.start(input).id);
+  const raw=await readFile(join(root,'osmu',job.id+'.jsonl'),'utf8');
+  assert.doesNotMatch(raw,/private|example|secret|username|labels|extra|https:/);
+  const entries=raw.trim().split('\n').map((line):Record<string,unknown>=>JSON.parse(line));
+  assert.deepEqual(entries.filter(entry=>entry.item===1).map(entry=>entry.counts),[
+    {total:4,picked:0,matched:1},{total:4,picked:4,matched:1},{total:4,picked:4,matched:1},
+    {total:0},undefined,undefined,undefined
+  ]);
+});
+
 test('容器采集遇到目录错误时记录失败阶段，不启动浏览器也不泄露路径',async t=>{
   const entries:unknown[]=[];
   let calls=0;

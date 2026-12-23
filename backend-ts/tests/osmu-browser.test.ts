@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import timers from 'node:timers/promises';
 import {chromium,type BrowserContextOptions,type LaunchOptions} from 'playwright-core';
-import {collect,history,selection,matchTask,type Collector} from '../src/modules/osmu/browser.js';
+import {collect,history,selection,matchTask,type Collector,type SelectionCounts} from '../src/modules/osmu/browser.js';
 
 const start='2026-04-26 07:08:09',end='2026-04-26 07:18:09';
 const service='演示查询',pod='app-'+service+'-blue-01';
@@ -60,6 +60,28 @@ test('服务列表上紧贴已选数量的页码不计入已选数，仍须逐�
  assert.throws(()=>selection({summary:'总计: 4，已选: 31/1',names},group,4),{skip:false});
  assert.throws(()=>selection({summary:'总计: 377，已选: 01/4',names},group),{skip:false});
  assert.throws(()=>selection({summary:'总计: 4，已选: 01/1',names:[...names.slice(1),'different']},group),{skip:false});
+});
+test('服务模式按列表行数核对同名服务，兼容分行、全角括号和左右栏独立统计',()=>{
+ const summary='总计: 4，已选: 01/1';
+ const names=categories.map(v=>v.replace('(',' \n（ ').replace(')',' ）'));
+ const logs=categories.map(v=>v.slice(group.length+1,-1));
+ assert.deepEqual(selection({summary,names},group,undefined,true),new Set(logs));
+ assert.deepEqual(selection({summary,names:Array(4).fill(group)},group,undefined,true),new Set([group]));
+ assert.deepEqual(selection({summary:'Total: 0 Selected: 01/1 Total records: 4 Selected records: 41/1',
+  names:logs.map(v=>group+'\n'+v)},group,4,true),new Set(logs));
+ assert.throws(()=>selection({summary,names:Array(4).fill(group)},group),{code:'labels_incomplete'});
+ assert.throws(()=>selection({summary,names:names.slice(1)},group,undefined,true),{code:'labels_incomplete'});
+ assert.throws(()=>selection({summary,names:[...names.slice(1),'other-'+categories[0]]},group,undefined,true),{code:'service_mismatch'});
+ assert.throws(()=>selection({summary:'总计: 4，已选: 31/1',names},group,4,true),{code:'count_mismatch'});
+});
+test('同名服务的汇总行和完整分类都要核实服务边界，不能只匹配子串',()=>{
+ const rows=history([[scopeHead,euiRow]])!;
+ const grouped={...scopeTarget,names:new Set([group]),objectCount:4};
+ assert.equal(matchTask(rows,grouped)?.file,'fixture.zip');
+ assert.equal(matchTask([{...rows[0]!,objects:categories.join('')}],grouped)?.file,'fixture.zip');
+ assert.equal(matchTask([{...rows[0]!,objects:categories.slice(0,2).join('')}],grouped),undefined);
+ const unrelated='other-'+categories[0];
+ assert.equal(matchTask([{...rows[0]!,objects:unrelated}],{...grouped,names:new Set([unrelated])}),undefined);
 });
 test('服务模式下核对分表汇总行，隔离不同服务、Pod、时段、旧任务及并发任务',()=>{
  const serviceTarget={...target,service:group,names:new Set(categories)};
@@ -134,7 +156,8 @@ const prompts={
 };
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
- 'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy';
+ 'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
+ 'list-repeated'|'list-delayed'|'list-condensed'|'list-expanded'|'list-mixed'|'list-changed'|'list-partial'|'list-stale'|'list-counter'|'list-query';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -146,10 +169,11 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  });
  const updates:{index:number;state:string;message:string}[]=[],clicks:string[]=[],loginSteps:string[]=[];
  const visits:string[]=[];
- const diagnostics:{index:number;stage:string;code:string}[]=[];
+ const diagnostics:{index:number;stage:string;code:string;counts?:SelectionCounts}[]=[];
  const edits:string[]=[];
  const scope=mode.startsWith('history-')&&mode!=='history-changed';
- const grouped=mode==='service-mode'||mode==='default-range'||scope;
+ const grouped=mode==='service-mode'||mode==='default-range'||scope||mode.startsWith('list-');
+ let samples=0;
  const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
  let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
@@ -158,7 +182,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   url:'https://management.invalid',username:target.username,password:'private-password',
   services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[grouped?group:service],
   start,end,path:()=>file,signal:controller.signal,
-  diagnose:(index,stage,code)=>diagnostics.push({index,stage,code}),
+  diagnose:(index,stage,code,counts)=>diagnostics.push({index,stage,code,...(counts?{counts}:{})}),
   update:(index,state,message)=>updates.push({index,state,message})
  };
  const api=(selector:string)=>{
@@ -186,7 +210,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(mode==='search-timeout'&&selector.startsWith('input.eui_searchInput'))
      throw Object.assign(Error('private-form '+input.password),{name:'TimeoutError'});
     filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);
-   },press:async()=>{},inputValue:async()=>grouped?group:service,
+   },press:async()=>{},inputValue:async()=>mode==='list-query'?'private-search':grouped?group:service,
    click:async()=>{
     if(selector==='history')inHistory=true;
     if(inHistory&&selector==='#run-log-tab:visible')throw Object.assign(Error('stale tab'),{name:'TimeoutError'});
@@ -204,6 +228,16 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    allTextContents:async()=>message&&started&&!confirmed?[message]:[],
    evaluate:async()=>{
     if(mode==='removed-transfer'&&selected&&selector.includes('all2R'))throw Error('private-removed');
+    if(mode.startsWith('list-')){
+     samples++;
+     if(samples===1||mode==='list-stale'||mode==='list-delayed'&&samples<6)
+      return {summary:'总计: 377，已选: 01/4',names:['private-list'],busy:mode==='list-delayed'&&samples>1};
+     const summary=mode==='list-counter'?'总计: 4':'总计: 4，已选: '+(selected?mode==='list-partial'?'31/1':'41/1':'01/1');
+     const bare=mode==='list-repeated'||mode==='list-condensed'&&selected||mode==='list-expanded'&&!selected;
+     const names=bare?Array.from({length:4},()=>group):categories.map(s=>s.replace('(',' \n('));
+     if(mode==='list-mixed'||mode==='list-changed'&&edits.length)names[3]='private-foreign';
+     return {summary,names};
+    }
     return grouped?{summary:'总计: 4，已选: '+(selected?'41/1':'01/1'),names:categories}
      :{summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]};
    },
@@ -303,6 +337,26 @@ for(const [mode,stage,code] of [
  assert.deepEqual(result.diagnostics.at(-1),{index:0,stage,code});
  assert.ok(!existsSync(result.file));
  assert.ok(result.clicks.filter(s=>s==='start').length<=1);
+});
+for(const mode of ['list-repeated','list-delayed','list-condensed','list-expanded'] as const)test('搜索结果稳定后按四项核对，只移动和提交一次 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ assert.deepEqual(result.diagnostics.filter(d=>d.counts).map(d=>d.counts),[
+  {total:4,picked:0,matched:4},{total:4,picked:4,matched:4},{total:4,picked:4,matched:4}
+ ]);
+});
+for(const [mode,stage,code] of [
+ ['list-stale','搜索采集对象','search_unfiltered'],['list-mixed','搜索采集对象','service_mismatch'],
+ ['list-counter','搜索采集对象','counts_missing'],['list-query','搜索采集对象','search_changed'],
+ ['list-partial','选择采集对象','count_mismatch'],['list-changed','核对采集参数','service_mismatch']
+] as const)test('采集列表未核实时准确报告阶段，不提交、不重放全选 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.equal(result.diagnostics.at(-1)?.stage,stage);
+ assert.equal(result.diagnostics.at(-1)?.code,code);
+ assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,stage==='搜索采集对象'?0:1);
+ assert.ok(!result.started&&!existsSync(result.file));
 });
 test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选对象',async t=>{
  const result=await fixture(t,'removed-transfer').run();
