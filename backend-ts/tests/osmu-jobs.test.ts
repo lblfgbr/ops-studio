@@ -207,28 +207,34 @@ test('只在搜索、选择和核对阶段写入采集对象统计，逐项排�
   const root=await mkdtemp(join(tmpdir(),'osmu-counts-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const {jobs}=await fixture(t,async({diagnose,update,username,url})=>{
-    const counts={total:4,picked:0,matched:1,username,url,labels:['private-service'],extra:1234};
+    const counts={total:4,picked:0,matched:1,rows:4,withService:3,username,url,labels:['private-service'],extra:1234};
     diagnose?.(0,'搜索采集对象','success',counts);
     diagnose?.(0,'选择采集对象','success',{...counts,picked:4});
     diagnose?.(0,'核对采集参数','success',{total:4,picked:4,matched:1});
-    diagnose?.(0,'选择采集对象','selection_mismatch',{total:0,picked:-1,matched:1.5});
-    diagnose?.(0,'搜索采集对象','selection_mismatch',{total:Number.MAX_SAFE_INTEGER+1,picked:NaN,matched:Infinity});
+    diagnose?.(0,'搜索采集对象','service_mismatch',counts);
+    diagnose?.(0,'选择采集对象','labels_incomplete',{total:4,picked:4,matched:0,rows:0,withService:0});
+    diagnose?.(0,'核对采集参数','count_mismatch',{total:4,picked:3,matched:3,rows:3,withService:-1});
+    diagnose?.(0,'选择采集对象','selection_mismatch',{total:0,picked:-1,matched:1.5,rows:1.5,withService:0});
+    diagnose?.(0,'搜索采集对象','search_unfiltered',{total:Number.MAX_SAFE_INTEGER+1,picked:NaN,matched:Infinity,rows:Infinity,withService:Number.MAX_SAFE_INTEGER+1});
     // 模拟页面返回的字段类型与约定不符，数字字符串也不能转换后落盘。
     const invalid={...counts};
     Reflect.set(invalid,'total','private-content');
     Reflect.set(invalid,'picked','4');
     Reflect.set(invalid,'matched',{username});
+    Reflect.set(invalid,'rows','private-label');
+    Reflect.set(invalid,'withService','3');
     diagnose?.(0,'核对采集参数','selection_mismatch',invalid);
-    diagnose?.(0,'提交采集任务','start',counts);
+    diagnose?.(0,'提交采集任务','selection_mismatch',counts);
     update(0,'failed','未提交');
   },new FileLogs(root));
   const job=await finished(jobs,jobs.start(input).id);
   const raw=await readFile(join(root,'osmu',job.id+'.jsonl'),'utf8');
-  assert.doesNotMatch(raw,/private|example|secret|username|labels|extra|https:/);
+  assert.doesNotMatch(raw,/private|example|secret|username|\blabels\b|extra|https:/);
   const entries=raw.trim().split('\n').map((line):Record<string,unknown>=>JSON.parse(line));
   assert.deepEqual(entries.filter(entry=>entry.item===1).map(entry=>entry.counts),[
     {total:4,picked:0,matched:1},{total:4,picked:4,matched:1},{total:4,picked:4,matched:1},
-    {total:0},undefined,undefined,undefined
+    {total:4,picked:0,matched:1,rows:4,withService:3},{total:4,picked:4,matched:0,rows:0,withService:0},
+    {total:4,picked:3,matched:3,rows:3},{total:0,withService:0},undefined,undefined,undefined
   ]);
 });
 

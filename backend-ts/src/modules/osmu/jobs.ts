@@ -122,9 +122,12 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       if(index!==undefined&&(!Number.isInteger(index)||!job.items[index]))return;
       const safeCounts:Partial<SelectionCounts>={};
       if(counts&&['搜索采集对象','选择采集对象','核对采集参数'].includes(stage)){
-        for(const key of ['total','picked','matched'] as const){
+        const keys:(keyof SelectionCounts)[]=['total','picked','matched'];
+        if(['search_unfiltered','counts_missing','count_mismatch','service_mismatch','labels_incomplete','selection_mismatch'].includes(code))
+          keys.push('rows','withService');
+        for(const key of keys){
           const value=counts[key];
-          if(Number.isSafeInteger(value)&&value>=0)safeCounts[key]=value;
+          if(typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)safeCounts[key]=value;
         }
       }
       const now=new Date(),count=(state:Job['items'][number]['state'])=>job.items.filter(item=>item.state===state).length;
