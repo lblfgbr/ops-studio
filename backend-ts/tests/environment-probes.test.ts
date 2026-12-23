@@ -309,6 +309,7 @@ const site='https://test.invalid',custom=site+'/app',admin=site+'/adminhomeui/in
 const login=site+'/login',home=site+'/home';
 type WebPage={
  url?:string;entry?:string;landing?:string;form?:boolean;marker?:string;notice?:string;
+ before?:string;transition?:string;alert?:boolean;portalMenu?:boolean;menuDelay?:number;
  buttons?:boolean[];status?:number;entries?:(number|'incomplete')[];navigationError?:string;landingStatus?:number;
 };
 
@@ -326,7 +327,8 @@ function webFixture(t:TestContext){
  });
  const actions:string[]=[],visited:string[]=[];
  const events=new EventEmitter(),frame={};
- let submitted=false;
+ let submitted=false,polls=0;
+ const transitioning=()=>!!current.transition&&polls<3;
  const locator=(selector:string)=>{
   const checkButtons=()=>{
    if(!selector.startsWith('div.loginformbutton'))return;
@@ -335,7 +337,7 @@ function webFixture(t:TestContext){
   };
   const control={
    selector,or:(alt:{selector:string})=>locator(selector===current.marker?selector:alt.selector),
-   first:()=>control,filter:({hasText}:{hasText:RegExp})=>locator(hasText.test('退出登录')?'logout':'other'),
+   first:()=>control,filter:({hasText}:{hasText:RegExp})=>selector.startsWith('[role=alert]')?control:locator(hasText.test('退出登录')?'logout':'other'),
    fill:async(value:string)=>{actions.push(selector+':'+value);},
    click:async()=>{
     checkButtons();
@@ -346,26 +348,31 @@ function webFixture(t:TestContext){
     checkButtons();
     if(selector==='#value:visible'&&current.entries?.[visited.length-1]==='incomplete')throw Error('private-diagnostic');
    },
-   isVisible:async()=>selector.startsWith('#username')?!!current.form:selector===current.marker,
-   innerText:async()=>current.notice??'首页'
+   isVisible:async()=>{
+    if(selector.startsWith('#username'))return transitioning()||!!current.form;
+    if(selector.startsWith('[role=alert]'))return !!current.alert;
+    if(selector.startsWith('nav:visible'))return !!current.portalMenu&&polls>(current.menuDelay??0);
+    return selector===current.marker;
+   },
+   innerText:async()=>!submitted?current.before??'登录':transitioning()?current.transition:current.notice??'首页'
   };
   return control;
  };
  const page={
   context:()=>context,locator,on:events.on.bind(events),mainFrame:()=>frame,setDefaultTimeout:()=>{},
-  waitForTimeout:async(ms:number)=>{actions.push('wait:'+ms);},
+  waitForTimeout:async(ms:number)=>{if(submitted)polls++;actions.push('wait:'+ms);},
   goto:async(url:string)=>{
    visited.push(url);
    if(current.navigationError)throw Error('net::'+current.navigationError+' private-diagnostic');
    const status=current.entries?.[visited.length-1]??current.status??200;
    return {status:()=>status==='incomplete'?200:status};
   },
-  url:()=>submitted&&current.landing?current.landing:current.entry??visited.at(-1)
+  url:()=>submitted&&!transitioning()&&current.landing?current.landing:current.entry??visited.at(-1)
  };
  const context={newPage:async()=>page,route:async()=>{},routeWebSocket:async()=>{},
   newCDPSession:async()=>({on:()=>{},send:async()=>{}})};
  async function probe(input:WebPage,expected='success',channel:'business'|'management'='business'){
-  current=input;submitted=false;visited.length=0;actions.length=0;
+  current=input;submitted=false;polls=0;visited.length=0;actions.length=0;
   events.removeAllListeners();
   const reasons:string[]=[];
   const ok=await probeWebLogin({channel,url:input.url??custom+'?token=secret#hash',username:'test-user',password:'secret',
@@ -433,6 +440,49 @@ test('探测提交后必须确认同源落地且表单已消失，认证失败�
  const failed=await probe({entry:login,landing:home,landingStatus:503,marker:'logout'},'web_http_server');
  assert.deepEqual(failed.visited,[custom]);assert.ok(failed.submitted);
  assert.equal(closed(),launch.mock.callCount());
+});
+
+test('业务面根路径提交一次，等待跳转完成，不把历史告警和跳转中的提示当作本次认证失败',async t=>{
+ const {probe}=webFixture(t);
+ const landing=site+'/ossfacewebsite/index.html';
+ for(const screen of [
+  {marker:'logout',notice:'历史告警\n认证失败'},
+  {portalMenu:true,notice:'运维首页\n认证失败'},
+  {portalMenu:true,menuDelay:2,notice:'运维首页\n认证失败'},
+  {notice:'上次认证失败时间 08:00\n首页'},
+  {transition:'Invalid license',notice:'业务首页'},
+  {transition:'认证失败',notice:'业务首页'}
+ ]){
+  const result=await probe({url:site,entries:[404],entry:login,landing,...screen});
+  assert.deepEqual(result.visited,[admin,site+'/']);
+  assert.ok(result.submitted);
+  if(screen.transition||screen.menuDelay)assert.ok(result.polls>=4);
+ }
+});
+
+test('登录页原有提示和非认证英文不等于拒绝，活动错误、拒绝页及 HTTP 错误不能判成功',async t=>{
+ const {probe}=webFixture(t);
+ const landing=site+'/ossfacewebsite/index.html';
+ for(const notice of ['连续密码错误将锁定账号','Invalid license','incorrect settings']){
+  await probe({entry:login,before:notice,form:true,notice},'web_unverified');
+ }
+ for(const screen of [
+  {landing,notice:'身份验证失败'},
+  {landing:site+'/help',transition:'认证失败',notice:'请联系管理员'},
+  {landing,portalMenu:true,notice:'账号或密码错误',alert:true},
+  {landing,portalMenu:true,notice:'密码错误'},
+  {landing,marker:'logout',notice:'Incorrect username or password'},
+  {landing,portalMenu:true,notice:'Invalid password'},
+  {landing,transition:'账号或密码错误',notice:'权限不足'},
+  {landing,marker:'logout',notice:'认证失败',alert:true},
+  {form:true,before:'连续密码错误将锁定账号',notice:'连续密码错误将锁定账号\n用户名或密码错误'},
+  {form:true,notice:'Invalid credentials'}
+ ]){
+  const result=await probe({entry:login,...screen},'web_auth');
+  assert.deepEqual(result.visited,[custom]);
+ }
+ await probe({entry:login,landing,marker:'logout',landingStatus:403},'web_http_denied');
+ await probe({entry:login,landing,portalMenu:true,notice:'',form:false},'web_unverified');
 });
 
 test('探测禁止明文、跨源和异常入口提交凭据，保留访问失败原因，证书错误及限流立即停止',async t=>{
