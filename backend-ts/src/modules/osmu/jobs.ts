@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {constants, lstatSync, mkdirSync, realpathSync, unlinkSync} from 'node:fs';
+import {constants, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {FastifyInstance} from 'fastify';
@@ -39,10 +39,34 @@ function filePath(directory:string,job:Job,index:number) {
   if(!Number.isInteger(index)||!job.items[index]||realpathSync(directory)!==directory)throw unavailable();
   return join(directory,index+'.zip');
 }
+function archiveInfo(path:string) {
+  const info=lstatSync(path);
+  if(!info.isFile()||info.nlink!==1||realpathSync(path)!==path)throw unavailable();
+  return info;
+}
 function archive(directory:string,job:Job,index:number) {
-  const path=filePath(directory,job,index), info=lstatSync(path);
-  if(!info.isFile()||info.nlink!==1||!info.size||realpathSync(path)!==path)throw unavailable();
+  const path=filePath(directory,job,index), info=archiveInfo(path);
+  if(!info.size)throw unavailable();
   return {path,info};
+}
+
+function removeArchives(base:string,job:Job) {
+  const directory=join(base,job.id);
+  for(const path of [base,directory]){
+    const info=lstatSync(path,{throwIfNoEntry:false});
+    if(!info)return;
+    if(!info.isDirectory()||realpathSync(path)!==path)throw unavailable();
+  }
+  // 先核对整个目录，再逐个清理，包括失败任务留下的空文件。不能递归删除未知内容。
+  const names=new Set(job.items.map((_,index)=>index+'.zip'));
+  const files=readdirSync(directory).map(name=>{
+    if(!names.has(name))throw unavailable();
+    const path=join(directory,name);
+    archiveInfo(path);
+    return path;
+  });
+  for(const path of files)unlinkSync(path);
+  rmdirSync(directory);
 }
 
 async function inspect(directory:string,job:Job,index:number,file:ReturnType<typeof archive>,signal:AbortSignal) {
@@ -166,6 +190,22 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   app.post('/api/osmu/jobs',async(req,reply)=>reply.code(202).send(start(req.body)));
   app.get('/api/osmu/jobs',async()=>({items:records().map(record=>record.job)}));
   app.get<{Params:{id:string}}>('/api/osmu/jobs/:id',async req=>read(req.params.id));
+  app.delete<{Params:{id:string}}>('/api/osmu/jobs/:id',async(req,reply)=>{
+    const job=read(req.params.id);
+    if(job.status!=='finished'&&job.status!=='interrupted')throw error(409,'采集任务尚未结束，无法删除');
+    store.db.exec('BEGIN IMMEDIATE');
+    try{
+      // 问题单用采集任务 ID 作为临时摘要凭据，同步失效，保留已完成的分析记录。
+      store.db.prepare(`DELETE FROM domain_records WHERE id=? AND
+        (domain=? OR (domain='issue-analysis-log' AND json_extract(payload,'$.log.source')='osmu'))`).run(job.id,domain);
+      if(lstatSync(dataDirectory,{throwIfNoEntry:false}))removeArchives(root(),job);
+      store.db.exec('COMMIT');
+    }catch{
+      store.db.exec('ROLLBACK');
+      throw error(409,'无法删除采集记录，请检查本地日志目录和文件权限');
+    }
+    return reply.code(204).send();
+  });
   app.get<{Params:{id:string;index:string}}>('/api/osmu/jobs/:id/files/:index',async(req,reply)=>{
     const job=read(req.params.id), index=Number(req.params.index), item=job.items[index];
     if(String(index)!==req.params.index||item?.state!=='downloaded')throw unavailable();

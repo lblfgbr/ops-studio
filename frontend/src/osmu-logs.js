@@ -1,15 +1,16 @@
 export const ranges=['最近 30 分钟','最近 1 小时','最近 2 小时','自定义'];
 const status={downloaded:'已采集',running:'采集中',authorization:'待确认',queued:'等待中',skipped:'已跳过',failed:'失败'};
 const active=job=>job.status==='queued'||job.status==='running';
+const removable=job=>job.status==='finished'||job.status==='interrupted';
 const jobsUrl='/api/osmu/jobs';
 
-async function request(url,data){
- const response=await fetch(url,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'});
+async function request(url,options={cache:'no-store'}){
+ const response=await fetch(url,options);
  if(!response.ok){
   const body=await response.json().catch(()=>({}));
-  throw Error(body.message||'无法读取采集状态，请刷新页面核对任务');
+  throw Error(body.message||(options.method==='DELETE'?'无法删除采集记录，请刷新页面核对':'无法读取采集状态，请刷新页面核对任务'));
  }
- return response.json();
+ if(response.status!==204)return response.json();
 }
 
 // Relative presets follow the same Beijing wall clock as DTS, even on a remote desktop.
@@ -39,7 +40,8 @@ function renderJob(job,open){
   <time>${esc(job.start)} — ${esc(job.end)}</time></div>
   <div class="os-line"><span class="os-tag ${active(job)?'running':job.status==='interrupted'?'failed':''}">${state}</span>
    <small>已采集 ${count('downloaded')}　跳过 ${count('skipped')}　失败 ${count('failed')}</small>
-   <button class="os-button" data-os-toggle="${esc(job.id)}" aria-expanded="${open}">${open?'收起明细':'查看明细'}</button></div></div>
+   <button class="os-button" data-os-toggle="${esc(job.id)}" aria-expanded="${open}">${open?'收起明细':'查看明细'}</button>
+   ${removable(job)?`<button class="os-button" data-os-delete="${esc(job.id)}" ${deleting?'disabled':''}>${deleting===job.id?'删除中…':'删除记录'}</button>`:''}</div></div>
   ${open?'<div>'+job.items.map(row).join('')+'</div>':''}</section>`;
 }
 
@@ -58,11 +60,12 @@ function layout(){
  </form>
  <section class="panel"><div class="os-title"><h2>采集记录</h2><small>每个服务单独保存日志包</small></div>
   <div class="os-error" data-os-read-error role="alert"></div>
+  <div class="os-error" data-os-delete-error role="alert"></div>
   <div data-os-list aria-live="polite"><div class="os-empty">正在读取采集记录…</div></div>
  </section>`;
 }
 
-let current,posting=false;
+let current,posting=false,deleting;
 export function mountOsmuLogs(){
  const root=document.querySelector('.os-logs');
  if(!root){
@@ -78,7 +81,8 @@ export function mountOsmuLogs(){
  root.innerHTML=layout();
  const form=root.querySelector('#os-form'),env=form.elements.env,submit=form.querySelector('[type=submit]');
  const error=form.querySelector('[role=alert]'),readError=root.querySelector('[data-os-read-error]');
- const list=root.querySelector('[data-os-list]'),open=new Set();
+ const deleteError=root.querySelector('[data-os-delete-error]');
+ const list=root.querySelector('[data-os-list]'),open=new Set(),removed=new Set();
  let range=1,jobs=[],timer,ready=false,revision=0,lastHtml;
  current={root,stop:()=>clearTimeout(timer),refresh};
  function draw(){
@@ -97,7 +101,8 @@ export function mountOsmuLogs(){
   try{
    const {items}=await request(jobsUrl);
    if(!root.isConnected||requestId!==revision)return;
-   jobs=items;
+   // A concurrent history read may have started before a confirmed delete.
+   jobs=items.filter(job=>!removed.has(job.id));
    if(!ready&&jobs.length)open.add(jobs[0].id);
    ready=true;
    readError.textContent='';
@@ -111,12 +116,13 @@ export function mountOsmuLogs(){
   }
  }
  async function poll(){
-  const requestId=revision,i=jobs.findIndex(active);
-  if(i<0||!root.isConnected)return;
+  const requestId=revision,target=jobs.find(active);
+  if(!target||!root.isConnected)return;
   try{
-   const job=await request(jobsUrl+'/'+encodeURIComponent(jobs[i].id));
+   const job=await request(jobsUrl+'/'+encodeURIComponent(target.id));
    if(!root.isConnected||requestId!==revision)return;
-   jobs[i]=job;
+   // Deleting an earlier row can change the active record's index during the GET.
+   Object.assign(target,job);
    readError.textContent='';
    draw();
   }catch{
@@ -125,10 +131,35 @@ export function mountOsmuLogs(){
   }
   if(jobs.some(active))timer=setTimeout(poll,readError.textContent?5000:1800);
  }
+ async function remove(id){
+  const job=jobs.find(item=>item.id===id);
+  if(deleting||!job||!removable(job))return;
+  const message=`确定删除这条采集记录吗？\n${job.environment} · ${job.items.length} 个服务\n${job.start} — ${job.end}\n\nOps Studio 保存的本地日志包将一并删除，无法恢复。OSMU 管理面的历史任务不受影响。`;
+  if(!await window.studioConfirm(message)||deleting||!root.isConnected)return;
+  deleting=id;
+  deleteError.textContent='';
+  draw();
+  try{
+   await request(jobsUrl+'/'+encodeURIComponent(id),{method:'DELETE',redirect:'error'});
+   removed.add(id);
+   open.delete(id);
+   jobs=jobs.filter(item=>item.id!==id);
+   window.showToast('采集记录已删除');
+  }catch(e){
+   const message=e.message||'删除结果未知，请刷新页面核对采集记录';
+   if(root.isConnected)deleteError.textContent=message;
+   else window.showToast(message);
+  }finally{
+   deleting=undefined;
+   if(root.isConnected)draw();
+   else if(current)void current.refresh();
+  }
+ }
  root.addEventListener('click',e=>{
   const button=e.target.closest('button');
   if(!button)return;
-  const {osToggle:id,osRange}=button.dataset;
+  const {osToggle:id,osRange,osDelete}=button.dataset;
+  if(osDelete)return void remove(osDelete);
   if(id){
    if(open.has(id))open.delete(id);else open.add(id);
    draw();
@@ -155,7 +186,8 @@ export function mountOsmuLogs(){
   posting=true;
   draw();
   try{
-   const job=await request(jobsUrl,{environmentId:Number(env.value),services,...times});
+   const job=await request(jobsUrl,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({environmentId:Number(env.value),services,...times})});
    if(!root.isConnected)return;
    jobs.unshift(job);
    open.clear();

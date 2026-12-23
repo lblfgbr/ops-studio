@@ -15,6 +15,40 @@ const current=['task1','test-user',pod,start+' - '+end,'2026-04-26 07:20:00','fi
 const recent=['task2','someone-else',pod,start+' - '+end,'2026-04-26 07:21:00','later.zip','Success'];
 const old=['task0','test-user',pod,start+' - '+end,'2026-04-26 07:19:00','old.zip','Success'];
 const target={start,end,username:'test-user',taskId:'',names:new Set([pod]),prior:new Set(history([[headers,old]])!.map(r=>r.key))};
+const group='swmfrontendservice';
+const categories=['others','app','access','error'].map(kind=>group+'('+group+'-'+kind+'-log)');
+const euiHead=['采集对象','命名空间','时间范围','采集状态','进度','创建时间','耗时','文件名称','大小','备注','操作'];
+const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026-04-26 07:19:39','1s','fixture.zip','110 KB','--','下载删除'];
+test('服务列表上紧贴已选数量的页码不计入已选数，仍须逐项核对',()=>{
+ const names=categories;
+ for(const summary of ['总计: 4，已选: 01/1','Total records: 4 Selected: 01/4']){
+  assert.deepEqual(selection({summary,names},group),new Set(categories));
+ }
+ assert.deepEqual(selection({summary:'总计: 4，已选: 41/1',names},group,4),new Set(categories));
+ assert.throws(()=>selection({summary:'总计: 4，已选: 31/1',names},group,4),{skip:false});
+ assert.throws(()=>selection({summary:'总计: 377，已选: 01/4',names},group),{skip:false});
+ assert.throws(()=>selection({summary:'总计: 4，已选: 01/1',names:[...names.slice(1),'different']},group),{skip:false});
+});
+test('服务模式下核对分表汇总行，隔离不同服务、Pod、时段、旧任务及并发任务',()=>{
+ const serviceTarget={...target,service:group,names:new Set(categories)};
+ const rows=history([[euiHead],[euiRow]])!;
+ assert.equal(matchTask(rows,serviceTarget)?.file,'fixture.zip');
+ assert.equal(matchTask(rows,{...target,names:serviceTarget.names}),undefined);
+ assert.equal(matchTask(rows,{...serviceTarget,start:end}),undefined);
+ for(const range of [start+' PM 至 '+end+' PM',start+' 至 '+end+' UTC',start+' 至 '+end.slice(0,-1)+'8']){
+  assert.equal(matchTask([{...rows[0]!,range}],serviceTarget),undefined);
+ }
+ const english=(start+' to '+end).replaceAll('-','/');
+ assert.equal(matchTask([{...rows[0]!,range:english}],serviceTarget)?.file,'fixture.zip');
+ assert.equal(matchTask(rows,{...serviceTarget,prior:new Set([rows[0]!.key])}),undefined);
+ assert.equal(matchTask(rows,{...serviceTarget,names:new Set([...categories,'other-'+group])}),undefined);
+ assert.equal(matchTask(rows,{...serviceTarget,names:new Set(categories.slice(1))}),undefined);
+ assert.equal(matchTask([{...rows[0]!,objects:categories.join('')}],serviceTarget)?.file,'fixture.zip');
+ for(const objects of [group+'-other('+group+'-others-log)',group+'(different-others-log)',group+'(pod1)',group+'(other) '+group]){
+  assert.equal(matchTask([{...rows[0]!,objects}],serviceTarget),undefined);
+ }
+ assert.throws(()=>matchTask([...rows,{...rows[0]!,key:'another'}],serviceTarget),/无法核对/);
+});
 test('中英文统计须与实际对象逐一对应，空结果跳过，未核验时不全选',()=>{
  assert.deepEqual(selection({summary:'总计：1 已选：0',names:[pod]},service),target.names);
  assert.deepEqual(selection({summary:'Total records: 0 Selected: 1',names:[pod]},service,1),target.names);
@@ -66,7 +100,7 @@ const prompts={
  'interactive':'Some logs are outside this time range.',
  'empty-prompt':'该时间范围内没有日志'
 };
-type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous';
+type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -78,21 +112,28 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  });
  const updates:{index:number;state:string;message:string}[]=[],clicks:string[]=[],loginSteps:string[]=[];
  const visits:string[]=[];
+ const edits:string[]=[];
+ const grouped=mode==='service-mode'||mode==='default-range';
  const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
  let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false;
  const message=Object.entries(prompts).find(([key])=>key===mode)?.[1];
  const input:Parameters<Collector>[0]={
   url:'https://management.invalid',username:target.username,password:'private-password',
-  services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[service],
+  services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[grouped?group:service],
   start,end,path:()=>file,signal:controller.signal,
   update:(index,state,message)=>updates.push({index,state,message})
  };
  const api=(selector:string)=>{
   const control={
+   nth:()=>({isEditable:async()=>mode!=='readonly',fill:async(value:string)=>{
+    if(mode==='picker-error')throw Error('private-picker');
+    edits.push(value);
+   },press:async(key:string)=>edits.push(key)}),
    first:()=>control,or:()=>control,isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
    count:async()=>selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
+    if(selector==='#show-type_radio_1')return !grouped;
     if(selector===confirmButton)return !!message&&started&&!confirmed;
     if(selector==='#run-log-tab')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton:visible');
     if(selector.startsWith('#username:visible'))return mode==='login';
@@ -102,7 +143,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if((mode==='login'||mode==='expired')&&selector==='#run-log-tab')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
-   fill:async()=>{filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>service,
+   fill:async()=>{filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>grouped?group:service,
    click:async()=>{
     if(selector==='div.loginformbutton'||selector==='div.loginformbutton:visible'&&mode==='ambiguous')
      throw Error('strict mode violation');
@@ -113,9 +154,15 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(selector==='start'){started=true;if(mode==='cancelled')controller.abort();}
    },
    allTextContents:async()=>message&&started&&!confirmed?[message]:[],
-   evaluate:async()=>({summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]}),
-   evaluateAll:async(_fn:unknown,values?:string[])=>{
+   evaluate:async()=>grouped?{summary:'总计: 4，已选: '+(selected?'41/1':'01/1'),names:categories}
+    :{summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]},
+   evaluateAll:async()=>{
     if(selector==='table:visible'){
+     if(grouped){
+      const task=[...euiRow];
+      if(mode==='default-range')task[2]='2026-12-23 05:19:28 至 2026-12-23 07:19:28';
+      return [[euiHead],started?[task]:[]];
+     }
      const status=mode==='failure'?'Failed':mode==='no-logs'?'No logs':'Success';
      const rows=[headers,old,recent];
      if(started){
@@ -124,8 +171,8 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
      }
      return [rows];
     }
-    if(values)return;
-    return [[mode==='time'||mode==='changed-time'&&started?end:start,null],[end,null]];
+    const manual=(mode==='readonly'||mode==='picker-error')&&!updates.some(item=>item.state==='authorization');
+    return [manual||mode==='time'||mode==='changed-time'&&started?end:start,end];
    }
   };
   return control;
@@ -149,7 +196,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   },
   url:()=>mode==='foreign'?'https://foreign.invalid':input.url,
   setDefaultTimeout:()=>{},on:events.on.bind(events),off:events.off.bind(events),mainFrame:()=>frame,
-  bringToFront:async()=>{},close:async()=>{},
+  bringToFront:async()=>{},close:async()=>{},isClosed:()=>false,
   waitForEvent:async()=>{
    if(mode==='authorization-timeout')throw Object.assign(Error('private-timeout'),{name:'TimeoutError'});
    return {suggestedFilename:()=>mode==='wrong-file'?'unrelated.zip':'fixture.zip',url:()=>input.url+'/files',
@@ -172,10 +219,31 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   await collect(input);
   assert.equal(launch.mock.callCount(),1);assert.ok(closed);
   assert.doesNotMatch(JSON.stringify(updates),/test-user|private-|management\.invalid|fixture\.zip/);
-  return {pages,filled,started,clicks,updates,file,loginSteps,visits,states:updates.map(u=>u.state)};
+  return {pages,filled,started,clicks,updates,file,loginSteps,visits,edits,states:updates.map(u=>u.state)};
  }
  return {run,input,launch,controller};
 }
+test('无 Pod 切换时从四项服务日志找到本次汇总任务，并使用焦点切换提交两个时间',async t=>{
+ const result=await fixture(t,'service-mode').run();
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.deepEqual(result.edits,[start,'Tab',end,'Tab']);
+ assert.ok(!result.clicks.includes('#show-type_radio_1'));
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+});
+for(const mode of ['readonly','picker-error'] as const)test('时间控件等待人工校准，核验通过后只提交一次 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.deepEqual(result.edits,[]);
+ assert.match(result.updates.find(item=>item.state==='authorization')!.message,/校准/);
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+});
+test('输入框回读正确但管理面任务使用默认时段时，拒绝下载或重复创建',async t=>{
+ const result=await fixture(t,'default-range').run();
+ assert.equal(result.states.at(-1),'failed');
+ assert.match(result.updates.at(-1)!.message,/时间与指定范围不一致/);
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ assert.ok(!result.states.includes('authorization')&&!existsSync(result.file));
+});
 test('自签名管理面有隐藏的同名登录按钮时，只点击一次可见按钮，仍由用户授权下载',async t=>{
  const {run}=fixture(t,'ok');
  const result=await run();
@@ -238,7 +306,11 @@ for(const mode of ['empty','selection','time','failure','concurrent','no-logs','
   const result=await run();
   assert.equal(result.states.at(-1),mode==='empty'||mode==='no-logs'?'skipped':'failed');assert.ok(!existsSync(result.file));
   if(['empty','selection','time'].includes(mode))assert.ok(!result.started);
-  if(['empty','selection','time','failure','concurrent','no-logs'].includes(mode))assert.ok(!result.states.includes('authorization'));
+  if(['empty','selection','failure','concurrent','no-logs'].includes(mode))assert.ok(!result.states.includes('authorization'));
+  if(mode==='time'){
+   assert.match(result.updates.at(-1)!.message,/未开始采集/);
+   assert.ok(!result.clicks.includes('a:visible,button:visible'));
+  }
   if(mode==='authorization-timeout')assert.match(result.updates.at(-1)!.message,/超时/);
  });
 }

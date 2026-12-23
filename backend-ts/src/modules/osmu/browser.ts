@@ -25,7 +25,13 @@ class AccessError extends CollectionError {
 const noLogs=()=>new CollectionError('指定时间范围内无日志，已跳过。',true);
 const mismatch=()=>new CollectionError('无法核对本次采集任务，未下载文件。');
 const wrongSelection=()=>new CollectionError('采集对象与服务不一致或未能核实选中数量，已停止。');
-const digits=(s:string)=>s.replace(/\D/g,'');
+// Normalize date punctuation only. Dropping all non-digits would silently
+// equate 07:00:00 PM with 07:00:00 or discard a time-zone marker.
+const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
+function sameRange(value:string,{start,end}:Pick<Input,'start'|'end'>){
+ const range=wallTime(value);
+ return range.startsWith(start)&&range.endsWith(end)&&/^(?:[-~～–—至到]|to)$/i.test(range.slice(start.length,-end.length).trim());
+}
 const pause=(ms:number,signal:AbortSignal)=>timers.setTimeout(ms,undefined,{signal});
 const emptyLogs=/(?:无|没有|未找到|不存在|未查询到|未采集到|未收集到)(?:可采集的?|相关|匹配的|任何|对应的)?日志|\bno (?:matching |available |corresponding )?logs?\b/i;
 const emptyList=/(?:暂无|没有|未查询到|未找到|无)(?:匹配的?|对应的?)?(?:记录|数据|结果|服务|对象|Pod)|\bno (?:matching )?(?:records?|data|results?|services?|pods?|objects?)\b/i;
@@ -318,7 +324,10 @@ async function runLogTab(page:Page,signal:AbortSignal){
 
 type Selection={summary:string;names:string[]};
 export function selection(state:Selection,service:string,expected?:number){
- const count=(pattern:RegExp)=>Number(state.summary.match(pattern)?.[1]);
+ // EUI renders the first page counter immediately after the selected count
+ // ("已选: 01/4", "已选: 41/1"). A new search always starts on page one.
+ const summary=state.summary.replace(/((?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+)1\s*\/\s*[1-9]\d*\b/i,'$1 ');
+ const count=(pattern:RegExp)=>Number(summary.match(pattern)?.[1]);
  const total=count(/(?:总计|total(?:\s+records)?)\s*[:：]?\s*(\d+)/i);
  const picked=count(/(?:已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*(\d+)/i);
  if(!serviceName.test(service))throw wrongSelection();
@@ -342,7 +351,9 @@ async function selected(control:Locator){
    const inList=!root.querySelector('#run-log-tab, input.eui-datepicker-input');
    const counters=/总计|Total/i.test(text)&&/已选|Selected/i.test(text);
    if(counters||inList&&(empty.test(text)||/(?:总计|Total(?: records)?)\s*[:：]?\s*0\b/i.test(text))){
-    const names=text.replace(/(?:总计|total(?:\s+records)?|已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+/ig,' ').match(/[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]*/g)??[];
+    // In service mode a label such as svc(svc-others-log) is one object.
+    const names=text.replace(/(?:总计|total(?:\s+records)?|已选(?:择)?|selected(?:\s+records)?)\s*[:：]?\s*\d+/ig,' ')
+     .match(/[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]*(?:[（(][a-zA-Z0-9\u3400-\u9fff._-]+[）)])?/g)??[];
     return {summary:text,names};
    }
    root=root.parentElement;
@@ -350,13 +361,14 @@ async function selected(control:Locator){
   return {summary:'',names:[]};
  },emptyList.source);
 }
-async function configure(page:Page,service:string,input:Input){
+async function configure(page:Page,service:string,input:Input,index:number){
  const prior=await baseline(page,input.signal);
  await dismissReminder(page);
  let search=page.locator('input.eui_searchInput:visible').first();
  if(!await search.count())search=page.locator(
   'input[placeholder*="名称"]:visible,input[placeholder*="name" i]:visible,input[placeholder*="pod" i]:visible,input[type=search]:visible').first();
  await search.fill(service);
+ await pause(500,input.signal);
  await search.press('Enter');
  await pause(3000,input.signal);
  let move=page.locator('.eui_doubleSelect_button_all2R:visible');
@@ -367,37 +379,68 @@ async function configure(page:Page,service:string,input:Input){
  const names=selection(await selected(count===1?move:search),service);
  if(!prior)throw new CollectionError('无法核实历史任务列表，未开始采集。');
  if(count!==1||!await move.isEnabled())throw wrongSelection();
+ const serviceMode=!await page.locator('#show-type_radio_1').isVisible();
+ const checkPicked=async()=>{
+  const picked=selection(await selected(move),service,names.size);
+  if([...names].some(n=>!picked.has(n)))throw wrongSelection();
+ };
  await move.click();
- await pause(1000,input.signal);
- const times=page.locator(collectionTimes);
- if(await times.count()!==2)throw new CollectionError('无法定位采集时间范围，已停止。');
- await times.evaluateAll((elements,values)=>{
-  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
-  for(const [i,el] of elements.entries()){
-   setter?.call(el,values[i]);
-   el.dispatchEvent(new Event('input',{bubbles:true}));
-   el.dispatchEvent(new Event('change',{bubbles:true}));
-  }
- },[input.start,input.end]);
- await pause(1000,input.signal);
+ await pause(2000,input.signal);
+ await checkPicked();
+ await setTime(page,input,index);
  await dismissReminder(page);
  // Include tasks submitted by others while this form was being configured.
  for(const row of await readHistory(page)??[])prior.add(row.key);
+ await checkPicked();
  await checkTime(page,input);
- const picked=selection(await selected(move),service,names.size);
- if([...names].some(n=>!picked.has(n)))throw wrongSelection();
- return {names,prior};
+ return {names,prior,serviceMode};
+}
+async function timeMatches(page:Page,input:Input){
+ // The HTML value attribute can still hold the page-load default after a
+ // successful edit. Check the live values, then verify the actual task range.
+ const actual=await page.locator(collectionTimes).evaluateAll(els=>els.map(el=>
+  el instanceof HTMLInputElement&&el!==document.activeElement?el.value:''));
+ return actual.length===2&&wallTime(actual[0]!)===input.start&&wallTime(actual[1]!)===input.end;
+}
+async function setTime(page:Page,input:Input,index:number){
+ const times=page.locator(collectionTimes);
+ if(await times.count()!==2)throw new CollectionError('无法定位采集时间范围，已停止。');
+ // Commit each editable EUI field with a real focus change. Never overwrite
+ // a read-only picker with JS: the displayed value can diverge from its model.
+ for(const [i,value] of [input.start,input.end].entries()){
+  const field=times.nth(i);
+  try{
+   if(!await field.isEditable())continue;
+   await field.fill(value,{timeout:3000});
+   await field.press('Tab',{timeout:3000});
+  }catch{
+   input.signal.throwIfAborted();
+   if(page.isClosed())throw new CollectionError('OSMU 窗口已关闭，未开始采集。');
+   // A picker may switch to read-only or replace its input while editing.
+   break;
+  }
+ }
+ await pause(1000,input.signal);
+ if(await timeMatches(page,input))return;
+ await page.bringToFront();
+ input.update(index,'authorization','请在 2 分钟内将 OSMU 时间设为 '+input.start+' 至 '+input.end+' 并点击空白处。校准后自动开始，请勿手动提交。');
+ let stable=false;
+ for(let attempt=0;attempt<120;attempt++){
+  await pause(1000,input.signal);
+  const matches=await timeMatches(page,input);
+  if(matches&&stable)return;
+  stable=matches;
+ }
+ throw new CollectionError('未能在 2 分钟内确认指定时间范围，未开始采集。');
 }
 async function checkTime(page:Page,input:Input){
- const times=page.locator(collectionTimes);
- const actual=await times.evaluateAll(els=>els.map(el=>[el instanceof HTMLInputElement?el.value:'',el.getAttribute('value')]));
- if(actual.length!==2||actual.some((values,i)=>values.some(v=>v!==null&&digits(v)!==digits(i===0?input.start:input.end))))
+ if(!await timeMatches(page,input))
   throw new CollectionError('时间范围回读不一致，未开始采集。');
 }
 
 type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string};
-const statusColumn=/^(?:(?:任务|采集)?状态|(?:(?:collection|task) )?status)$/i;
-const fileColumn=/^(?:日志包名称|(?:日志)?文件(?:名|名称)?|(?:log )?file(?:\s*name)?)$/i;
+const statusColumn=/^(?:(?:采集)?(?:任务)?状态|(?:collection )?(?:task )?status)$/i;
+const fileColumn=/^(?:日志包名称|(?:日志|压缩)?文件(?:名|名称)?|(?:log |archive )?file(?:\s*name)?)$/i;
 const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v));
 export function history(tables:string[][][]){
  const records:HistoryRow[]=[];
@@ -409,8 +452,8 @@ export function history(tables:string[][][]){
   const col=(rx:RegExp)=>head.findIndex(h=>rx.test(h));
   const status=col(statusColumn),file=col(fileColumn);
   const created=col(/创建时间|创建于|^created(?: at| on| time)?$|create time|creation time/i);
-  const objects=col(/对象|服务名称|object|service name|pod name/i);
-  const range=col(/时间范围|时间段|采集时间|time range|time period|collection time/i);
+  const objects=col(/对象|服务名|object|service name|pod name/i);
+  const range=col(/时间范围|时间段|采集时间|日志时间|time range|time period|collection time/i);
   const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
   const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
   if([created,objects,range].includes(-1))continue;
@@ -466,15 +509,31 @@ async function baseline(page:Page,signal:AbortSignal){
  return prior;
 }
 
-type Target=Pick<Input,'username'|'start'|'end'>&{names:Set<string>;prior:Set<string>;taskId:string};
+type Target=Pick<Input,'username'|'start'|'end'>&{names:Set<string>;prior:Set<string>;taskId:string;service?:string};
+function sameObjects(label:string,target:Target){
+ const objects=label.replace(/([)）])(?=[\w\u3400-\u9fff])/g,'$1 ').split(/[\s,，、;；]+/).filter(Boolean);
+ if(objects.length===target.names.size&&objects.every(name=>target.names.has(name))&&new Set(objects).size===objects.length)return true;
+ // Some service-only installations collapse all categories into one history
+ // cell. Never use a substring match or apply this rule to individual Pods.
+ const service=target.service?.toLowerCase();
+ if(!service||!target.names.size)return false;
+ const category=(name:string)=>{
+  const value=name.toLowerCase(),pair=value.match(/^([^()（）\s]+)\s*[（(]([^()（）\s]+)[）)]$/);
+  if(pair&&pair[1]!==service)return;
+  const log=pair?.[2]??value;
+  if(log.startsWith(service+'-')&&log.endsWith('-log'))return log;
+ };
+ const log=category(label);
+ if(!log||!/[（(]/.test(label))return false;
+ const names=[...target.names].map(name=>name.toLowerCase()===service?service:category(name));
+ return names.every(Boolean)&&(names.includes(log)||names.includes(service));
+}
+function inScope(row:HistoryRow,target:Target){
+ return !target.prior.has(row.key)&&!!row.created&&(!row.user||row.user===target.username)&&
+  (!target.taskId||row.id===target.taskId)&&sameObjects(row.objects,target);
+}
 export function matchTask(rows:HistoryRow[],target:Target){
- const matches=rows.filter(row=>{
-  if(target.prior.has(row.key)||!row.created||row.user&&row.user!==target.username)return false;
-  if(target.taskId&&row.id!==target.taskId)return false;
-  if(digits(row.range)!==digits(target.start+target.end))return false;
-  const objects=row.objects.split(/[\s,，、;；]+/).filter(Boolean);
-  return objects.length===target.names.size&&objects.every(name=>target.names.has(name))&&new Set(objects).size===objects.length;
- });
+ const matches=rows.filter(row=>sameRange(row.range,target)&&inScope(row,target));
  if(matches.length>1)throw mismatch();
  const row=matches[0];
  if(!row)return;
@@ -528,8 +587,8 @@ async function start(page:Page,input:Input,index:number){
 }
 async function waitForTask(page:Page,target:Target,signal:AbortSignal){
  const until=Date.now()+300000;
- let key='';
- for(let pass=0;Date.now()<until;pass++){
+ let key='',otherRange=false;
+ for(let pass=0;pass<60&&Date.now()<until;pass++){
   signal.throwIfAborted();
   const rows=await readHistory(page);
   const row=matchTask(rows??[],target);
@@ -540,6 +599,11 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
     if(!row.file||!/^.+\.zip$/i.test(row.file))throw mismatch();
     return row;
    }
+  }else if(rows?.some(r=>inScope(r,target)&&/\d{2}:\d{2}:\d{2}/.test(r.range))){
+   // With no receipt ID another user's task may appear before ours.
+   // Keep looking for the requested range but never download the default.
+   otherRange=true;
+   if(target.taskId)break;
   }
   if(pass%3===0){
    const refresh=page.getByRole('button',{name:/^(刷新|Refresh)$/i});
@@ -549,6 +613,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal){
   }
   await pause(5000,signal);
  }
+ if(!key&&otherRange)throw new CollectionError('OSMU 历史任务中的时间与指定范围不一致，未下载文件。');
  throw new CollectionError('等待本次采集完成超时，未下载文件。');
 }
 async function save(download:Download,path:string,signal:AbortSignal){
@@ -617,12 +682,12 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  input.update(index,'running','正在打开管理面并核实服务。');
  await signIn(page,origin,input,session);
  await runLogTab(page,input.signal);
- const {names,prior}=await configure(page,service,input);
+ const {names,prior,serviceMode}=await configure(page,service,input,index);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在采集，等待本次任务完成。');
  const taskId=await start(page,input,index);
- const target={username:input.username,start:input.start,end:input.end,names,prior,taskId};
+ const target={username:input.username,start:input.start,end:input.end,names,prior,taskId,...(serviceMode?{service}:{})};
  const row=await waitForTask(page,target,signal);
  signal.throwIfAborted();
  await downloadRow(page,cdp,row,target,input,index,origin);

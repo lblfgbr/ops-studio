@@ -14,6 +14,8 @@
 .os-logs .os-actions{padding:15px 22px;border-top:1px solid #e3ebe7}
 .os-logs .os-line{justify-content:flex-start;gap:8px}
 .os-logs .os-button,.os-logs a{font-size:13px;font-weight:600;color:var(--brand,#14725a);text-decoration:none;cursor:pointer;background:none;border:0;padding:4px}
+.os-logs .os-button[data-os-delete]{color:var(--red,#a4352e)}
+.os-logs .os-button[data-os-delete]:disabled{cursor:default;opacity:.55}
 .os-logs .os-chips{display:flex;flex-wrap:wrap;gap:7px}
 .os-logs .os-chips button{padding:8px 15px;font-size:13px;min-height:38px;border:1px solid #d9e3dd;border-radius:8px;cursor:pointer;background:white;color:inherit}
 .os-logs .os-chips button[aria-pressed=true]{color:#086850;background:#e8f6f0;border-color:#33967a;font-weight:600}

@@ -13,12 +13,17 @@ const job={id:'acdb155a-4f71-4c71-bc46-91767295957c',environmentId:21,environmen
   {service:'other',state:'failed',message:'<b>查询超时</b>'}
  ]};
 
-async function setup(t,{environments=[environment],items=[job],onSubmit=()=>Response.json(job)}={}){
- const posts=[];
+async function setup(t,{environments=[environment],items=[job],onSubmit=()=>Response.json(job),
+ onDelete=()=>new Response(null,{status:204}),onPoll}={}){
+ const posts=[],deletes=[];
  const app=await createStudio({route:'container/logs',beforeParse(w){
   const fallback=w.fetch;
   w.fetch=async(url,opts)=>{
    if(url==='/api/osmu/environments')return Response.json({items:environments});
+   if(url.startsWith(api+'/')){
+    if(opts?.method==='DELETE'){deletes.push(url);return onDelete();}
+    if(onPoll)return onPoll(url);
+   }
    if(url===api){
     if(opts?.method!=='POST')return Response.json({items:typeof items==='function'?await items():items});
     posts.push(JSON.parse(opts.body));
@@ -28,7 +33,7 @@ async function setup(t,{environments=[environment],items=[job],onSubmit=()=>Resp
   };
  }});
  t.after(app.close);
- return {...app,posts};
+ return {...app,posts,deletes};
 }
 
 test('最近时段按管理面时间计算，手填区间保持原值和秒精度',()=>{
@@ -54,6 +59,82 @@ test('日志采集可从侧栏进入，缺失环境禁用提交，历史按服�
  find('[data-os-toggle]').click();
  assert.equal(d.querySelectorAll('.os-service').length,0);
  assert.deepEqual(posts,[]);assert.deepEqual(errors,[]);
+});
+
+test('删除历史需确认本地日志包范围，取消不请求，完成和中断记录可分别删除',async t=>{
+ const interrupted={...job,id:'interrupted',status:'interrupted'};
+ const {d,find,click,deletes,errors}=await setup(t,{items:[job,interrupted]});
+ await click('[data-os-delete]');
+ const prompt=find('#studio-confirm-message').textContent;
+ assert.ok(prompt.includes(environment.name)&&prompt.includes(start)&&prompt.includes(end));
+ assert.match(prompt,/本地日志包.*删除.*无法恢复.*OSMU 管理面.*不受影响/);
+ await click('[data-studio-cancel]');
+ assert.deepEqual(deletes,[]);
+ await click('[data-os-delete="interrupted"]');
+ await click('[data-studio-confirm]');
+ assert.equal(d.querySelectorAll('.os-job').length,1);
+ assert.equal(find('[data-os-delete]').dataset.osDelete,job.id);
+ assert.ok(find('.os-service a'));
+ await click('[data-os-delete]');
+ await click('[data-studio-confirm]');
+ assert.deepEqual(deletes,[api+'/interrupted',api+'/'+job.id]);
+ assert.match(find('[data-os-list]').textContent,/暂无采集记录/);
+ assert.equal(find('#global-toast').textContent,'采集记录已删除');
+ assert.deepEqual(errors,[]);
+});
+
+test('进行中及排队记录无删除入口，删除失败保留记录、展示错误且不重试',async t=>{
+ const pending=Promise.withResolvers();
+ const items=['queued','running','unexpected'].map(status=>({...job,id:status,status}));
+ const {d,find,click,wait,deletes,errors}=await setup(t,{items:[...items,job],onDelete:()=>pending.promise});
+ assert.equal(d.querySelectorAll('[data-os-delete]').length,1);
+ await click('[data-os-delete]');
+ await click('[data-studio-confirm]');
+ assert.ok(find('[data-os-delete]').disabled);
+ find('[data-os-delete]').click();
+ pending.resolve(Response.json({message:'采集任务尚未结束，无法删除'},{status:409}));
+ await wait();
+ assert.equal(find('[data-os-delete-error]').textContent,'采集任务尚未结束，无法删除');
+ assert.ok(!find('[data-os-delete]').disabled);
+ assert.deepEqual(deletes,[api+'/'+job.id]);
+ assert.deepEqual(errors,[]);
+});
+
+test('删除请求跨页后只刷新历史，旧列表不能恢复已删记录',async t=>{
+ const pending=Promise.withResolvers(),history=Promise.withResolvers();
+ let reads=0;
+ const {find,click,route,wait,deletes,errors}=await setup(t,{
+  items:()=>[[job],history.promise,[]][reads++],onDelete:()=>pending.promise
+ });
+ await click('[data-os-delete]');
+ await click('[data-studio-confirm]');
+ await route('container/dashboard');
+ await route('container/logs');
+ pending.resolve(new Response(null,{status:204}));
+ await wait();
+ assert.equal(reads,3);
+ history.resolve([job]);
+ await wait();
+ assert.match(find('[data-os-list]').textContent,/暂无采集记录/);
+ assert.deepEqual(deletes,[api+'/'+job.id]);
+ assert.deepEqual(errors,[]);
+});
+
+test('删除早于在途进度查询返回时，进度仍更新原任务',async t=>{
+ const poll=Promise.withResolvers(),started=Promise.withResolvers();
+ const running={...job,id:'pending',status:'running'};
+ const {d,find,click,wait,errors}=await setup(t,{
+  items:[job,running],onPoll:url=>{started.resolve(url);return poll.promise;}
+ });
+ assert.equal(await started.promise,api+'/pending');
+ await click('[data-os-delete]');
+ await click('[data-studio-confirm]');
+ poll.resolve(Response.json({...running,status:'finished'}));
+ await wait();
+ assert.equal(d.querySelectorAll('.os-job').length,1);
+ assert.equal(find('[data-os-delete]').dataset.osDelete,running.id);
+ assert.ok(!find('#os-form [type=submit]').disabled);
+ assert.deepEqual(errors,[]);
 });
 
 test('独立采集校验时间和服务、按序去重、提交中禁止连点，拒绝后不自动重复创建',async t=>{
