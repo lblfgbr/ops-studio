@@ -7,7 +7,7 @@ import {z} from 'zod';
 import {noFileLogs, type LogSink} from '../../infrastructure/file-logs.js';
 import type {TaskStore} from '../../platform/store.js';
 import type {EnvironmentService} from '../environment/environment.js';
-import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode} from './browser.js';
+import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode, type SelectionCounts} from './browser.js';
 import {inspectArchive} from './summary.js';
 
 const domain='osmu-job';
@@ -115,16 +115,24 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   const root=()=>join(realpathSync(dataDirectory),'osmu-logs');
   let active:{controller:AbortController; execution:Promise<void>}|undefined;
 
-  // 只写固定阶段和诊断码。服务按序号定位，不能透传状态文案、浏览器异常或问题单上下文。
-  function diagnostic({job,scope}:Stored,stage:DiagnosticStage,code:DiagnosticCode,index?:number) {
+  // 只写固定阶段、诊断码和指定计数。服务按序号定位，不能透传状态文案、浏览器异常或问题单上下文。
+  function diagnostic({job,scope}:Stored,stage:DiagnosticStage,code:DiagnosticCode,index?:number,counts?:SelectionCounts) {
     try{
       if(!jobId.safeParse(job.id).success)return;
       if(index!==undefined&&(!Number.isInteger(index)||!job.items[index]))return;
+      const safeCounts:Partial<SelectionCounts>={};
+      if(counts&&['搜索采集对象','选择采集对象','核对采集参数'].includes(stage)){
+        for(const key of ['total','picked','matched'] as const){
+          const value=counts[key];
+          if(Number.isSafeInteger(value)&&value>=0)safeCounts[key]=value;
+        }
+      }
       const now=new Date(),count=(state:Job['items'][number]['state'])=>job.items.filter(item=>item.state===state).length;
       logs.task('osmu',job.id,{
         time:now.toISOString(),jobId:job.id,source:scope===undefined?'container':'issue',stage,code,
         elapsedMs:Math.max(0,now.getTime()-Date.parse(job.createdAt)),
         ...(index===undefined?{total:job.items.length}:{item:index+1}),
+        ...(Object.keys(safeCounts).length?{counts:safeCounts}:{}),
         ...(code==='job_finished'||code==='job_interrupted'?{downloaded:count('downloaded'),skipped:count('skipped'),failed:count('failed')}:{})
       });
     }catch{/* 诊断日志不可用时仍需继续采集和保存状态。 */}
@@ -170,8 +178,8 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     signal.throwIfAborted();
     let checks=Promise.resolve();
     const options:Parameters<Collector>[0]={...credentials,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
-      diagnose(index,stage,code){
-        if(!signal.aborted)diagnostic(record,stage,code,index);
+      diagnose(index,stage,code,counts){
+        if(!signal.aborted)diagnostic(record,stage,code,index,counts);
       },
       update(index,state,message){
         const item=job.items[index];
