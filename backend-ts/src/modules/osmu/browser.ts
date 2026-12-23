@@ -20,7 +20,7 @@ const failureHints={
  unexpected:'出现未识别的异常，请按任务编号查看 OSMU 采集诊断日志。'
 };
 export type SelectionCounts={total:number;picked:number;matched:number;rows?:number;withService?:number};
-export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|
+export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'filtered_service'|
  'search_changed'|'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'service_mismatch'|'labels_incomplete'|'transfer_unavailable'|
  'rejected'|'skipped'|'selection_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
  'history_opened'|'history_empty'|'history_unstable'|'reopen_entry';
@@ -398,7 +398,28 @@ function serviceObject(label:string,service:string){
  const category=pair?.[2]??pair?.[3]??name;
  if(category.startsWith(key+'-')&&/^[\w\u3400-\u9fff.-]+[.-]log$/.test(category))return category;
 }
-export function selection(state:Selection,service:string,expected?:number,serviceMode=false){
+// A search result is a display label, not a history scope. Once OSMU has
+// narrowed the list, verify the service token without imposing a category
+// suffix, fixed column order or punctuation on the whole row.
+function displaysService(label:string,key:string){
+ const text=compactLabel(label).toLowerCase();
+ if(/^(?:搜索词|搜索关键字|搜索结果|关键字|关键词|search(?: term| results?)?|keyword)\s*[:：\s]/i.test(text))return false;
+ const tokens:string[]=text.match(/[a-z0-9\u3400-\u9fff._-]+/g)??[];
+ // A matching category inside another service's scope is not sufficient.
+ for(const part of text.matchAll(/([a-z0-9\u3400-\u9fff._-]+)\(([^()]*)\)/g)){
+  const owner=part[1]!,detail=part[2]!;
+  if(!serviceObject(owner,key)&&(owner.includes(key)||detail.includes(key)))return false;
+  if(owner===key&&/^[a-z0-9_.]+-/.test(detail)&&!detail.startsWith(key+'-'))return false;
+ }
+ if(tokens.some(token=>/[.-]log$/.test(token)&&token!==key&&!token.startsWith(key+'-')))return false;
+ if(tokens.includes(key))return true;
+ // "api-admin | api-admin-access-log" belongs to api-admin. A category
+ // alone can prove the service only if there is no separate owner field.
+ const identifiers=tokens.filter(token=>/[a-z]/.test(token)||token.includes(key));
+ return identifiers.length===1&&!!serviceObject(identifiers[0]!,key);
+}
+type SelectionCheck={names:Set<string>;counts:SelectionCounts;code:'success'|'filtered_service'};
+function checkSelection(state:Selection,service:string,expected:number|undefined,serviceMode:boolean,filtered:boolean):SelectionCheck{
  const {total,picked}=counters(state.summary,expected!==undefined);
  if(!serviceName.test(service))throw wrongSelection();
  if(state.busy)throw new CollectionError('采集对象列表仍在加载，请稍后核对。',false,'list_loading');
@@ -406,25 +427,42 @@ export function selection(state:Selection,service:string,expected?:number,servic
   throw new CollectionError('没有对应服务，已跳过。',true);
  if(!Number.isSafeInteger(total)||!Number.isSafeInteger(picked))
   throw new CollectionError('未读到采集对象列表中的总数和已选数，未提交任务。',false,'counts_missing');
- // Never discard unrecognized rows before checking the total. A search
- // echo elsewhere in the pane could otherwise hide a different service.
+ // Include all rendered rows in diagnostics, including ancillary text.
  const key=service.toLowerCase();
  const containsService=(name:string)=>compactLabel(name).toLowerCase().includes(key);
+ const candidates=state.names.filter(containsService);
  const labels=state.names.map(name=>serviceMode?serviceObject(name,key):containsService(name)?compactLabel(name):undefined);
  const matched=labels.filter((name):name is string=>!!name);
  const foreign=labels.length!==matched.length;
  const names=new Set(matched);
- const counts={total,picked,matched:matched.length,rows:state.names.length,withService:state.names.filter(containsService).length};
+ const counts={total,picked,matched:matched.length,rows:state.names.length,withService:candidates.length};
  if(picked!==(expected??0))
   throw new CollectionError('应选 '+(expected??0)+' 项，页面显示已选 '+picked+' 项，未提交任务。',false,'count_mismatch',counts);
+ const required=expected??total;
+ if(serviceMode&&filtered&&required>0&&(foreign||matched.length!==required)){
+  // EUI can expose an extra header or footer as a row. Count each result
+  // once, even when both its service and category contain the query.
+  const extra=state.names.filter(name=>!containsService(name));
+  const conflicting=extra.some(name=>/[.-]log\b|[\w.-]+\s*[(（][^()（）]+[）)]/i.test(name));
+  if(!conflicting&&candidates.length===required&&candidates.every(label=>displaysService(label,key))){
+   const identities=matched.length===required?names:new Set([key]);
+   return {names:identities,counts:{...counts,matched:required},code:'filtered_service'};
+  }
+  // A counters-only destination is useful only after the source objects
+  // were verified and the move changed the selected count from zero to N.
+  if(expected!==undefined&&(total===expected||total===0)&&state.names.every(name=>!name.trim()))
+   return {names:new Set([key]),counts,code:'filtered_service'};
+ }
  if(serviceMode&&foreign)
   throw new CollectionError('采集列表中有无法匹配目标服务的对象，未提交任务。',false,'service_mismatch',counts);
  // Count physical rows in service mode, but keep the full, distinct Pod
  // identity check when the transfer list is in Pod mode.
- const required=expected??total;
  if(!required||(serviceMode?matched.length:names.size)!==required)
   throw new CollectionError('需要核对 '+required+' 项，识别到 '+matched.length+' 项匹配对象，未提交任务。',false,'labels_incomplete',counts);
- return names;
+ return {names,counts:{total,picked,matched:required},code:'success'};
+}
+export function selection(state:Selection,service:string,expected?:number,serviceMode=false){
+ return checkSelection(state,service,expected,serviceMode,false).names;
 }
 export async function selected(control:Locator,after:boolean):Promise<Selection>{
  return control.evaluate((button,{emptyPattern,after})=>{
@@ -520,7 +558,19 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  await dismissReminder(page);
  const serviceMode=!await page.locator(podMode).isVisible();
  const search=await searchField(page);
- const before=await selected(search,false);
+ const readSource=async()=>{
+  const transfer=await transferButton(page);
+  return selected(await transfer.count()===1?transfer:search,false);
+ };
+ // The service grid loads independently from the search field. A transient
+ // empty grid cannot establish that Enter narrowed the original list.
+ let before=await readSource();
+ for(let pass=0;serviceMode&&pass<8;pass++){
+  const {total,picked}=counters(before.summary);
+  if(!before.busy&&Number.isSafeInteger(total)&&total>0&&Number.isSafeInteger(picked))break;
+  await pause(350,input.signal);
+  before=await readSource();
+ }
  const initial=counters(before.summary);
  await search.fill(service);
  await pause(500,input.signal);
@@ -541,10 +591,11 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
      if(query!==service&&(query||!(initial.total>total)))
       throw new CollectionError('搜索框未保留指定关键字，未选择任何对象。',false,'search_changed');
     }
-    const names=selection(state,service,expected,serviceMode);
-    const counts={total,picked,matched:serviceMode?expected??total:names.size};
-    const signature=JSON.stringify([counts,[...names].sort()]);
-    if(stable===signature)return {names,counts,move};
+    const filtered=!before.busy&&initial.picked===0&&Number.isSafeInteger(initial.total)&&initial.total>(expected??total);
+    const result=checkSelection(state,service,expected,serviceMode,filtered);
+    const signature=JSON.stringify([result.counts,[...result.names].sort(),
+     result.code==='filtered_service'?state.names:undefined]);
+    if(stable===signature)return {...result,move};
     stable=signature;
    }catch(error){
     if(!(error instanceof CollectionError))throw error;
@@ -559,9 +610,9 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
   }
   throw new CollectionError('采集对象列表持续变化，未提交任务。',false,'list_loading');
  };
- const {names:found,counts,move}=await observe();
+ const {names:found,counts,move,code}=await observe();
  let names=found;
- step('搜索采集对象','success',counts);
+ step('搜索采集对象',code,counts);
  step('选择采集对象');
  if(await move.count()!==1||!await move.isEnabled())
   throw new CollectionError('未找到唯一可用的全选按钮，未提交任务。',false,'transfer_unavailable',counts);
@@ -573,7 +624,7 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
   if(bare(names))names=picked.names;
   else if(!bare(picked.names)&&(names.size!==picked.names.size||[...names].some(n=>!picked.names.has(n))))
    throw new CollectionError('已选对象与搜索结果不一致，未提交任务。',false,'selection_mismatch',picked.counts);
-  step(stage,'success',picked.counts);
+  step(stage,picked.code,picked.counts);
  };
  input.signal.throwIfAborted();
  await move.click();
@@ -781,7 +832,14 @@ function sameObjects(label:string,target:Target){
  const service=target.service.toLowerCase();
  const expected=new Set([...target.names].map(name=>serviceObject(name,service)));
  if(!expected.size||expected.has(undefined)||!objects.length)return false;
- const actual=objects.map(name=>serviceObject(name,service));
+ const actual=objects.map(name=>{
+  const exact=serviceObject(name,service);
+  if(exact||!expected.has(service))return exact;
+  // A custom category may lack a "-log" suffix. Require both the explicit
+  // service owner and its exact prefix inside the history parentheses.
+  const pair=name.toLowerCase().match(/^([^()]+)\(([\w\u3400-\u9fff.-]+)\)$/);
+  if(pair?.[1]===service&&pair[2]!.startsWith(service+'-'))return pair[2];
+ });
  if(actual.some(name=>!name))return false;
  if(objects.length===1){
   if(expected.has(actual[0]))return true;
