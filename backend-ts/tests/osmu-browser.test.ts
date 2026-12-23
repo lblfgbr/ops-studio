@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -65,7 +66,7 @@ const prompts={
  'interactive':'Some logs are outside this time range.',
  'empty-prompt':'该时间范围内没有日志'
 };
-type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file';
+type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -75,27 +76,35 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   if(pin===undefined)delete process.env.OPS_OSMU_TLS_SPKI_SHA256;else process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;
   rmSync(root,{recursive:true,force:true});
  });
- const updates:{index:number;state:string;message:string}[]=[],clicks:string[]=[];
+ const updates:{index:number;state:string;message:string}[]=[],clicks:string[]=[],loginSteps:string[]=[];
+ const visits:string[]=[];
+ const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
  let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false;
  const message=Object.entries(prompts).find(([key])=>key===mode)?.[1];
  const input:Parameters<Collector>[0]={
   url:'https://management.invalid',username:target.username,password:'private-password',
-  services:['login','certificate','foreign'].includes(mode)?[service,'another']:[service],
+  services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[service],
   start,end,path:()=>file,signal:controller.signal,
   update:(index,state,message)=>updates.push({index,state,message})
  };
  const api=(selector:string)=>{
   const control={
-   first:()=>control,isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
+   first:()=>control,or:()=>control,isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
    count:async()=>selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
-   innerText:async()=>'',isVisible:async()=>selector===confirmButton?!!message&&started&&!confirmed:selector!=='#run-log-tab',
+   innerText:async()=>'',isVisible:async()=>{
+    if(selector===confirmButton)return !!message&&started&&!confirmed;
+    if(selector==='#run-log-tab')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton');
+    if(selector.startsWith('#username:visible'))return mode==='login';
+    return true;
+   },
    waitFor:async()=>{
-    if(mode==='login'&&selector==='#run-log-tab')throw Error('private-login-diagnostic');
+    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
-   fill:async()=>{filled++;},press:async()=>{},inputValue:async()=>service,
+   fill:async()=>{filled++;if(selector==='#username'||selector==='#value')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>service,
    click:async()=>{
+    if(selector==='div.loginformbutton')loginSteps.push(selector);
     clicks.push(selector);
     if(selector===confirmButton)confirmed=true;
     if(selector.includes('all2R'))selected=true;
@@ -119,12 +128,26 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   };
   return control;
  };
- const cdp={on:()=>{},send:async()=>{}};
+ const cdp={on:()=>{},send:async()=>{}},events=new EventEmitter(),frame={};
  const page={
   context:()=>context,locator:api,getByRole:(_role:string,{name}:{name:RegExp})=>api(name instanceof RegExp&&name.test('Start Collection')?'start':'other'),
-  goto:async()=>{if(mode==='certificate')throw Error('net::ERR_CERT_AUTHORITY_INVALID: private-info');},
+  goto:async(url:string)=>{
+   visits.push(url);
+   if(mode==='certificate')throw Error('net::ERR_CERT_AUTHORITY_INVALID: private-info');
+   if(mode==='portal'&&visits.length===1){
+    events.emit('response',{request:()=>({isNavigationRequest:()=>true}),frame:()=>frame,url:()=>url,status:()=>404});
+    throw Error('page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at private-url');
+   }
+   return {status:()=>mode==='limited'?429:portal&&visits.length===1?404:200};
+  },
+  waitForTimeout:async(ms:number)=>{loginSteps.push('wait:'+ms);},
+  waitForURL:async(matches:(url:URL)=>boolean)=>{
+   assert.equal(matches(new URL('chrome-error://chromewebdata/')),true);
+   assert.equal(matches(new URL(input.url)),false);
+  },
   url:()=>mode==='foreign'?'https://foreign.invalid':input.url,
-  setDefaultTimeout:()=>{},on:()=>{},bringToFront:async()=>{},close:async()=>{},
+  setDefaultTimeout:()=>{},on:events.on.bind(events),off:events.off.bind(events),mainFrame:()=>frame,
+  bringToFront:async()=>{},close:async()=>{},
   waitForEvent:async()=>{
    if(mode==='authorization-timeout')throw Object.assign(Error('private-timeout'),{name:'TimeoutError'});
    return {suggestedFilename:()=>mode==='wrong-file'?'unrelated.zip':'fixture.zip',url:()=>input.url+'/files',
@@ -137,7 +160,8 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   assert.deepEqual(options.args,expectedArgs);
   return {newContext:async(options:BrowserContextOptions)=>{
    assert.equal(options.acceptDownloads,true);
-   assert.equal(options.ignoreHTTPSErrors,false);
+   assert.equal(options.ignoreHTTPSErrors,expectedArgs.length===0);
+   assert.equal(options.serviceWorkers,'block');
    return context;
   },close:async()=>{closed=true;}};
  });
@@ -146,14 +170,16 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   await collect(input);
   assert.equal(launch.mock.callCount(),1);assert.ok(closed);
   assert.doesNotMatch(JSON.stringify(updates),/test-user|private-|management\.invalid|fixture\.zip/);
-  return {pages,filled,started,clicks,updates,file,states:updates.map(u=>u.state)};
+  return {pages,filled,started,clicks,updates,file,loginSteps,visits,states:updates.map(u=>u.state)};
  }
  return {run,input,launch,controller};
 }
-test('只点击本次任务的下载入口，不代替用户勾选或确认授权',async t=>{
+test('默认兼容自签名管理面，等待登录表单处理密码后只提交一次，仍由用户授权下载',async t=>{
  const {run}=fixture(t,'ok');
  const result=await run();
  assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.visits.length,1);
+ assert.deepEqual(result.loginSteps,['#username','#value','wait:500','div.loginformbutton']);
  assert.ok(result.states.includes('authorization'));
  assert.equal(readFileSync(result.file,'utf8'),'synthetic-data');
  assert.deepEqual(result.clicks,['div.loginformbutton','#run-log-tab','#log-type_radio_1','#show-type_radio_1','.eui_doubleSelect_button_all2R:visible','start','a:visible,button:visible']);
@@ -161,6 +187,28 @@ test('只点击本次任务的下载入口，不代替用户勾选或确认授�
 test('服务端停止时不保存后续结果',async t=>{
  const {run}=fixture(t,'cancelled');
  await assert.rejects(run(),{name:'AbortError'});
+});
+test('日志入口登录前不可用时从同源入口登录一次，再核实运行日志页',async t=>{
+ const {input,run}=fixture(t,'portal');
+ const entry=input.url+'/adminhomeui/index.html#/data-collection';
+ input.url+='/portal?token=private-token#/login';
+ const result=await run();
+ assert.deepEqual(result.visits,[entry,'https://management.invalid/portal#/login',entry]);
+ assert.deepEqual(result.loginSteps,['#username','#value','wait:500','div.loginformbutton']);
+ assert.equal(result.states.at(-1),'downloaded');
+});
+test('回到日志入口仍未登录时整批停止，不把登录首页当作可采集的依据',async t=>{
+ const result=await fixture(t,'expired').run();
+ assert.equal(result.pages,1);assert.equal(result.visits.length,3);
+ assert.deepEqual(result.clicks,['div.loginformbutton']);
+ assert.equal(result.states.filter(s=>s==='failed').length,2);
+ assert.ok(!result.started&&!existsSync(result.file));
+});
+test('采集入口被限流时不切换入口或尝试登录',async t=>{
+ const result=await fixture(t,'limited').run();
+ assert.equal(result.visits.length,1);
+ assert.deepEqual(result.loginSteps,[]);
+ assert.equal(result.states.filter(s=>s==='failed').length,2);
 });
 test('明确的采集时间提示在回读一致时才确认一次',async t=>{
  const result=await fixture(t,'time-prompt').run();
@@ -194,11 +242,21 @@ for(const mode of ['login','certificate','foreign'] as const){
   assert.ok(!result.started&&!existsSync(result.file));
  });
 }
-test('日志采集仍校验证书，仅允许配置的公钥指纹例外',async t=>{
+test('指定公钥指纹时日志采集保留正常证书校验和显式指纹例外',async t=>{
  const pins=[Buffer.alloc(32,1).toString('base64'),Buffer.alloc(32,2).toString('base64')];
  const {run}=fixture(t,'ok',['--ignore-certificate-errors-spki-list='+pins.join(',')]);
  process.env.OPS_OSMU_TLS_SPKI_SHA256=' '+pins.join(', ')+' ';
  assert.equal((await run()).states.at(-1),'downloaded');
+});
+test('显式指纹未能通过证书校验时停止整批，不改用忽略校验的会话',async t=>{
+ const pin=Buffer.alloc(32,3).toString('base64');
+ const {run}=fixture(t,'certificate',['--ignore-certificate-errors-spki-list='+pin]);
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;
+ const result=await run();
+ assert.equal(result.pages,1);
+ assert.deepEqual(result.loginSteps,[]);
+ assert.equal(result.states.filter(s=>s==='failed').length,2);
+ assert.match(result.updates.at(-1)!.message,/证书验证失败/);
 });
 test('拒绝 HTTP 与非法公钥指纹，不启动浏览器',async t=>{
  const {input,launch}=fixture(t,'ok');
