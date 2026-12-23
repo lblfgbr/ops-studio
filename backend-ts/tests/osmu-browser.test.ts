@@ -82,6 +82,9 @@ test('同名服务的汇总行和完整分类都要核实服务边界，不能�
  assert.equal(matchTask([{...rows[0]!,objects:categories.slice(0,2).join('')}],grouped),undefined);
  const unrelated='other-'+categories[0];
  assert.equal(matchTask([{...rows[0]!,objects:unrelated}],{...grouped,names:new Set([unrelated])}),undefined);
+ assert.equal(matchTask([{...rows[0]!,objects:group+'('+group+'-audit)'}],grouped)?.file,'fixture.zip');
+ for(const objects of [group+'(other-audit)',group+'2('+group+'-audit)',group+'-audit',group+'(other)'])
+  assert.equal(matchTask([{...rows[0]!,objects}],grouped),undefined);
 });
 test('服务模式下核对分表汇总行，隔离不同服务、Pod、时段、旧任务及并发任务',()=>{
  const serviceTarget={...target,service:group,names:new Set(categories)};
@@ -157,7 +160,8 @@ const prompts={
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
  'history-page'|'history-expired'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
- 'list-repeated'|'list-delayed'|'list-condensed'|'list-expanded'|'list-mixed'|'list-changed'|'list-partial'|'list-stale'|'list-counter'|'list-query';
+ 'list-repeated'|'list-delayed'|'list-condensed'|'list-expanded'|'list-mixed'|'list-changed'|'list-partial'|'list-stale'|'list-counter'|'list-query'|
+ 'list-five'|'list-five-loading'|'list-five-stats'|'list-five-echo'|'list-five-other'|'list-five-similar'|'list-five-prefix'|'list-five-stale'|'list-five-changed'|'list-five-partial'|'list-five-empty';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -230,6 +234,19 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(mode==='removed-transfer'&&selected&&selector.includes('all2R'))throw Error('private-removed');
     if(mode.startsWith('list-')){
      samples++;
+     if(mode.startsWith('list-five')){
+      if(mode==='list-five-loading'&&samples===1)return {summary:'总计: 0，已选: 01/1',names:[],busy:true};
+      if(samples===(mode==='list-five-loading'?2:1)&&mode!=='list-five-stale')return {summary:'总计: 377，已选: 01/4',names:['private-list']};
+      const summary='总计: 4，已选: '+(selected?mode==='list-five-partial'?'31/1':'41/1':'01/1');
+      if(mode==='list-five-empty'||mode==='list-five-stats'&&selected)return {summary,names:[]};
+      const names=['全选',...['应用日志','访问日志','错误日志','其他日志'].map(v=>group+'（'+v+'）')];
+      if(mode==='list-five-echo')names[0]='搜索词 '+group;
+      if(mode==='list-five-echo'||mode==='list-five-other'||mode==='list-five-changed'&&edits.length)
+       names[4]='private-other（其他日志）';
+      if(mode==='list-five-similar')names[4]=group+'2（其他日志）';
+      if(mode==='list-five-prefix')names[4]=group+'-admin | '+group+'-admin-access-log';
+      return {summary,names};
+     }
      if(samples===1||mode==='list-stale'||mode==='list-delayed'&&samples<6)
       return {summary:'总计: 377，已选: 01/4',names:['private-list'],busy:mode==='list-delayed'&&samples>1};
      const summary=mode==='list-counter'?'总计: 4':'总计: 4，已选: '+(selected?mode==='list-partial'?'31/1':'41/1':'01/1');
@@ -347,7 +364,21 @@ for(const mode of ['list-repeated','list-delayed','list-condensed','list-expande
   {total:4,picked:0,matched:4},{total:4,picked:4,matched:4},{total:4,picked:4,matched:4}
  ]);
 });
+for(const mode of ['list-five','list-five-loading','list-five-stats'] as const)test('列表从 377 项缩小为 4 项，5 行含 4 个目标服务，允许分类格式不同 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ const search={total:4,picked:0,matched:4,rows:5,withService:4};
+ const chosen=mode==='list-five-stats'?{total:4,picked:4,matched:0,rows:0,withService:0}:{...search,picked:4};
+ assert.deepEqual(result.diagnostics.filter(d=>d.code==='filtered_service').map(d=>d.counts),[search,chosen,chosen]);
+});
 for(const [mode,stage,code] of [
+ ['list-five-echo','搜索采集对象','service_mismatch'],['list-five-other','搜索采集对象','service_mismatch'],
+ ['list-five-prefix','搜索采集对象','service_mismatch'],
+ ['list-five-similar','搜索采集对象','service_mismatch'],['list-five-stale','搜索采集对象','search_unfiltered'],
+ ['list-five-changed','核对采集参数','service_mismatch'],['list-five-partial','选择采集对象','count_mismatch'],
+ ['list-five-empty','搜索采集对象','labels_incomplete'],
  ['list-stale','搜索采集对象','search_unfiltered'],['list-mixed','搜索采集对象','service_mismatch'],
  ['list-counter','搜索采集对象','counts_missing'],['list-query','搜索采集对象','search_changed'],
  ['list-partial','选择采集对象','count_mismatch'],['list-changed','核对采集参数','service_mismatch']

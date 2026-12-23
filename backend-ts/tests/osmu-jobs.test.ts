@@ -238,6 +238,29 @@ test('只在搜索、选择和核对阶段写入采集对象统计，逐项排�
   ]);
 });
 
+test('已过滤的服务列表可记录候选标签数，普通成功不记录扩展计数，均不写入行文本',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'osmu-filtered-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const {jobs}=await fixture(t,async({diagnose,update})=>{
+    const counts={total:4,picked:4,matched:0,rows:4,withService:0,rowText:'private-row',labels:['private-service']};
+    diagnose?.(0,'核对采集参数','filtered_service',counts);
+    diagnose?.(0,'核对采集参数','success',counts);
+    diagnose?.(0,'提交采集任务','filtered_service',counts);
+    Reflect.set(counts,'rows','private-row');
+    Reflect.set(counts,'withService','4');
+    diagnose?.(0,'选择采集对象','filtered_service',counts);
+    update(0,'skipped','没有日志');
+  },new FileLogs(root));
+  const job=await finished(jobs,jobs.start(input).id);
+  const raw=await readFile(join(root,'osmu',job.id+'.jsonl'),'utf8');
+  assert.doesNotMatch(raw,/private|rowText|labels/);
+  const entries=raw.trim().split('\n').map((line):Record<string,unknown>=>JSON.parse(line));
+  const basic={total:4,picked:4,matched:0};
+  assert.deepEqual(entries.filter(entry=>entry.item===1).map(entry=>entry.counts),[
+    {...basic,rows:4,withService:0},basic,undefined,basic
+  ]);
+});
+
 test('容器采集遇到目录错误时记录失败阶段，不启动浏览器也不泄露路径',async t=>{
   const entries:unknown[]=[];
   let calls=0;
