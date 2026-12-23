@@ -19,38 +19,40 @@ function current(id){
  return posting.get(id)??checking.get(id)??records?.get(id);
 }
 
+function channelKeys(button){
+ const names=button.parentElement.dataset.kind==='build'?['ssh']:Object.keys(channels);
+ return names.map(name=>button.dataset.probeOpen+'/'+name);
+}
+
+function stateOf(row){
+ return row?.state??(records?'unavailable':'loading');
+}
+
+const displayLabels={...labels,unavailable:'读取失败',loading:'读取中'};
+
 function update(button){
- const row=current(button.dataset.probeOpen);
- const state=row?.state??(records?'unavailable':'loading');
- const label=row?labels[state]:records?'读取失败':'读取中';
- const at=row?.lastCheckedAt;
+ const keys=channelKeys(button),rows=keys.map(current),states=rows.map(stateOf);
+ const failed=states.filter(state=>state==='paused').length;
+ const active=['paused','unavailable','loading','running','pending'].find(value=>states.includes(value));
+ const state=active??(states.includes('healthy')&&!rows.some(row=>row?.requiresHttps)?'healthy':'unconfigured');
+ const label=failed?failed+' 项异常':displayLabels[state];
  button.dataset.state=state;
- button.disabled=!row||(state==='unconfigured'&&!row.requiresHttps);
- button.title=button.dataset.label+' · '+label+(at?' · '+format(at):'')+
-  (button.disabled?'':'，点击查看详情');
- button.setAttribute('aria-label',button.title);
- button.querySelector('.env-probe-state').textContent=label;
- let time=button.querySelector('time');
- if(!at){time?.remove();return;}
- if(!time){
-  time=document.createElement('time');
-  button.append(time);
- }
- const date=new Date(at);
- time.dateTime=at;
- time.textContent=date.toTimeString().slice(0,5);
+ button.disabled=!rows.some(Boolean);
+ button.textContent=label;
+ button.title=keys.map((id,i)=>channels[id.split('/')[1]]+' · '+displayLabels[states[i]]).join('，');
+ button.setAttribute('aria-label',label+'，查看探测详情。'+button.title);
 }
 
 function paint(){
  if(!table?.isConnected)return;
- table.querySelectorAll('[data-probe-open]').forEach(update);
- // Keep the legacy architecture test separate from a running SSH probe.
- const running=table.querySelectorAll('[data-channel="ssh"][data-state="running"]');
+ // A paused web login can take precedence over an active SSH probe in the summary.
  const blocked=new Set();
- for(const cell of running){
-  blocked.add(cell.closest('.environment-row').querySelector('[data-test-environment]'));
+ for(const button of table.querySelectorAll('[data-probe-open]')){
+  update(button);
+  if(current(button.dataset.probeOpen+'/ssh')?.state==='running')
+   blocked.add(button.closest('.environment-row').querySelector('[data-test-environment]'));
  }
- if(running.length)blocked.add(document.querySelector('[data-test-all]'));
+ if(blocked.size)blocked.add(document.querySelector('[data-test-all]'));
  for(const button of document.querySelectorAll('[data-probe-blocked]')){
   if(!blocked.has(button)){
    button.disabled=false;
@@ -69,10 +71,8 @@ function paint(){
 function schedule(){
  clearTimeout(timer);
  if(!table?.isConnected||document.hidden)return;
- const running=Array.from(table.querySelectorAll('[data-probe-open]')).some(button=>{
-  const id=button.dataset.probeOpen;
-  return !posting.has(id)&&records?.get(id)?.state==='running';
- });
+ const running=Array.from(table.querySelectorAll('[data-probe-open]')).some(button=>
+  channelKeys(button).some(id=>!posting.has(id)&&records?.get(id)?.state==='running'));
  timer=setTimeout(refresh,running?3000:60000);
 }
 
@@ -92,11 +92,10 @@ async function refresh(){
   records=new Map(confirmed);
  }
  confirmed.clear();
- if(pop){
-  const id=anchor.dataset.probeOpen,previous=checking.get(id),row=records.get(id);
-  if(previous&&row&&row.state!=='running'&&row.lastCheckedAt===previous.lastCheckedAt)
-   pop.querySelector('[role=status]').textContent=previous.notice;
-  else pop.querySelector('[role=status]').textContent='';
+ for(const line of pop?.querySelectorAll('[data-el-key]')??[]){
+  const id=line.dataset.elKey,previous=checking.get(id),row=records.get(id);
+  line.querySelector('[role=status]').textContent=previous&&row&&row.state!=='running'&&
+   row.lastCheckedAt===previous.lastCheckedAt?previous.notice:'';
  }
  checking.clear();
  paint();
@@ -161,18 +160,27 @@ function legacyBusy(row){
 }
 
 function details(){
- const row=current(anchor.dataset.probeOpen);
- if(!row||anchor.disabled)return close();
- pop.querySelector('.env-probe-time').textContent='上次探测　'+format(row.lastCheckedAt);
- const reason=pop.querySelector('.env-probe-error');
- reason.hidden=row.state!=='paused'&&!row.requiresHttps;
- reason.textContent=reason.hidden?'':row.message;
- const footer=pop.querySelector('footer');
- footer.dataset.state=row.state;
- footer.querySelector('.env-probe-state').textContent=row.state==='paused'?'失败 · 已暂停':labels[row.state];
- const button=pop.querySelector('[data-env-probe]');
- button.textContent=row.state==='running'?'探测中…':'重新探测';
- button.disabled=row.state==='running'||!row.configured||!!row.requiresHttps||legacyBusy(row);
+ if(anchor.disabled||!anchor.isConnected)return close();
+ for(const line of pop.querySelectorAll('[data-el-key]')){
+  const row=current(line.dataset.elKey),state=stateOf(row);
+  line.dataset.state=state;
+  line.querySelector('.el-status').textContent=state==='paused'?'失败 · 已暂停':displayLabels[state];
+  const time=line.querySelector('time');
+  if(row?.lastCheckedAt){
+   time.dateTime=row.lastCheckedAt;
+   time.textContent='上次探测　'+format(row.lastCheckedAt);
+  }else{
+   time.removeAttribute('datetime');
+   time.textContent='';
+  }
+  const reason=line.querySelector('.el-reason');
+  reason.hidden=state!=='paused'&&!row?.requiresHttps;
+  reason.textContent=reason.hidden?'':row.message;
+  const button=line.querySelector('[data-env-probe]');
+  button.textContent=state==='running'?'探测中…':'重新探测';
+  button.hidden=!row?.configured||!!row.requiresHttps||state==='unconfigured';
+  button.disabled=button.hidden||state==='running'||legacyBusy(row);
+ }
  position();
 }
 
@@ -185,11 +193,18 @@ function show(button){
  pop.className='env-probe-pop';
  pop.setAttribute('role','dialog');
  pop.setAttribute('aria-labelledby','env-probe-label');
- pop.innerHTML='<header><strong id="env-probe-label"></strong><button type="button" aria-label="关闭" data-probe-close>×</button></header>'+
-  '<div class="env-probe-time"></div><div class="env-probe-error"></div><div role="status"></div>'+
-  '<footer><span class="env-probe-state" aria-live="polite"></span><button type="button" class="button primary small" data-env-probe></button></footer>';
- pop.querySelector('strong').textContent=anchor.closest('.environment-row').querySelector('strong').textContent+' · '+anchor.dataset.label;
- pop.querySelector('[data-env-probe]').dataset.envProbe=anchor.dataset.probeOpen;
+ pop.innerHTML='<header><strong id="env-probe-label"></strong><button type="button" aria-label="关闭" data-probe-close>×</button></header>';
+ pop.querySelector('strong').textContent=anchor.closest('.environment-row').querySelector('strong').textContent+' · 探测详情';
+ for(const id of channelKeys(button)){
+  const line=document.createElement('div'),label=channels[id.split('/')[1]];
+  line.className='el-line';
+  line.dataset.elKey=id;
+  line.innerHTML='<div><b>'+label+'</b><span class="el-status" aria-live="polite"></span><time></time></div>'+
+   '<button type="button" aria-label="重新探测'+label+'" data-env-probe></button>'+
+   '<div class="el-reason"></div><div role="status"></div>';
+  line.querySelector('button').dataset.envProbe=id;
+  pop.append(line);
+ }
  document.body.append(pop);
  details();
  pop?.querySelector('[data-probe-close]').focus({preventScroll:true});
@@ -203,7 +218,7 @@ function click(event){
  if(event.target.closest('[data-probe-close]'))return close(true);
  const action=event.target.closest('[data-env-probe]');
  if(!action||action.disabled)return;
- pop.querySelector('[role=status]').textContent='';
+ action.closest('[data-el-key]').querySelector('[role=status]').textContent='';
  void probe(action.dataset.envProbe);
 }
 
@@ -219,18 +234,12 @@ export function mountEnvironmentProbes(){
  if(!table)checking.clear();
  if(!table)return;
  for(const slot of table.querySelectorAll('[data-env-probes]')){
-  for(const [channel,label] of Object.entries(channels)){
-   if(slot.dataset.kind==='build'&&channel!=='ssh')continue;
-   const button=document.createElement('button');
-   button.type='button';
-   button.dataset.channel=channel;
-   button.dataset.label=label;
-   button.dataset.probeOpen=slot.dataset.envProbes+'/'+channel;
-   button.setAttribute('aria-haspopup','dialog');
-   button.setAttribute('aria-expanded','false');
-   button.innerHTML='<span class="env-probe-state"></span>';
-   slot.append(button);
-  }
+  const button=document.createElement('button');
+  button.type='button';
+  button.dataset.probeOpen=slot.dataset.envProbes;
+  button.setAttribute('aria-haspopup','dialog');
+  button.setAttribute('aria-expanded','false');
+  slot.append(button);
  }
  paint();
  void refresh();

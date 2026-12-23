@@ -94,7 +94,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     // The summary must not expose login parameters from a saved URL.
     const path = parsed.pathname === '/' ? '' : parsed.pathname
     const safeAddress = parsed.origin + path
-    const displayAddress = parsed.hostname === environment.ip ? (parsed.port ? ':' + parsed.port : '同 SSH 主机') + path : safeAddress
+    const displayAddress = parsed.protocol === 'https:' ? parsed.host + path : safeAddress
     const content = '<a href="' + escapeHtml(safeAddress) + '" title="' + escapeHtml(safeAddress) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(displayAddress) + '</a>'
     return '<span><b>' + label + '</b>' + content + '</span>'
   }
@@ -126,6 +126,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
   }
 
   const openEnvironmentRows = new Set()
+  const deletingEnvironments = new Set()
   environmentTable = function () {
     const items = visibleEnvironments()
     const locked = selectedReleaseVersion().locked
@@ -136,33 +137,36 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     const build = state.resourceType === 'build'
     const rowClass = 'environment-row env-compact' + (build ? ' only-ssh' : '')
     const disabled = locked || state.batch || testTokens.size ? ' disabled' : ''
-    const head = '<div class="' + rowClass + ' head"><span>环境</span><span>后台 SSH</span>'
-      + (build ? '' : '<span>业务面</span><span>管理面</span>') + '<span style="text-align:right">操作</span></div>'
+    const head = '<div class="' + rowClass + ' head"><span>环境 / SSH</span><span>工作路径</span>'
+      + (build ? '' : '<span>业务面</span><span>管理面</span>') + '<span>探测状态</span><span style="text-align:right">操作</span></div>'
+    const rootSelections = new Map(Array.from(document.querySelectorAll('[data-test-user]'))
+      .filter(select => select.value === 'ROOT').map(select => [select.dataset.testUser, select.dataset.testTarget]))
     const rows = items.map(item => {
       const open = openEnvironmentRows.has(item.id)
       const name = '<div class="environment-row-name"><strong title="' + escapeHtml(item.name) + '">' + escapeHtml(item.name)
         + '</strong><span class="mono">' + escapeHtml(item.ip) + ':' + escapeHtml(item.port) + '</span></div>'
       const probes = '<div class="env-probes" data-env-probes="' + item._apiId + '" data-kind="' + item.type + '"></div>'
-      const actions = '<div class="env-quick"><button type="button" data-edit-environment="' + item.id + '"' + disabled + '>编辑</button>'
-        + '<button type="button" data-env-expand="' + item.id + '" aria-controls="extra-' + item.id + '" aria-expanded="' + open + '">'
-        + (open ? '收起' : '详情') + '</button></div>'
-      const meta = '<div class="env-meta"><span class="environment-kind-icon">' + (container ? '容' : build ? '构' : '虚')
-        + '</span><div><strong>' + architectureLabel(item.architecture) + ' · ' + escapeHtml(item.user)
-        + '</strong><span class="environment-cell-copy mono">' + escapeHtml(item.workdir) + '</span></div></div>'
-      const entries = build ? '' : '<div class="container-entry-list">' + compactServiceEntry(item, 'businessPlane', '业务面')
-        + compactServiceEntry(item, 'managementPlane', '管理面') + '</div>'
+      const path = '<div class="el-path"><span class="mono">' + escapeHtml(item.workdir || '—') + '</span><small>' + architectureLabel(item.architecture) + ' · ' + escapeHtml(item.user) + '</small></div>'
+      const entries = build ? '' : '<div class="el-entry">' + compactServiceEntry(item, 'businessPlane', '业务面') + '</div><div class="el-entry">' + compactServiceEntry(item, 'managementPlane', '管理面') + '</div>'
       const manual = '<div><span>SSH 测试　</span>' + environmentStatus(item)
         + '<span class="environment-cell-copy">' + escapeHtml(item.lastTest) + ' · ' + escapeHtml(item.latency) + '</span></div>'
+      const target = item.ip + ':' + item.port
+      const rootOption = !item.rootPasswordConfigured ? ' disabled' : rootSelections.get(item.id) === target ? ' selected' : ''
       const userSelector = container
-        ? '<select class="environment-filter compact" data-test-user="' + item.id + '" aria-label="测试账号"><option value="SOPUSER">sopuser</option><option value="ROOT" ' + (item.rootPasswordConfigured ? '' : 'disabled') + '>root' + (item.rootPasswordConfigured ? '' : '（未配置）') + '</option></select>'
+        ? '<select class="environment-filter compact" data-test-user="' + item.id + '" data-test-target="' + escapeHtml(target) + '" aria-label="测试账号"' + disabled + '>'
+          + '<option value="SOPUSER">sopuser</option><option value="ROOT"' + rootOption + '>root'
+          + (item.rootPasswordConfigured ? '' : '（未配置）') + '</option></select>'
         : ''
       const credentials = container || build ? '<button class="button small ghost" data-toggle-container-details="' + item.id + '" aria-expanded="false">查看账号</button>' : ''
-      const tools = '<div class="environment-actions">' + userSelector
-        + '<button class="button small" data-test-environment="' + item.id + '"' + disabled + '>测试连接</button>' + credentials
-        + '<select class="environment-filter" data-more-environment="' + item.id + '" aria-label="更多操作"' + disabled + '>'
-        + '<option value="">更多</option><option value="copy">复制 SSH 命令</option><option value="delete">删除环境</option></select></div>'
-      const extra = '<div class="env-extra" id="extra-' + item.id + '"' + (open ? '' : ' hidden') + '>' + meta + entries + manual + tools + '</div>'
-      return '<div class="' + rowClass + '">' + name + probes + actions + extra + '</div>'
+      const actions = '<div class="env-quick">' + userSelector
+        + '<button type="button" class="el-test" data-test-environment="' + item.id + '"' + disabled + '>' + (testTokens.has(item.id) ? '测试中…' : '测试连接') + '</button>'
+        + '<span class="el-actions"><button type="button" data-edit-environment="' + item.id + '"' + disabled + '>编辑</button>'
+        + '<button type="button" data-env-expand="' + item.id + '" aria-controls="extra-' + item.id + '" aria-expanded="' + open + '">' + (open ? '收起' : '详情') + '</button>'
+        + '<button type="button" data-delete-environment="' + item.id + '"' + (deletingEnvironments.has(item.id) ? ' disabled' : disabled) + '>删除</button></span></div>'
+      const tools = '<div class="environment-actions">' + credentials
+        + '<button type="button" class="button small ghost" data-copy-environment="' + item.id + '"' + disabled + '>复制 SSH 命令</button></div>'
+      const extra = '<div class="env-extra" id="extra-' + item.id + '"' + (open ? '' : ' hidden') + '>' + manual + tools + '</div>'
+      return '<div class="' + rowClass + '">' + name + path + entries + probes + actions + extra + '</div>'
     }).join('')
     return '<div class="environment-table">' + head + rows + '</div>'
   }
@@ -185,7 +189,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
   async function loadResources(initial = false) {
     try {
       const result = await Promise.all([request('/api/release-versions'), request('/api/environments')])
-      releaseVersions.splice(0, releaseVersions.length, ...result[0].map(item => ({id: 'dbv-' + item.id, _apiId: item.id, code: item.code, name: item.name, locked: false})))
+      releaseVersions.splice(0, releaseVersions.length, ...result[0].map(item => ({id: 'dbv-' + item.id, _apiId: item.id, code: item.code, name: item.name, locked: item.locked === true})))
       environments.splice(0, environments.length, ...result[1].map(mapEnvironment))
       if (releaseVersions.length && !releaseVersions.some(item => item.id === state.resourceVersion)) state.resourceVersion = releaseVersions[0].id
       if (initial && releaseVersions.length && state.platformDomain === 'environments' && state.resourceType !== 'build') {
@@ -219,7 +223,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     render(false)
     try {
       const result = await request('/api/environments/' + environment._apiId + '/connection-test', {method: 'POST', body: JSON.stringify({user})})
-      environment.architecture = result.architecture || ''
+      environment.architecture = (result.architecture || '').toLowerCase()
       environment._version = result.version ?? environment._version
       environment.status = statusMap[result.status]
       environment.lastTest = '刚刚'
@@ -245,7 +249,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       try {
         const user = selectedSshUser(environment)
         const result = await request('/api/environments/' + environment._apiId + '/connection-test', {method: 'POST', body: JSON.stringify({user})})
-        environment.architecture = result.architecture || ''
+        environment.architecture = (result.architecture || '').toLowerCase()
         environment._version = result.version ?? environment._version
         environment.status = statusMap[result.status]
         environment.lastTest = '刚刚'
@@ -340,13 +344,25 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       showToast('环境数据尚未从后端加载')
       return
     }
-    if (!(await studioConfirm('确定删除“' + environment.name + '”吗？删除后无法恢复。'))) return
+    const id = environment.id
+    if (deletingEnvironments.has(id) || selectedReleaseVersion()?.locked) return
+    const deleteButton = () => document.querySelector('[data-delete-environment="' + id + '"]')
+    deletingEnvironments.add(id)
     try {
+      if (!(await studioConfirm('确定删除“' + environment.name + '”吗？删除后无法恢复。'))) return
+      const button = deleteButton()
+      if (!button || !environments.includes(environment) || testTokens.size || state.batch || selectedReleaseVersion()?.locked) return
+      button.disabled = true
       await request('/api/environments/' + environment._apiId, {method: 'DELETE'})
+      openEnvironmentRows.delete(id)
       await loadResources()
       showToast('环境已删除')
     } catch (error) {
       showToast(error.message || '删除失败')
+    } finally {
+      deletingEnvironments.delete(id)
+      const button = deleteButton()
+      if (button) button.disabled = Boolean(selectedReleaseVersion()?.locked || state.batch || testTokens.size)
     }
   }
 
@@ -446,7 +462,7 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       await copyToClipboard(value)
       showToast(message)
     } catch {
-      showToast('复制失败，请手动复制：' + value)
+      showToast('复制失败，请手动复制：' + value, true)
     }
   }
 
