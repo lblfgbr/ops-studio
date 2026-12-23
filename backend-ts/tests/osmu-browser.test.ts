@@ -66,7 +66,7 @@ const prompts={
  'interactive':'Some logs are outside this time range.',
  'empty-prompt':'该时间范围内没有日志'
 };
-type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited';
+type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -94,7 +94,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    count:async()=>selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
     if(selector===confirmButton)return !!message&&started&&!confirmed;
-    if(selector==='#run-log-tab')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton');
+    if(selector==='#run-log-tab')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton:visible');
     if(selector.startsWith('#username:visible'))return mode==='login';
     return true;
    },
@@ -102,9 +102,11 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if((mode==='login'||mode==='expired')&&selector==='#run-log-tab')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
-   fill:async()=>{filled++;if(selector==='#username'||selector==='#value')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>service,
+   fill:async()=>{filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>service,
    click:async()=>{
-    if(selector==='div.loginformbutton')loginSteps.push(selector);
+    if(selector==='div.loginformbutton'||selector==='div.loginformbutton:visible'&&mode==='ambiguous')
+     throw Error('strict mode violation');
+    if(selector==='div.loginformbutton:visible')loginSteps.push(selector);
     clicks.push(selector);
     if(selector===confirmButton)confirmed=true;
     if(selector.includes('all2R'))selected=true;
@@ -174,15 +176,22 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  }
  return {run,input,launch,controller};
 }
-test('默认兼容自签名管理面，等待登录表单处理密码后只提交一次，仍由用户授权下载',async t=>{
+test('自签名管理面有隐藏的同名登录按钮时，只点击一次可见按钮，仍由用户授权下载',async t=>{
  const {run}=fixture(t,'ok');
  const result=await run();
  assert.equal(result.states.at(-1),'downloaded');
  assert.equal(result.visits.length,1);
- assert.deepEqual(result.loginSteps,['#username','#value','wait:500','div.loginformbutton']);
+ assert.deepEqual(result.loginSteps,['#username:visible','#value:visible','wait:500','div.loginformbutton:visible']);
  assert.ok(result.states.includes('authorization'));
  assert.equal(readFileSync(result.file,'utf8'),'synthetic-data');
- assert.deepEqual(result.clicks,['div.loginformbutton','#run-log-tab','#log-type_radio_1','#show-type_radio_1','.eui_doubleSelect_button_all2R:visible','start','a:visible,button:visible']);
+ assert.deepEqual(result.clicks,['div.loginformbutton:visible','#run-log-tab','#log-type_radio_1','#show-type_radio_1','.eui_doubleSelect_button_all2R:visible','start','a:visible,button:visible']);
+});
+test('两个登录按钮同时可见时停止采集，不盲选或重试',async t=>{
+ const result=await fixture(t,'ambiguous').run();
+ assert.equal(result.states.at(-1),'failed');
+ assert.deepEqual(result.clicks,[]);
+ assert.equal(result.visits.length,1);
+ assert.ok(!result.started);
 });
 test('服务端停止时不保存后续结果',async t=>{
  const {run}=fixture(t,'cancelled');
@@ -194,13 +203,13 @@ test('日志入口登录前不可用时从同源入口登录一次，再核实�
  input.url+='/portal?token=private-token#/login';
  const result=await run();
  assert.deepEqual(result.visits,[entry,'https://management.invalid/portal#/login',entry]);
- assert.deepEqual(result.loginSteps,['#username','#value','wait:500','div.loginformbutton']);
+ assert.deepEqual(result.loginSteps,['#username:visible','#value:visible','wait:500','div.loginformbutton:visible']);
  assert.equal(result.states.at(-1),'downloaded');
 });
 test('回到日志入口仍未登录时整批停止，不把登录首页当作可采集的依据',async t=>{
  const result=await fixture(t,'expired').run();
  assert.equal(result.pages,1);assert.equal(result.visits.length,3);
- assert.deepEqual(result.clicks,['div.loginformbutton']);
+ assert.deepEqual(result.clicks,['div.loginformbutton:visible']);
  assert.equal(result.states.filter(s=>s==='failed').length,2);
  assert.ok(!result.started&&!existsSync(result.file));
 });

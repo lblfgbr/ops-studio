@@ -309,7 +309,7 @@ const site='https://test.invalid',custom=site+'/app',admin=site+'/adminhomeui/in
 const login=site+'/login',home=site+'/home';
 type WebPage={
  url?:string;entry?:string;landing?:string;form?:boolean;marker?:string;notice?:string;
- status?:number;entries?:(number|'incomplete')[];navigationError?:string;landingStatus?:number;
+ buttons?:boolean[];status?:number;entries?:(number|'incomplete')[];navigationError?:string;landingStatus?:number;
 };
 
 function webFixture(t:TestContext){
@@ -328,16 +328,23 @@ function webFixture(t:TestContext){
  const events=new EventEmitter(),frame={};
  let submitted=false;
  const locator=(selector:string)=>{
+  const checkButtons=()=>{
+   if(!selector.startsWith('div.loginformbutton'))return;
+   const matches=(current.buttons??[true]).filter(visible=>visible||!selector.endsWith(':visible'));
+   if(matches.length!==1)throw Error('strict mode violation');
+  };
   const control={
    selector,or:(alt:{selector:string})=>locator(selector===current.marker?selector:alt.selector),
    first:()=>control,filter:({hasText}:{hasText:RegExp})=>locator(hasText.test('退出登录')?'logout':'other'),
    fill:async(value:string)=>{actions.push(selector+':'+value);},
    click:async()=>{
+    checkButtons();
     actions.push(selector);submitted=true;
     events.emit('response',{request:()=>({isNavigationRequest:()=>true}),frame:()=>frame,status:()=>current.landingStatus??200});
    },
    waitFor:async()=>{
-    if(selector==='#value'&&current.entries?.[visited.length-1]==='incomplete')throw Error('private-diagnostic');
+    checkButtons();
+    if(selector==='#value:visible'&&current.entries?.[visited.length-1]==='incomplete')throw Error('private-diagnostic');
    },
    isVisible:async()=>selector.startsWith('#username')?!!current.form:selector===current.marker,
    innerText:async()=>current.notice??'首页'
@@ -364,7 +371,7 @@ function webFixture(t:TestContext){
   const ok=await probeWebLogin({channel,url:input.url??custom+'?token=secret#hash',username:'test-user',password:'secret',
    signal:new AbortController().signal},reason=>reasons.push(reason));
   assert.deepEqual({ok,reasons},{ok:expected==='success',reasons:expected==='success'?[]:[expected]});
-  const attempt=['#username:test-user','#value:secret','wait:500','div.loginformbutton'];
+  const attempt=['#username:visible:test-user','#value:visible:secret','wait:500','div.loginformbutton:visible'];
   assert.deepEqual(actions.slice(0,4),submitted?attempt:[]);
   assert.ok(actions.slice(4).every(step=>step==='wait:500'));
   return {visited:[...visited],polls:actions.length-4,submitted};
@@ -391,6 +398,19 @@ test('管理面和业务面均从指定路径查找完整表单，缺失时依�
   assert.equal(fromLogin.polls,2);
  }
  assert.equal(closed(),launch.mock.callCount());
+});
+
+test('两个登录按钮只匹配唯一可见项，两个都可见时不提交凭据',async t=>{
+ const {probe}=webFixture(t);
+ for(const channel of ['management','business'] as const){
+  for(const buttons of [[false,true],[true,false]]){
+   const result=await probe({buttons,url:site,marker:'#run-log-tab:visible'},'success',channel);
+   assert.deepEqual(result.visited,[admin]);
+   assert.ok(result.submitted);
+  }
+  const ambiguous=await probe({buttons:[true,true],url:site},'web_form',channel);
+  assert.ok(!ambiguous.submitted);
+ }
 });
 
 test('探测提交后必须确认同源落地且表单已消失，认证失败和超时均不换入口重试',async t=>{
