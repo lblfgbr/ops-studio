@@ -64,7 +64,7 @@ export async function createApp(config: Config) {
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
-  app.decorate('osmu',osmuRoutes(app,store,environments,dirname(config.database)));
+  app.decorate('osmu',osmuRoutes(app,store,environments,dirname(config.database),undefined,logs));
   environmentProbeRoutes(app,store,environments,ssh);
   issueRoutes(app,store,undefined,logs);
   return app;

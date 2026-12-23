@@ -91,7 +91,7 @@ test('成功、失败和无日志按已绑定的行判断，不采用全表最�
  assert.equal(history([[['状态','文件名'],['成功','wrong.zip']]]),undefined);
 });
 
-const confirmButton='#testid-create-task-2nd-confirm-dialog-ok-btn';
+const confirmButton='#testid-create-task-2nd-confirm-dialog-ok-btn:visible';
 const prompts={
  'time-prompt':'部分日志可能不在采集时间范围内，是否继续？',
  'changed-time':'Some logs are outside this time range.',
@@ -100,7 +100,8 @@ const prompts={
  'interactive':'Some logs are outside this time range.',
  'empty-prompt':'该时间范围内没有日志'
 };
-type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error';
+type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
+ 'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const root=mkdtempSync(join(tmpdir(),'osmu-browser-')),temp=join(root,'download.tmp'),file=join(root,'0.zip');
  writeFileSync(temp,'synthetic-data');
@@ -112,6 +113,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  });
  const updates:{index:number;state:string;message:string}[]=[],clicks:string[]=[],loginSteps:string[]=[];
  const visits:string[]=[];
+ const diagnostics:{index:number;stage:string;code:string}[]=[];
  const edits:string[]=[];
  const grouped=mode==='service-mode'||mode==='default-range';
  const portal=mode==='portal'||mode==='expired';
@@ -122,6 +124,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   url:'https://management.invalid',username:target.username,password:'private-password',
   services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[grouped?group:service],
   start,end,path:()=>file,signal:controller.signal,
+  diagnose:(index,stage,code)=>diagnostics.push({index,stage,code}),
   update:(index,state,message)=>updates.push({index,state,message})
  };
  const api=(selector:string)=>{
@@ -130,21 +133,30 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(mode==='picker-error')throw Error('private-picker');
     edits.push(value);
    },press:async(key:string)=>edits.push(key)}),
-   first:()=>control,or:()=>control,isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
-   count:async()=>selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
+   first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
+   isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
+   count:async()=>mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
+    selector==='input.eui-datepicker-input:visible'?2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
-    if(selector==='#show-type_radio_1')return !grouped;
+    if(selector==='#show-type_radio_1:visible')return !grouped;
     if(selector===confirmButton)return !!message&&started&&!confirmed;
-    if(selector==='#run-log-tab')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton:visible');
+    if(selector==='#run-log-tab:visible')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton:visible');
     if(selector.startsWith('#username:visible'))return mode==='login';
     return true;
    },
    waitFor:async()=>{
-    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab')throw Error('private-login-diagnostic');
+    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
-   fill:async()=>{filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);},press:async()=>{},inputValue:async()=>grouped?group:service,
+   fill:async()=>{
+    if(mode==='search-timeout'&&selector.startsWith('input.eui_searchInput'))
+     throw Object.assign(Error('private-form '+input.password),{name:'TimeoutError'});
+    filled++;if(selector==='#username:visible'||selector==='#value:visible')loginSteps.push(selector);
+   },press:async()=>{},inputValue:async()=>grouped?group:service,
    click:async()=>{
+    if(selector==='#log-type_radio_1:visible'&&mode==='two-radios')throw Error('strict mode violation: private-dom '+input.url);
+    if(selector==='start'&&mode==='blocked')throw Object.assign(Error('private-dialog intercepts pointer events'),{name:'TimeoutError'});
+    if(selector==='start'&&mode==='unknown')throw Error('private-error '+input.password);
     if(selector==='div.loginformbutton'||selector==='div.loginformbutton:visible'&&mode==='ambiguous')
      throw Error('strict mode violation');
     if(selector==='div.loginformbutton:visible')loginSteps.push(selector);
@@ -154,10 +166,14 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(selector==='start'){started=true;if(mode==='cancelled')controller.abort();}
    },
    allTextContents:async()=>message&&started&&!confirmed?[message]:[],
-   evaluate:async()=>grouped?{summary:'总计: 4，已选: '+(selected?'41/1':'01/1'),names:categories}
-    :{summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]},
+   evaluate:async()=>{
+    if(mode==='removed-transfer'&&selected&&selector.includes('all2R'))throw Error('private-removed');
+    return grouped?{summary:'总计: 4，已选: '+(selected?'41/1':'01/1'),names:categories}
+     :{summary:'Total records: '+(mode==='empty'?0:1)+' Selected: '+(selected&&mode!=='selection'?1:0),names:[pod]};
+   },
    evaluateAll:async()=>{
     if(selector==='table:visible'){
+     if(mode==='history-changed'&&started)throw Error('Execution context was destroyed, private-url');
      if(grouped){
       const task=[...euiRow];
       if(mode==='default-range')task[2]='2026-12-23 05:19:28 至 2026-12-23 07:19:28';
@@ -198,9 +214,14 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   setDefaultTimeout:()=>{},on:events.on.bind(events),off:events.off.bind(events),mainFrame:()=>frame,
   bringToFront:async()=>{},close:async()=>{},isClosed:()=>false,
   waitForEvent:async()=>{
+   if(mode==='window-closed')throw Error('Target page, context or browser has been closed private-info');
    if(mode==='authorization-timeout')throw Object.assign(Error('private-timeout'),{name:'TimeoutError'});
    return {suggestedFilename:()=>mode==='wrong-file'?'unrelated.zip':'fixture.zip',url:()=>input.url+'/files',
-    cancel:async()=>{},path:async()=>temp,delete:async()=>{}};
+    cancel:async()=>{},path:async()=>{
+     if(mode==='disk-full')throw Object.assign(Error('private-local-path'),{code:'ENOSPC'});
+     if(mode==='download-error')throw Error('download.path: private-diagnostic');
+     return temp;
+    },delete:async()=>{}};
   }
  };
  const context={newPage:async()=>{pages++;return page;},newCDPSession:async()=>cdp,route:async()=>{},routeWebSocket:async()=>{}};
@@ -218,16 +239,36 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  async function run(){
   await collect(input);
   assert.equal(launch.mock.callCount(),1);assert.ok(closed);
-  assert.doesNotMatch(JSON.stringify(updates),/test-user|private-|management\.invalid|fixture\.zip/);
-  return {pages,filled,started,clicks,updates,file,loginSteps,visits,edits,states:updates.map(u=>u.state)};
+  assert.doesNotMatch(JSON.stringify({updates,diagnostics}),/test-user|private-|management\.invalid|fixture\.zip/);
+  return {pages,filled,started,clicks,updates,file,loginSteps,visits,edits,diagnostics,states:updates.map(u=>u.state)};
  }
  return {run,input,launch,controller};
 }
+for(const [mode,stage,code] of [
+ ['two-radios','选择服务日志','multiple_matches'],['blocked','提交采集任务','blocked'],
+ ['search-timeout','搜索采集对象','timeout'],['history-changed','等待采集完成','navigating'],
+ ['window-closed','等待下载授权','closed'],['disk-full','保存日志包','disk_full'],
+ ['download-error','保存日志包','download_failed'],['unknown','提交采集任务','unexpected']
+] as const)test('采集异常只保留出错阶段和固定原因，不透出原始页面或路径 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.equal(result.states.at(-1),'failed');
+ assert.ok(result.updates.at(-1)?.message.includes(stage));
+ assert.deepEqual(result.diagnostics.at(-1),{index:0,stage,code});
+ assert.ok(!existsSync(result.file));
+ assert.ok(result.clicks.filter(s=>s==='start').length<=1);
+});
+test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选对象',async t=>{
+ const result=await fixture(t,'removed-transfer').run();
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.equal(result.clicks.filter(s=>s.includes('all2R')).length,1);
+ assert.ok(result.diagnostics.some(event=>event.code==='pod_mode'));
+ assert.deepEqual(result.diagnostics.at(-1),{index:0,stage:'保存日志包',code:'success'});
+});
 test('无 Pod 切换时从四项服务日志找到本次汇总任务，并使用焦点切换提交两个时间',async t=>{
  const result=await fixture(t,'service-mode').run();
  assert.equal(result.states.at(-1),'downloaded');
  assert.deepEqual(result.edits,[start,'Tab',end,'Tab']);
- assert.ok(!result.clicks.includes('#show-type_radio_1'));
+ assert.ok(!result.clicks.includes('#show-type_radio_1:visible'));
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
 });
 for(const mode of ['readonly','picker-error'] as const)test('时间控件等待人工校准，核验通过后只提交一次 · '+mode,async t=>{
@@ -252,7 +293,7 @@ test('自签名管理面有隐藏的同名登录按钮时，只点击一次可�
  assert.deepEqual(result.loginSteps,['#username:visible','#value:visible','wait:500','div.loginformbutton:visible']);
  assert.ok(result.states.includes('authorization'));
  assert.equal(readFileSync(result.file,'utf8'),'synthetic-data');
- assert.deepEqual(result.clicks,['div.loginformbutton:visible','#run-log-tab','#log-type_radio_1','#show-type_radio_1','.eui_doubleSelect_button_all2R:visible','start','a:visible,button:visible']);
+ assert.deepEqual(result.clicks,['div.loginformbutton:visible','#run-log-tab:visible','#log-type_radio_1:visible','#show-type_radio_1:visible','.eui_doubleSelect_button_all2R:visible','start','a:visible,button:visible']);
 });
 test('两个登录按钮同时可见时停止采集，不盲选或重试',async t=>{
  const result=await fixture(t,'ambiguous').run();

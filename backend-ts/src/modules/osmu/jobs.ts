@@ -4,12 +4,14 @@ import {open} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
+import {noFileLogs, type LogSink} from '../../infrastructure/file-logs.js';
 import type {TaskStore} from '../../platform/store.js';
 import type {EnvironmentService} from '../environment/environment.js';
-import {collect, maxArchiveBytes, type Collector} from './browser.js';
+import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode} from './browser.js';
 import {inspectArchive} from './summary.js';
 
 const domain='osmu-job';
+const jobId=z.uuidv4();
 const time=z.string().regex(/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/)
   .refine(value=>z.iso.date().safeParse(value.slice(0,10)).success);
 const inputSchema=z.object({
@@ -23,6 +25,10 @@ export type Job={
   items:{service:string; state:'queued'|'running'|'authorization'|'skipped'|'failed'|'downloaded'; message:string; summary?:string; size?:number}[];
 };
 type Stored={job:Job; scope:string|undefined};
+type ArchiveResult='archive_saved'|'archive_download_only'|'archive_empty'|'archive_failed';
+type DiagnosticStage=CollectionStage|'采集任务'|'准备目录'|'检查日志包';
+type DiagnosticCode=BrowserCode|ArchiveResult|'archive_too_large'|'archive_unavailable'|
+  'job_started'|'job_finished'|'job_interrupted'|'directory_failed'|'collector_failed'|'job_failed';
 const error=(statusCode:number,message:string)=>Object.assign(Error(message),{statusCode});
 const unavailable=()=>error(404,'日志文件已丢失或不可访问，请重新采集');
 
@@ -69,7 +75,7 @@ function removeArchives(base:string,job:Job) {
   rmdirSync(directory);
 }
 
-async function inspect(directory:string,job:Job,index:number,file:ReturnType<typeof archive>,signal:AbortSignal) {
+async function inspect(directory:string,job:Job,index:number,file:ReturnType<typeof archive>,signal:AbortSignal):Promise<ArchiveResult|undefined> {
   const item=job.items[index];
   if(!item||signal.aborted)return;
   // 检查可能排队，读取前及删除空包前均需确认仍为本次下载的普通文件。
@@ -86,25 +92,43 @@ async function inspect(directory:string,job:Job,index:number,file:ReturnType<typ
       unlinkSync(file.path);
       item.state='skipped';
       item.message='日志包为空，已跳过';
+      return 'archive_empty';
     }else{
       item.state='downloaded';
       item.size=file.info.size;
       if(summary)item.summary=summary;
       item.message=summary?'日志包已保存':'仅提供原包下载';
+      return summary?'archive_saved':'archive_download_only';
     }
   }catch{
     if(signal.aborted)return;
     item.state='failed';
     item.message='日志包检查失败';
+    return 'archive_failed';
   }
 }
 
 export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick<EnvironmentService,'get'|'list'>,
-  dataDirectory:string,collector:Collector=collect) {
+  dataDirectory:string,collector:Collector=collect,logs:LogSink=noFileLogs) {
   const save=(record:Stored)=>store.putRecord(domain,record.job.id,record,record.job.createdAt);
   const records=()=>store.records<Stored>(domain);
   const root=()=>join(realpathSync(dataDirectory),'osmu-logs');
   let active:{controller:AbortController; execution:Promise<void>}|undefined;
+
+  // 只写固定阶段和诊断码。服务按序号定位，不能透传状态文案、浏览器异常或问题单上下文。
+  function diagnostic({job,scope}:Stored,stage:DiagnosticStage,code:DiagnosticCode,index?:number) {
+    try{
+      if(!jobId.safeParse(job.id).success)return;
+      if(index!==undefined&&(!Number.isInteger(index)||!job.items[index]))return;
+      const now=new Date(),count=(state:Job['items'][number]['state'])=>job.items.filter(item=>item.state===state).length;
+      logs.task('osmu',job.id,{
+        time:now.toISOString(),jobId:job.id,source:scope===undefined?'container':'issue',stage,code,
+        elapsedMs:Math.max(0,now.getTime()-Date.parse(job.createdAt)),
+        ...(index===undefined?{total:job.items.length}:{item:index+1}),
+        ...(code==='job_finished'||code==='job_interrupted'?{downloaded:count('downloaded'),skipped:count('skipped'),failed:count('failed')}:{})
+      });
+    }catch{/* 诊断日志不可用时仍需继续采集和保存状态。 */}
+  }
 
   function finish(record:Stored,interrupted:boolean) {
     record.job.status=interrupted?'interrupted':'finished';
@@ -115,6 +139,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       }
     }
     save(record);
+    diagnostic(record,'采集任务',interrupted?'job_interrupted':'job_finished');
   }
   for(const record of records()){
     if(['queued','running'].includes(record.job.status))finish(record,true);
@@ -124,36 +149,61 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     const {job}=record;
     job.status='running';
     save(record);
-    mkdirSync(dataDirectory,{recursive:true,mode:0o700});
-    const base=root(), directory=join(base,job.id);
-    mkdirSync(base,{recursive:true,mode:0o700});
-    if(realpathSync(base)!==base)throw unavailable();
-    mkdirSync(directory,{mode:0o700});
+    diagnostic(record,'采集任务','job_started');
+    let directory:string;
+    try{
+      mkdirSync(dataDirectory,{recursive:true,mode:0o700});
+      const base=root();
+      mkdirSync(base,{recursive:true,mode:0o700});
+      if(realpathSync(base)!==base)throw unavailable();
+      directory=join(base,job.id);
+      mkdirSync(directory,{mode:0o700});
+    }catch{
+      diagnostic(record,'准备目录','directory_failed');
+      for(const item of job.items){
+        item.state='failed';
+        item.message='无法创建日志保存目录，请检查本地目录和权限';
+      }
+      return;
+    }
     const path=(index:number)=>filePath(directory,job,index);
     signal.throwIfAborted();
     let checks=Promise.resolve();
-    await collector({...credentials,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
+    const options:Parameters<Collector>[0]={...credentials,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
+      diagnose(index,stage,code){
+        if(!signal.aborted)diagnostic(record,stage,code,index);
+      },
       update(index,state,message){
         const item=job.items[index];
         if(!item||signal.aborted)return;
         if(state==='downloaded'){
           try{
             const file=archive(directory,job,index);
-            if(file.info.size>maxArchiveBytes){state='failed';message='日志文件超过大小限制';}
-            else{
+            if(file.info.size>maxArchiveBytes){
+              state='failed';message='日志文件超过大小限制';
+              diagnostic(record,'检查日志包','archive_too_large',index);
+            }else{
               state='running';
               message='正在检查日志包';
-              checks=checks.then(()=>inspect(directory,job,index,file,signal)).then(()=>save(record))
-                .catch(()=>{app.log.error('写入日志检查状态失败');});
+              checks=checks.then(async()=>{
+                const result=await inspect(directory,job,index,file,signal);
+                if(result)diagnostic(record,'检查日志包',result,index);
+                save(record);
+              }).catch(()=>{app.log.error('写入日志检查状态失败');});
             }
-          }catch{state='failed';message='日志文件为空或不可访问';}
+          }catch{
+            state='failed';message='日志文件为空或不可访问';
+            diagnostic(record,'检查日志包','archive_unavailable',index);
+          }
         }
         item.state=state;
         item.message=[credentials.username,credentials.password,credentials.url].some(value=>message.includes(value))
           ?'请检查管理面采集状态':message;
         save(record);
       }
-    }).catch(()=>{/* 浏览器异常可能携带敏感信息，未完成的服务统一处理。 */});
+    };
+    try{await collector(options);}
+    catch{if(!signal.aborted)diagnostic(record,'采集任务','collector_failed');}
     await checks;
   }
 
@@ -169,14 +219,14 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     const record={job,scope}, controller=new AbortController();
     save(record);
     const execution=Promise.resolve().then(()=>run(record,credentials,controller.signal))
-      .catch(()=>{/* 启动失败时不暴露本机路径等信息。 */})
+      .catch(()=>{if(!controller.signal.aborted)diagnostic(record,'采集任务','job_failed');})
       .finally(()=>{active=undefined;finish(record,controller.signal.aborted);})
       .catch(()=>{app.log.error('写入日志采集任务状态失败');});
     active={controller,execution};
     return structuredClone(job);
   }
   function read(id:string,scope?:string):Job {
-    const record=z.uuidv4().safeParse(id).success&&store.getRecord<Stored>(domain,id);
+    const record=jobId.safeParse(id).success&&store.getRecord<Stored>(domain,id);
     if(!record||(scope!==undefined&&record.scope!==scope)||record.job.id!==id)throw error(404,'采集任务不存在');
     return record.job;
   }
