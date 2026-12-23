@@ -319,8 +319,9 @@ function webFixture(t:TestContext){
  let current:WebPage={},closed=0;
  const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
   assert.equal(options.headless,true);assert.equal(options.chromiumSandbox,true);
+  assert.deepEqual(options.args,[]);
   return {newContext:async({acceptDownloads,ignoreHTTPSErrors}:{acceptDownloads:boolean;ignoreHTTPSErrors?:boolean})=>{
-   assert.equal(acceptDownloads,false);assert.ok(!ignoreHTTPSErrors);return context;
+   assert.equal(acceptDownloads,false);assert.equal(ignoreHTTPSErrors,true);return context;
   },close:async()=>{closed++;}};
  });
  const actions:string[]=[],visited:string[]=[];
@@ -444,13 +445,14 @@ test('探测禁止明文、跨源和异常入口提交凭据，保留访问失�
  await probe({},'web_browser');
 });
 
-test('前台探测允许两个已核实的公钥指纹，任一配置无效则不启动浏览器',async t=>{
+test('两面探测只在独立上下文忽略证书错误，不加载日志采集的公钥指纹',async t=>{
  const {probe,launch}=webFixture(t);
- const pins=[Buffer.alloc(32,1).toString('base64'),Buffer.alloc(32,2).toString('base64')];
- process.env.OPS_OSMU_TLS_SPKI_SHA256=' '+pins.join(', ')+' ';
- await probe({marker:'logout'});
- assert.deepEqual(launch.mock.calls[0]?.arguments[0]?.args,['--ignore-certificate-errors-spki-list='+pins.join(',')]);
- process.env.OPS_OSMU_TLS_SPKI_SHA256=pins[0]+',private-invalid-pin';
- await probe({},'web_pin');
- assert.equal(launch.mock.callCount(),1);
+ for(const value of ['',Buffer.alloc(32,1).toString('base64'),'invalid-pin']){
+  process.env.OPS_OSMU_TLS_SPKI_SHA256=value;
+  for(const channel of ['management','business'] as const){
+   const result=await probe({entry:login,landing:home},'success',channel);
+   assert.ok(result.submitted);
+  }
+ }
+ assert.equal(launch.mock.callCount(),6);
 });
