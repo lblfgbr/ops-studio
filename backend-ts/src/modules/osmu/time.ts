@@ -2,22 +2,92 @@ import timers from 'node:timers/promises';
 import type {Page} from 'playwright-core';
 
 const collectionTimes='input.eui-datepicker-input:visible';
+const calendarIcons='.eui-datepicker-icon-calendar:visible';
+const datePanel='.eui-date-picker-panel:visible';
 type Interval={start:string;end:string};
-export type TimeEditCode='time_end_first'|'time_keyboard'|'not_editable'|'time_rejected'|'time_fields_missing';
+export type TimeEditCode='time_end_first'|'time_keyboard'|'time_panel'|'not_editable'|'time_rejected'|'time_fields_missing';
 
 // Keep seconds, AM/PM and explicit zone markers significant.
 export const wallTime=(value:string)=>value.trim().replace(/(\d{4})[-./年](\d{2})[-./月](\d{2})日?[T\s]+/g,'$1-$2-$3 ');
 
 async function timeValues(page:Page){
- // A picker's HTML value attribute can retain the initial default. A field
- // still being edited is not a confirmed value, even if its text matches.
- return page.locator(collectionTimes).evaluateAll(els=>els.map(el=>{
-  if(!(el instanceof HTMLInputElement)||el===document.activeElement)return '';
+ // EUI keeps the initial value even after confirming changes. Only the title
+ // represents its committed model. Never fall back to matching display text.
+ const icons=await page.locator(calendarIcons).count();
+ if(icons!==0&&icons!==2)return [];
+ return page.locator(collectionTimes).evaluateAll((els,panel)=>els.map(el=>{
+  if(!(el instanceof HTMLInputElement))return '';
+  if(panel||/^\d{4}[-./年]/.test(el.title.trim()))return el.title;
+  if(el===document.activeElement)return '';
   const value=el.value;
   return el.type==='datetime-local'&&value.length===16?value+':00':value;
- }));
+ }),icons===2);
 }
+
+// Only operate on the currently expanded picker. EUI leaves collapsed copies
+// of the other endpoint's calendar and time columns in the document.
+async function pickDateTime(page:Page,index:number,value:string,signal:AbortSignal){
+ if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value))return false;
+ const day=value.slice(0,10),month=day.slice(0,7);
+ const panel=page.locator(datePanel);
+ const timeout=3000;
+ const pause=(ms:number)=>timers.setTimeout(ms,undefined,{signal});
+ signal.throwIfAborted();
+ if(await panel.count()||await page.locator(calendarIcons).count()!==2)return false;
+ await page.locator(calendarIcons).nth(index).click({timeout});
+ try{
+  await panel.waitFor({state:'visible',timeout});
+  const enabled=':visible:not(.disabled):not([aria-disabled=true]):not([disabled])';
+  const cell=panel.locator('.eui-picker-inner-cell[title="'+day+'"]'+enabled);
+  const current=panel.locator('.eui-picker-inner-cell.current[title]:visible').first();
+  for(let turns=0;;turns++){
+   signal.throwIfAborted();
+   await panel.locator('.eui-picker-inner-cell[title]:visible').first().waitFor({timeout});
+   if(await cell.count())break;
+   if(turns>=18)return false;
+   const first=await current.getAttribute('title',{timeout});
+   if(!first||!/^\d{4}-\d\d-\d\d$/.test(first)||month===first.slice(0,7))return false;
+   const direction=month<first.slice(0,7)?'prev':'next';
+   await panel.locator('.eui-datepicker-btn-month-'+direction+enabled).click({timeout});
+   // Wait for the month to change before another click, even on slow pages.
+   await panel.locator('.eui-picker-inner-cell.current[title="'+first+'"]:visible').waitFor({state:'hidden',timeout});
+  }
+  await cell.click({timeout});
+  await pause(500);
+  const columns=panel.locator('.eui-time-panel-column:visible');
+  await columns.nth(2).waitFor({timeout});
+  if(await columns.count()!==3)return false;
+  for(const [column,part] of value.slice(11).split(':').entries()){
+   signal.throwIfAborted();
+   await columns.nth(column).locator('li'+enabled).filter({hasText:new RegExp('^\\s*'+part+'\\s*$')}).click({timeout});
+   await pause(200);
+  }
+  signal.throwIfAborted();
+  await panel.locator('.eui-datetime-picker-footer-right button:visible').click({timeout});
+  await panel.waitFor({state:'hidden',timeout});
+  await pause(800);
+  return wallTime((await timeValues(page))[index]??'')===value;
+ }finally{
+  if(!signal.aborted&&!page.isClosed()&&await panel.count()===1)await page.keyboard.press('Escape');
+ }
+}
+
+// Some OSMU installations initialize both pickers to the same UTC clock
+// reading. Use only this fresh default, never a requested or historical range,
+// to distinguish UTC from the backend's local display time.
+export async function usesUtcClock(page:Page){
+ // Prefer the calendar's own titles when available. An old HTML value
+ // must not override a local interval committed by the platform.
+ const initial=await page.locator(collectionTimes).evaluateAll(els=>els.map(el=>
+  el instanceof HTMLInputElement?el.title||el.defaultValue||el.value:''));
+ const [start,end]=initial.map(wallTime);
+ if(initial.length!==2||!end||start!==end||!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(end))return false;
+ const now=Date.now(),stamp=end.replace(' ','T');
+ return Math.abs(Date.parse(stamp+'Z')-now)<=90000&&Math.abs(Date.parse(stamp)-now)>90000;
+}
+
 export async function timeMatches(page:Page,range:Interval){
+ if(await page.locator(datePanel).count())return false;
  const actual=await timeValues(page);
  return actual.length===2&&wallTime(actual[0]!)===range.start&&wallTime(actual[1]!)===range.end;
 }
@@ -26,6 +96,31 @@ export async function fillCollectionTime(page:Page,range:Interval&{signal:AbortS
  const fields=page.locator(collectionTimes);
  const target=[range.start,range.end];
  const pause=(ms:number)=>timers.setTimeout(ms,undefined,{signal:range.signal});
+ const accepted=async()=>{
+  if(!await timeMatches(page,range))return false;
+  await pause(300);
+  return timeMatches(page,range);
+ };
+ const icons=await page.locator(calendarIcons).count();
+ if(icons){
+  const values=(await timeValues(page)).map(wallTime);
+  if(icons!==2||values.length!==2){
+   report('time_fields_missing');
+   return false;
+  }
+  report('time_panel');
+  const endFirst=!!values[1]&&range.start>=values[1];
+  if(endFirst)report('time_end_first');
+  for(const index of endFirst?[1,0]:[0,1]){
+   if(!await pickDateTime(page,index,target[index]!,range.signal)){
+    report('time_rejected');
+    return false;
+   }
+  }
+  if(await accepted())return true;
+  report('time_rejected');
+  return false;
+ }
  // Some EUI controls validate each endpoint on blur. Keep the intermediate
  // interval valid when moving forward past the previous end.
  for(const keyboard of [false,true]){
@@ -79,10 +174,7 @@ export async function fillCollectionTime(page:Page,range:Interval&{signal:AbortS
    for(const el of els)if(el instanceof HTMLInputElement&&el===document.activeElement)el.blur();
   });
   await pause(700);
-  if(await timeMatches(page,range)){
-   await pause(300);
-   if(await timeMatches(page,range))return true;
-  }
+  if(await accepted())return true;
  }
  report('time_rejected');
  return false;
