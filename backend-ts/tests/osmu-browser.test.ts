@@ -205,6 +205,7 @@ type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
  'history-page'|'history-partial'|'history-auto'|'history-late'|'history-empty'|'history-future'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
  'history-refresh'|'history-stale'|'history-slow'|'history-progress'|'history-loading'|
+ 'download-refresh'|'download-replaced'|'download-busy'|
  'list-increase'|'list-zero-start'|'list-delayed'|'list-retry'|'list-stale'|'list-counter'|'list-no-initial'|'list-empty-retry'|
  'list-partial'|'list-extra'|'list-changed'|'list-missing-picked'|'list-busy'|'list-loading'|'list-zero'|'list-hidden'|'other-task';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
@@ -222,7 +223,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const edits:string[]=[];
  const scope=mode.startsWith('history-')&&mode!=='history-changed';
  const grouped=mode==='service-mode'||mode==='default-range'||scope||mode.startsWith('list-');
- let samples=0,searches=0;
+ let samples=0,searches=0,downloadReads=0;
  const portal=mode==='portal'||mode==='expired';
  const controller=new AbortController();
  let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
@@ -342,6 +343,10 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
      const rows=[headers,old,recent];
      if(started){
       const task=[...current.slice(0,-1),status];
+      if(['download-refresh','download-replaced','download-busy'].includes(mode)&&diagnostics.at(-1)?.stage==='定位下载链接'){
+       if(++downloadReads<=2||mode==='download-busy')return {rows:[rows],busy:[true]};
+       if(mode==='download-replaced')task[5]='other.zip';
+      }
       if(mode==='other-task')task[2]='unrelated';
       rows.push(task);checks++;
       if(mode==='concurrent'&&checks>1)rows.push(['task3',...current.slice(1)]);
@@ -653,6 +658,18 @@ test('无头采集不等待人工校准或处理未知二次确认 · '+mode,asy
  assert.ok(!result.diagnostics.some(d=>d.code==='manual'));
  assert.equal(result.clicks.filter(s=>s==='start').length,time?0:1);
  assert.ok(!result.clicks.includes(confirmButton)&&!existsSync(result.file));
+});
+
+for(const mode of ['download-refresh','download-replaced','download-busy'] as const)
+test('无头采集在下载前等待历史表刷新，重新核对任务和包名且不重放操作 · '+mode,async t=>{
+ const {input,run}=fixture(t,mode);
+ input.unattended=true;
+ const result=await run(),ready=mode==='download-refresh';
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ assert.equal(result.clicks.filter(s=>s==='a:visible,button:visible').length,ready?1:0);
+ assert.equal(result.states.at(-1),ready?'downloaded':'failed');
+ assert.equal(existsSync(result.file),ready);
+ if(!ready)assert.equal(result.diagnostics.at(-1)?.code,mode==='download-busy'?'list_loading':'task_mismatch');
 });
 
 test('容器无头浏览器保留 TLS 公钥校验与下载功能，无需人工操作',async t=>{

@@ -1043,7 +1043,17 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  // Check for concurrent matches again and keep the locator bound to every field.
  if(!input.unattended)await page.bringToFront();
  await dismissReminder(page);
- const fresh=matchTask(await readHistory(page)??[],target);
+ // Auto-refresh can mark the history table busy between seeing 100% and
+ // checking the link. Only wait for that explicit loading state.
+ let historyRows=await readHistory(page);
+ if(input.unattended){
+  for(let pass=0;historyRows===null&&pass<12;pass++){
+   await pause(250,input.signal);
+   historyRows=await readHistory(page);
+  }
+  if(historyRows===null)throw new CollectionError('下载前历史任务列表仍在加载，未下载文件。',false,'list_loading');
+ }
+ const fresh=matchTask(historyRows??[],target);
  if(fresh?.key!==row.key||fresh.file!==row.file||!readyToDownload(fresh))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
  for(const name of [row.file,row.created,row.range,row.objects,row.namespace,row.user,row.id,fresh.status]){

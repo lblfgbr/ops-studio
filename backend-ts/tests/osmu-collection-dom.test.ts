@@ -201,7 +201,7 @@ test(title,
    if(stage==='选择采集对象'&&code==='success'&&counts)selected.push(counts);
   }});
  if(mode==='ok'){
-  // The issue workflow requires an operator to authorize the download.
+  // Exercise the collector's explicit interactive mode independently of the job routes.
   const permission=page.getByRole('checkbox',{name:'已获得客户书面授权'});
   await permission.waitFor({timeout:20000}).catch(error=>assert.fail(String(error)+' '+events.join(',')));
   assert.equal(await permission.isChecked(),false);

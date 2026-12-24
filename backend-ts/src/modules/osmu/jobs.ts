@@ -177,7 +177,8 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     const path=(index:number)=>filePath(directory,job,index);
     signal.throwIfAborted();
     let checks=Promise.resolve();
-    const options:Parameters<Collector>[0]={...credentials,unattended:record.scope===undefined,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
+    // The issue scope binds its summary to the analysis, independently of how the browser runs.
+    const options:Parameters<Collector>[0]={...credentials,unattended:true,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
       diagnose(index,stage,code,counts){
         if(!signal.aborted)diagnostic(record,stage,code,index,counts);
       },

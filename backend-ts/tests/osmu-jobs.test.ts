@@ -68,7 +68,7 @@ test('仅列可用容器，拒绝自带凭据、路径、非法日期、服务�
   assert.deepEqual(store.records('osmu-job'),[]);
 });
 
-test('容器采集启用无人值守，问题单采集保持交互，接口不接受或返回模式设置',async t=>{
+test('容器运维和问题单均使用无人值守采集，接口不接受或返回模式设置',async t=>{
   const modes:(boolean|undefined)[]=[];
   const {app,jobs}=await fixture(t,async({unattended,update})=>{
     modes.push(unattended);
@@ -85,7 +85,7 @@ test('容器采集启用无人值守，问题单采集保持交互，接口不�
   const container=await finished(jobs,created.json<Job>().id);
   const direct=await finished(jobs,jobs.start(input).id);
   const issue=await finished(jobs,jobs.start(input,'private-scope').id);
-  assert.deepEqual(modes,[true,true,false]);
+  assert.deepEqual(modes,[true,true,true]);
   for(const url of [jobsUrl,...[container,direct,issue].map(job=>jobsUrl+'/'+job.id)]){
     const response=await app.inject(url);
     assert.equal(response.statusCode,200);

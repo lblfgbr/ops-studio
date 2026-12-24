@@ -1,5 +1,5 @@
 import {incidentWindows} from './issue-time.js';
-import {ranges,collectionRange} from './osmu-logs.js';
+import {ranges,collectionRange,collectionNotice} from './osmu-logs.js';
 
 const steps={queued:'等待采集',running:'采集中',authorization:'等待授权',skipped:'已跳过',failed:'采集失败',downloaded:'已采集'};
 const precise=value=>value.length===16?value+':00':value.slice(0,19);
@@ -58,7 +58,7 @@ export function createIssueOsmu({api,request,esc,select}){
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
     <div class="ia-line ia-log ia-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo"></label></div>
    </div>
-   <p>按管理面时间采集。最近时段按北京时间计算。出现授权提示时，请在 OSMU 窗口手动确认。分析只使用脱敏摘要。</p>
+   <p>按管理面时间采集。最近时段按北京时间计算。${collectionNotice}分析只使用脱敏摘要。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
    const collect=box.querySelector('[data-osmu-collect]'),alert=box.querySelector('[role=alert]');
    const input=name=>box.querySelector('[data-evidence='+name+']');
