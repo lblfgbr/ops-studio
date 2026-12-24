@@ -26,7 +26,7 @@ async function timeValues(page:Page){
 
 // Only operate on the currently expanded picker. EUI leaves collapsed copies
 // of the other endpoint's calendar and time columns in the document.
-async function pickDateTime(page:Page,index:number,value:string,signal:AbortSignal){
+async function pickDateTime(page:Page,index:number,value:string,signal:AbortSignal,unattended=false){
  if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value))return false;
  const day=value.slice(0,10),month=day.slice(0,7);
  const panel=page.locator(datePanel);
@@ -37,6 +37,7 @@ async function pickDateTime(page:Page,index:number,value:string,signal:AbortSign
  await page.locator(calendarIcons).nth(index).click({timeout});
  try{
   await panel.waitFor({state:'visible',timeout});
+  if(unattended)await pause(800);
   const enabled=':visible:not(.disabled):not([aria-disabled=true]):not([disabled])';
   const cell=panel.locator('.eui-picker-inner-cell[title="'+day+'"]'+enabled);
   const current=panel.locator('.eui-picker-inner-cell.current[title]:visible').first();
@@ -75,15 +76,61 @@ async function pickDateTime(page:Page,index:number,value:string,signal:AbortSign
 // Some OSMU installations initialize both pickers to the same UTC clock
 // reading. Use only this fresh default, never a requested or historical range,
 // to distinguish UTC from the backend's local display time.
-export async function usesUtcClock(page:Page){
+async function initialTimes(page:Page){
  // Prefer the calendar's own titles when available. An old HTML value
  // must not override a local interval committed by the platform.
  const initial=await page.locator(collectionTimes).evaluateAll(els=>els.map(el=>
   el instanceof HTMLInputElement?el.title||el.defaultValue||el.value:''));
- const [start,end]=initial.map(wallTime);
+ return initial.map(wallTime);
+}
+
+export async function usesUtcClock(page:Page){
+ const initial=await initialTimes(page);
+ const [start,end]=initial;
  if(initial.length!==2||!end||start!==end||!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(end))return false;
  const now=Date.now(),stamp=end.replace(' ','T');
  return Math.abs(Date.parse(stamp+'Z')-now)<=90000&&Math.abs(Date.parse(stamp)-now)>90000;
+}
+
+// Compare displayed wall clocks on one numeric scale, without parsing the
+// requested log interval or applying the backend's timezone to platform text.
+export function wallStamp(value:string){
+ const stamp=wallTime(value);
+ if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(stamp))return NaN;
+ const date=new Date(stamp.replace(' ','T')+'Z');
+ if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,19).replace('T',' ')!==stamp)return NaN;
+ return date.getTime();
+}
+export type InitialClock={first:number;observed:number;start:number;end:number};
+export async function initialClock(page:Page,first:number):Promise<InitialClock>{
+ await page.locator(collectionTimes).nth(1).waitFor({state:'visible'});
+ const pair=await initialTimes(page);
+ return {first,observed:Date.now(),start:pair.length===2?wallStamp(pair[0]!):NaN,end:wallStamp(pair[1]??'')};
+}
+export type ClockCode='history_clock_calendar'|'history_clock_local'|'history_clock_drift';
+
+// Only the default same-time or two-hour picker is a clock sample. The
+// resulting creation window is frozen at receipt, never widened during polling.
+export function creationWindow(initial:InitialClock,before:number,after:number,offsets:number[]){
+ const stable=offsets.length>0&&Math.max(...offsets)-Math.min(...offsets)<=2000;
+ const mean=stable?offsets.reduce((sum,n)=>sum+n,0)/offsets.length:0;
+ // HTTP Date drops fractional seconds. Estimate the centre of that second.
+ const http=mean===0?0:Math.round((mean+500)/1000)*1000;
+ const second=(n:number)=>Math.floor(n/1000)*1000;
+ const window=(offset:number,source:ClockCode)=>({from:second(before+offset),to:second(after+offset+5000),source});
+ const {first,observed,start,end}=initial;
+ const elapsed=observed-first,span=end-start,delta=end-observed;
+ if((span===0||span===7200000)&&elapsed>=0&&elapsed<=30000){
+  const zone=Math.round((delta-http)/900000)*900000;
+  const drift=delta-zone-http;
+  if(zone>=-12*3600000&&zone<=14*3600000&&Math.abs(drift)<=180000){
+   // An EUI default can be rendered by either the client or the server.
+   const near=(n:number)=>n>=-Math.max(3000,elapsed+2000)&&n<=2000;
+   if(near(drift)||stable&&near(delta-zone))return window(zone+http,'history_clock_calendar');
+   return {from:second(end+before-observed),to:second(end+after-first+6000),source:'history_clock_drift' as const};
+  }
+ }
+ return window(http-new Date(before).getTimezoneOffset()*60000,'history_clock_local');
 }
 
 export async function timeMatches(page:Page,range:Interval){
@@ -92,7 +139,7 @@ export async function timeMatches(page:Page,range:Interval){
  return actual.length===2&&wallTime(actual[0]!)===range.start&&wallTime(actual[1]!)===range.end;
 }
 
-export async function fillCollectionTime(page:Page,range:Interval&{signal:AbortSignal},report:(code:TimeEditCode)=>void){
+export async function fillCollectionTime(page:Page,range:Interval&{signal:AbortSignal;unattended?:boolean},report:(code:TimeEditCode)=>void){
  const fields=page.locator(collectionTimes);
  const target=[range.start,range.end];
  const pause=(ms:number)=>timers.setTimeout(ms,undefined,{signal:range.signal});
@@ -112,7 +159,7 @@ export async function fillCollectionTime(page:Page,range:Interval&{signal:AbortS
   const endFirst=!!values[1]&&range.start>=values[1];
   if(endFirst)report('time_end_first');
   for(const index of endFirst?[1,0]:[0,1]){
-   if(!await pickDateTime(page,index,target[index]!,range.signal)){
+   if(!await pickDateTime(page,index,target[index]!,range.signal,range.unattended)){
     report('time_rejected');
     return false;
    }

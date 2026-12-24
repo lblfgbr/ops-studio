@@ -1,8 +1,10 @@
 import {constants} from 'node:fs';
 import {copyFile,stat,unlink} from 'node:fs/promises';
 import timers from 'node:timers/promises';
+import {archiveResponse,archiveStatus,verifyDownload,type ArchiveResponse} from './download.js';
 import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright-core';
-import {fillCollectionTime,timeMatches,usesUtcClock,wallTime,type TimeEditCode} from './time.js';
+import {creationWindow,fillCollectionTime,initialClock,timeMatches,usesUtcClock,wallStamp,wallTime,
+ type ClockCode,type InitialClock,type TimeEditCode} from './time.js';
 
 export const maxArchiveBytes=512*1024*1024;
 export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
@@ -25,6 +27,8 @@ export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'su
  'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'transfer_unavailable'|
  'rejected'|'skipped'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
  'history_opened'|'history_utc'|'history_poll'|'history_refresh'|'history_unmatched'|'history_progress'|
+ 'history_snapshot'|'history_no_snapshot'|'history_delta'|ClockCode|
+ 'download_origin'|'download_blob'|'download_renamed'|'download_generic'|'download_multiple'|'download_size'|'download_invalid_zip'|
  'headless'|'download_prompt'|'download_disabled'|'download_confirmed'|'unknown_prompt'|TimeEditCode;
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
@@ -34,7 +38,7 @@ export type Collector=(input:{
  update:(index:number,state:'running'|'authorization'|'skipped'|'failed'|'downloaded',message:string)=>void;
 })=>Promise<void>;
 type Input=Parameters<Collector>[0];
-type Login=Pick<Input,'url'|'username'|'password'|'signal'>;
+type Login=Pick<Input,'url'|'username'|'password'|'signal'|'unattended'>;
 export type WebLogin=Login&{channel:'management'|'business'};
 export type WebProbeFailure='web_origin'|'web_pin'|'web_browser'|'web_certificate'|'web_tls'|'web_timeout'|
  'web_http_auth'|'web_http_denied'|'web_http_missing'|'web_http_limit'|'web_http_server'|'web_http_client'|
@@ -305,6 +309,9 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   if(session.submitted)throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');
   await openLoginForm(page,origin,input,true);
  }
+ const unattended=!probe&&input.unattended;
+ if(unattended)await pause(3000,input.signal);
+ let first=Date.now();
  const tab=page.locator(logTab);
  const check=()=>checkLoginOrigin(page,origin,input.signal);
  check();
@@ -329,6 +336,8 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
    });
    await page.locator(loginButton).click();
    submitted=true;
+   first=Date.now();
+   if(unattended)await pause(8000,input.signal);
    if(probe)await verifyProbe(page,origin,input.signal,before,landing,initial);
    else{
     await loginMarker(page).waitFor({timeout:30000});
@@ -350,27 +359,35 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   }
  }
  check();
+ return first;
 }
-async function dismissReminder(page:Page){
- const reminder=page.locator(dialogSelector+',[class*="drawer"]:visible').filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission})
+async function dismissReminder(page:Page,signal?:AbortSignal){
+ const extra=signal?',[class*="dialog"]:visible':'';
+ const reminder=page.locator(dialogSelector+',[class*="drawer"]:visible'+extra).filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission})
   .getByRole('button',{name:/^(确定|OK)$/i});
- if(await reminder.count()===1)await reminder.click();
+ if(await reminder.count()===1){
+  await reminder.click();
+  if(signal)await pause(1000,signal);
+ }
 }
-async function runLogTab(page:Page,signal:AbortSignal,step:Step){
+async function runLogTab(page:Page,signal:AbortSignal,step:Step,first?:number){
  step('打开运行日志');
- await dismissReminder(page);
+ await dismissReminder(page,first===undefined?undefined:signal);
  await page.locator(logTab).click();
+ if(first!==undefined)await pause(3000,signal);
  step('选择服务日志');
  await page.locator('#log-type_radio_1:visible').click();
+ const initial=first===undefined?undefined:await initialClock(page,first);
  // The optional Pod mode is rendered asynchronously after choosing service logs.
  step('选择显示方式');
  const pods=page.locator(podMode);
  await pause(1000,signal);
  if(await pods.isVisible()){
   await pods.click();
-  await pause(500,signal);
+  await pause(initial?2000:500,signal);
   step('选择显示方式','pod_mode');
  }else step('选择显示方式','service_mode');
+ return initial;
 }
 
 // Only statistics cross the browser boundary. EUI can render one shared
@@ -400,6 +417,39 @@ export async function listCounts(control:Locator,after:boolean){
  },after);
 }
 
+// In unattended mode EUI may render the counters outside the transfer
+// control. The first doubleSelect can even be a hidden template. Read only
+// the numeric summary, never return service names or page text to Node.
+export async function pageListCounts(page:Page,after:boolean){
+ return page.locator('body').evaluate((body,after)=>{
+  const candidates:{total:number;picked:number;inside:boolean}[]=[];
+  const counts=/(?:总计|total(?:\s*records)?)\s*[:：]?\s*(\d+).*?(?:已选(?:择)?|selected(?:\s*records)?)\s*[:：]?\s*(\d+)(\s*\/\s*\d+)?/i;
+  const normalize=(raw:string)=>raw.replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  let busy=false;
+  for(const el of body.querySelectorAll('*')){
+   const raw=el.textContent??'';
+   if(raw.length>512)continue;
+   const text=normalize(raw);
+   if(text.length>140)continue;
+   const match=counts.exec(text);
+   if(!match||(text.match(/总计|Total/ig)??[]).length!==1||(text.match(/已选|Selected/ig)??[]).length!==1)continue;
+   // An ancestor's textContent also contains stale hidden and busy footers.
+   // A display:contents footer, on the other hand, has no bounding box.
+   if(el.closest('li,[role=option],script,style')||Array.from(el.children).some(child=>counts.test(normalize(child.textContent??''))))continue;
+   let hidden=getComputedStyle(el).visibility==='hidden';
+   for(let parent:Element|null=el;parent&&!hidden;parent=parent.parentElement)hidden=getComputedStyle(parent).display==='none';
+   if(hidden)continue;
+   if(el.closest('[aria-busy=true]')){busy=true;continue;}
+   // A search resets the page to 1. "Selected: 31/1" means 3 selected.
+   const digits=match[2]!;
+   const picked=match[3]&&digits.length>1&&digits.endsWith('1')?digits.slice(0,-1):digits;
+   candidates.push({total:Number(match[1]),picked:Number(picked),inside:!!el.closest('.eui_doubleSelect')});
+  }
+  const pane=candidates.at(after?-1:0);
+  return pane?{...pane,busy:false}:{total:NaN,picked:NaN,inside:false,busy};
+ },after);
+}
+
 async function searchField(page:Page){
  const editable=':visible:not(:disabled):not([readonly])';
  const search=page.locator('input.eui_searchInput'+editable);
@@ -421,36 +471,49 @@ async function transferButton(page:Page){
 }
 async function configure(page:Page,service:string,input:Input,index:number,step:Step){
  step('搜索采集对象');
- await dismissReminder(page);
+ await dismissReminder(page,input.unattended?input.signal:undefined);
  const search=await searchField(page);
+ async function read(after:boolean):Promise<SelectionCounts&{busy:boolean;inside?:boolean}>{
+  if(input.unattended)return pageListCounts(page,after);
+  const move=await transferButton(page);
+  return listCounts(await move.count()===1?move:search,after);
+ }
  // Wait for two settled readings. Polling never replays a transfer or a
  // collection request. The search itself can be repeated once below.
- const observe=async(expected?:number):Promise<SelectionCounts>=>{
-  let previous:SelectionCounts|undefined;
-  for(let pass=0;pass<12;pass++){
+ const observe=async(expected?:number,initial?:number):Promise<SelectionCounts>=>{
+  // Give the initial list and the transfer up to 12s, and a delayed
+  // filter another 6s before considering a second search.
+  const last=input.unattended?(initial===undefined?40:20):11;
+  let previous:SelectionCounts|undefined,inside:boolean|undefined;
+  for(let pass=0;pass<=last;pass++){
    if(pass)await pause(300,input.signal);
-   const move=await transferButton(page);
-   const {total,picked,busy}=await listCounts(await move.count()===1?move:search,expected!==undefined);
+   const {total,picked,busy,inside:area}=await read(expected!==undefined);
    if(busy||!Number.isSafeInteger(total)||!Number.isSafeInteger(picked)){
     previous=undefined;
-    if(pass<11)continue;
+    if(pass<last)continue;
     if(busy)throw new CollectionError('采集对象列表仍在加载，请稍后核对。',false,'list_loading');
     throw new CollectionError('未读到采集对象列表中的总数和已选数，未提交任务。',false,'counts_missing');
    }
-   if(previous?.total===total&&previous.picked===picked&&(expected===undefined||picked===expected))return {total,picked};
+   const ready=expected!==undefined?picked===expected:
+    !input.unattended||pass===last||total>0&&(initial===undefined||total<initial);
+   if(ready&&previous?.total===total&&previous.picked===picked&&area===inside)return {total,picked};
    previous={total,picked};
+   inside=area;
   }
   if(expected!==undefined&&previous&&previous.picked!==expected)
    throw new CollectionError('应选 '+expected+' 项，页面显示已选 '+previous.picked+' 项，未提交任务。',false,'count_mismatch',previous);
   throw new CollectionError('采集对象列表持续变化，未提交任务。',false,'list_loading');
  };
- const {total:before}=await observe();
+ const initial=await observe();
+ const before=initial.total;
+ if(input.unattended&&(!before||initial.picked))
+  throw new CollectionError('搜索前列表为空或已有选中对象，未提交任务。',false,'count_mismatch',initial);
  const filter=async()=>{
   await search.fill(service);
   await pause(500,input.signal);
   await search.press('Enter');
   await pause(3000,input.signal);
-  return {...await observe(),before};
+  return {...await observe(undefined,before),before};
  };
  let counts=await filter();
  if(counts.total>0&&counts.total===before){
@@ -460,6 +523,8 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  if(counts.total===0)throw new CollectionError('没有对应服务，已跳过。',true,'skipped',counts);
  if(counts.total===before)
   throw new CollectionError('重搜后列表总数仍未变化，未全选。',false,'search_unfiltered',counts);
+ if(input.unattended&&(counts.total>before||counts.picked))
+  throw new CollectionError('搜索后总数增加或已有选中对象，未全选。',false,'count_mismatch',counts);
  step('搜索采集对象','success',counts);
  step('选择采集对象');
  const move=await transferButton(page);
@@ -470,16 +535,23 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  await pause(2000,input.signal);
  step('选择采集对象','success',{...await observe(counts.total),before});
  step('设置采集时间');
- const utc=await usesUtcClock(page);
+ const utc=!input.unattended&&await usesUtcClock(page);
  await setTime(page,input,index,step);
  step('核对采集参数');
- await dismissReminder(page);
+ await dismissReminder(page,input.unattended?input.signal:undefined);
+ const snapshot=await previousRows(page,input);
+ if(input.unattended){
+  for(const row of await readHistory(page)??[]){
+   if(!snapshot.prior.has(row.key)){
+    delete snapshot.latest;
+    snapshot.prior.add(row.key);
+   }
+  }
+ }
+ if(input.unattended)step('核对采集参数',snapshot.latest===undefined?'history_no_snapshot':'history_snapshot');
  step('核对采集参数','success',{...await observe(counts.total),before});
- // A history table may already be embedded in the form. Never navigate
- // away to take a snapshot: that discards this selection on some versions.
- const prior=new Set((await readHistory(page)??[]).map(row=>row.key));
  await checkTime(page,input);
- return {prior,utc};
+ return {...snapshot,utc};
 }
 async function setTime(page:Page,input:Input,index:number,step:Step){
  try{
@@ -513,7 +585,7 @@ async function checkTime(page:Page,input:Input){
   throw new CollectionError('时间范围回读不一致，未开始采集。',false,'range_mismatch');
 }
 
-type HistoryRow={key:string;id:string;user:string;objects:string;range:string;created:string;file:string;status:string;progress?:number;downloadable?:boolean};
+type HistoryRow={key:string;id:string;user:string;namespace:string;objects:string;range:string;created:string;file:string;status:string;progress?:number;downloadable?:boolean};
 const statusColumn=/^(?:(?:采集)?(?:任务)?状态|(?:collection )?(?:task )?status)$/i;
 const progressColumn=/^(?:采集进度|进度|(?:collection |task )?progress)$/i;
 const fileColumn=/^(?:日志包名称|(?:日志|压缩)?文件(?:名|名称)?|(?:log |archive )?file(?:\s*name)?)$/i;
@@ -539,9 +611,9 @@ function scopeHeader(row:string[]){
   next(/^(?:操作|operations?|actions?)$/i)&&index===labels.length;
 }
 const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v))||scopeHeader(row);
-function historyRow(id:string,user:string,objects:string,range:string,created:string,file:string,status:string,progress?:string):HistoryRow{
- const key=JSON.stringify([id,user,objects,rangeKey(range),wallTime(created)]);
- const row:HistoryRow={key,id,user,objects,range,created,file,status};
+function historyRow(id:string,user:string,namespace:string,objects:string,range:string,created:string,file:string,status:string,progress?:string):HistoryRow{
+ const key=JSON.stringify([id,user,namespace,objects,rangeKey(range),wallTime(created)]);
+ const row:HistoryRow={key,id,user,namespace,objects,range,created,file,status};
  const percent=/^(\d{1,3}(?:\.\d{1,2})?)\s*[%％]$/.exec(progress??'');
  if(percent&&Number(percent[1])<=100)row.progress=Number(percent[1]);
  return row;
@@ -561,6 +633,7 @@ export function history(tables:string[][][],busy:boolean[]=[]){
   const range=col(/时间范围|时间段|采集时间|日志时间|time range|time period|collection time/i);
   const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
   const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
+  const namespace=col(/^(?:命名空间|name\s*space)$/i);
   if(!scoped&&[created,objects,range].includes(-1))continue;
   if(busy[index])return null;
   found=true;
@@ -582,7 +655,7 @@ export function history(tables:string[][][],busy:boolean[]=[]){
     if(!cells.length||cells.length===1&&emptyList.test(cells[0]!)||isHeader(cells))continue;
     const expanded=cells.length===11;
     if(!expanded&&cells.length!==8)return;
-    const row=historyRow('','',cells[0]!,cells[2]!,cells[expanded?5:3]!,cells[expanded?7:4]!,expanded?cells[3]!:'',expanded?cells[4]:undefined);
+    const row=historyRow('','',cells[1]!,cells[0]!,cells[2]!,cells[expanded?5:3]!,cells[expanded?7:4]!,expanded?cells[3]!:'',expanded?cells[4]:undefined);
     if(!row.objects||!row.range||!row.created)return;
     // In the eight-cell view require an explicit download action and no
     // reported exception. The unique visible link is checked again at click.
@@ -591,7 +664,7 @@ export function history(tables:string[][][],busy:boolean[]=[]){
     continue;
    }
    if(cells.length!==head.length||isHeader(cells)||user>=0&&!cells[user])continue;
-   records.push(historyRow(cells[id]??'',cells[user]??'',cells[objects]!,cells[range]!,cells[created]!,cells[file]!,cells[status]!,cells[progress]));
+   records.push(historyRow(cells[id]??'',cells[user]??'',cells[namespace]??'',cells[objects]!,cells[range]!,cells[created]!,cells[file]!,cells[status]!,cells[progress]));
   }
  }
  return found?records:undefined;
@@ -605,36 +678,107 @@ async function readHistory(page:Page){
  return history(snapshot.rows,snapshot.busy);
 }
 const historyButton=/^\s*(?:历史任务列表|历史任务|Historical\s+Tasks|Histor(?:y|ical)\s+Task\s+List)\s*$/i;
+function historyControl(page:Page,name:RegExp=historyButton){
+ return page.getByRole('button',{name}).or(page.locator('button:visible').filter({hasText:name}));
+}
+type Snapshot={prior:Set<string>;latest?:number};
+async function snapshot(page:Page,rows:HistoryRow[],signal:AbortSignal):Promise<Snapshot>{
+ const prior=new Set(rows.map(row=>row.key));
+ const times=rows.map(row=>wallStamp(row.created));
+ if(!rows.length||prior.size!==rows.length||!times.every(Number.isFinite))return {prior};
+ await pause(600,signal);
+ const next=await readHistory(page);
+ if(next?.length===rows.length&&next.every((row,i)=>row.key===rows[i]!.key))return {prior,latest:Math.max(...times)};
+ for(const row of next??[])prior.add(row.key);
+ return {prior};
+}
+// The form loses its selections if we open history there. An optional tab
+// can reuse the existing session, but must never log in or submit a task.
+async function previousRows(page:Page,input:Input):Promise<Snapshot>{
+ const rows=await readHistory(page)??[];
+ if(!input.unattended)return {prior:new Set(rows.map(row=>row.key))};
+ const {signal}=input;
+ if(rows.length||await historyControl(page).count()!==1)return snapshot(page,rows,signal);
+ const origin=originOf(input.url);
+ let other:Page|undefined;
+ try{
+  other=await page.context().newPage();
+  await restrict(other,origin);
+  other.setDefaultTimeout(4500);
+  other.on('popup',popup=>{void popup.close().catch(()=>{});});
+  await other.goto(origin+managementEntry,{waitUntil:'domcontentloaded',timeout:9000});
+  await other.locator(logTab+','+userField).first().waitFor();
+  if(!onOrigin(other.url(),origin)||await other.locator(userField).count())return {prior:new Set()};
+  await dismissReminder(other,signal);
+  const open=historyControl(other);
+  if(!await open.count()){
+   await other.locator(logTab).click();
+   await other.locator('#log-type_radio_1:visible').click();
+  }
+  signal.throwIfAborted();
+  await open.click();
+  for(let pass=0;pass<12;pass++){
+   await pause(250,signal);
+   const visible=await readHistory(other);
+   if(visible?.length)return await snapshot(other,visible,signal);
+  }
+ }catch{signal.throwIfAborted();}
+ finally{await other?.close().catch(()=>{});}
+ return {prior:new Set()};
+}
+
 // When history is a separate page, a receipt without a task ID cannot
 // distinguish an earlier download for the same interval. Observe the clock
 // on the submission itself. This never shifts the requested log interval.
 type CreationWindow={from:number;to:number};
-async function submit(page:Page,origin:string,input:Input,index:number,step:Step){
+async function submit(page:Page,origin:string,input:Input,index:number,step:Step,initial?:InitialClock){
  const before=Date.now();
- let offset=0;
+ const offsets:number[]=[];
  const observe=(response:Response)=>{
   if(!onOrigin(response.url(),origin)||!response.ok()||
      !['POST','PUT','PATCH'].includes(response.request().method()))return;
   const date=Date.parse(response.headers().date??'');
-  if(Number.isFinite(date)){
-   const difference=date-Date.now();
-   // A rounded Date header alone must not move the lower bound back a second.
-   offset=Math.abs(difference)<1000?0:difference;
-  }
+  if(Number.isFinite(date))offsets.push(date-Date.now());
  };
  page.on('response',observe);
  try{
-  const taskId=await start(page,input,index,step);
+  const receipt=await start(page,input,index,step);
+  if(initial){
+   const created=creationWindow(initial,before,Date.now(),offsets);
+   step('核对创建提示',created.source);
+   return {...receipt,created};
+  }
+  const difference=offsets.at(-1)??0;
+  const offset=Math.abs(difference)<1000?0:difference;
   // OSMU creation times and HTTP Date have one-second precision. Allow
   // the server a short time to publish the job, never extend this while polling.
   const from=Math.floor((before+offset)/1000)*1000;
-  return {taskId,created:{from,to:Date.now()+offset+5000}};
+  return {...receipt,created:{from,to:Date.now()+offset+5000}};
  }finally{page.off('response',observe);}
 }
-type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;utc?:boolean;taskId:string;keyword:string;created:CreationWindow};
+type Target=Pick<Input,'username'|'start'|'end'>&Snapshot&{utc?:boolean;taskId:string;keyword:string;created:CreationWindow;unattended?:boolean;confirmed?:boolean};
+function serviceMatches(row:HistoryRow,target:Target){
+ const keyword=target.keyword.replace(/\./g,'\\.');
+ return new RegExp('(?:^|[^a-z0-9_.])'+keyword+'(?=$|[^a-z0-9_.])','i').test(row.objects);
+}
+function addedRow(rows:HistoryRow[],target:Target){
+ const {prior,latest,created}=target;
+ if(!target.unattended||target.taskId||!target.confirmed||latest===undefined||!prior.size||rows.length!==prior.size+1)return;
+ const keys=new Set(rows.map(row=>row.key));
+ if(keys.size!==rows.length)return;
+ for(const key of prior)if(!keys.has(key))return;
+ const row=rows.find(item=>!prior.has(item.key))!;
+ const when=wallStamp(row.created);
+ // A delayed old row can never move the creation window backwards.
+ if(when>latest&&when>created.to&&when<=created.to+180000)return row;
+}
 function inScope(row:HistoryRow,target:Target){
  if(target.prior.has(row.key)||!row.created||row.user&&row.user!==target.username)return false;
  if(target.taskId)return row.id===target.taskId;
+ if(target.unattended){
+  const when=wallStamp(row.created);
+  return when>=target.created.from&&when<=target.created.to;
+ }
  // Even an inline snapshot can be partial. A previously unseen row
  // might be an old task which was still loading at submission time.
  const stamp=wallTime(row.created);
@@ -643,17 +787,16 @@ function inScope(row:HistoryRow,target:Target){
  return when>=target.created.from&&when<=target.created.to;
 }
 export function matchTask(rows:HistoryRow[],target:Target){
- const matches=rows.filter(row=>sameRange(row.range,target)&&inScope(row,target));
+ const added=addedRow(rows,target);
+ const matches=rows.filter(row=>sameRange(row.range,target)&&(!target.unattended||serviceMatches(row,target))&&
+  (inScope(row,target)||row===added&&(!row.user||row.user===target.username)));
  if(matches.length>1)throw mismatch();
  const row=matches[0];
  if(!row)return;
  // Without a receipt ID, guard against downloading another job's archive.
  // Check the single new task's scope as a whole, never parse individual
  // search results, Pod names or log categories.
- if(!target.taskId){
-  const keyword=target.keyword.replace(/\./g,'\\.');
-  if(!new RegExp('(?:^|[^a-z0-9_.])'+keyword+'(?=$|[^a-z0-9_.])','i').test(row.objects))return;
- }
+ if(!target.unattended&&!target.taskId&&!serviceMatches(row,target))return;
  if(emptyLogs.test(row.status)||emptyLogs.test(row.file))throw noLogs();
  if(failed.test(row.status))throw new CollectionError('OSMU 采集失败，未下载文件。');
  return row;
@@ -671,7 +814,7 @@ async function start(page:Page,input:Input,index:number,step:Step){
  const confirm=page.locator(confirmation);
  const receipt=dialogs.filter({hasText:/任务创建成功|成功创建任务|task (?:has been )?created successfully|successfully created (?:the )?task/i});
  let confirmed=false;
- for(let attempt=0;attempt<16;attempt++){
+ for(let attempt=0;attempt<(input.unattended?60:16);attempt++){
   await pause(250,input.signal);
   const message=(await dialogs.allTextContents()).join(' ');
   if(emptyLogs.test(message))throw noLogs();
@@ -697,31 +840,34 @@ async function start(page:Page,input:Input,index:number,step:Step){
      .catch(()=>{throw new CollectionError('等待采集确认超时，未下载文件。',false,'timeout');});
     input.update(index,'running','正在核对本次采集任务。');
    }
-   attempt=0;
+   if(!input.unattended)attempt=0;
    continue;
   }
-  if(!await receipt.count())continue;
+  if(!await receipt.count()){
+   if(input.unattended&&attempt>=15&&!await dialogs.count()&&(await readHistory(page))?.length)break;
+   continue;
+  }
   const text=await receipt.first().innerText();
   if(permission.test(text))throw mismatch();
   const taskId=text.match(/(?:任务(?:编号|ID|号)|task (?:id|number|no\.?))\s*[:：#]\s*([a-z0-9_-]+)/i)?.[1]??'';
   const ok=receipt.getByRole('button',{name:/^(确定|OK)$/i}).or(
    receipt.locator('.eui-message-dialog-pro-button-area button.eui-btn-primary:visible').filter({hasText:/^\s*(?:确定|OK)\s*$/i}));
   if(await ok.count()===1)await ok.click();
+  else if(input.unattended)throw mismatch();
   step('核对创建提示','success');
-  return taskId;
+  return {taskId,confirmed:true};
  }
  if(input.unattended&&await dialogs.count())
   throw new CollectionError('OSMU 创建提示未关闭或无法识别，请核对平台任务，未重复提交。',false,'unknown_prompt');
  step('核对创建提示','no_receipt');
- return '';
+ return {taskId:'',confirmed:false};
 }
 const readyToDownload=(row:HistoryRow)=>success.test(row.status)||row.downloadable===true;
 async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,notify?:(message:string)=>void){
  const started=Date.now();
  let key='',otherRange=false,otherTask=false,otherTime=false,opened=false,seen=false;
  let until=started+60000,maxPasses=12,loading=false;
- const button=(name:RegExp)=>page.getByRole('button',{name}).or(page.locator('button:visible').filter({hasText:name}));
- const open=button(historyButton),refresh=button(/^\s*(?:刷新|Refresh)\s*$/i);
+ const open=historyControl(page),refresh=historyControl(page,/^\s*(?:刷新|Refresh)\s*$/i);
  async function click(control:Locator,code:'history_opened'|'history_refresh'){
   if(await control.count()!==1||!await control.isEnabled())return false;
   signal.throwIfAborted();
@@ -730,6 +876,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,
   return true;
  }
  // Give the success dialog time to transition to history by itself.
+ if(target.unattended)await pause(1000,signal);
  for(let attempt=0;attempt<5;attempt++){
   if(await readHistory(page)!==undefined)break;
   await pause(300,signal);
@@ -745,6 +892,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,
    if(key&&key!==row.key)throw mismatch();
    if(!key){
     key=row.key;
+    if(!inScope(row,target))step('等待采集完成','history_delta');
     // Once identified, even a slow collection gets the full five minutes.
     until=Date.now()+300000;
     maxPasses=pass+60;
@@ -752,18 +900,22 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,
    step('等待采集完成','history_progress');
    notify?.('已核对本次任务，'+(row.progress===undefined?'':'采集进度 '+row.progress+'%，')+waited);
    if(readyToDownload(row)){
-    if(!row.file||!/^.+\.zip$/i.test(row.file))throw mismatch();
-    return row;
+    if(/^.+\.zip$/i.test(row.file))return row;
+    // OSMU can publish 100% before it assigns the archive name. Keep
+    // polling the locked task and never click a placeholder download.
+    if(!target.unattended)throw mismatch();
    }
   }else{
    // With no receipt ID another user's task may appear before ours.
    // A different task in the same interval is not a time picker failure.
+   if(target.unattended&&rows?.length)otherTime=otherTask=otherRange=false;
    for(const candidate of rows??[]){
     const same=sameRange(candidate.range,target);
+    const service=!target.unattended||serviceMatches(candidate,target);
     if(inScope(candidate,target)){
      if(same)otherTask=true;
-     else if(/\d{2}:\d{2}:\d{2}/.test(candidate.range))otherRange=true;
-    }else if(same&&!target.taskId&&(!candidate.user||candidate.user===target.username)&&!target.prior.has(candidate.key))otherTime=true;
+     else if(service&&/\d{2}:\d{2}:\d{2}/.test(candidate.range))otherRange=true;
+    }else if(service&&same&&!target.taskId&&(!candidate.user||candidate.user===target.username)&&!target.prior.has(candidate.key))otherTime=true;
    }
    const reason=loading?'历史任务列表正在加载':!rows?'尚未识别历史任务列表':
     key?'正在重新核对本次任务':otherTask?'同一时段的任务与本次采集对象不符':
@@ -772,10 +924,10 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,
    notify?.(reason+'，'+waited);
    if(target.taskId&&otherRange)break;
   }
-  if(!seen&&rows===undefined&&pass>=3)throw new CollectionError('未能识别 OSMU 历史任务列表，请核对采集结果。未重复提交。',false,'history_missing');
+  if(!target.unattended&&!seen&&rows===undefined&&pass>=3)throw new CollectionError('未能识别 OSMU 历史任务列表，请核对采集结果。未重复提交。',false,'history_missing');
   // Some deployments expose only Refresh. An inline list may still show
   // yesterday's records until refreshed or the dedicated history is opened.
-  if(!loading&&(!seen||pass%3===0)){
+  if(!loading&&(target.unattended||!seen||pass%3===0)){
    if(!seen&&!opened&&await click(open,'history_opened')){
     opened=true;
     await pause(500,signal);
@@ -794,7 +946,7 @@ async function waitForTask(page:Page,target:Target,signal:AbortSignal,step:Step,
  }
  throw new CollectionError('等待本次采集完成超时，未下载文件。',false,'timeout');
 }
-async function save(download:Download,path:string,signal:AbortSignal){
+async function save(download:Download,path:string,signal:AbortSignal,verify?:{size:number|undefined}){
  const cancel=()=>{void download.cancel().catch(()=>{});};
  signal.addEventListener('abort',cancel,{once:true});
  let copied=false;
@@ -805,6 +957,15 @@ async function save(download:Download,path:string,signal:AbortSignal){
   const size=(await stat(file)).size;
   if(!size)throw noLogs();
   if(size>maxArchiveBytes)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
+  if(verify){
+   if(verify.size!==undefined&&verify.size!==size)
+    throw new CollectionError('日志包大小与下载响应不一致，未保存文件。',false,'download_size');
+   const status=await archiveStatus(file,size,signal);
+   if(status==='empty')throw noLogs();
+   if(status!=='valid')throw new CollectionError('下载内容不是有效的 ZIP 日志包，未保存文件。',false,'download_invalid_zip');
+   // Chromium may report several downloads from a single action in separate events.
+   await pause(250,signal);
+  }
   await copyFile(file,path,constants.COPYFILE_EXCL);
   copied=true;
   signal.throwIfAborted();
@@ -885,7 +1046,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  const fresh=matchTask(await readHistory(page)??[],target);
  if(fresh?.key!==row.key||fresh.file!==row.file||!readyToDownload(fresh))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
- for(const name of [row.file,row.created,row.range,row.objects,row.user,row.id,fresh.status]){
+ for(const name of [row.file,row.created,row.range,row.objects,row.namespace,row.user,row.id,fresh.status]){
   if(!name)continue;
   // Match the same cell text as readHistory. A tooltip or an aria-label
   // can replace the accessible name of an otherwise identical EUI cell.
@@ -894,8 +1055,8 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  }
  const link=rows.locator('a:visible,button:visible').filter({hasText:/^\s*(下载|Download)\s*$/i});
  if(await rows.count()!==1||await link.count()!==1||!onOrigin(page.url(),origin))throw mismatch();
- const timeout=AbortSignal.timeout(120000),limit=new AbortController();
- const signal=AbortSignal.any([input.signal,timeout,limit.signal]);
+ const timeout=AbortSignal.timeout(120000),limit=new AbortController(),duplicate=new AbortController();
+ const signal=AbortSignal.any([input.signal,timeout,limit.signal,duplicate.signal]);
  cdp.on('Page.downloadProgress',event=>{
   if(event.receivedBytes>maxArchiveBytes||event.totalBytes>maxArchiveBytes)limit.abort();
  });
@@ -904,6 +1065,25 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  else input.update(index,'authorization','如 OSMU 显示授权提示，请在原窗口核实并亲自确认下载。');
  step('点击下载');
  let clicked=false,received=false;
+ const responses:ArchiveResponse[]=[];
+ const observe=(response:Response)=>{
+  if(received||responses.length>=2)return;
+  try{
+   const evidence=archiveResponse(response,origin,row.file);
+   if(evidence)responses.push(evidence);
+  }catch{responses.push({matches:false,size:undefined});}
+ };
+ const track=(file:Download)=>{
+  if(received){
+   duplicate.abort();
+   void file.cancel().catch(()=>{});
+  }
+  received=true;
+ };
+ if(input.unattended){
+  page.on('response',observe);
+  page.on('download',track);
+ }
  try{
   const [file]=await Promise.all([
    page.waitForEvent('download',{timeout:120000}).then(file=>{received=true;return file;}),
@@ -918,18 +1098,39 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
    })
   ]);
   step('核对下载文件');
-  if(!onOrigin(file.url(),origin)||file.suggestedFilename()!==row.file){
+  let verify:{size:number|undefined}|undefined;
+  if(input.unattended){
+   if(file.page()!==page||!page.url().startsWith('https://')||!onOrigin(page.url(),origin)){
+    await file.cancel().catch(()=>{});
+    throw new CollectionError('下载来源与本次采集页面不符，未保存文件。',false,'download_origin');
+   }
+   const identity=verifyDownload(file.url(),origin,file.suggestedFilename(),row.file,responses);
+   if('error' in identity){
+    await file.cancel().catch(()=>{});
+    throw new CollectionError(identity.error==='download_origin'?'下载来源与管理面不符，未保存文件。':
+     '下载文件名与本次任务不一致或无法核实，未保存文件。',false,identity.error);
+   }
+   if(identity.blob)step('核对下载文件','download_blob');
+   if(identity.name!=='exact')step('核对下载文件',identity.name==='generic'?'download_generic':'download_renamed');
+   verify={size:identity.size};
+  }else if(!onOrigin(file.url(),origin)||file.suggestedFilename()!==row.file){
    await file.cancel();
    throw new CollectionError('下载来源或文件名与本次任务不一致，未保存文件。',false,'file_mismatch');
   }
   step('保存日志包');
   input.update(index,'running','正在保存本次采集的日志包。');
-  await save(file,input.path(index),signal);
+  await save(file,input.path(index),signal,verify);
  }catch(error){
+  if(duplicate.signal.aborted)throw new CollectionError('本次操作触发多个下载，未保存文件。',false,'download_multiple');
   if(limit.signal.aborted)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
   if(timeout.aborted||clicked&&error instanceof Error&&error.name==='TimeoutError')
    throw new CollectionError('等待授权或下载超时，未保存文件。',false,'timeout');
   throw error;
+ }finally{
+  if(input.unattended){
+   page.off('response',observe);
+   page.off('download',track);
+  }
  }
 }
 
@@ -940,16 +1141,16 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
  input.update(index,'running','正在打开管理面并搜索采集对象。');
  step('登录管理面');
- await signIn(page,origin,input,session);
- await runLogTab(page,input.signal,step);
- const {prior,utc}=await configure(page,service,input,index,step);
+ const first=await signIn(page,origin,input,session);
+ const initial=await runLogTab(page,input.signal,step,input.unattended?first:undefined);
+ const selection=await configure(page,service,input,index,step);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在向 OSMU 提交采集任务。');
- const receipt=await submit(page,origin,input,index,step);
- const target={username:input.username,start:input.start,end:input.end,prior,utc,...receipt,keyword:service};
+ const receipt=await submit(page,origin,input,index,step,initial);
+ const target={username:input.username,start:input.start,end:input.end,...selection,...receipt,keyword:service,unattended:!!input.unattended};
  step('等待采集完成');
- if(utc&&!receipt.taskId)step('等待采集完成','history_utc');
+ if(selection.utc&&!receipt.taskId)step('等待采集完成','history_utc');
  const notify=(message:string)=>input.update(index,'running',message);
  notify('正在历史任务列表中核对本次采集的服务和时段。');
  const row=await waitForTask(page,target,signal,step,notify);

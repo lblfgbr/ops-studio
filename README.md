@@ -307,11 +307,19 @@ Get-Content (Join-Path $logRoot "osmu\$($job.id).jsonl") -Encoding UTF8
 
 诊断中的 `item` 从 1 开始，对应明细中的服务顺序。`stage` 标识操作步骤，`elapsedMs` 是从任务创建到该步骤的毫秒数。关注出错步骤的 `code`，如 `multiple_matches` 表示存在多个匹配控件，`blocked` 表示控件被遮挡，`range_mismatch` 表示时段核对失败。日志不含账号密码、管理面地址、服务名称、网页正文或 Playwright 原始异常。
 
+从 V0.2.322 起，容器运维使用已验证的 v3 脚本逻辑，无需安装 Python。搜索前后会读取页面可见的中英文统计，包括选择框外的统计区。只有过滤结果与全选数量相符才会提交。问题单的交互方式不变。
+
+创建回执没有任务编号时，程序会结合初始日期控件和提交响应的时间判断任务创建时间。诊断中的 `history_clock_calendar` 表示使用日历时区，`history_clock_drift` 表示按日历采样推算时钟偏差，`history_clock_local` 表示回退到本机时区。校准只用于匹配新任务，用户指定的日志起止时间仍须逐秒一致。
+
+提交前若表单未显示历史记录，容器采集可在同一会话的另一个标签页只读查询历史，不会再次登录或提交。`history_snapshot` 表示两次读取一致，`history_no_snapshot` 表示没有可用于比对的稳定记录。仅在已确认创建、旧记录全部保留且只新增一条更晚的任务时，才可用新增记录核对小幅时钟偏差（`history_delta`）。服务和采集时段仍须匹配。
+
+下载支持同源 HTTPS 和 Blob（`download_blob`）。`download_renamed` 表示规范化文件名或去掉浏览器重名后缀后匹配。`download_generic` 表示已通过直链路径或唯一同源文件响应核对通用文件名。若出现 `download_origin`、`file_mismatch`、`download_multiple`、`download_size` 或 `download_invalid_zip`，请分别检查下载来源、包名、重复下载、响应长度或 ZIP 结构。
+
 从 V0.2.321 起，`headless` 表示容器运维已选用无头采集。提交后，若历史列表尚未显示本次任务，程序会尝试刷新（`history_refresh`）。`history_poll` 表示等待列表加载或新记录出现，`history_unmatched` 表示有记录但未匹配，`history_progress` 表示已匹配本次任务。约 1 分钟内仍未匹配时，请按服务明细核对创建时间、时区和实际采集时段。匹配后最多等待 5 分钟。程序不会重复提交任务。
 
 `download_confirmed` 表示已自动确认下载。`download_prompt` 表示无法唯一识别授权弹窗，`download_disabled` 表示授权未生效。`unknown_prompt` 表示任务创建时出现了不支持自动处理的提示。排查时只需提供该任务的诊断日志，请勿发送账号、密码或原始业务日志。
 
-从 V0.2.319 起，程序在运行日志表单直接搜索、全选和设置时间。提交前只记下表单已展示的历史记录，不会打开「历史任务列表」或重新进入采集页。提交后如果 OSMU 自动展示历史表，就直接核对结果。需要打开独立列表时只点击一次，记为 `等待采集完成 / history_opened`。若出现 `history_missing`，请先在 OSMU 查看是否已经创建任务、历史表是否可见。系统不会重复提交。
+从 V0.2.319 起，程序在运行日志表单直接搜索、全选和设置时间。提交前不会在当前表单打开「历史任务列表」或重新进入采集页。提交后如果 OSMU 自动展示历史表，就直接核对结果。需要打开独立列表时只点击一次，记为 `等待采集完成 / history_opened`。若出现 `history_missing`，请先在 OSMU 查看是否已经创建任务、历史表是否可见。系统不会重复提交。
 
 从 V0.2.320 起，遇到 EUI 日历控件时，程序点击日历图标，选择日期、时、分、秒并确认（`time_panel`）。每个日期最多向前或向后翻 18 个月。只读取当前展开的面板，确认后按输入框的 `title` 核对生效时间。控件的 `value` 可能一直保留初始值。只有在没有日历图标的旧版页面上，才尝试直接填写或逐键输入（`time_keyboard`）。若新开始时间达到或超过原结束时间，先设结束时间（`time_end_first`）。
 
