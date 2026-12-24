@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import test from 'node:test';
 import {chromium} from 'playwright-core';
-import {fillCollectionTime} from '../src/modules/osmu/time.js';
+import {fillCollectionTime,timeMatches,usesUtcClock} from '../src/modules/osmu/time.js';
 
 const executablePath=[chromium.executablePath(),'/usr/bin/chromium','/usr/bin/google-chrome'].find(path=>existsSync(path));
 test('Chromium 自动填写 OSMU 时间，保持用户指定的起止秒且不提交表单',
@@ -22,12 +22,93 @@ test('Chromium 自动填写 OSMU 时间，保持用户指定的起止秒且不�
   const codes:string[]=[],input={...range,signal:new AbortController().signal};
   const result=await fillCollectionTime(page,input,code=>codes.push(code));
   assert.equal(await page.locator('form').getAttribute('data-submitted'),null);
-  assert.equal(await page.locator('[hidden]').inputValue(),'hidden');
+  assert.equal(await page.locator('input[hidden]').inputValue(),'hidden');
   assert.deepEqual([input.start,input.end],[range.start,range.end]);
   assert.equal(result,success);
   assert.deepEqual([await page.locator('#start').inputValue(),await page.locator('#end').inputValue()],expected);
   return codes;
  }
+ await t.test('仅在两个初值同时为当前 UTC 时钟时采用 UTC，不从用户区间推断时区',async t=>{
+  const previous=process.env.TZ;
+  process.env.TZ='Asia/Shanghai';
+  t.after(()=>{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;});
+  const stamp=(diff:number)=>new Date(Date.now()+diff).toISOString().slice(0,19).replace('T',' ');
+  const utc=stamp(-12000),local=stamp(8*3600000),old=stamp(-3600000);
+  await render(utc,utc,'readonly');
+  assert.ok(await usesUtcClock(page));
+  await page.locator('#start').evaluate(el=>{if(el instanceof HTMLInputElement)el.value='2026-12-23 23:22:42';});
+  assert.ok(await usesUtcClock(page));
+  for(const [a,b] of [[old,utc],[old,old],[local,local],['','']] as const){
+   await render(a,b);
+   assert.equal(await usesUtcClock(page),false);
+  }
+ });
+ await t.test('日历通过日期标题跨月选择，保留非零分秒，忽略隐藏面板及残留 value',async()=>{
+  const old=['2026-12-24 08:00:00','2026-12-24 09:00:00'];
+  const range={start:'2026-11-30 23:58:56',end:'2027-01-01 01:02:03'};
+  await render(old[0]!,old[1]!,'readonly');
+  await page.evaluate(initial=>{
+   const form=document.querySelector('form')!;
+   form.insertAdjacentHTML('beforeend','<div class="eui-date-picker-panel" hidden>inactive</div>');
+   for(const [i,field] of document.querySelectorAll<HTMLInputElement>('input:not([hidden])').entries()){
+    field.title=initial[i]!;
+    const icon=document.createElement('button'),panel=document.createElement('div');
+    icon.type='button';
+    icon.className='eui-datepicker-icon-calendar';
+    icon.textContent='Open';
+    panel.className='eui-date-picker-panel';
+    panel.hidden=true;
+    form.append(icon,panel);
+    icon.onclick=()=>{panel.hidden=false;};
+    const direction=i?'next':'prev',day=i?'2027-01-01':'2026-11-30';
+    panel.innerHTML='<button type="button" class="eui-datepicker-btn-month-'+direction+'">Move</button>'+
+     '<span class="eui-picker-inner-cell current" title="2026-12-01">1</span>';
+    panel.querySelector('button')!.onclick=()=>{
+     const cell=panel.querySelector('span')!;
+     cell.title=day;
+     cell.onclick=()=>{panel.dataset.day=cell.title;};
+    };
+    const selected:string[]=[];
+    for(const [n,v] of (i?['01','02','03']:['23','58','56']).entries()){
+     const list=document.createElement('ul');
+     list.className='eui-time-panel-column';
+     list.innerHTML='<li>00</li><li>'+v+'</li>';
+     list.onclick=e=>{if(e.target instanceof HTMLElement)selected[n]=e.target.innerText;};
+     panel.append(list);
+    }
+    const footer=document.createElement('div');
+    footer.className='eui-datetime-picker-footer-right';
+    footer.innerHTML='<button type="button">确定</button>';
+    footer.querySelector('button')!.onclick=()=>{
+     field.title=panel.dataset.day+' '+selected.join(':');
+     panel.hidden=true;
+    };
+    panel.append(footer);
+   }
+  },old);
+  const codes=await attempt(true,old,range);
+  assert.deepEqual(codes,['time_panel']);
+  assert.ok(await timeMatches(page,range));
+  await page.locator('#end').evaluate(el=>{if(el instanceof HTMLInputElement){el.value=el.title;el.title='2027-01-01 01:02:02';}});
+  assert.equal(await timeMatches(page,range),false);
+  await page.locator('#end').evaluate(el=>el.removeAttribute('title'));
+  assert.equal(await timeMatches(page,range),false);
+ });
+ await t.test('日期被禁用时关闭面板，即使文本框的值恰好符合请求也不自动放行',async()=>{
+  await render(target.start,target.end);
+  await page.evaluate(()=>{
+   const form=document.querySelector('form')!;
+   form.insertAdjacentHTML('beforeend',
+    '<button type="button" class="eui-datepicker-icon-calendar">Open</button>'.repeat(2)+
+    '<div class="eui-date-picker-panel" hidden><span class="eui-picker-inner-cell current disabled" title="2026-12-19">19</span></div>');
+   const panel=form.querySelector<HTMLElement>('.eui-date-picker-panel')!;
+   form.querySelector<HTMLElement>('.eui-datepicker-icon-calendar')!.onclick=()=>{panel.hidden=false;};
+   document.onkeydown=e=>{if(e.key==='Escape')panel.hidden=true;};
+  });
+  assert.deepEqual(await attempt(false,[target.start,target.end]),['time_panel','time_rejected']);
+  assert.equal(await page.locator('.eui-date-picker-panel:visible').count(),0);
+  assert.equal(await timeMatches(page,target),false);
+ });
  await t.test('新时间晚于旧区间时先填写结束，避免单字段失焦校验拒绝倒置的区间',async()=>{
   await render('2026-12-18 10:00:00','2026-12-18 11:00:00');
   await page.evaluate(()=>{

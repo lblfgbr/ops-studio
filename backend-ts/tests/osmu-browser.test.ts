@@ -162,7 +162,8 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    },press:async(key:string)=>edits.push(key)}),
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
    isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
-   count:async()=>mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
+   count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'?0:
+    mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
     selector==='input.eui-datepicker-input:visible'?inHistory?0:2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
     if(selector==='#show-type_radio_1:visible')return !grouped;

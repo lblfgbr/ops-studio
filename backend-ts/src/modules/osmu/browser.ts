@@ -2,7 +2,7 @@ import {constants} from 'node:fs';
 import {copyFile,stat,unlink} from 'node:fs/promises';
 import timers from 'node:timers/promises';
 import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright-core';
-import {fillCollectionTime,timeMatches,wallTime,type TimeEditCode} from './time.js';
+import {fillCollectionTime,timeMatches,usesUtcClock,wallTime,type TimeEditCode} from './time.js';
 
 export const maxArchiveBytes=512*1024*1024;
 export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
@@ -24,7 +24,7 @@ export type SelectionCounts={total:number;picked:number;before?:number};
 export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'search_retry'|
  'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'transfer_unavailable'|
  'rejected'|'skipped'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
- 'history_opened'|TimeEditCode;
+ 'history_opened'|'history_utc'|TimeEditCode;
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
@@ -469,6 +469,7 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  await pause(2000,input.signal);
  step('选择采集对象','success',{...await observe(counts.total),before});
  step('设置采集时间');
+ const utc=await usesUtcClock(page);
  await setTime(page,input,index,step);
  step('核对采集参数');
  await dismissReminder(page);
@@ -477,7 +478,7 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  // away to take a snapshot: that discards this selection on some versions.
  const prior=new Set((await readHistory(page)??[]).map(row=>row.key));
  await checkTime(page,input);
- return prior;
+ return {prior,utc};
 }
 async function setTime(page:Page,input:Input,index:number,step:Step){
  try{
@@ -540,7 +541,7 @@ export function history(tables:string[][][]){
   const col=(rx:RegExp)=>head.findIndex(h=>rx.test(h));
   const status=col(statusColumn),file=col(fileColumn);
   const created=col(/创建时间|创建于|^created(?: at| on| time)?$|create time|creation time/i);
-  const objects=col(/对象|服务名|^采集范围$|object|service name|pod name/i);
+  const objects=col(/对象|服务名|^采集范围$|object|^collection scope$|service name|pod name/i);
   const range=col(/时间范围|时间段|采集时间|日志时间|time range|time period|collection time/i);
   const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
   const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
@@ -608,7 +609,7 @@ async function submit(page:Page,origin:string,input:Input,index:number,step:Step
   return {taskId,created:{from,to:Date.now()+offset+5000}};
  }finally{page.off('response',observe);}
 }
-type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;taskId:string;keyword:string;created:CreationWindow};
+type Target=Pick<Input,'username'|'start'|'end'>&{prior:Set<string>;utc?:boolean;taskId:string;keyword:string;created:CreationWindow};
 function inScope(row:HistoryRow,target:Target){
  if(target.prior.has(row.key)||!row.created||row.user&&row.user!==target.username)return false;
  if(target.taskId)return row.id===target.taskId;
@@ -616,7 +617,7 @@ function inScope(row:HistoryRow,target:Target){
  // might be an old task which was still loading at submission time.
  const stamp=wallTime(row.created);
  if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(stamp))return false;
- const when=Date.parse(stamp.replace(' ','T'));
+ const when=Date.parse(stamp.replace(' ','T')+(target.utc?'Z':''));
  return when>=target.created.from&&when<=target.created.to;
 }
 export function matchTask(rows:HistoryRow[],target:Target){
@@ -679,7 +680,8 @@ async function start(page:Page,input:Input,index:number,step:Step){
   const text=await receipt.first().innerText();
   if(permission.test(text))throw mismatch();
   const taskId=text.match(/(?:任务(?:编号|ID|号)|task (?:id|number|no\.?))\s*[:：#]\s*([a-z0-9_-]+)/i)?.[1]??'';
-  const ok=receipt.getByRole('button',{name:/^(确定|OK)$/i});
+  const ok=receipt.getByRole('button',{name:/^(确定|OK)$/i}).or(
+   receipt.locator('.eui-message-dialog-pro-button-area button.eui-btn-primary:visible').filter({hasText:/^\s*(?:确定|OK)\s*$/i}));
   if(await ok.count()===1)await ok.click();
   step('核对创建提示','success');
   return taskId;
@@ -770,7 +772,11 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  if(fresh?.key!==row.key||fresh.file!==row.file||!readyToDownload(fresh))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
  for(const name of [row.file,row.created,row.range,row.objects,row.user,row.id,fresh.status]){
-  if(name)rows=rows.filter({has:page.getByRole('cell',{name,exact:true}).or(page.getByRole('gridcell',{name,exact:true}))});
+  if(!name)continue;
+  // Match the same cell text as readHistory. A tooltip or an aria-label
+  // can replace the accessible name of an otherwise identical EUI cell.
+  const exact=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s+');
+  rows=rows.filter({has:page.locator('td:visible,th:visible').filter({hasText:new RegExp('^\\s*'+exact+'\\s*$')})});
  }
  const link=rows.locator('a:visible,button:visible').filter({hasText:/^\s*(下载|Download)\s*$/i});
  if(await rows.count()!==1||await link.count()!==1||!onOrigin(page.url(),origin))throw mismatch();
@@ -813,13 +819,14 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  step('登录管理面');
  await signIn(page,origin,input,session);
  await runLogTab(page,input.signal,step);
- const prior=await configure(page,service,input,index,step);
+ const {prior,utc}=await configure(page,service,input,index,step);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在采集，等待本次任务完成。');
  const receipt=await submit(page,origin,input,index,step);
- const target={username:input.username,start:input.start,end:input.end,prior,...receipt,keyword:service};
+ const target={username:input.username,start:input.start,end:input.end,prior,utc,...receipt,keyword:service};
  step('等待采集完成');
+ if(utc&&!receipt.taskId)step('等待采集完成','history_utc');
  const row=await waitForTask(page,target,signal,step);
  signal.throwIfAborted();
  step('定位下载链接');
