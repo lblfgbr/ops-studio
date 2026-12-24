@@ -5,8 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import timers from 'node:timers/promises';
+import {zipSync} from 'fflate';
 import {chromium,type BrowserContextOptions,type LaunchOptions} from 'playwright-core';
 import {collect,history,matchTask,type Collector,type SelectionCounts} from '../src/modules/osmu/browser.js';
+import {creationWindow,wallStamp} from '../src/modules/osmu/time.js';
 
 const start='2026-04-26 07:08:09',end='2026-04-26 07:18:09';
 const service='演示查询',pod='app-'+service+'-blue-01';
@@ -23,6 +25,54 @@ const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026
 const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
 const scopeTarget={...target,keyword:group};
 const compact=euiRow.filter((_,index)=>![3,4,6].includes(index));
+test('容器任务按初始两小时日历与写响应校时，冻结创建时间窗，不平移采集范围',()=>{
+ const before=Date.parse('2026-12-24T07:54:25.420Z'),after=before+1000;
+ const observed=before-18000,first=observed-12000;
+ const sample=(end:number)=>({first,observed,start:end-7200000,end});
+ const local=sample(observed+28800000-5850);
+ const calibrated=creationWindow(local,before,after,[-2420]);
+ assert.deepEqual(calibrated,{from:wallStamp('2026-12-24 15:54:23'),to:wallStamp('2026-12-24 15:54:29'),source:'history_clock_calendar'});
+ // Conflicting write dates cannot let the last background request move the window.
+ const utc=sample(observed);
+ for(const offsets of [[],[-420],[-420,81000],[81000,-420]]){
+  const result=creationWindow(utc,before,after,offsets);
+  assert.equal(result.from,wallStamp('2026-12-24 07:54:25'));
+ }
+ const fast=sample(observed+82000);
+ for(const initial of [fast,{...fast,start:fast.end}]){
+  const window=creationWindow(initial,before,after,[]);
+  assert.equal(window.source,'history_clock_drift');
+  assert.equal(window.from,wallStamp('2026-12-24 07:55:47'));
+  assert.equal(window.to-window.from,19000);
+ }
+ assert.equal(creationWindow(utc,before,after,[81580]).from,wallStamp('2026-12-24 07:55:47'));
+ for(const sample of [{...utc,start:utc.end-60000},{...utc,first:observed-31000},{...utc,end:NaN}]){
+  assert.equal(creationWindow(sample,before,after,[]).source,'history_clock_local');
+ }
+ assert.ok(Number.isNaN(wallStamp('2026-02-30 01:02:03')));
+});
+test('容器仅在成功回执和稳定完整旧列表同时存在时识别偏快的唯一新增行，下载前再次核对',()=>{
+ const when=wallStamp('2026-04-26 07:20:00');
+ const job={...target,unattended:true,confirmed:true,latest:when-60000,created:{from:when,to:when+5000}};
+ const fast=[...current];fast[4]='2026-04-26 07:21:22';
+ const rows=history([[headers,old,fast]])!;
+ assert.equal(matchTask(rows,job)?.id,'task1');
+ assert.equal(matchTask(rows,{...job,confirmed:false}),undefined);
+ assert.equal(matchTask(rows,{...job,latest:when+82000}),undefined);
+ assert.equal(matchTask(rows,{...job,prior:new Set(['missing'])}),undefined);
+ assert.equal(matchTask(rows.slice(1),job),undefined);
+ assert.equal(matchTask([...rows,rows[1]!],job),undefined);
+ assert.equal(matchTask(history([[headers,old,fast,recent]])!,job),undefined);
+ for(const changed of [{user:'other'},{range:start+' 至 '+start},{objects:'different'},
+  {created:'2026-04-26 07:19:59'},{created:'2026-04-26 07:23:06'}]){
+  assert.equal(matchTask([rows[0]!,{...rows[1]!,...changed}],job),undefined);
+ }
+ const fresh=history([[headers,current]])![0]!;
+ assert.equal(matchTask([fresh,{...fresh,key:'other',objects:'other'}],job)?.id,fresh.id);
+ assert.equal(matchTask([fresh],{...job,taskId:fresh.id,keyword:'other'}),undefined);
+ const second=[...euiRow];second[1]='other';
+ assert.notEqual(history([[scopeHead,euiRow]])![0]!.key,history([[scopeHead,second]])![0]!.key);
+});
 test('英文历史分表兼容缺少列名的表头，核对实际时段、创建时间、状态及文件',()=>{
  const head=['Collection Scope','Namespace','Collection Time Range','Status','Progress','Creation Time','Duration','File Name','Package Size','Exception Reason','Operation'];
  const cells=['fmemateservice(fmemateservice-log,fmemateservice-tomcat-log)','mae','2026-12-24 08:00:00 to 2026-12-24 09:00:00',
@@ -186,14 +236,15 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  };
  const api=(selector:string)=>{
   const control={
-   nth:()=>({isEditable:async()=>mode!=='readonly',isEnabled:async()=>true,evaluate:async()=>false,
+   nth:()=>({waitFor:async()=>{},isEditable:async()=>mode!=='readonly',isEnabled:async()=>true,evaluate:async()=>false,
     click:async()=>{if(mode==='picker-error')throw Error('private-picker-click');},
     selectText:async()=>{},pressSequentially:async(value:string)=>edits.push(value),fill:async(value:string)=>{
     if(mode==='picker-error')throw Error('private-picker');
     edits.push(value);
    },press:async(key:string)=>edits.push(key)}),
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
-   isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
+   isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,
+   getByRole:()=>api(started&&input.unattended&&!selector.includes('drawer')?'receipt-ok':'modal'),
    count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'?0:
     selector==='history'&&mode==='history-refresh'||selector==='refresh'&&mode==='history-stale'?0:
     mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
@@ -329,7 +380,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
   waitForEvent:async()=>{
    if(mode==='window-closed')throw Error('Target page, context or browser has been closed private-info');
    if(mode==='authorization-timeout')throw Object.assign(Error('private-timeout'),{name:'TimeoutError'});
-   return {suggestedFilename:()=>mode==='wrong-file'?'unrelated.zip':'fixture.zip',url:()=>input.url+'/files',
+   return {page:()=>page,suggestedFilename:()=>mode==='wrong-file'?'unrelated.zip':'fixture.zip',url:()=>input.url+'/files',
     cancel:async()=>{},path:async()=>{
      if(mode==='disk-full')throw Object.assign(Error('private-local-path'),{code:'ENOSPC'});
      if(mode==='download-error')throw Error('download.path: private-diagnostic');
@@ -351,6 +402,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  });
  t.mock.method(timers,'setTimeout',async()=>{});
  async function run(){
+  if(input.unattended)writeFileSync(temp,zipSync({'synthetic.log':Buffer.from('synthetic-data')}));
   await collect(input);
   assert.equal(launch.mock.callCount(),1);assert.ok(closed);
   assert.doesNotMatch(JSON.stringify({updates,diagnostics}),/test-user|private-|management\.invalid|fixture\.zip/);
