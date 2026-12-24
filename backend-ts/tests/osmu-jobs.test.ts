@@ -68,6 +68,31 @@ test('仅列可用容器，拒绝自带凭据、路径、非法日期、服务�
   assert.deepEqual(store.records('osmu-job'),[]);
 });
 
+test('容器采集启用无人值守，问题单采集保持交互，接口不接受或返回模式设置',async t=>{
+  const modes:(boolean|undefined)[]=[];
+  const {app,jobs}=await fixture(t,async({unattended,update})=>{
+    modes.push(unattended);
+    update(0,'skipped','没有匹配结果');
+  });
+  for(const unattended of [true,false]){
+    const rejected=await app.inject({method:'POST',url:jobsUrl,payload:{...input,unattended}});
+    assert.equal(rejected.statusCode,400);
+  }
+  assert.equal(modes.length,0);
+  const created=await app.inject({method:'POST',url:jobsUrl,payload:input});
+  assert.equal(created.statusCode,202);
+  assert.doesNotMatch(created.body,/unattended/);
+  const container=await finished(jobs,created.json<Job>().id);
+  const direct=await finished(jobs,jobs.start(input).id);
+  const issue=await finished(jobs,jobs.start(input,'private-scope').id);
+  assert.deepEqual(modes,[true,true,false]);
+  for(const url of [jobsUrl,...[container,direct,issue].map(job=>jobsUrl+'/'+job.id)]){
+    const response=await app.inject(url);
+    assert.equal(response.statusCode,200);
+    assert.doesNotMatch(response.body,/unattended/);
+  }
+});
+
 test('后台任务按序去重，不过滤 js，授权中禁止重复启动，跳过、失败与下载分开记录',async t=>{
   let resume=()=>{},received:Parameters<Collector>[0]|undefined;
   const {app,jobs,store}=await fixture(t,async options=>{

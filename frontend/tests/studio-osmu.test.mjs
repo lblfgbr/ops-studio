@@ -49,6 +49,8 @@ test('最近时段按管理面时间计算，手填区间保持原值和秒精�
 test('日志采集可从侧栏进入，缺失环境禁用提交，历史按服务显示真实结果及原包入口',async t=>{
  const {find,d,posts,errors}=await setup(t,{environments:[]});
  assert.ok(find('[data-page=logs]'));
+ assert.match(find('#os-form .os-actions').textContent,/已获客户书面授权.*自动确认授权并下载/);
+ assert.equal(d.querySelector('#os-form input[type=checkbox]'),null);
  assert.ok(find('#os-form [type=submit]').disabled);
  assert.match(find('#os-form [name=env]').textContent,/请先配置/);
  assert.equal(d.querySelectorAll('.os-service').length,3);

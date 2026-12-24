@@ -56,7 +56,7 @@ function layout(){
     <small>请按 OSMU 管理面时间选择采集范围。最近时段按北京时间计算。</small></div>
   </div>
   <div class="os-error" role="alert"></div>
-  <div class="os-actions"><small>如出现下载授权提示，请在 OSMU 窗口确认。离开页面不影响采集。</small><button type="submit" class="button primary" disabled>开始采集</button></div>
+  <div class="os-actions"><small>仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。</small><button type="submit" class="button primary" disabled>开始采集</button></div>
  </form>
  <section class="panel"><div class="os-title"><h2>采集记录</h2><small>每个服务单独保存日志包</small></div>
   <div class="os-error" data-os-read-error role="alert"></div>

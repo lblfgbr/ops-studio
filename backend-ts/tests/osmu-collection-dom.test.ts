@@ -25,7 +25,18 @@ function picker(now:string){
   </div>
  </div>`;
 }
-function portal(now:string,range:string,en:boolean){
+function checkbox(mode:string){
+ if(mode==='calendar')return `<div class="ah-download-confirm-dialog-checkbox"><div class="eui_checkbox">
+  <span class="eui_checkbox_span" onclick="console.debug('ignored-span')">□</span>
+  <span class="eui_checkbox_label" onclick="toggle()">Written authorization obtained</span>
+ </div></div>`;
+ if(mode==='disabled')return `<div class="eui_checkbox" role="checkbox" aria-checked="false" onclick="this.setAttribute('aria-checked','true');console.debug('toggle')">已获得客户书面授权</div>`;
+ if(mode==='warning')return '<div class="warn-information-download-dialog-check-box" onclick="toggle()">已获得客户书面授权</div>';
+ if(mode==='unrelated')return '<div class="eui_checkbox" onclick="toggle()">是否订阅通知</div>';
+ return `<label class="ah-download-confirm-dialog-checkbox"><input type="checkbox" ${mode==='checked'?'checked':''} onchange="toggle()">已获得客户书面授权</label>`;
+}
+function portal(now:string,range:string,mode:string){
+ const en=mode==='calendar';
  const {service,start,end,created}=en?english:chinese;
  const interval=start+(en?' to ':' 至 ')+end;
  const headers=en?['Collection Scope','Namespace','Collection Time Range','Status','Progress','Created','Duration','File Name','Size','Remarks','Actions']:
@@ -62,11 +73,12 @@ function portal(now:string,range:string,en:boolean){
  </div>
  <div hidden id="tasks">
   <table><tr>${headers.map(header=>'<th>'+header+'</th>').join('')}</tr></table>
-  <table>${row('2026-12-24 01:14:15','old.zip',interval)}${row(created,'current.zip',range)}</table>
+  <table><tbody id="rows">${row('2026-12-24 01:14:15','old.zip',interval)}${en?'':row(created,'current.zip',range)}</tbody></table>
+  ${en?'<button onclick="refreshTasks()">Refresh</button>':''}
  </div>
  <div hidden class="eui-dialog" id="permission">
-  <label class="ah-download-confirm-dialog-checkbox"><input type="checkbox" onchange="yes.disabled=!this.checked">${en?'Written authorization obtained':'已获得客户书面授权'}</label>
-  <div class="eui-message-dialog-pro-button-area"><button disabled class="eui-btn-primary" id="yes" onclick="location.href=this.dataset.path">${en?'Yes':'是'}</button></div>
+  ${checkbox(mode)}
+  <div class="eui-message-dialog-pro-button-area"><button ${mode==='checked'?'':'disabled'} class="eui-btn-primary" id="yes" onclick="console.debug('confirm');location.href=this.dataset.path">${en?'Yes':'是'}</button></div>
  </div>
  <script>
   function accept(picker){
@@ -76,22 +88,44 @@ function portal(now:string,range:string,en:boolean){
    picker.hidden=true;
   }
   async function submitCollection(){
-   const range=Array.from(document.querySelectorAll('.eui-datepicker-input'),field=>field.dataset.accepted);
-   await fetch('/tasks',{method:'POST',body:JSON.stringify(range)});
+   const fields=Array.from(document.querySelectorAll('.eui-datepicker-input'));
+   const range=fields.map(field=>field.dataset.accepted);
+   const controls=fields.map(field=>[field.readOnly,field.value,field.title]);
+   await fetch('/tasks',{method:'POST',body:JSON.stringify(${en?'{range,controls}':'range'})});
    receipt.hidden=false;
   }
-  function authorize(file){yes.dataset.path='/'+file;permission.hidden=false}
+  function refreshTasks(){
+   console.debug('refresh');
+   if(rows.children.length===1){
+    rows.insertAdjacentHTML('beforeend',${JSON.stringify(row(created,'current.zip',range))});
+    rows.lastElementChild.cells[3].textContent='Collecting';
+    rows.lastElementChild.cells[4].textContent='50%';
+   }else{
+    rows.lastElementChild.cells[3].textContent='Successful';
+    rows.lastElementChild.cells[4].textContent='100%';
+   }
+  }
+  function toggle(){console.debug('toggle');yes.disabled=!yes.disabled}
+  function authorize(file){
+   console.debug('request');
+   ${mode==='direct'?"location.href='/'+file":"yes.dataset.path='/'+file;permission.hidden=false"}
+  }
  </script>`;
 }
 
 for(const [mode,title] of [
  ['ok','Chromium 从 OSMU 登录到保存本次服务日志，跳过旧任务并等待本人授权'],
  ['wrongRange','Chromium 平台忽略指定时间时，既不下载默认时段也不取同一指定时段的旧包'],
- ['calendar','Chromium 英文服务日志通过只读日历设置时间，核对二次提示后下载本次日志']
+ ['calendar','Chromium 无头英文采集通过只读日历、二次提示、两次刷新和授权下载本次日志'],
+ ['warning','Chromium 无头采集自动处理中文书面授权提示'],
+ ['disabled','Chromium 无头采集在授权已勾选但下载仍被禁用时不强行确认'],
+ ['checked','Chromium 无头采集不重复勾选已确认的书面授权'],
+ ['direct','Chromium 无头采集可在没有确认弹窗时直接保存下载'],
+ ['unrelated','Chromium 无头采集遇到无关弹窗不勾选或确认']
 ] as const)
 test(title,
  {skip:executablePath?false:'未安装测试用 Chromium'},async t=>{
- const en=mode==='calendar',wrongRange=mode==='wrongRange';
+ const en=mode==='calendar',wrongRange=mode==='wrongRange',unattended=mode!=='ok'&&!wrongRange;
  const {service,start,end,created}=en?english:chinese;
  const zone=process.env.TZ;
  process.env.TZ='Asia/Shanghai';
@@ -103,11 +137,12 @@ test(title,
  const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();
  const range=wrongRange?'2026-12-23 23:24:04 至 2026-12-24 01:24:04':start+(en?' to ':' 至 ')+end;
  const archive=Buffer.from(zipSync({'current.log':Buffer.from('fixture')}));
- const posts:unknown[]=[],downloads:string[]=[],events:string[]=[],states:string[]=[];
+ const posts:unknown[]=[],downloads:string[]=[],events:string[]=[],states:string[]=[],actions:string[]=[],messages:string[]=[];
+ page.on('console',message=>{if(message.type()==='debug')actions.push(message.text());});
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
   if(url.origin!=='https://management.invalid')return route.abort();
-  if(url.pathname==='/adminhomeui/index.html')return route.fulfill({contentType:'text/html',body:portal(new Date().toISOString().slice(0,19).replace('T',' '),range,en)});
+  if(url.pathname==='/adminhomeui/index.html')return route.fulfill({contentType:'text/html',body:portal(new Date().toISOString().slice(0,19).replace('T',' '),range,mode)});
   if(url.pathname==='/tasks'&&req.method()==='POST'){
    posts.push(req.postDataJSON());
    return route.fulfill({headers:{Date:new Date(created.replace(' ','T')+(en?'':'Z')).toUTCString()},body:'ok'});
@@ -118,45 +153,54 @@ test(title,
   }
   return route.abort();
  });
- t.mock.method(chromium,'launch',async()=>browser);
+ const launch=t.mock.method(chromium,'launch',async()=>browser);
  t.mock.method(browser,'newContext',async()=>context);
  t.mock.method(context,'newPage',async()=>page);
  const delay=timers.setTimeout;
  t.mock.method(timers,'setTimeout',(ms:number)=>delay(Math.min(ms,30)));
- const run=collect({url:'https://management.invalid',username:'fixture',password:'fixture',services:[service],start,end,
-  signal:AbortSignal.timeout(30000),path:()=>path,update:(_,state)=>states.push(state),
+ const run=collect({url:'https://management.invalid',username:'fixture',password:'fixture',services:[service],start,end,unattended,
+  signal:AbortSignal.timeout(30000),path:()=>path,update:(_,state,message)=>{states.push(state);messages.push(message);},
   diagnose:(_,stage,code)=>events.push(stage+'/'+code)});
- if(wrongRange){
-  await run;
-  assert.deepEqual(posts,[[start,end]]);
-  assert.equal(states.at(-1),'failed',events.join(','));
-  assert.ok(events.includes('等待采集完成/range_mismatch'));
-  assert.ok(!states.includes('authorization')&&!existsSync(path));
+ if(mode==='ok'){
+  // The issue workflow requires an operator to authorize the download.
+  const permission=page.getByRole('checkbox',{name:'已获得客户书面授权'});
+  await permission.waitFor({timeout:20000}).catch(error=>assert.fail(String(error)+' '+events.join(',')));
+  assert.equal(await permission.isChecked(),false);
+  assert.equal(states.at(-1),'authorization');
   assert.deepEqual(downloads,[]);
-  return;
+  await permission.check();
+  await page.getByRole('button',{name:'是',exact:true}).click();
  }
- // Only the test operator interacts with the permission prompt.
- const permission=page.getByRole('checkbox',{name:en?'Written authorization obtained':'已获得客户书面授权'});
- await permission.waitFor({timeout:20000}).catch(error=>assert.fail(String(error)+' '+events.join(',')));
+ await run;
+ const options=launch.mock.calls[0]?.arguments[0];
+ assert.equal(launch.mock.callCount(),1);
+ assert.equal(options?.headless,unattended);
+ assert.equal(options?.channel,unattended?'chrome':'msedge');
+ assert.equal(states.includes('authorization'),mode==='ok',events.join(','));
  if(en){
   assert.ok(events.includes('设置采集时间/time_panel'));
   assert.ok(!events.includes('核对创建提示/manual'));
-  assert.deepEqual(await page.locator('.eui-datepicker-input').evaluateAll(fields=>fields.map(el=>
-   el instanceof HTMLInputElement?[el.readOnly,el.value,el.title]:[])),[
+  assert.ok(messages.some(message=>message.includes('50%')),events.join(','));
+  assert.deepEqual(posts,[{range:[start,end],controls:[
    [true,'2026-12-24 09:16:40',start],[true,'2026-12-24 11:16:40',end]
-  ]);
+  ]}]);
+ }else assert.deepEqual(posts,[[start,end]]);
+ if(wrongRange||mode==='unrelated'||mode==='disabled'){
+  assert.equal(states.at(-1),'failed',events.join(','));
+  if(wrongRange)assert.ok(events.includes('等待采集完成/range_mismatch'));
+  else if(mode==='disabled')assert.ok(events.includes('等待下载授权/download_disabled'),events.join(','));
+  else assert.ok(events.some(event=>event.endsWith('/download_prompt')),events.join(','));
+  assert.deepEqual(actions,wrongRange?[]:mode==='disabled'?['request','toggle']:['request']);
+  assert.ok(!existsSync(path));
+  assert.deepEqual(downloads,[]);
+  return;
  }
- assert.equal(await permission.isChecked(),false);
- assert.equal(states.at(-1),'authorization');
- assert.deepEqual(downloads,[]);
- await permission.check();
- await page.getByRole('button',{name:en?'Yes':'是',exact:true}).click();
- await run;
  assert.equal(states.at(-1),'downloaded',events.join(','));
  assert.ok(events.includes('选择显示方式/service_mode'));
  assert.ok(events.includes('核对创建提示/success'));
  assert.equal(events.includes('等待采集完成/history_utc'),!en);
- assert.deepEqual(posts,[[start,end]]);
+ const clicks=mode==='direct'?[]:mode==='checked'?['confirm']:['toggle','confirm'];
+ assert.deepEqual(actions,[...(en?['refresh','refresh']:[]),'request',...(en?['ignored-span']:[]),...clicks]);
  assert.deepEqual(downloads,['/current.zip']);
  assert.deepEqual(readFileSync(path),archive);
 });
