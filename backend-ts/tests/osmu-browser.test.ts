@@ -23,6 +23,37 @@ const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026
 const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
 const scopeTarget={...target,keyword:group};
 const compact=euiRow.filter((_,index)=>![3,4,6].includes(index));
+test('英文历史分表兼容缺少列名的表头，核对实际时段、创建时间、状态及文件',()=>{
+ const head=['Collection Scope','Namespace','Collection Time Range','Status','Progress','Creation Time','Duration','File Name','Package Size','Exception Reason','Operation'];
+ const cells=['fmemateservice(fmemateservice-log,fmemateservice-tomcat-log)','mae','2026-12-24 08:00:00 to 2026-12-24 09:00:00',
+  'Successful','100%','2026-12-24 11:16:40','1s','log_20261224111640.080.zip','242 KB','--','DownloadDelete'];
+ const when=Date.parse('2026-12-24T11:16:40');
+ const job={...target,keyword:'fmemateservice',start:'2026-12-24 08:00:00',end:'2026-12-24 09:00:00',created:{from:when,to:when+5000}};
+ for(const omitted of [[],[3,4,6],[4],[6]]){
+  const labels=head.filter((_,i)=>!omitted.includes(i));
+  const rows=history([[['Historical Tasks'],labels],[cells]])!;
+  const row=matchTask(rows,job)!;
+  assert.equal(row.status,'Successful');
+  assert.equal(row.file,cells[7]);
+  assert.equal(row.progress,100);
+  assert.equal(matchTask(rows,{...job,end:'2026-12-24 09:00:01'}),undefined);
+  assert.equal(matchTask(rows,{...job,prior:new Set([row.key])}),undefined);
+  const short=cells.filter((_,i)=>![3,4,6].includes(i));
+  assert.equal(matchTask(history([[labels],[short]])!,job)?.downloadable,true);
+ }
+ assert.equal(history([[cells]]),undefined);
+});
+test('仅历史表加载时暂缓核对，采集进度只接受合法百分数',()=>{
+ const tables=[[['搜索结果']],[scopeHead],[euiRow]];
+ assert.equal(history(tables,[false,true,false]),null);
+ assert.equal(history(tables,[false,false,true]),null);
+ assert.equal(matchTask(history(tables,[true,false,false])!,scopeTarget)?.file,'fixture.zip');
+ for(const progress of ['100.1%','-1%','private-100%','100','5% 10%']){
+  const cells=[...euiRow];cells[4]=progress;
+  assert.equal(history([[scopeHead,cells]])![0]!.progress,undefined);
+ }
+ assert.equal(history([[[...headers,'Progress'],[...current,'30.5 %']]])![0]!.progress,30.5);
+});
 test('采集范围表头可含八个标签、三个无名表头或全部十一列，行按实际表格核对',()=>{
  for(const head of [scopeHead,
   ['采集范围','命名空间','采集时间范围','','','创建时间','','文件名','包大小','异常原因','操作'],
@@ -123,6 +154,7 @@ const prompts={
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
  'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
  'history-page'|'history-partial'|'history-auto'|'history-late'|'history-empty'|'history-future'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
+ 'history-refresh'|'history-stale'|'history-slow'|'history-progress'|'history-loading'|
  'list-increase'|'list-zero-start'|'list-delayed'|'list-retry'|'list-stale'|'list-counter'|'list-no-initial'|'list-empty-retry'|
  'list-partial'|'list-extra'|'list-changed'|'list-missing-picked'|'list-busy'|'list-loading'|'list-zero'|'list-hidden'|'other-task';
 function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
@@ -163,6 +195,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
    isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,getByRole:()=>api('modal'),
    count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'?0:
+    selector==='history'&&mode==='history-refresh'||selector==='refresh'&&mode==='history-stale'?0:
     mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
     selector==='input.eui-datepicker-input:visible'?inHistory?0:2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
    innerText:async()=>'',isVisible:async()=>{
@@ -230,22 +263,29 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     if(selector==='table:visible'){
      if(mode==='history-changed'&&started)throw Error('Execution context was destroyed, private-url');
      if(scope){
-      if(mode==='history-empty'&&!started)return [[scopeHead]];
-      if(mode==='history-partial'&&!started)return [[scopeHead],[['unrelated',...euiRow.slice(1)]]];
-      if(!inHistory&&mode!=='history-inline'&&!(started&&mode==='history-auto'&&++checks>2))return [];
-      if(mode==='history-unknown')return [[['未知列'],euiRow]];
-      if(mode==='history-busy')return null;
+      if(mode==='history-empty'&&!started)return {rows:[[scopeHead]]};
+      if(mode==='history-partial'&&!started)return {rows:[[scopeHead],[['unrelated',...euiRow.slice(1)]]]};
+      if(mode==='history-refresh'&&clicks.includes('refresh'))inHistory=true;
+      if(!inHistory&&mode!=='history-inline'&&mode!=='history-stale'&&!(started&&mode==='history-auto'&&++checks>2))return {rows:[]};
+      if(mode==='history-unknown')return {rows:[[['未知列'],euiRow]]};
+      if(mode==='history-busy'||mode==='history-loading'&&++checks<5)return {rows:[[scopeHead],[euiRow]],busy:[false,true]};
       const previous=[...euiRow];
       previous[5]=mode==='history-unstable'?String(++checks):mode==='history-future'?'2026-04-26 07:20:39':'2026-04-26 07:19:00';
       previous[7]='old.zip';
+      if(mode==='history-stale'&&!inHistory)return {rows:[[scopeHead],[previous]]};
+      if(mode==='history-slow'&&++checks<15||mode==='history-progress'){
+       const running=[...euiRow];
+       running[3]='采集中';running[4]='50%';running[7]='--';
+       return {rows:[[scopeHead],[previous,running]]};
+      }
       const ready=started&&!['history-old','history-unstable','history-empty','history-future','history-partial'].includes(mode)&&
        (mode!=='history-late'||++checks>3);
-      return [[scopeHead],ready?[previous,mode==='history-compact'?compact:euiRow]:[previous]];
+      return {rows:[[scopeHead],ready?[previous,mode==='history-compact'?compact:euiRow]:[previous]]};
      }
      if(grouped){
       const task=[...euiRow];
       if(mode==='default-range')task[2]='2026-12-23 05:19:28 至 2026-12-23 07:19:28';
-      return [[euiHead],started?[task]:[]];
+      return {rows:[[euiHead],started?[task]:[]]};
      }
      const status=mode==='failure'?'Failed':mode==='no-logs'?'No logs':'Success';
      const rows=[headers,old,recent];
@@ -255,7 +295,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
       rows.push(task);checks++;
       if(mode==='concurrent'&&checks>1)rows.push(['task3',...current.slice(1)]);
      }
-     return [rows];
+     return {rows:[rows]};
     }
     if(!edits.length&&!updates.some(item=>item.state==='authorization'))return ['2026-04-26 06:00:00','2026-04-26 08:00:00'];
     const manual=(mode==='readonly'||mode==='picker-error')&&!updates.some(item=>item.state==='authorization');
@@ -267,7 +307,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const cdp={on:()=>{},send:async()=>{}},events=new EventEmitter(),frame={};
  const page={
   context:()=>context,locator:api,getByRole:(_role:string,{name}:{name:RegExp})=>api(name instanceof RegExp&&name.test('Start Collection')?'start':
-   name instanceof RegExp&&name.test('历史任务列表')?'history':'other'),
+   name instanceof RegExp&&name.test('历史任务列表')?'history':name instanceof RegExp&&name.test('Refresh')?'refresh':'other'),
   goto:async(url:string)=>{
    visits.push(url);
    inHistory=false;
@@ -299,10 +339,11 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  };
  const context={newPage:async()=>{pages++;return page;},newCDPSession:async()=>cdp,route:async()=>{},routeWebSocket:async()=>{}};
  const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
-  assert.equal(options.chromiumSandbox,true);assert.equal(options.headless,false);assert.equal(options.channel,'msedge');
+  assert.equal(options.chromiumSandbox,true);assert.equal(options.headless,!!input.unattended);assert.equal(options.channel,input.unattended?'chrome':'msedge');
   assert.deepEqual(options.args,expectedArgs);
   return {newContext:async(options:BrowserContextOptions)=>{
    assert.equal(options.acceptDownloads,true);
+   assert.deepEqual(options.viewport,input.unattended?{width:1280,height:720}:null);
    assert.equal(options.ignoreHTTPSErrors,expectedArgs.length===0);
    assert.equal(options.serviceWorkers,'block');
    return context;
@@ -366,14 +407,18 @@ test('全选后穿梭按钮被移除，仍从搜索框所在列表核实已选�
  assert.ok(result.diagnostics.some(event=>event.code==='pod_mode'));
  assert.deepEqual(result.diagnostics.at(-1),{index:0,stage:'保存日志包',code:'success'});
 });
-for(const mode of ['history-page','history-compact','history-inline','history-auto','history-late'] as const)
+for(const mode of ['history-page','history-compact','history-inline','history-auto','history-late','history-stale','history-loading','history-refresh'] as const)
 test('不预先打开历史，只在提交后按需打开一次，忽略先出现的旧包 · '+mode,async t=>{
  const {input,run}=fixture(t,mode);
  const result=await run();
  assert.deepEqual(result.visits,[input.url+'/adminhomeui/index.html#/data-collection']);
- const opened=mode!=='history-inline'&&mode!=='history-auto';
+ const opened=mode!=='history-inline'&&mode!=='history-auto'&&mode!=='history-refresh';
  assert.equal(result.clicks.filter(s=>s==='history').length,opened?1:0);
  if(opened)assert.ok(result.clicks.indexOf('history')>result.clicks.indexOf('start'));
+ if(mode==='history-refresh'){
+  assert.ok(result.clicks.indexOf('refresh')>result.clicks.indexOf('start'));
+  assert.ok(result.diagnostics.some(e=>e.code==='history_refresh'));
+ }
  assert.equal(result.clicks.filter(s=>s==='div.loginformbutton:visible').length,1);
  assert.equal(result.clicks.filter(s=>s==='#run-log-tab:visible').length,1);
  assert.equal(result.clicks.filter(s=>s==='start').length,1);
@@ -381,11 +426,29 @@ test('不预先打开历史，只在提交后按需打开一次，忽略先出�
  assert.equal(result.diagnostics.filter(e=>e.code==='history_opened').length,opened?1:0);
  assert.equal(result.states.at(-1),'downloaded');
 });
+for(const mode of ['history-slow','history-progress'] as const)test('已匹配的任务报告进度和等待时长，仍可采集五分钟 · '+mode,async t=>{
+ const result=await fixture(t,mode).run();
+ assert.ok(result.updates.some(u=>/采集进度 50%，已等待 \d+ 秒/.test(u.message)));
+ const progress=result.diagnostics.filter(e=>e.code==='history_progress');
+ assert.ok(progress.length>12);
+ assert.equal(result.clicks.filter(s=>s==='start').length,1);
+ if(mode==='history-slow'){
+  assert.equal(result.states.at(-1),'downloaded');
+  assert.ok(result.updates.some(u=>u.message.includes('采集进度 100%')));
+ }else{
+  assert.equal(progress.length,60);
+  assert.equal(result.diagnostics.at(-1)?.code,'timeout');
+  assert.ok(!result.clicks.includes('a:visible,button:visible')&&!existsSync(result.file));
+ }
+});
 for(const mode of ['history-unknown','history-unstable','history-old','history-empty','history-busy','history-future','history-partial'] as const)
 test('独立历史缺失、数据不明或仅有旧包时，不重复打开历史、提交或下载 · '+mode,async t=>{
  const result=await fixture(t,mode).run();
  assert.equal(result.states.at(-1),'failed');
  assert.equal(result.diagnostics.at(-1)?.code,mode==='history-unknown'?'history_missing':'timeout');
+ assert.ok(result.diagnostics.filter(e=>e.code==='history_unmatched'||e.code==='history_poll').length<=12);
+ if(mode==='history-old')assert.match(result.updates.at(-1)!.message,/创建时间.*时区/);
+ if(mode==='history-busy')assert.match(result.updates.at(-1)!.message,/仍在加载/);
  for(const selector of ['div.loginformbutton:visible','#run-log-tab:visible','start','history']){
   assert.equal(result.clicks.filter(s=>s===selector).length,1);
  }
@@ -524,4 +587,30 @@ test('拒绝 HTTP 与非法公钥指纹，不启动浏览器',async t=>{
  process.env.OPS_OSMU_TLS_SPKI_SHA256='not-a-pin';
  await collect(input);
  assert.equal(launch.mock.callCount(),0);
+});
+
+for(const mode of ['readonly','time','picker-error','change-window','authorization','interactive'] as const)
+test('无头采集不等待人工校准或处理未知二次确认 · '+mode,async t=>{
+ const {input,run}=fixture(t,mode);
+ input.unattended=true;
+ const result=await run();
+ const time=['readonly','time','picker-error'].includes(mode);
+ assert.equal(result.states.at(-1),'failed');
+ assert.ok(!result.states.includes('authorization'));
+ assert.equal(result.diagnostics.at(-1)?.code,time?'time_rejected':'unknown_prompt');
+ assert.ok(!result.diagnostics.some(d=>d.code==='manual'));
+ assert.equal(result.clicks.filter(s=>s==='start').length,time?0:1);
+ assert.ok(!result.clicks.includes(confirmButton)&&!existsSync(result.file));
+});
+
+test('容器无头浏览器保留 TLS 公钥校验与下载功能，无需人工操作',async t=>{
+ const pin=Buffer.alloc(32,7).toString('base64');
+ const {input,run}=fixture(t,'time-prompt',['--ignore-certificate-errors-spki-list='+pin]);
+ input.unattended=true;
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;
+ const result=await run();
+ assert.equal(result.states.at(-1),'downloaded');
+ assert.ok(!result.states.includes('authorization'));
+ assert.deepEqual(result.diagnostics.filter(d=>d.code==='headless').map(d=>d.stage),['启动浏览器']);
+ assert.equal(result.clicks.filter(s=>s===confirmButton).length,1);
 });
