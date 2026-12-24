@@ -14,14 +14,14 @@ import {TaskStore} from '../src/platform/store.js';
 import {analysisRoutes} from '../src/modules/issues/analysis.js';
 import type {EnvironmentLink} from '../src/modules/issues/issue-environment.js';
 
-test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内实际生成的统计摘要',async t=>{
+test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当前分析范围内实际生成的统计摘要',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'analysis-osmu-'));
  const app=Fastify(),store=new TaskStore(':memory:'),environments=new EnvironmentService(store,new SshOperations());
  t.after(async()=>{await app.close();store.close();await rm(directory,{recursive:true,force:true});});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
- const calls:string[][]=[];
- const osmu=osmuRoutes(app,store,environments,directory,async({services,update,path})=>{
-  calls.push(services);
+ const calls:{services:string[];unattended:boolean|undefined}[]=[];
+ const osmu=osmuRoutes(app,store,environments,directory,async({services,update,path,unattended})=>{
+  calls.push({services,unattended});
   for(const [index,name] of services.entries()){
    if(name==='portal-js')update(index,'skipped','没有匹配的日志');
    else if(name==='missing')update(index,'failed','查询失败');
@@ -51,6 +51,7 @@ test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内
  assert.deepEqual(preview.available,services);
  const selection={environmentId:env.id,start:'2026-01-02 03:10:00',end:'2026-01-02 04:10:00'};
  const request={...item,selection};
+ assert.equal((await post('/osmu',{...request,selection:{...selection,unattended:false}})).statusCode,400);
  assert.equal((await post('/osmu',{...request,selection:{...selection,services:['unsupported']}})).statusCode,400);
  assert.equal((await post('/osmu',{...request,materials:{services:['unsupported']}})).statusCode,409);
  assert.equal((await post('/osmu',{...request,repositories:['Probe']})).statusCode,409);
@@ -65,7 +66,7 @@ test('OSMU 采集按单据服务列表执行，仅可绑定当前分析范围内
   return id;
  }
  const jobId=await start(request);
- assert.deepEqual(calls,[services]);
+ assert.deepEqual(calls,[{services,unattended:true}]);
  const summary={...item,jobId};
  for(const change of [{id:'DTS99999'},{branch:'other'},{materials:{services:['service-js']}}]){
   assert.equal((await post('/osmu/summary',{...summary,...change})).statusCode,404);
