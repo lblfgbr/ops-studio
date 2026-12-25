@@ -32,9 +32,10 @@ import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
 import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
+import {isLocalIssue,issueId} from './issue-id.js';
 
 const target=z.object({
- id:z.string().regex(/^DTS\d{5,24}$/),repo,branch:branchName
+ id:issueId,repo,branch:branchName
 }).strict();
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
@@ -85,6 +86,9 @@ function scheduleRecovery(r:Run,readOnly=false){
 const fail=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f]+/g,' ').trim();
 const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-input';
+export function hasActiveFix(store:TaskStore,id:string):boolean{
+ return store.records<Run>(domain).some(r=>r.id===id&&active(r));
+}
 // Evidence is stored with the review input, never in the polled run list or command logs.
 const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
@@ -383,13 +387,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    return {ids:[seq]};
   });
  }
- function launch(items:z.infer<typeof selection>[],note:string,review=false,previous?:Run,onReplace?:()=>void){
+ function launch(items:z.infer<typeof selection>[],note:string,requestReview=false,previous?:Run,onReplace?:()=>void){
   const busy=new Set(all().filter(r=>locked(r)&&!(onReplace&&r.seq===previous?.seq)).map(r=>r.id));
   const root=workspace();
   const jobs=items.map(item=>{
    if(busy.has(item.id))throw fail(item.id+' 已有任务在处理或等待核对');
    busy.add(item.id);
    const info:WorkInput=read(item.id),seq=randomUUID().replaceAll('-','').slice(0,12);
+   const review=requestReview||isLocalIssue(item.id);
    if('repositories' in item&&!review)throw fail('按模块分析必须先审阅方案');
    const sources=resolveSources(store,info.dependencies,item);
    const selected=sources.length===1?sources[0]!.name:'';
@@ -952,7 +957,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     // Publish the plan, matching draft, input snapshot and completed turn
     // together. A restart must never pair V1 with V2's edit proposal.
     transaction(()=>{
-     rememberExperiencePlan(store,next,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===next.repo)?.url);
+     if(!isLocalIssue(next.id))rememberExperiencePlan(store,next,info.versionCode,analysis.draft.proposal,sources.find(s=>s.name===next.repo)?.url);
      events.append(r.seq,version,{kind:'result',title:'定位结果',body:analysis.summary.cause});
      events.append(r.seq,version,{kind:'result',title:'建议修改',body:analysis.summary.solution});
      if(!next.review&&analysis.automatic)return;

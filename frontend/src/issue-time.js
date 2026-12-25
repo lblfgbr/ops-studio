@@ -1,5 +1,5 @@
 // Work in management-plane wall time. UTC arithmetic keeps the browser's timezone out of the calculation.
-export function incidentWindows(title,detail,occurredAt){
+export function incidentWindows(title,detail,occurredAt,local=false){
  const found=new Map();
  const date='(?:20\\d{2})[-/.年]\\d{1,2}[-/.月]\\d{1,2}日?';
  const clock='\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d{1,6})?';
@@ -22,7 +22,7 @@ export function incidentWindows(title,detail,occurredAt){
   if(actual.getUTCFullYear()!==year||actual.getUTCMonth()!==month-1||actual.getUTCDate()!==dayOfMonth)return;
   return {valueMs,ymd};
  }
- for(const [source,raw] of [['DTS 字段',occurredAt?'问题发生时间 '+occurredAt:''],['问题描述',detail],['问题标题',title]]){
+ for(const [source,raw] of [[local?'本地填写':'DTS 字段',occurredAt?'问题发生时间 '+occurredAt:''],['问题描述',detail],['问题标题',title]]){
   const text=String(raw||'').slice(0,8000).replace(/日(?=\d)/g,'日 ').replace(/：/g,':').replace(/～/g,'~').replace(/\s+/g,' ');
   for(const m of text.matchAll(pattern)){
    let rest=text.slice(m.index+m[0].length);

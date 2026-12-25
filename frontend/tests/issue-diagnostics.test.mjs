@@ -263,6 +263,22 @@ test('网络中断或异常响应保留请求位置，写操作提示先核对�
  assert.match(diagnostics.error(Error('查无此单'),{action:'按单号抓取',id:context.id}),/查无此单/);
 });
 
+test('本地单诊断保留合法单号和接口，排除参数与非本地编辑路径',t=>{
+ const id='LOCAL000001';
+ const path='/api/issues/local/'+id;
+ const err=diagnostics.http('问题单已更新，请刷新列表后重新编辑','PUT',path+'?title=失效草稿',409);
+ const {text}=render(t,diagnostics.error(err,{id,action:'编辑问题单'}));
+ assert.ok(text.includes(path));
+ assert.doesNotMatch(text,/失效草稿/);
+ assert.ok(render(t,diagnostics.run({...run,id})).text.includes(id));
+ for(const route of ['/api/issues/local','/api/issues/'+id+'/environment','/api/issues/'+id+'/target']){
+  assert.equal(diagnostics.http('','POST',route,400).path,route);
+ }
+ for(const bad of ['LOCAL1','LOCAL1234567890123','DTS12345',id+'/../']){
+  assert.equal(diagnostics.http('','PUT','/api/issues/local/'+bad,400).path,'');
+ }
+});
+
 test('输入校验可复制静态示例，剪贴板被拒时只选中所在卡片内容',async t=>{
  const message='请输入目标分支，例如 master 或 release/27A。';
  const {doc,field,button,text}=render(t,diagnostics.validation(message,{...context,action:'修改目标分支'})+diagnostics.run(run));
@@ -329,7 +345,8 @@ test('逐图匹配摘要和失败原因，复制稿仅保留文字，不包含�
 test('预览只接收合法单号与 UUID v4，旧数据及非法预览标识仍可阅读摘要',()=>{
  const previewId='d8baa82e-89ee-40ac-bb8a-717627423941';
  const images={notes:['旧图'],items:[{state:'recognized',previewId}]};
- for(const id of ['DTS1234','DTS'+'1'.repeat(25),'DTS12345/../','DTS12345" onerror="x']){
+ assert.ok(diagnostics.screenshots('LOCAL000001',images).html.includes('/api/issues/LOCAL000001/screenshots/'+previewId));
+ for(const id of ['LOCAL000001/../','LOCAL00001','LOCAL'+'1'.repeat(13),'DTS1234','DTS'+'1'.repeat(25),'DTS12345/../','DTS12345" onerror="x']){
   assert.doesNotMatch(diagnostics.screenshots(id,images).html,/img|data-shot/);
  }
  for(const bad of ['https://example.invalid/img',previewId+'/../',previewId.replace('40ac','10ac'),previewId.replace('bb8a','0b8a'),[previewId]]){

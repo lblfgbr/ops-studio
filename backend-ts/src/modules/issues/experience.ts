@@ -4,6 +4,7 @@ import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import type {client} from '../autout/dts.js';
 import {isDtsCancelled,isDtsClosed} from './dts-status.js';
+import {dtsId as idSchema} from './issue-id.js';
 import {experienceText} from './experience-evidence.js';
 import {experiencePlanKey,summarizeExperience} from './experience-model.js';
 import {experienceMrs} from './experience-source.js';
@@ -25,7 +26,6 @@ type Entry=Description&{
  key:string;summary:ExperienceSummary|null;decision:State;attempt:'running'|'failed'|'';
  approval?:string;group:State|'tracking';label:string;reason:string;checked:number;
 };
-const idSchema=z.string().regex(/^DTS\d{5,24}$/);
 const note=z.object({kind:z.enum(['正向','负向']),stage:z.enum(['模块识别','类型判断','问题解决']),
  text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean()}).strict();
 const review=z.object({revision:z.uuid(),action:z.enum(['confirm','skip','edit']),notes:z.array(note).max(20).optional()}).strict();
@@ -119,6 +119,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   store.putRecord(domain,e.id,e);deps.changed();
  }
  function local(id:string){
+  if(!idSchema.safeParse(id).success)return;
   const d=deps.describe(id);
   if(!d)return;
   const before=get(id);
@@ -212,7 +213,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   worker=Promise.resolve().then(drain).catch(()=>app.log.error('问题单经验回查失败')).finally(()=>{worker=undefined;pump();});
  }
  function enqueue(ids:string[],retry=false){
-  for(const id of ids)pending.set(id,retry||!!pending.get(id));
+  for(const id of ids)if(idSchema.safeParse(id).success)pending.set(id,retry||!!pending.get(id));
   pump();
  }
  function refresh(exclude=new Set<string>()){

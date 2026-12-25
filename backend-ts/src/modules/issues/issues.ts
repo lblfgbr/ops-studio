@@ -4,7 +4,9 @@ import {read} from './issue-dts.js';
 import {issueEnvironments} from './issue-environment.js';
 import {isDtsCancelled,isDtsClosed,isDtsDeveloperFix} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
-import {fixRoutes} from './fixes.js';
+import {fixRoutes,hasActiveFix} from './fixes.js';
+import {dtsId,issueId,isLocalIssue,localId} from './issue-id.js';
+import {localEdit,localFields,reserveLocalId,ticketVersion} from './local-issue.js';
 import {maxScreenshotHtml} from './screenshot-source.js';
 import {ScreenshotStore,type ScreenshotBlob} from './screenshot-store.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -29,18 +31,21 @@ const settings=z.object({
  comments:z.boolean().default(false),mrs:z.boolean().default(true)
 }).strict();
 type Settings=z.infer<typeof settings>;
-const ticketId=z.string().trim().toUpperCase().regex(/^DTS\d{5,24}$/);
+const normalizedId=z.string().trim().toUpperCase();
+const ticketId=normalizedId.pipe(issueId);
+const remoteId=normalizedId.pipe(dtsId);
 const correction=z.object({
  raw:z.string().trim().max(160).refine(raw=>!raw||!!version(raw,'').code),
  module:z.string().trim().max(80),
  category:z.union([z.enum(issueCategories),z.literal('')]).optional()
 }).strict();
+const localCorrection=correction.extend({raw:localFields.shape.version.removeDefault()});
 const rerun=z.object({
  ids:z.array(ticketId).min(1),version:z.boolean(),module:z.boolean(),category:z.boolean().default(false),overwrite:z.boolean().default(false)
 }).strict().refine(input=>input.version||input.module||input.category);
 const selection=z.object({ids:z.array(ticketId).min(1)}).strict();
 const ignore=selection.extend({ignored:z.boolean()});
-const batch=selection.extend({ids:selection.shape.ids.max(20),selectedOnly:z.boolean().default(false)});
+const batch=z.object({ids:z.array(remoteId).min(1).max(20),selectedOnly:z.boolean().default(false)}).strict();
 const obj=z.record(z.string(),z.unknown());
 const rows=z.array(obj);
 const fail=(message:string,statusCode=400)=>Object.assign(Error(message),{statusCode});
@@ -145,10 +150,10 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
+type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
 const closed=(ticket:Ticket)=>isDtsClosed(ticket.status||'',ticket.statusCode);
-const developerFix=(ticket:Ticket)=>isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
+const developerFix=(ticket:Ticket)=>ticket.source==='local'||isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
 
 function refreshedTicket(id:string,row:Record<string,unknown>,previous?:Ticket){
  const ticket:Ticket=ticketFromRow(id,row,previous?.occurredAt);
@@ -189,7 +194,7 @@ async function listTodos(call:Call){
   const total=z.coerce.number().int().nonnegative().parse(result.total??0);
   if(total)expected=total;
   const before=byId.size;
-  for(const row of list)byId.set(ticketId.parse(row.dtsBizNo),row);
+  for(const row of list)byId.set(remoteId.parse(row.dtsBizNo),row);
   received+=list.length;
   if(list.length&&byId.size===before)throw Error('重复分页');
   if(expected?received>=expected:list.length<200)return byId;
@@ -418,7 +423,7 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
  const category=cfg.text&&cfg.category&&t.ai?.category&&[categoryStamp,legacyStamp].includes(t.ai.category.signature)?t.ai.category:undefined;
  const images=cfg.text&&cfg.vision?t.ai?.images:undefined;
  const manual=t.manual??{raw:'',module:''};
- const automatic={version:version(t.b,t.c,cfg.active),module:ruleScan(t,cfg,kb)};
+ const automatic={version:ticketVersion(t.id,t.b,t.c,cfg.active),module:ruleScan(t,cfg,kb)};
  if(cfg.enabled&&cfg.text){
   automatic.module.name=business?.result?.业务||'';
   automatic.module.reason=business?.error||(!business?'待重新推断':business.review?'待复核':'模型识别');
@@ -444,7 +449,7 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
   archived?'closed':development&&(t.manualTodoAt||assigned.has(t.id))?'mine':'none':undefined;
  return {...ticket,status:status==='DTS009'&&development?'开发人员实施修改':status,developerFix:development,ignored:t.ignored===true,restoreScope,environmentLink,
   closed:archived,cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},information,review,fixBlocked,manual,automatic,
-  version:manual.raw?{...version(manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
+  version:manual.raw?{...ticketVersion(t.id,manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
   module:{...automatic.module,...(manual.module?{name:manual.module,reason:'手动修正'}:{}),repositories}};
 
 }
@@ -452,6 +457,19 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
 // Keep the stored trace intact when building signed analysis and approval inputs.
 function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issueEnvironments>,assigned?:ReadonlySet<string>){
  const view=analyze(t,ctx,environments,assigned);
+ // A manual environment can change independently of the saved classification.
+ // Keep the environment name out of model inputs and signed evidence.
+ const link=view.environmentLink;
+ if(t.source==='local'&&link?.state==='matched'&&link.match==='手动关联'){
+  const category=view.ai.category;
+  const info=category?.result?.信息初判??view.information;
+  if(info&&info.发生环境.状态==='未提供'){
+   const updated={...info,发生环境:{状态:'已提供' as const,说明:'手动关联 · '+link.name},
+    建议补充:info.建议补充.filter(q=>!q.includes('环境'))};
+   if(category?.result?.信息初判)view.ai.category={...category,result:{...category.result,信息初判:updated}};
+   else view.information=updated;
+  }
+ }
  if(!ctx.providers.text.active){
   const {business,category}=view.ai;
   if(business?.model==='Pi CLI')view.ai.business={...business,model:'Agent'};
@@ -555,7 +573,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(prior){
    const active=prior.activeVersion??developmentVersion(store).legacySignatureVersion;
    const created=new Date(prior.created);
-   analyzed=t.manual?.raw?{...version(t.manual.raw,'',active,created),source:'手动修正'}:version(t.b,t.c,active,created);
+   analyzed=t.manual?.raw?{...ticketVersion(t.id,t.manual.raw,'',active,created),source:'手动修正'}:ticketVersion(t.id,t.b,t.c,active,created);
    if(!t.targetBranch&&prior.branch===analyzed.branch&&view.version.branch!==analyzed.branch)
     throw fail('在研版本已变更，请核对目标分支并重新分析',409);
   }
@@ -565,6 +583,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(images)delete images.items;
   const data={id,title:t.title,detail:t.detail,solution:t.solution,feature:t.feature,
    comments:ctx.cfg.comments?t.comments:'',projects:ctx.cfg.mrs?t.projects:[],version:analyzed,module,
+   ...(t.source==='local'?{occurredAt:t.occurredAt,environmentId:view.environmentLink?.id}:{}),
    manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
   return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,hasScreenshots:t.hasScreenshots,images:view.ai.images,dependencies,recognitionStamp,environmentLink:view.environmentLink,
@@ -575,7 +594,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const ticket=existing(id);
   if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改目标分支',409);
   return {
-   suggestion:version(ticket.manual?.raw||ticket.b,ticket.c,config().active).branch,
+   suggestion:ticketVersion(ticket.id,ticket.manual?.raw||ticket.b,ticket.c,config().active).branch,
    save(branch){
     if(branch===null)delete ticket.targetBranch;
     else ticket.targetBranch=branch;
@@ -657,7 +676,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    }finally{trials.delete(id);}
   }
   const name=useModel?ai.business?.result?.业务||'':scan.name;
-  return {id,module:name,branch:version(t.manual?.raw||t.b,t.c,cfg.active).branch,
+  return {id,module:name,branch:ticketVersion(t.id,t.manual?.raw||t.b,t.c,cfg.active).branch,
    repositories:findCard(kb,name)?.dependencies.map(({name,role,shared})=>({name,role,shared}))??[],
    candidates:scan.candidates.map(({name,evidence})=>({name,evidence})),hints:scan.hints,reason:scan.reason,
    business:ai.business&&{result:ai.business.result,error:ai.business.error,review:ai.business.review,sources:ai.business.sources},
@@ -679,6 +698,57 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(!ticket)throw fail('本地记录不存在，请刷新列表',404);
   return ticket;
  }
+ function ensureIdle(id:string){
+  if(isLocalIssue(id)&&hasActiveFix(store,id))throw fail('问题单正在排队、分析或执行，请在任务结束后操作',409);
+ }
+ function saveLocal(fields:z.infer<typeof localFields>,prior?:Ticket){
+  const environments=issueEnvironments(store);
+  if(fields.environmentId!==null&&!environments.items.some(item=>item.id===fields.environmentId))
+   throw fail('环境已不存在，请刷新后重新选择',409);
+  const occurredAt=occurrenceTime(fields.occurredAt);
+  if(fields.occurredAt&&!occurredAt)throw fail('请填写有效的发生时间');
+  const ctx=context(store,config());
+  const id=prior?.id??reserveLocalId(store);
+  const ticket:Ticket=prior??ticketFromRow(id,{});
+  ticket.source='local';
+  ticket.hasScreenshots=false;
+  ticket.status='待处理';
+  ticket.localRevision=(ticket.localRevision??0)+1;
+  ticket.updated=new Date().toISOString();
+  ticket.manualTodoAt??=ticket.updated;
+  // Treat the description as plain text. Never hydrate URLs, comments or MR
+  // associations from a local draft, even if its text contains HTML.
+  ticket.title=fields.title;
+  ticket.detail=fields.detail;
+  if(!ticket.manual?.raw||fields.version!==ticket.manual.raw){
+   if(ticket.manual)ticket.manual.raw='';
+   ticket.b=fields.version;
+  }
+  if(occurredAt)ticket.occurredAt=occurredAt;
+  else delete ticket.occurredAt;
+  if(fields.environmentId===null)delete ticket.manualEnvironmentId;
+  else ticket.manualEnvironmentId=fields.environmentId;
+  delete ticket.ai;
+  queue.submit([{ticket}],ctx);
+  return {item:displayTicket(ticket,ctx,environments,new Set(todoSnapshot()?.ids))};
+ }
+ app.post(base+'/local',async(req,reply)=>{
+  const input=localFields.safeParse(req.body);
+  if(!input.success)throw fail('请核对标题、描述、版本、发生时间和环境');
+  const result=saveLocal(input.data);
+  return reply.code(201).header('Cache-Control','no-store').send(result);
+ });
+ app.put(base+'/local/:id',async(req,reply)=>{
+  const params=z.object({id:localId}).safeParse(req.params);
+  const input=localEdit.safeParse(req.body);
+  if(!params.success||!input.success)throw fail('请核对本地问题单号和填写内容');
+  const ticket=existing(params.data.id);
+  if(ticket.source!=='local'||ticket.localRevision!==input.data.localRevision)
+   throw fail('问题单已更新，请刷新列表后重新编辑',409);
+  if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改',409);
+  ensureIdle(ticket.id);
+  return reply.header('Cache-Control','no-store').send(saveLocal(input.data,ticket));
+ });
  app.get(base+'/environments',async(_req,reply)=>{
   reply.header('Cache-Control','private, no-store');
   return {items:issueEnvironments(store).items};
@@ -694,6 +764,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    ticket.manualEnvironmentId=environmentId;
   }
   const {environmentLink}=analyze(ticket,context(store,config()),environments);
+  if(ticket.localRevision)ticket.localRevision++;
   store.putRecord('issue-data',ticket.id,ticket);
   queue.changed();
   reply.header('Cache-Control','private, no-store');
@@ -716,7 +787,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  });
  app.post(base+'/remove',async req=>{
   const ids=[...new Set(selection.parse(req.body).ids)];
-  for(const id of ids)existing(id);
+  for(const id of ids){existing(id);ensureIdle(id);}
   store.db.exec('BEGIN IMMEDIATE');
   try{
    for(const id of ids)remove(id);
@@ -729,6 +800,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.delete(base+'/:id',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   existing(id);
+  ensureIdle(id);
   queue.cancel(id);
   remove(id);
   queue.changed();
@@ -737,7 +809,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  app.put(base+'/:id/correction',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
   const ticket=existing(id);
-  const input=correction.parse(req.body);
+  const input=(ticket.source==='local'?localCorrection:correction).parse(req.body);
   if(input.category===undefined&&ticket.manual?.category)input.category=ticket.manual.category;
   if(!input.category)delete input.category;
   const prior=analyze(ticket,context(store,config()));
@@ -752,6 +824,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(input.category!==ticket.manual?.category)capture('类型判断',prior.manual.category||prior.ai.category?.result?.分类||'',input.category||'');
   store.putRecord(corrections,id,records.slice(0,10));
   ticket.manual=input;
+  if(ticket.localRevision)ticket.localRevision++;
   ticket.revision=(ticket.revision??0)+1;
   store.putRecord('issue-data',id,ticket);
   experiences.local(id);queue.changed();
@@ -768,6 +841,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(modelRun&&tickets.some(t=>active(t.job)))throw fail('所选问题单仍在推断，请等待完成后重试',409);
   for(const t of tickets){
    if(input.overwrite&&t.manual){
+    if(t.localRevision&&input.version&&t.manual.raw)t.localRevision++;
     if(input.version)t.manual.raw='';
     if(input.module&&!cfg.text)t.manual.module='';
    }

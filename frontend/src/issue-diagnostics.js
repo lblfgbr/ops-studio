@@ -1,4 +1,5 @@
 import {agentDisplayText} from './agent-display.js';
+import {isLocalIssue,validIssueId} from './issue-id.js';
 import appMetadata from '../../package.json' with {type:'json'};
 
 // Compact diagnostics never include ticket text or notes. The separate, editable
@@ -15,7 +16,7 @@ function timestamp(value){
  return Number.isFinite(ms)?timeFormat.format(ms)+' +08:00':'';
 }
 function references({id,seq}){
- return [/^DTS\d{5,24}$/.test(id)?String(id):'',/^[a-f0-9]{12}$/.test(seq)?'任务 #'+seq:''].filter(Boolean).join('　');
+ return [validIssueId(id)?id:'',/^[a-f0-9]{12}$/.test(seq)?'任务 #'+seq:''].filter(Boolean).join('　');
 }
 const sensitiveName=/(?:auth|bearer|cookie|credential|password|passwd|token|secret|private|api[-_]?key|(?:^|[/_.-])(?:sk|sdk|gh[porsu])[-_]|[a-z]\d{4,}|(?:^|[/_.-])[a-z]+\d+(?:$|[/_.-])|[a-z0-9]{30,})/i;
 function safeName(value){
@@ -52,7 +53,7 @@ function productMessage(text){
  if(['请检查方案版本及编译命令，仅支持 Maven 编译或 npm run build',
      '请检查核对凭据和编译命令，仅支持 Maven 编译或 npm run build','编译命令无效，仅支持受控的 Maven 编译参数或 npm run build','服务根目录缺少 pom.xml，请检查编译命令',
      '服务根目录缺少 .ci/settings.xml，请检查编译命令'].includes(text))return text;
- const normalized=text.replace(/DTS\d{5,24}|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
+ const normalized=text.replace(/DTS\d{5,24}|\bLOCAL\d{6,12}\b|release\/27A|\b27B\b/g,'').replace(/Git (?:rev-parse|write-tree|ls-remote|checkout|commit|branch|switch|status|remote|diff|show|add)\b/g,'')
   .replace(/字段 (?:edits|evidence|validation|risks|solution|cause)(?:\.\d+)?(?:\.(?:before|after|path))? /g,'')
   .replace(/\b(?:DTS|Token|CodeHub|Pi|Agent|CLI|Git|Jest|Java|JS|UT|MR|MD|Markdown|TXT|MB|JSON|master|website|edits|SSO|API|HTTP|UTF|Unicode|ENOENT|EACCES|EPERM|ENOSPC|EEXIST|ENOTDIR|EIO|EMFILE|ETIMEDOUT)\b/g,'');
  if(/密码|密钥|原文|原始日志|补充要求|凭据[为是]|账号[为是]|工号[为是]|[^\u3400-\u9fff 0-9，。、“”《》·（）！\-]/.test(normalized)||/\d{5}/.test(normalized))return '';
@@ -209,7 +210,11 @@ function run(r){
 // Only copy known local routes. Drop query strings and never include request bodies.
 function requestPath(path){
  const route=typeof path==='string'?path.split(/[?#]/,1)[0]:'';
- return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|DTS\d{5,24}(?:\/(?:correction|target))?|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input|mr-control|publish-check|publish-retry)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
+ const ticket=/^\/api\/issues\/([^/]+)(?:\/(?:correction|target|environment))?$/.exec(route);
+ if(ticket&&validIssueId(ticket[1]))return route;
+ const edit=/^\/api\/issues\/local\/([^/]+)$/.exec(route);
+ if(edit&&isLocalIssue(edit[1]))return route;
+ return /^\/api\/(?:issues(?:\/(?:sync|fetch|infer|settings|remove|local|environments|runs(?:\/(?:remove|[a-f0-9]{12}\/(?:retry|revise|retarget|approve|hold|input|mr-control|publish-check|publish-retry)))?))?|auto-ut\/dts-settings(?:\/refresh)?|knowledge(?:\/documents)?)$/.test(route)?route:'';
 }
 const statusCauses={
  400:'请求参数未通过校验。',401:'当前身份认证失败。',403:'当前账号无权执行此操作。',
@@ -283,7 +288,7 @@ function screenshots(id,images){
  let i=0;
  const rows=items.map((s,n)=>{
   const note=s.state==='recognized'?notes[i++]:agentDisplayText(s.reason);
-  const src=typeof id==='string'&&/^DTS\d{5,24}$/.test(id)&&typeof s.previewId==='string'&&previewId.test(s.previewId)
+  const src=validIssueId(id)&&typeof s.previewId==='string'&&previewId.test(s.previewId)
    ?'/api/issues/'+id+'/screenshots/'+s.previewId:'';
   return {title:'截图 '+(n+1),state:s.state,label:shotLabels[s.state],text:note||'',src};
  });

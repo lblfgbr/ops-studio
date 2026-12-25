@@ -13,6 +13,7 @@ import type {KnowledgeSearch} from './knowledge-channel.js';
 import {repositoryKnowledge,type RepositoryCheckout} from './repository-knowledge.js';
 import {configuredLogSource,fetchLogSummary,logSelection,type LogSource} from './analysis-logs.js';
 import {branchName,repo} from './fix-repositories.js';
+import {isLocalIssue,issueId} from './issue-id.js';
 
 const label=z.string().trim().max(100).regex(/^[^\x00-\x1f]*$/);
 const unique=(values:string[])=>new Set(values).size===values.length;
@@ -33,9 +34,9 @@ type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|{
 };
 type Receipt={key:string;expires:number;log:LogSummary};
 type Prepared={scopeId:string;lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
- options:Settings;log?:LogSummary;key:string;osmuKey:string};
+ options:Settings;canFetch:boolean;log?:LogSummary;key:string;osmuKey:string};
 const target=z.object({
- id:z.string().regex(/^DTS\d{5,24}$/),branch:z.string().trim().max(200),
+ id:issueId,branch:z.string().trim().max(200),
  repositories:z.array(repo).max(100).refine(unique),materials:materialChoice.optional()
 }).strict();
 const conflict=(message:string)=>Object.assign(Error(message),{statusCode:409});
@@ -170,10 +171,12 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   // Moving to another environment invalidates prior OSMU jobs and receipts.
   const osmuKey=ticket.environmentLink?.id?key+':'+ticket.environmentLink.id:key;
   const scopeId=createHash('sha256').update(JSON.stringify([[...pinned],[...eligible]])).digest('hex');
-  const result:Prepared={scopeId,moduleName,version,query,services,available,documents,lessons,options,key,osmuKey};
+  // The legacy gateway resolves incident times from DTS. OSMU uses the supplied time range.
+  const canFetch=options.logs&&!!providers.logs&&!isLocalIssue(item.id);
+  const result:Prepared={scopeId,moduleName,version,query,services,available,documents,lessons,options,key,osmuKey,canFetch};
   if(item.materials?.logId){
    const receipt=store.getRecord<Receipt>(receipts,item.materials.logId);
-   const allowed=receipt&&('source' in receipt.log?osmu:providers.logs);
+   const allowed=receipt&&('source' in receipt.log?osmu:canFetch);
    if(!options.logs||!allowed||!receipt||receipt.expires<Date.now()||receipt.key!==('source' in receipt.log?osmuKey:key))throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
    result.log=receipt.log;
   }
@@ -203,7 +206,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    knowledgeStatus='命中 '+knowledge.length+' 条，含已确认经验 '+hits.length+' 条';
   }
   return {moduleName,version,services,repositoryEnabled:options.repository,repositories,knowledgeStatus,knowledge,
-   logStatus:!options.logs?'已停用':log?'已获取脱敏摘要':providers.logs||hasOsmu()?'未获取':'未配置日志源',log};
+   logStatus:!options.logs?'已停用':log?'已获取脱敏摘要':plan.canFetch||hasOsmu()?'未获取':'未配置日志源',log};
  }
  // Follow-up calls share a budget even if Pi needs to correct its output format.
  function followUp(plan:Prepared,snapshot:Materials,save:()=>void):KnowledgeSearch|undefined{
@@ -261,7 +264,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  app.post(path+'/preview',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
-  return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.options.logs&&!!providers.logs,
+  return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.canFetch,
    environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu()};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());
@@ -270,7 +273,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   reply.header('Cache-Control','no-store');
   const {selection,...item}=target.extend({branch:branchName,selection:logSelection}).parse(req.body);
   const plan=prepare(read(item.id),item);
-  if(!plan.options.logs||!providers.logs)throw conflict('未启用或未配置日志源');
+  if(!plan.canFetch||!providers.logs)throw conflict('未启用或未配置日志源');
   if(!item.branch||!plan.services.includes(selection.service))throw conflict('请核对目标分支和已选服务');
   const log=await fetchLogSummary(providers.logs,{...selection,id:item.id,branch:item.branch,moduleName:plan.moduleName},signal);
   purge();

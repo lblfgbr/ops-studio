@@ -11,7 +11,9 @@ import {createIssueDrawer} from '../src/issue-drawer.js';
 import {createAnalysis} from '../src/issue-analysis.js';
 import {createRecognition} from '../src/issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
-import {version} from '../../shared/issue-version.ts';
+import {version,localVersion} from '../../shared/issue-version.ts';
+import {isLocalIssue} from '../src/issue-id.js';
+import * as issueLocal from '../src/issue-local.js';
 
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
 async function setup(t,closed=false){
@@ -40,7 +42,7 @@ async function setup(t,closed=false){
   if(method!=='GET')writes.push(path);
   return {ok:true,json:async()=>structuredClone(data[path])};
  };
- Object.assign(w,issueViews,agentDisplay,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,agentDisplay,issueLocal,{isLocalIssue,localVersion,createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
  w.eval(source);await tick();
  const key=(key,el=d.activeElement)=>el.dispatchEvent(new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
  return {w,d,$,key,writes,trigger:$('#ixrows .iv-more'),menu:$('#ixrows .iv-menu')};

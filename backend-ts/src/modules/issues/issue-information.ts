@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {experienceText} from './experience-evidence.js';
 import type {ScreenshotItem} from './screenshot-store.js';
 
-type Input={title:string;detail:string;comments?:string;hasScreenshots?:boolean;warnings?:string[]};
+type Input={title:string;detail:string;comments?:string;hasScreenshots?:boolean;warnings?:string[];localTime?:string};
 type Images={notes:string[];items?:ScreenshotItem[];status:string};
 type Source={name:string;text:string};
 type Status='已提供'|'未提供'|'待核实'|'清晰'|'部分清晰'|'不清晰'|'未评估'|'未识别'|'无法判断';
@@ -166,7 +166,8 @@ export function assessInformation(input:Input,images:Images|undefined,raw?:unkno
  if(!stale)sources.push(...(images?.notes??[]).map(text=>({name:'截图摘要',text})));
  sources.push({name:'评论',text:input.comments??''});
  const 发生环境=fact('发生环境',sources,review?.发生环境,stale);
- const 发生时间=fact('发生时间',sources,review?.发生时间,stale);
+ const times=input.localTime?[{name:'本地填写',text:'发生时间：'+input.localTime},...sources]:sources;
+ const 发生时间=fact('发生时间',times,review?.发生时间,stale);
  const 问题描述=writing(input.title,stale?'':input.detail,true,stale?undefined:review?.问题描述);
  const 复现条件=circumstances('复现条件',sources,stale?undefined:review?.复现条件);
  const 影响范围=circumstances('影响范围',sources,stale?undefined:review?.影响范围);

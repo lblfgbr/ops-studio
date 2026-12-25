@@ -9,8 +9,10 @@ import {issueTarget} from '../src/issue-target.js';
 import {createIssueDrawer} from '../src/issue-drawer.js';
 import {createAnalysis} from '../src/issue-analysis.js';
 import {createRecognition} from '../src/issue-recognition.js';
+import {isLocalIssue} from '../src/issue-id.js';
+import * as issueLocal from '../src/issue-local.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
-import {version} from '../../shared/issue-version.ts';
+import {localVersion,version} from '../../shared/issue-version.ts';
 
 const source=(await readFile(new URL('../src/issues.js',import.meta.url),'utf8')).replace(/^import .*?;$/gm,'');
 const pause=()=>new Promise(resolve=>setTimeout(resolve,20));
@@ -55,7 +57,8 @@ async function page(t,configured,job,renew){
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
  };
- Object.assign(w,issueViews,agentDisplay,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,version});
+ Object.assign(w,issueViews,issueLocal,agentDisplay,{createIssueDrawer,createAnalysis,createRecognition,issueCategories,issueDiagnostics,issueTarget,
+  isLocalIssue,version,localVersion});
  w.eval(source);await pause();
  return {w,d,writes,ticket,assigned,syncs:()=>syncs,click:key=>d.querySelector('[data-ix="'+key+'"]').click()};
 }
@@ -69,6 +72,161 @@ test('未配置 Token 时指向首页配置中心，不在业务页输入凭据'
  assert.equal(d.querySelector('#ixids'),null);
  assert.equal(writes.length,0);
 });
+
+function localTicket(ticket){
+ return {...ticket,id:'LOCAL000001',source:'local',localRevision:1,title:'设备连接超时',detail:'第一行\n<img src=x>',status:'待处理',statusCode:'',
+  manualTodoAt:'2026-12-24T10:00:00Z',b:'27B',version:localVersion('27B','27B'),occurredAt:'2026-12-24 08:00:01',
+  environmentLink:{state:'matched',match:'手动关联',id:7,name:'容器 02',type:'CONTAINER'}};
+}
+
+test('本地建单无需 DTS Token，只填标题即可保存并从筛选状态回到待处理',async t=>{
+ const {w,d,click,ticket,assigned,syncs,writes}=await page(t,false);
+ const original=w.fetch,submitted=[];
+ const item={...localTicket(ticket),title:'故障 <img src=x>',detail:'',b:'',version:localVersion(''),occurredAt:undefined,environmentLink:{state:'unknown'}};
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/environments')return {ok:true,json:async()=>({items:[]})};
+  if(url!=='/api/issues/local')return original(url,options);
+  submitted.push([options.method,JSON.parse(options.body)]);
+  assigned.push(item);
+  return {ok:true,status:201,json:async()=>({item})};
+ };
+ input(w,d.querySelector('#ixquery'),'已过滤');
+ click('newLocal');await pause();
+ assert.equal(d.querySelector('#ixdialog[open] #ixhead').textContent,'新建问题单');
+ d.querySelector('#ix-local-title').value='   ';
+ click('saveLocal');await pause();
+ assert.equal(submitted.length,0);
+ d.querySelector('#ix-local-title').value='  '+item.title+'  ';
+ click('saveLocal');await pause();
+ assert.deepEqual(submitted,[['POST',{title:item.title,detail:'',version:'',environmentId:null,occurredAt:''}]]);
+ assert.equal(d.querySelector('dialog[open]'),null);
+ assert.equal(d.querySelector('#ixquery').value,'');
+ assert.equal(d.querySelector('[data-ix=mine]').getAttribute('aria-pressed'),'true');
+ for(const action of [null,'refresh']){
+  if(action){click(action);await pause();}
+  const row=d.querySelector('#ixrows [data-row=LOCAL000001]');
+  assert.equal(row.querySelector('.iv-ticket-title').textContent,item.title);
+  assert.match(row.textContent,/本地/);
+  assert.doesNotMatch(row.textContent,/按号抓取/);
+  assert.equal(row.querySelector('img,a[href*="DTSPortal"],[data-ix=refetch]'),null);
+  assert.ok(row.querySelector('[data-ix=editLocal]'));
+ }
+ assert.equal(syncs(),0);
+ assert.deepEqual(writes,[]);
+});
+
+test('本地建单从详情编辑，提交冲突时保留草稿，刷新后重新编辑携带最新版本号',async t=>{
+ const {w,d,click,ticket,assigned,writes}=await page(t,false);
+ const original=w.fetch,item=localTicket(ticket),updates=[];
+ assigned.push(item);
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/environments')return {ok:true,json:async()=>({items:[{id:7,name:'容器 02',type:'CONTAINER'}]})};
+  if(url!=='/api/issues/local/'+item.id)return original(url,options);
+  const body=JSON.parse(options.body);
+  updates.push([options.method,body]);
+  if(body.localRevision!==item.localRevision)return {ok:false,status:409,json:async()=>({message:'问题单已更新，请刷新列表后重新编辑'})};
+  Object.assign(item,{title:body.title,localRevision:item.localRevision+1});
+  return {ok:true,json:async()=>({item})};
+ };
+ click('refresh');await pause();
+ d.querySelector('.iv-ticket-title').click();
+ assert.ok(d.querySelector('dialog[open]').textContent.includes(item.detail));
+ assert.equal(d.querySelector('dialog[open] img,dialog[open] a[href*="DTSPortal"]'),null);
+ d.querySelector('dialog[open] [data-ix=editLocal]').click();await pause();
+ const field=key=>d.querySelector('#ix-local-'+key);
+ assert.equal(field('detail').value,item.detail);
+ assert.equal(field('env').value,'7');
+ assert.equal(field('time').value.replace(/\.000$/,''),'2026-12-24T08:00:01');
+ assert.equal(field('version').value,'27B');
+ const title='修改后的标题';
+ field('title').value=title;
+ item.localRevision=2;
+ item.title='其他页面已修改';
+ click('saveLocal');await pause();
+ assert.deepEqual(updates,[['PUT',{title,detail:item.detail,version:'27B',occurredAt:item.occurredAt,environmentId:7,localRevision:1}]]);
+ assert.ok(d.querySelector('dialog[open] #ixerr').textContent.trim());
+ assert.equal(field('title').value,title);
+ click('close');click('refresh');await pause();
+ click('editLocal');await pause();
+ assert.equal(field('title').value,item.title);
+ field('title').value=title;
+ click('saveLocal');await pause();
+ assert.equal(updates.length,2);
+ assert.deepEqual(updates[1],['PUT',{...updates[0][1],localRevision:2}]);
+ assert.equal(d.querySelector('dialog[open]'),null);
+ assert.equal(d.querySelector('.iv-ticket-title').textContent,title);
+ assert.deepEqual(writes,[]);
+});
+
+test('DTS 仍在同步时可以新建本地单，列表刷新失败也不会重复提交',async t=>{
+ const {w,d,click,ticket,assigned}=await page(t,true);
+ const original=w.fetch,item=localTicket(ticket);
+ const sync=Promise.withResolvers();
+ let saves=0,failRefresh=true;
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/sync')return sync.promise;
+  if(url==='/api/issues/environments')return Response.json({items:[]});
+  if(url==='/api/issues/local'){
+   assigned.push(item);saves++;
+   return Response.json({item},{status:201});
+  }
+  if(url==='/api/issues'&&failRefresh){failRefresh=false;throw Error('断开');}
+  return original(url,options);
+ };
+ click('sync');click('newLocal');
+ d.querySelector('#ix-local-title').value=item.title;
+ click('saveLocal');click('saveLocal');await pause();
+ assert.equal(d.querySelector('dialog[open]'),null);
+ assert.equal(d.querySelector('.iv-ticket-title').textContent,item.title);
+ assert.match(d.body.textContent,/问题单已保存，列表刷新失败/);
+ sync.resolve(Response.json({ids:[]}));await pause();
+ assert.equal(d.querySelectorAll('[data-row="LOCAL000001"]').length,1);
+ assert.equal(saves,1);
+});
+
+test('本地单在识别结果中另选环境后可以直接编辑，保存使用更新后的版本和环境',async t=>{
+ const {w,d,click,ticket,assigned}=await page(t,false);
+ const original=w.fetch,item=localTicket(ticket),env={id:9,name:'新环境',type:'VM'};
+ item.information={发生环境:{状态:'已提供',说明:'容器 02'}};
+ assigned.push(item);
+ let saved;
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/environments')return Response.json({items:[item.environmentLink,env]});
+  if(url==='/api/issues/'+item.id+'/environment'){
+   item.localRevision++;
+   item.environmentLink={...env,match:'手动关联',state:'matched'};
+   return Response.json({environmentLink:item.environmentLink});
+  }
+  if(url==='/api/issues/local/'+item.id){
+   saved=JSON.parse(options.body);
+   return Response.json({item});
+  }
+  return original(url,options);
+ };
+ click('refresh');await pause();click('result');await pause();
+ d.querySelector('[data-link-select]').value='9';
+ click('link-environment');await pause();
+ d.querySelector('dialog [data-ix=editLocal]').click();await pause();
+ click('saveLocal');await pause();
+ assert.equal(saved.localRevision,2);
+ assert.equal(saved.environmentId,9);
+});
+
+test('本地建单与 DTS 混选不向远端抓取本地单，单独选择 DTS 仍可重抓',async t=>{
+ const {d,click,ticket,assigned,writes}=await page(t,true);
+ assigned.push(localTicket(ticket),ticket);
+ click('refresh');await pause();
+ assert.ok(d.querySelector('[data-row="'+ticket.id+'"] [data-ix=refetch]'));
+ d.querySelector('#ixcheckall').click();
+ const reload=d.querySelector('#ixbatch [data-ix=reload]');
+ assert.ok(!reload||reload.hidden||reload.disabled);
+ d.querySelector('[data-pick=LOCAL000001]').click();
+ click('reload');
+ assert.equal(d.querySelector('.ixchosen li b').textContent,ticket.id);
+ click('pull');await pause();
+ assert.deepEqual(writes,[['/api/issues/fetch',{ids:[ticket.id],selectedOnly:true}]]);
+});
+
 test('未配置 SSO 文件只提示一次，手动保存 Token 后刷新本地状态即可同步',async t=>{
  const renew={enabled:true,problem:'authorization',authorizationIssue:'unconfigured',configured:false};
  const {d,click,syncs}=await page(t,false,undefined,renew);
@@ -1087,6 +1245,22 @@ test('核对命中原 MR 时不编译上传，冲突或回包不全时禁止提�
  assert.deepEqual(retries,[{token:'merged'},{token:'attach'}]);
  run.superseded=true;await poll();
  assert.equal(get('[data-fx=publish-check]'),null);
+});
+
+test('本地建单的 MR 预检仅核对原标题和人员，不关联 DTS 或同步远端单号标题',async t=>{
+ const {w,d,data,action,poll}=await runList(t,['待核对']);
+ const run=Object.assign(data.runs[0],{id:'LOCAL000001',step:4,sha:'a'.repeat(40),publishRetry:true});
+ const original=w.fetch;
+ w.fetch=async(url,options)=>url.endsWith('/publish-check')?
+  Response.json({action:'attach',title:run.title,token:'checked',iid:'23'}):original(url,options);
+ await poll();
+ assert.equal(d.querySelector('#fxrows a[href*="DTSPortal"]'),null);
+ action('detail');action('publish-check');await pause();
+ const panel=d.querySelector('.iq-publish');
+ assert.match(panel.textContent,/本地单号\s+LOCAL000001/);
+ assert.doesNotMatch(panel.textContent,/关联问题单|关联单号|同步标题/);
+ assert.equal(panel.querySelector('[data-publish-confirm]').textContent,'核对并补齐人员配置');
+ panel.querySelector('[data-publish-close]').click();await pause();
 });
 
 test('编译失败保留修改或原提交，继续提交可以清空该服务编译命令',async t=>{

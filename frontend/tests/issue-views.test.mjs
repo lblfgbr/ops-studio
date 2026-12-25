@@ -119,6 +119,22 @@ test('问题版本只读详情可区分手工版本、DTS 原值、建议分支�
  assert.doesNotMatch(missing.textContent,/实际目标分支|undefined/);
 });
 
+test('本地单标记与自动化状态分开，缺失或手动修正的版本不引导至 DTS',()=>{
+ const t={id:'LOCAL000001',title:'同步结果缺失',source:'local',status:'待处理',version:{raw:'27B',code:'27B',branch:'master',inDev:true}};
+ const board=fragment(issueBoard([t],{latest:()=>undefined,blocked:()=>'',target:()=>'',action:()=>'',picked:new Set()}));
+ assert.equal(board.querySelector('.iv-card-top .iv-by-id').textContent,'本地');
+ assert.equal(board.querySelector('.iv-card-top .iv-tag').textContent,'可分析');
+ assert.equal(board.querySelector('[data-ix=view]').dataset.id,t.id);
+ assert.equal(fragment(issueDtsBadge({id:t.id})).textContent,'本地');
+ assert.match(fragment(versionDetails(t)).textContent,/本地填写/);
+ const missing=fragment(versionDetails({...t,version:{}}));
+ assert.match(missing.textContent,/编辑问题单/);
+ assert.doesNotMatch(missing.textContent,/DTS/);
+ const corrected=fragment(versionDetails({...t,manual:{raw:'27B'},b:'27A'}));
+ assert.match(corrected.textContent,/本地原值27A/);
+ assert.doesNotMatch(corrected.textContent,/DTS/);
+});
+
 test('四栏看板不重复显示单据，保留勾选、真实仓库与分支操作，区分分析失败和验证失败',()=>{
  const runs=[undefined,{state:'失败',review:true,step:1},{state:'失败',plan:{version:1},diagnostic:{code:'ANALYSIS_FAILED'}},
   {state:'待确认'},{state:'已暂缓'},{state:'执行中',step:2,repo:'真实仓库'},

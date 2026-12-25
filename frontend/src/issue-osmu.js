@@ -1,4 +1,5 @@
 import {incidentWindows} from './issue-time.js';
+import {isLocalIssue} from './issue-id.js';
 import {ranges,collectionRange,collectionNotice} from './osmu-logs.js';
 
 const steps={queued:'等待采集',running:'采集中',authorization:'等待授权',skipped:'已跳过',failed:'采集失败',downloaded:'已采集'};
@@ -9,7 +10,7 @@ const precise=value=>value.length===16?value+':00':value.slice(0,19);
 export function createIssueOsmu({api,request,esc,select}){
  const tasks=new Map();
  return function forTicket(ticket,node){
-  const candidates=incidentWindows(ticket.title,ticket.detail,ticket.occurredAt);
+  const candidates=incidentWindows(ticket.title,ticket.detail,ticket.occurredAt,isLocalIssue(ticket));
   const initial=candidates.length===1?candidates[0]:null;
   const fields={logSource:'osmu',osmuTime:'自定义',osmuFrom:initial?.from||'',osmuTo:initial?.to||''};
   let scope,linkKey,update;
