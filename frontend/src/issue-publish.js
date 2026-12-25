@@ -1,3 +1,5 @@
+import {isLocalIssue} from './issue-id.js';
+
 function savedCommand(settings){
  return settings.compileFromUt?'':settings.compileCommand??settings.command??'';
 }
@@ -64,20 +66,23 @@ function proposal(run,check,esc){
      !closedIids.every(id=>typeof id==='string'&&/^[1-9]\d{0,11}$/.test(id)))return;
  }else if(closedIids!==undefined)return;
  const history=closedIids?'MR !'+closedIids.join('、!'):'';
- const merged=action==='merged';
- const ok=pushed?'编译并继续创建 MR':recreate?'编译并新建 MR':merged?'同步已合入状态':existing?'关联并同步标题':commit?'编译并继续提交':'编译并重试上传';
+ const merged=action==='merged',local=isLocalIssue(run);
+ const attach=local?'核对并补齐人员配置':'关联并同步标题';
+ const ok=pushed?'编译并继续创建 MR':recreate?'编译并新建 MR':merged?'同步已合入状态':existing?attach:commit?'编译并继续提交':'编译并重试上传';
  const result=pushed?'已核对本任务推送的修复分支，提交 '+esc(run.sha.slice(0,12))+' 一致。未找到打开或已合入的 MR。':
   recreate?history+' 已关闭。未找到远端修复分支，也没有打开或已合入的 MR。':
   existing?'已找到同一提交的 MR !'+iid+'，目标分支和提交均一致。':
   (commit?'本地修改与已验证内容一致。':'本地提交 '+esc(run.sha?.slice(0,12))+' 已核对。')+'未找到远端修复分支或 MR。';
- const next=pushed?'重新核对并编译后，只创建 MR 并关联问题单，不重复推送。'+(history?history+' 保持关闭。':''):
-  recreate?'重新核对并编译后，用原提交 '+esc(run.sha.slice(0,12))+' 推送修复分支，再创建 MR 并关联问题单。'+history+' 保持关闭。':
+ const create=local?'创建 MR':'创建 MR 并关联问题单';
+ const next=pushed?'重新核对并编译后，只'+create+'，不重复推送。'+(history?history+' 保持关闭。':''):
+  recreate?'重新核对并编译后，用原提交 '+esc(run.sha.slice(0,12))+' 推送修复分支，再'+create+'。'+history+' 保持关闭。':
   merged?'原 MR 已合入。只同步本地任务状态，不修改远端。':
+  existing&&local?'仅核对原 MR 标题并补齐人员配置，不会重新上传。':
   existing?'仅关联问题单、同步标题并补齐人员配置，不会重新上传。':
-  '重新核对后编译服务。通过后'+(commit?'提交现有修改':'复用原提交')+'，推送修复分支，再创建 MR、关联问题单并核对人员配置。';
+  '重新核对后编译服务。通过后'+(commit?'提交现有修改':'复用原提交')+'，推送修复分支，再创建 MR'+(local?'':'、关联问题单')+'并核对人员配置。';
  return {ok,copy:`<span class="iv-tag iv-good">只读核对通过</span><p>${result}</p>
   <h3>${esc(run.repo)} · ${esc(run.branch)}</h3>
-  ${merged?'':'<p>关联单号　'+esc(run.id)+'<br>MR 标题　'+esc(title)+(existing?'':'<br>简短描述　'+esc(description))+'</p>'}
+  ${merged?'':'<p>'+(local?'本地单号':'关联单号')+'　'+esc(run.id)+'<br>MR 标题　'+esc(title)+(existing?'':'<br>简短描述　'+esc(description))+'</p>'}
   ${existing?'':compileField(run.repo,check,esc)}<p>${next}</p>`};
 }
 

@@ -188,3 +188,15 @@
 @media(max-width:680px){
  .ix .ir-followup{margin-inline:16px}
 }
+
+.ix #ixdialog:has(.ix-local-form){width:min(520px,94vw);padding:23px 25px;color:var(--kc-text)}
+.ix .ix-local-head{justify-content:space-between;margin-bottom:16px}
+.ix .ix-local-form{display:grid;grid-template-columns:2fr 3fr;gap:8px 12px}
+.ix .ix-local-form label{min-width:0;margin:0;font-size:13px;font-weight:500}
+.ix .ix-local-form .ix-full{grid-column:1/-1}
+.ix .ix-local-form :is(input,textarea,select){display:block;width:100%;box-sizing:border-box;margin:6px 0;font-weight:400;color:var(--kc-text);border-color:var(--kc-line)}
+.ix .ix-local-form textarea{resize:vertical}
+.ix .ix-local-form small{display:inline;font-weight:400;color:var(--kc-muted);margin:0}
+.ix .ix-local-form+#ixerr:not(:empty){margin-top:12px;font-size:13px}
+.ix #ixdialog .ix-local-form~.ixactions{position:static;margin-top:18px;padding-bottom:0}
+@media(max-width:500px){.ix .ix-local-form{grid-template-columns:1fr}}

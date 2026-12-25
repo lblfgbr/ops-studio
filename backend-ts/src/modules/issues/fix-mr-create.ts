@@ -5,6 +5,7 @@ import {failureReason,FixError,type fixLogger} from './fix-log.js';
 import {metadata} from './fix-publication.js';
 import {lookupPublish,publishProject,remoteRepairBranch,type PushedBranch} from './fix-publish-lookup.js';
 import type {Run} from './fixes.js';
+import {isLocalIssue} from './issue-id.js';
 
 // Only an absent destination satisfies the empty lease. Even a concurrent
 // fast-forward must be rejected. Git also exits 0 for an existing identical
@@ -24,6 +25,7 @@ export async function pushRepairBranch(r:Pick<Run,'sha'|'source'>,run:Execute){
 export async function createRepairMr(r:Run,origin:string,pushed:PushedBranch,run:Execute,
  save:()=>void,log:ReturnType<typeof fixLogger>){
  const {title,description}=metadata(r);
+ const link=isLocalIssue(r.id)?[]:['--e2e-issues',r.id];
  const project=publishProject(r.repo,origin);
  // The create command takes a branch name, not a commit. Check the tip again
  // after the slower repository, history and baseline lookups.
@@ -31,7 +33,7 @@ export async function createRepairMr(r:Run,origin:string,pushed:PushedBranch,run
  let errorReason='',output='';
  try{
   output=await run(['codehub-cli','mr','create','--source-branch',r.source,'--target-branch',r.branch,
-   '--title',title,'--description',description,'--e2e-issues',r.id,'-p',project,'--no-cache','--format','json'],'创建 CodeHub MR');
+   '--title',title,'--description',description,...link,'-p',project,'--no-cache','--format','json'],'创建 CodeHub MR');
  }catch(error){
   errorReason=failureReason(error);
   log('upload_recovery',{reason:errorReason});

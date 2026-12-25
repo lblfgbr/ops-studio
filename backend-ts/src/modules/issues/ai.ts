@@ -12,12 +12,14 @@ import {categoryJson,compactCategory} from './category-reply.js';
 import {piStream} from './fix-pi.js';
 import {businessPrompt,categoryCorrectionPrompt,categoryPrompt,categoryReviewPrompt,imagePrompt} from './prompts.js';
 import {assessInformation,type InformationAssessment} from './issue-information.js';
-import {findCard,identify,version,withoutAddresses,type compile} from './rules.js';
+import {findCard,identify,withoutAddresses,type compile} from './rules.js';
+import {ticketVersion} from './local-issue.js';
+import {isLocalIssue} from './issue-id.js';
 
 type Providers=ReturnType<Models['current']>;
 type Knowledge=ReturnType<typeof compile>;
 type Options={text:boolean;vision:boolean;category:boolean;comments:boolean;mrs:boolean;active:string;enabled:boolean};
-type Input={id:string;title:string;status:string;severity:string;feature:string;detail:string;solution:string;comments:string;projects:string[];b:string;c:string;manual?:{raw:string;module?:string};hasScreenshots?:boolean;warnings?:string[]};
+type Input={id:string;title:string;status:string;severity:string;feature:string;detail:string;solution:string;comments:string;projects:string[];b:string;c:string;manual?:{raw:string;module?:string};hasScreenshots?:boolean;warnings?:string[];occurredAt?:string};
 const confidence=z.enum(['高','中','低']).catch('低');
 const field=z.string().trim().max(300).catch('');
 const lines=z.union([z.string(),z.array(z.string())]).transform(v=>(typeof v==='string'?[v]:v).map(line=>line.trim()).filter(Boolean).slice(0,8).map(line=>line.slice(0,800)));
@@ -45,6 +47,7 @@ export type Prediction={
 export function initialInformation(t:Input,cfg:Options,images?:Prediction['images'],raw?:unknown){
  return assessInformation({
   title:withoutAddresses(t.title),detail:withoutAddresses(t.detail),comments:cfg.comments?withoutAddresses(t.comments):'',
+  ...(isLocalIssue(t.id)&&t.occurredAt?{localTime:t.occurredAt}:{}),
   ...t.hasScreenshots!==undefined?{hasScreenshots:t.hasScreenshots}:{},...t.warnings?{warnings:t.warnings}:{}
  },cfg.text&&cfg.vision?images:undefined,raw);
 }
@@ -234,7 +237,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
  if(cfg.vision&&html!==undefined)ai.images=await recognizeScreenshots(html,t,providers.vision,signal,selection.previews);
  const images=cfg.vision&&providers.vision.active&&providers.vision.images?ai.images?.notes.map(withoutAddresses).filter(Boolean):undefined;
  const data={单号:t.id,标题:withoutAddresses(t.title),状态:withoutAddresses(t.status),严重程度:withoutAddresses(t.severity),特性:withoutAddresses(t.feature),
-  发送版本:version(withoutAddresses(t.manual?.raw||t.b),withoutAddresses(t.c),cfg.active),
+  发送版本:ticketVersion(t.id,withoutAddresses(t.manual?.raw||t.b),withoutAddresses(t.c),cfg.active),
   详细描述:withoutAddresses(t.detail),方案设计:withoutAddresses(t.solution),评论:cfg.comments?withoutAddresses(t.comments):undefined,
   关联MR仓库:cfg.mrs?t.projects.filter(p=>/^[\w.-]{1,120}$/.test(p)):undefined,截图分析:images};
  const sources=['单据详情与方案设计',data.评论&&'评论',data.关联MR仓库?.length?'关联 MR':'',images?.length?'截图摘要':''].filter((x):x is string=>!!x);

@@ -1,8 +1,8 @@
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
+import {issueId} from './issue-id.js';
 
 export type ScreenshotBlob={id:string;mime:'image/png'|'image/jpeg'|'image/webp';data:Buffer};
-const ticketId=z.string().regex(/^DTS\d{5,24}$/);
 const previewId=z.uuidv4();
 export const screenshotItem=z.object({
  state:z.enum(['recognized','failed','skipped']),reason:z.string().optional(),previewId:previewId.optional()
@@ -30,7 +30,7 @@ export class ScreenshotStore {
   `);
  }
  replace(id:string,images:ScreenshotBlob[]):void{
-  ticketId.parse(id);
+  issueId.parse(id);
   const db=this.store.db;
   if(!images.length){
    db.prepare("DELETE FROM issue_screenshot_refs WHERE domain='issue-data' AND owner=?").run(id);
@@ -61,10 +61,10 @@ export class ScreenshotStore {
   this.store.db.prepare(`INSERT INTO issue_screenshot_refs(domain,owner,image)
    SELECT 'issue-fix-input',?,image FROM issue_screenshot_refs WHERE domain='issue-data' AND owner=?
    AND image IN (SELECT value FROM json_each(?)) ON CONFLICT DO NOTHING`)
-   .run(seq,ticketId.parse(id),JSON.stringify(previewIds));
+   .run(seq,issueId.parse(id),JSON.stringify(previewIds));
  }
  read(id:string,preview:string):{mime:string;data:Buffer}|undefined{
-  if(!ticketId.safeParse(id).success||!previewId.safeParse(preview).success)return;
+  if(!issueId.safeParse(id).success||!previewId.safeParse(preview).success)return;
   const row=this.store.db.prepare('SELECT mime,data FROM issue_screenshots WHERE ticket=? AND id=?').get(id,preview);
   if(row?.data instanceof Uint8Array&&typeof row.mime==='string')return {mime:row.mime,data:Buffer.from(row.data)};
  }

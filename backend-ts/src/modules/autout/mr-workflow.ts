@@ -108,13 +108,14 @@ export class MrWorkflow {
    return after;
   }
  }
- async setup(task:AutoUtTask){
+ async setup(task:AutoUtTask,issue:'dts'|'local'='dts'){
   const tracking=task.mr!;let view=await this.view(task);if(await this.terminal(task,view))return;
   // Every write is preceded by a read. An interrupted/failed write is never blindly replayed.
   for(const step of ['linked','title','reviewers','approvers','assignees'] as const){
+   if(issue==='local'&&(step==='linked'||step==='title'))continue;
    if(tracking.setup[step])continue;
    let people=step==='linked'||step==='title'?[]:this.people(task,step);
-   const title=issueTitle(view,task.ticket);
+   const title=step==='title'?issueTitle(view,task.ticket):undefined;
    const matches=step==='linked'?!!view.e2e_issues?.some(i=>[i.id,i.issue_num,i.issue_id,i.number].some(n=>String(n)===task.ticket)):step==='title'?!!title&&view.title===title:!people.length||people.every(p=>roleMembers(view,step).some(m=>m.username?.toLowerCase()===p.toLowerCase()));
    if(matches){tracking.setup[step]=true;if(tracking.writePending===step)this.done(task);this.save(task);continue;}
    if(tracking.writePending)throw Error('上次 '+tracking.writePending+' 结果未确认；已读取远端但未满足目标，请重试当前步骤。');

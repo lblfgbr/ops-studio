@@ -11,6 +11,7 @@ import {checkedUrl} from './fix-repositories.js';
 import type {Execute} from './fix-code.js';
 import {failureReason,FixError,MrRoleFailure,type fixLogger} from './fix-log.js';
 import type {Run} from './fixes.js';
+import {isLocalIssue,issueId} from './issue-id.js';
 
 export const mrDomain='issue-fix-mr';
 // Keep role names and per-MR exclusions out of the public run list and logs.
@@ -29,7 +30,7 @@ export function attached(r:Run){
 }
 
 export async function checkWorkspace(root:string,r:Run,expected:string|undefined,run:Execute){
- if(!attached(r)||!/^DTS\d{5,24}$/.test(r.id)||!/^[a-z0-9][\w.-]{0,119}$/i.test(r.repo)||
+ if(!attached(r)||!issueId.safeParse(r.id).success||!/^[a-z0-9][\w.-]{0,119}$/i.test(r.repo)||
     r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||
     await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))
   throw new PauseRecovery('原 MR 工作目录已变化，请核对仓库');
@@ -44,9 +45,10 @@ export async function checkWorkspace(root:string,r:Run,expected:string|undefined
 }
 function checkView(r:Run,output:string,action:Publish){
  const view=parseMr(output);
+ const local=isLocalIssue(r.id);
  const urls=[view.web_url,view.mr_url].filter(url=>url!==undefined);
  const shas=[view.sha,view.diff_refs?.head_sha].filter(sha=>sha!==undefined);
- if((action.type!=='upload'||view.state==='merged')&&(!urls.length||!shas.length||!view.source_branch||!view.target_branch))
+ if((local||action.type!=='upload'||view.state==='merged')&&(!urls.length||!shas.length||!view.source_branch||!view.target_branch))
   throw new FixError('远端未返回可核对的 MR 地址、分支或提交，已停止配置');
  if(!attached(r)||mrIid(view)!==r.iid||urls.some(url=>url.replace(/\/$/,'')!==r.url.replace(/\/$/,''))||
     view.source_branch!==undefined&&view.source_branch!==r.source||view.target_branch!==undefined&&view.target_branch!==r.branch||
@@ -55,7 +57,10 @@ function checkView(r:Run,output:string,action:Publish){
  // This can also happen between two role updates. Stop immediately, without invoking UT notifications.
  if(view.state==='merged')throw new ConfirmedMerge();
  if(view.state!=='opened')throw new PauseRecovery('远端 MR 未处于打开状态，已停止配置');
- if(action.type==='heartbeat'){
+ // A local issue has no remote ticket. Check its original title on every read before configuring people.
+ if(local){
+  if(view.title!==metadata(r).title)throw new PauseRecovery('远端 MR 标题与本地问题单不一致，请手动核对');
+ }else if(action.type==='heartbeat'){
   const title=issueTitle(view,r.id);
   if(!title||view.title!==title)throw new PauseRecovery('原 MR 的关联单号或标题未确认，请手动核对');
  }
@@ -65,7 +70,7 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
  store:TaskStore,save:(r:Run)=>void,log:ReturnType<typeof fixLogger>){
  const project=publishProject(r.repo,origin);
  const mr=newTracking(config.snapshot(r.repo));mr.sha=r.sha;
- const automatic=action.type==='heartbeat';
+ const automatic=action.type==='heartbeat',local=isLocalIssue(r.id);
  let updated=false,unverified=false,recovered=false;
  if((action.type==='retry'||automatic)&&action.snapshot){
   mr.config.roles=action.snapshot.roles;
@@ -125,7 +130,7 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
  }else if(!automatic)remember();
  let merged=false;
  try{
-  await workflow.setup(task);
+  await workflow.setup(task,local?'local':'dts');
   if(mr.phase!=='PIPELINE')throw new PauseRecovery('请手动核对远端 MR 状态');
  }catch(error){
   if(!(error instanceof ConfirmedMerge)){
@@ -148,7 +153,7 @@ export async function publish(r:Run,run:Execute,origin:string,action:Publish,con
  });
  r.state=merged?'已合入':'已创建 MR';r.step=5;
  r.message=prefix+(merged?'已确认原 MR 已合入，已停止核对。':
-  '已关联 DTS，等待评审'+(skipped.length?' · 已跳过未能标记的'+skipped.join('、'):''));
+  (local?'已创建 MR，等待评审':'已关联 DTS，等待评审')+(skipped.length?' · 已跳过未能标记的'+skipped.join('、'):''));
  save(r);
  store.deleteRecord(mrDomain,r.seq);
 }

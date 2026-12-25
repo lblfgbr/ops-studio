@@ -22,10 +22,12 @@ import type {EnvironmentLink} from '../src/modules/issues/issue-environment.js';
 import type {osmuRoutes} from '../src/modules/osmu/jobs.js';
 
 const base='/api/issues/runs',item={id:'DTS10001',repo:'Demo',branch:'main'};
+const localItem={...item,id:'LOCAL000001'};
 const source='main_w00000001_DTS10001';
 const src='src/main/java/Demo.java',ut='src/test/java/DemoTest.java';
 const original='class Demo {int a=1;}';
 type FixtureOptions={
+ local?:boolean;
  ciSettings?:boolean;
  existing?:string[];
  readback?:(attempt:number)=>{username?:string}[]|undefined;
@@ -53,6 +55,7 @@ type AnalysisFixture={moduleName:string;versionCode:string;prompts:string[];sear
  occurredAt?:string;environmentLink?:EnvironmentLink;osmu?:Pick<ReturnType<typeof osmuRoutes>,'available'|'read'>};
 type PiFixture=(line:NonNullable<Parameters<typeof runProcess>[4]>,signal:AbortSignal,input:string,env?:PiKnowledgeEnv)=>Promise<ProcessResult>;
 async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attempt:number)=>object),options:FixtureOptions={},materials?:AnalysisFixture,pi?:PiFixture){
+ const selected=options.local?localItem:item,source='main_w00000001_'+selected.id;
  const root=await mkdtemp(join(tmpdir(),'issue-review-')),origin=join(root,'origin');
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
@@ -85,7 +88,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
  const mr={errors:new Array<string>(),reads:0,members:new Set<string>(),override:{},calls:new Array<string>(),updates:new Array<string>(),events:new Array<unknown>(),sha:'',
   closed:new Map<number,string>(),number:0,reported:0,duplicate:false,requests:new Array<string[]>(),
   branchSha:'',pushStatus:'*',hiddenReads:0,emptyCreate:false,
-  uploadArgs:new Array<string>(),manual:false,linked:true,title,issueTitle:title,setup:new Array<string[]>(),warnings:false,missingViewSha:false};
+  uploadArgs:new Array<string>(),manual:false,linked:!options.local,title,issueTitle:title,setup:new Array<string[]>(),warnings:false,missingViewSha:false};
  const screenshots=new ScreenshotStore(store);
  if(materials?.osmu)app.decorate('osmu',materials.osmu);
  const dependencies=[{name:'Other',url:'https://szv.codehub.huawei.com/o/Other.git',role:'',shared:false}];
@@ -256,7 +259,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
   throw Error('等待解决任务超时');
  }
  async function begin(suffix=''){
-  const res=await post(suffix,suffix?{}:{items:[item],review:true});
+  const res=await post(suffix,suffix?{}:{items:[selected],review:true});
   assert.equal(res.statusCode,200,res.body);
   const run=await wait(res.json<{ids:[string]}>().ids[0]);
   assert.equal(run.review,true);
@@ -337,8 +340,8 @@ test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点�
  assert.equal(store.db.prepare('SELECT 1 FROM issue_fix_events WHERE run=?').get(seq),undefined);
 });
 
-async function publicationFailure(t:TestContext,failure:'compileFail'|'commitFail'|'uploadFail'){
- const f=await fixture(t);
+async function publicationFailure(t:TestContext,failure:'compileFail'|'commitFail'|'uploadFail',options:FixtureOptions={}){
+ const f=await fixture(t,undefined,options);
  f.store.putRecord('auto-ut-repository','demo',{url:'https://szv.codehub.huawei.com/o/Demo.git'});
  const {seq}=await f.begin();
  f.state[failure]=true;
@@ -359,6 +362,42 @@ async function publicationFailure(t:TestContext,failure:'compileFail'|'commitFai
  const retry=(token:string,command?:string)=>f.post('/'+seq+'/publish-retry',{token,command});
  return {...f,run,check,preview,retry};
 }
+
+test('本地问题单即使关闭审阅也须确认最新方案，按原流程编译并用本地标题创建 MR',async t=>{
+ const {post,wait,state,mr,store}=await fixture(t,undefined,{local:true});
+ const res=await post('',{items:[localItem],review:false});
+ assert.equal(res.statusCode,200,res.body);
+ const seq=res.json<{ids:[string]}>().ids[0];
+ const first=await wait(seq);
+ assert.equal(first.state,'待确认',first.message);
+ assert.equal(first.review,true);
+ assert.equal(first.source,'main_w00000001_LOCAL000001');
+ assert.equal(store.getRecord('issue-experience-plan',seq),undefined);
+ assert.equal((await post('/'+seq+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ assert.equal((await wait(seq)).plan?.version,2);
+ assert.equal((await post('/'+seq+'/approve',{version:1})).statusCode,409);
+ assert.deepEqual([state.tests,state.compiles,state.uploads,mr.requests.length],[0,0,0,0]);
+ assert.equal((await post('/'+seq+'/approve',{version:2})).statusCode,200);
+ const run=await wait(seq);
+ assert.equal(run.state,'已创建 MR',run.message);
+ assert.deepEqual([state.tests,state.compiles,state.uploads],[2,1,1]);
+ assert.equal(mr.uploadArgs[mr.uploadArgs.indexOf('-T')+1],'修正默认值');
+ assert.doesNotMatch(run.message,/DTS/);
+ assert.deepEqual(mr.setup,[]);
+ assert.ok(mr.requests.every(args=>!args.includes('--e2e-issues')));
+});
+
+test('本地单上传失败后按原提交确认重试，不向 CodeHub 填写本地单号',async t=>{
+ const {state,mr,run,preview,retry,wait}=await publicationFailure(t,'uploadFail',{local:true});
+ const plan=await preview('upload');
+ assert.equal((await retry(plan.token)).statusCode,200);
+ const done=await wait(run.seq);
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(done.sha,run.sha);
+ assert.deepEqual([state.uploads,state.pushes,state.creates],[1,1,1]);
+ assert.ok(mr.requests.every(args=>!args.includes('--e2e-issues')));
+ assert.deepEqual(mr.setup,[]);
+});
 
 test('上传参数超限时保留诊断，旧任务重试只推一次原提交并独立创建 MR',async t=>{
  const {state,mr,run,store,preview,retry,wait}=await publicationFailure(t,'uploadFail');
@@ -878,6 +917,21 @@ async function mrFixture(t:TestContext,error:string|string[],people=assignees,op
  mr.calls.length=0;
  return {run,configure,control,resume,wait,mr,state,settings,publish,store,post};
 }
+
+test('本地单 MR 重试先核对原始标题，只补齐缺失人员，不同步 DTS 字段',async t=>{
+ const {run,mr,state,resume}=await mrFixture(t,'private-output: connection refused',assignees,{local:true});
+ assert.equal(run.state,'失败');
+ assert.deepEqual(mr.updates,[assignees.join(',')]);
+ mr.title='其他方案';
+ assert.equal((await resume()).state,'失败');
+ assert.equal(mr.updates.length,1);
+ mr.title='修正默认值';
+ const done=await resume();
+ assert.equal(done.state,'已创建 MR',done.message);
+ assert.equal(state.uploads,1);
+ assert.deepEqual(mr.updates,[assignees.join(','),assignees.join(',')]);
+ assert.deepEqual(mr.setup,[]);
+});
 
 test('已创建 MR 的人员配置失败保留地址，手动重试并发互斥且跳过已生效的写入',async t=>{
  const {run,control,wait,mr,state,store,post}=await mrFixture(t,'private-output: connection refused');

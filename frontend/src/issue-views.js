@@ -1,4 +1,6 @@
 // Shared by the issue table and its progress board. The controller owns selection and I/O.
+import {isLocalIssue} from './issue-id.js';
+
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons={
  list:'<path d="M8 5h13M8 12h13M8 19h13M3 5h.2M3 12h.2M3 19h.2" stroke-width="2"/>',
@@ -29,6 +31,7 @@ export function issueHead({scope='mine',mode='list',sync}){
 }
 
 export function issueDtsBadge(t){
+ if(isLocalIssue(t))return '<span class="iv-by-id">本地</span>';
  const status=t.status||t.statusCode||'状态未知';
  const prefix=/^DTS/i.test(status)?'':'<span class="iv-prefix">DTS</span> ';
  return `<span class="iv-dts-state">${prefix}${esc(status)}</span>`;
@@ -106,11 +109,12 @@ export function versionButton(t){
 
 export function versionDetails(t,target=t.targetBranch||t.version?.branch){
  const v=t.version??{},manual=!!t.manual?.raw||v.source==='手动修正';
- const source=manual?'手动修正':v.source==='sProdBNoName'?'DTS 的 B 版本字段':v.source==='sProdCNoName'?'DTS 的 C 版本字段':'—';
- const rule=!v.code?'版本信息不足，请核对 DTS 原单。':v.inDev?
+ const local=isLocalIssue(t);
+ const source=manual?'手动修正':local?'本地填写':v.source==='sProdBNoName'?'DTS 的 B 版本字段':v.source==='sProdCNoName'?'DTS 的 C 版本字段':'—';
+ const rule=!v.code?(local?'可在「编辑问题单」中补充版本，也可手动选择目标分支。':'版本信息不足，请核对 DTS 原单。'):v.inDev?
   v.code+' 是当前在研版本，建议在 master 上修复。':v.code+' 属于维护版本，建议使用对应的维护分支。';
- const fields=[['产品',v.product],['完整版本',v.raw],['版本阶段',v.stage],['数据来源',source],['推断依据',v.basis]];
- if(manual)fields.push(['DTS 原值',t.automatic?.version?.raw||t.b||t.c]);
+ const fields=[['产品',v.product],[local?'问题版本':'完整版本',v.raw],['版本阶段',v.stage],['数据来源',source],['推断依据',v.basis]];
+ if(manual)fields.push([local?'本地原值':'DTS 原值',t.automatic?.version?.raw||t.b||t.c]);
  return `<div class="iv-version-info">
   <div class="ixline"><h2 id="ixhead">问题版本</h2><button type="button" class="kc-btn quiet icon" data-ix="close" aria-label="关闭">${icon('close')}</button></div>
   <div class="ixline"><strong>${esc(shortVersion(v))}</strong><span class="iv-tag iv-${v.inDev?'good':'plain'}">${v.code?(v.inDev?'在研':'维护'):'待确认'}</span></div>
@@ -159,7 +163,7 @@ export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}
    <div class="iv-card-body">
     ${batch||picked.size?`<input type="checkbox" class="ixpick" data-pick="${esc(t.id)}" aria-label="选择 ${esc(t.id)}"${selected?' checked':''}>`:''}
     <button type="button" data-ix="view" data-id="${esc(t.id)}">
-     <span class="iv-card-top"><span>${esc(t.id)}</span>${issueBadge(stage,run)}</span>
+     <span class="iv-card-top"><span>${esc(t.id)}${isLocalIssue(t)?' <span class="iv-by-id">本地</span>':''}</span>${issueBadge(stage,run)}</span>
      <strong>${esc(t.title||'无标题')}</strong>
      <span class="iv-meta">${esc(t.module?.name||'归属不明')}<i></i>${esc(shortVersion(t.version))}</span>
     </button>

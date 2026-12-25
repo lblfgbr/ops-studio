@@ -8,6 +8,7 @@ import {FixError} from './fix-log.js';
 import {branchName,inspectSources,repo,type Baseline,type Source} from './fix-repositories.js';
 import {remoteBases} from './fix-remote.js';
 import {lookupPublish,type PublishLookup,type PushedBranch} from './fix-publish-lookup.js';
+import {issueId} from './issue-id.js';
 
 export const publicationDomain='issue-fix-publication';
 export type Checkpoint={origin:string;base:string;tree:string;subject:string;bases:Baseline[];sources?:Source[];generated?:JsInitialization;pushed?:PushedBranch};
@@ -50,7 +51,7 @@ export async function websiteOutputs(dir:string,run:Execute){
 }
 
 export async function checkPublication(r:Run,root:string,origin:string,run:Execute,saved?:Checkpoint):Promise<Publication>{
- if(!/^DTS\d{5,24}$/.test(r.id)||!/^[a-f0-9]{12}$/.test(r.seq)||!repo.safeParse(r.repo).success||
+ if(!issueId.safeParse(r.id).success||!/^[a-f0-9]{12}$/.test(r.seq)||!repo.safeParse(r.repo).success||
     !branchName.safeParse(r.branch).success||!r.source.startsWith(r.branch+'_')||
     r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||r.sha&&!hash.test(r.sha)||!r.sha&&!saved||
     await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))throw changed();

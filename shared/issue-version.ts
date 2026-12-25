@@ -11,3 +11,12 @@ export function version(b:string,c:string,active='',today=new Date()){
   [spc?stages[spc]||'里程碑待确认':'',build?'维护构建 '+build:''].filter(Boolean).join(' · ')||'C 版本';
  return {raw,source,code,product,v,r,line,spc,build,stage,year,inDev,basis:active?'指定在研版本':'按日期推断',branch:inDev?'master':'br_MAE'+v+r+line+'_release'};
 }
+
+// Local shorthand follows MAE branch conventions. DTS product fields stay strict.
+export function localVersion(raw:string,active='',at=new Date()){
+ raw=raw.trim();
+ const short=/^([1-9]\d{0,2})([AB])$/i.exec(raw);
+ if(!short)return {...version(raw,'',active,at),source:raw?'本地填写':''};
+ const release='MAE V100R'+short[1]!.padStart(3,'0')+(raw.toUpperCase().endsWith('B')?'C10':'C00');
+ return {...version(release,'',active,at),raw:raw.toUpperCase(),source:'本地填写',stage:'版本代号'};
+}
