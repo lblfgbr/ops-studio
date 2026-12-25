@@ -28,21 +28,23 @@ function safeReply(content:string|undefined){
  return {response,responseChars:content.length,logTruncated};
 }
 const sensitiveName=/\/\/|\.\.|(?:\d{1,3}\.){3}\d{1,3}|(?:^|[/:_.-])(?:sk-|gh[pousr]_|AKIA|[a-z]\d{7,}|eyJ[\w-]+\.)|^\d{7,}$|token|secret|password|bearer|api[_-]?key|[\da-z]{32,}/i;
-function modelName(value:string|undefined,key:string|undefined){
+function modelName(value:string|undefined,keys:(string|undefined)[]){
  if(!value)return null;
  if(!/^[a-z0-9][\w.:/-]{0,159}$/i.test(value)||sensitiveName.test(value)||redactDiagnostic(value)!==value
-  ||value===key||(key&&key.length>=4&&value.includes(key)))return '[REDACTED]';
+  ||keys.some(key=>value===key||key&&key.length>=4&&value.includes(key)))return '[REDACTED]';
  return value;
 }
 
 export function logCategoryFailure(log:CategoryLog&{id:string},provider:ReturnType<Models['current']>['text'],reply:CompletionDetails,attempt:Attempt){
  try{
+  const chain=[provider,...provider.fallbacks??[]],selected=chain[reply.providerIndex??0]??provider;
+  const keys=chain.map(item=>item.key);
   const finishReason=['length','max_tokens','stop','end_turn','content_filter','tool_calls','toolUse','error','aborted'].find(v=>v===reply.finishReason);
   log.logs.task('issues','classification',{
    time:new Date().toISOString(),event:'classification_failed',id:log.id,batch:log.batch,source:log.source,...attempt,
-   provider:provider.active?'text':'pi',requestedModel:provider.active?modelName(provider.model,provider.key):null,
-   model:modelName(reply.model,provider.key),status:reply.status,finishReason:finishReason??null,
-   outputLimit:provider.active?provider.maxOutputTokens??null:null,outputUsed:reply.outputUsed??null,
+   provider:provider.active?'text':'pi',requestedModel:provider.active?modelName(selected.model,keys):null,
+   model:modelName(reply.model,keys),status:reply.status,finishReason:finishReason??null,
+   outputLimit:provider.active?selected.maxOutputTokens??null:null,outputUsed:reply.outputUsed??null,
    segmented:reply.segmented,...safeReply(reply.content)
   });
  }catch{

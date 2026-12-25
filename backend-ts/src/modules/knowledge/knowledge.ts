@@ -5,7 +5,7 @@ import {rasterType,isTable,readSheets,markdownPreview,wordPreview} from './previ
 import {slides} from './slides.js';
 import {officeEnabled,officePdf} from './office-pdf.js';
 import {buildPrompt} from './budget.js';
-import {Models,complete,modelRoutes,invalid} from '../models/models.js';
+import {Models,complete,completeWithSources,modelRoutes,invalid} from '../models/models.js';
 import {pdfImage,ocrPrompt,type Describe} from './vision.js';
 import {Retrieval,type Embed} from './retrieval.js';
 import {randomUUID} from 'node:crypto';
@@ -245,9 +245,10 @@ export class KnowledgeCenter {
    const allowed=new Set(scoped().map(d=>d.id));
    const available=matches.filter(item=>allowed.has(item.documentId));
    if(!available.length&&!description)return {answer:'当前目录内没有找到相关资料，请补充材料或换一种问法。',sources:[]};
-   const {prompt,sources}=buildPrompt(text.active?text:{},input.question,description,input.history,available);
-   const answer=text.active?await complete(text,prompt,this.controller.signal):await this.pi(prompt);
-   return {answer,sources};
+   const prepare=(limits:Parameters<typeof buildPrompt>[0])=>buildPrompt(limits,input.question,description,input.history,available);
+   if(text.active)return await completeWithSources(text,prepare,this.controller.signal);
+   const {prompt,sources}=prepare({});
+   return {answer:await this.pi(prompt),sources};
   }finally{this.answering=false;}
  }
  close(){this.controller.abort();}
