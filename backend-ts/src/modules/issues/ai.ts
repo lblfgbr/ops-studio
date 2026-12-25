@@ -52,7 +52,14 @@ export function initialInformation(t:Input,cfg:Options,images?:Prediction['image
  },cfg.text&&cfg.vision?images:undefined,raw);
 }
 function digest(options:object,{text,vision}:Providers,rules:unknown){
- return createHash('sha256').update(JSON.stringify([options,text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,rules])).digest('hex');
+ const chain=(provider:Providers['text'])=>provider.active?provider.fallbacks?.filter(p=>p.active)
+  .map(p=>[p.model,p.url,p.contextWindow,p.maxOutputTokens])??[]:[];
+ const backups=[chain(text),vision.images?chain(vision):[]];
+ // Preserve existing approval signatures for configurations without a backup.
+ // Only the ordered inference configuration belongs here, never credentials.
+ const parts=[options,text.active,text.model,text.url,vision.active,vision.images,vision.model,vision.url,rules];
+ if(backups.some(list=>list.length))parts.push(backups);
+ return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 export function legacySignature(cfg:Options,providers:Providers,kb:Knowledge|undefined,active:string){
  return digest({...cfg,active},providers,kb?.fullText);
@@ -150,22 +157,30 @@ function validateReply<T>(schema:z.ZodType<T>,value:unknown){
  });
  throw new ResponseFormatError(problems.join('，'));
 }
-type StructuredOptions<T>={classify?:boolean;review?:(value:T)=>string;log?:CategoryLog&{id:string}|undefined};
+// The gateway can return an arbitrary model name. Only publish a configured ID.
+function selectedModel(provider:Providers['text'],details:CompletionDetails){
+ const index=details.providerIndex??0;
+ return index?provider.fallbacks?.[index-1]?.model??provider.model:provider.model;
+}
+type StructuredOptions<T>={trace:Trace;classify?:boolean;review?:(value:T)=>string;log?:CategoryLog&{id:string}|undefined};
 async function structured<T>(schema:z.ZodType<T>,provider:Providers['text'],system:string,context:string,signal:AbortSignal,
- {classify=false,review,log}:StructuredOptions<T>={}){
+ {trace,classify=false,review,log}:StructuredOptions<T>){
  const attempts=review?1:2;
  let prompt=system,compact=false;
  for(let attempt=0;attempt<attempts;attempt++){
   signal.throwIfAborted();
   const started=Date.now(),details:CompletionDetails={};
   try{
-   const reply=await ask(provider,prompt,context,signal,classify?details:undefined);
+   const reply=await ask(provider,prompt,context,signal,classify||provider.active&&provider.fallbacks?.length?details:undefined);
    if(reply.truncated)throw new OutputLimitError('模型输出达到长度上限');
    const value=validateReply(schema,readReply(reply.content,classify,compact));
    const problem=review?.(value);
    if(problem)throw new EvidenceError(problem);
+   if(provider.active)trace.model=selectedModel(provider,details);
    return value;
   }catch(error){
+   // An inconclusive independent review keeps the initial result and its model.
+   if(provider.active&&!review)trace.model=selectedModel(provider,details);
    if(log&&!signal.aborted){
     const failure=error instanceof OutputLimitError?'output_limit':error instanceof JsonReplyError?'json':
      error instanceof ResponseFormatError?'fields':error instanceof EvidenceError?'evidence':
@@ -194,6 +209,8 @@ function reason(error:unknown){
 export async function recognizeScreenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal,previews?:ScreenshotBlob[]){
  const notes:string[]=[],items:ScreenshotItem[]=[];
  const model=provider.active&&provider.images?provider.model:'';
+ const used=new Set<string>();
+ let last=model;
  const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
  // DTS links expire. Read the bounded set before waiting for any model response.
  const images=[];
@@ -208,11 +225,14 @@ export async function recognizeScreenshots(html:unknown,t:Input,provider:Provide
    items.push({state:'skipped',reason:'视觉模型未启用，未生成摘要',previewId});
    continue;
   }
+  const details:CompletionDetails={};
   try{
-   notes.push((await complete(provider,prompt,signal,image.data)).slice(0,1600));
+   notes.push((await complete(provider,prompt,signal,image.data,undefined,details)).slice(0,1600));
+   used.add(selectedModel(provider,details));
    items.push({state:'recognized',previewId});
   }catch(error){
    signal.throwIfAborted();
+   last=selectedModel(provider,details);
    const reason=error instanceof Error&&error.message.includes('上下文窗口不足')?
     '视觉模型上下文窗口不足，请调整模型配置':'视觉模型未返回有效摘要，请检查模型配置及服务状态';
    items.push({state:'failed',reason,previewId});
@@ -220,7 +240,7 @@ export async function recognizeScreenshots(html:unknown,t:Input,provider:Provide
  }
  const failed=items.filter(s=>s.state==='failed').length,skipped=items.length-notes.length-failed;
  const status=[notes.length?'已识别 '+notes.length+' 张':'',failed?'识别失败 '+failed+' 张':'',skipped?'已跳过 '+skipped+' 张':''].filter(Boolean).join(' · ');
- return {model,notes,items,failed:model?failed:items.length,status:model?status||'无截图':'视觉模型未启用'};
+ return {model:used.size?[...used].join('、'):last,notes,items,failed:model?failed:items.length,status:model?status||'无截图':'视觉模型未启用'};
 }
 
 export function ruleScan(t:Input,cfg:Options,kb:Knowledge|undefined){
@@ -272,7 +292,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
    }
    const evidence={...scan,candidates:scan.candidates.map(({name,evidence})=>({name,evidence}))};
    try{
-    const output=await structured(business,providers.text,businessPrompt,JSON.stringify({...data,...references(info,'模块识别',[...names]),模块规则:kb.rules,规则匹配:evidence}),signal);
+    const output=await structured(business,providers.text,businessPrompt,JSON.stringify({...data,...references(info,'模块识别',[...names]),模块规则:kb.rules,规则匹配:evidence}),signal,{trace:info});
     checkEvidence(info,output);
     ai.business={...info,...normalize(output,kb,evidence.candidates.length>0)};
    }catch(error){ai.business={...info,error:reason(error),review:true,result:null};}
@@ -285,12 +305,12 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
    const moduleName=t.manual?.module||ai.business?.result?.业务||ruleScan(t,cfg,kb).name;
    const context=JSON.stringify({...data,...references(info,'类型判断',moduleName?[moduleName]:[])});
    const log=selection.log&&{...selection.log,id:t.id};
-   let result=await structured(category,providers.text,categoryPrompt,context,signal,{classify:true,log});
+   let result=await structured(category,providers.text,categoryPrompt,context,signal,{trace:info,classify:true,log});
    if(result.分类==='其它'){
     try{
      // One independent pass over the original evidence, with no first answer or format retries.
      result=await structured(category,providers.text,categoryReviewPrompt,context,signal,{
-      classify:true,log,review:value=>evidenceProblem(value.分析依据,hasImages,value.理由)
+      trace:info,classify:true,log,review:value=>evidenceProblem(value.分析依据,hasImages,value.理由)
      });
      info.sources.push('初判其它，已独立复核');
     }catch{
