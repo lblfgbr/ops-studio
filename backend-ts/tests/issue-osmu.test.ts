@@ -101,8 +101,43 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  assert.equal((await post('/osmu/summary',{...item,jobId:removed})).statusCode,404);
  assert.throws(()=>prepare(ticket,expired),/日志摘要已过期/);
  assert.deepEqual(prepare(ticket,choice).log,log);
+ const automatic={...request,autoCollect:true};
+ await t.test('自动采集启动前重查已关联容器与全部服务，手选仍允许指定其他环境和服务子集',async()=>{
+  const before=calls.length;
+  ticket.environmentLink=link(env.id);
+  const preview=(await post('/preview',item)).json();
+  assert.equal(preview.environmentLink.id,selection.environmentId);
+  assert.deepEqual(preview.available,services);
+  for(const autoCollect of [false,'true',1,null])
+   assert.equal((await post('/osmu',{...request,autoCollect})).statusCode,400);
+  const changed:EnvironmentLink[]=[{state:'unknown'},{state:'missing'},{state:'ambiguous'},
+   {state:'matched',match:'名称',name:'示例',type:'VM',id:env.id},link(env.id+1)];
+  for(const current of changed){
+   ticket.environmentLink=current;
+   assert.equal((await post('/osmu',automatic)).statusCode,409);
+  }
+  ticket.environmentLink=link(env.id);
+  assert.equal((await post('/osmu',{...automatic,materials:none.materials})).statusCode,409);
+  assert.equal((await post('/osmu',{...automatic,materials:{services:[...services].reverse()}})).statusCode,409);
+  const added={service:'new-service',repositories:['Probe'],documents:[],folders:[]};
+  assert.equal((await put('/bindings',{moduleName,scopes:[...scopes,added]})).statusCode,200);
+  assert.equal((await post('/osmu',automatic)).statusCode,409);
+  assert.equal(calls.length,before);
+  ticket.environmentLink=link(env.id+1);
+  await start({...none,selection});
+  assert.equal((await put('/bindings',{moduleName,scopes})).statusCode,200);
+  ticket.environmentLink=link(env.id);
+  const jobId=await start(automatic);
+  assert.deepEqual(calls.slice(before),[{services:none.materials.services,unattended:true},{services,unattended:true}]);
+  assert.equal((await post('/osmu/summary',{...item,jobId,autoCollect:true})).statusCode,400);
+  const receipt=await post('/osmu/summary',{...item,jobId});
+  assert.equal(receipt.statusCode,200,receipt.body);
+  assert.equal(receipt.json().logId,jobId);
+  assert.deepEqual(prepare(ticket,{...item,materials:{services,logId:jobId}}).log,log);
+ });
  await put('',{repository:true,knowledge:true,logs:false});
  assert.equal((await post('/osmu',request)).statusCode,409);
+ assert.equal((await post('/osmu',automatic)).statusCode,409);
  assert.equal((await post('/osmu/summary',summary)).statusCode,409);
  assert.throws(()=>prepare(ticket,choice),/分析范围/);
 });

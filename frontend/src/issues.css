@@ -94,6 +94,7 @@
  .ix #ixprogress span:last-child{display:none}
  .ix #ixprogress progress{flex:1}
 }
+.ix #fixForm .fxscope{display:contents}
 .ix .fxitem{background:#f4f8f7;border-radius:9px;padding:14px 16px;margin-top:10px;font-size:14px;overflow-wrap:anywhere}
 .ix .fxrepos{margin:14px 0;padding:12px 14px;border:1px solid var(--kc-line);border-radius:10px;background:var(--kc-bg);font-size:13px;overflow-wrap:anywhere}
 .ix .fxrepos .ixline{justify-content:space-between;gap:8px}

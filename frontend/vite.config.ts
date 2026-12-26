@@ -25,8 +25,22 @@ export default defineConfig({
   transformIndexHtml:{
    order:'pre',
    handler(html){
-    if(!html.includes('id="app"')&&!html.includes('id="issues-app"')&&!html.includes('id="knowledge-app"'))return html;
+    // Only the main entry renders a base layout synchronously. Fetch its
+    // deferred module early and let the browser paint after it has run.
+    if(html.includes('id="app"'))return html.replace('</head>','<script type="module" blocking="render" src="/src/studio-runtime.js"></script></head>')
+    if(!html.includes('id="issues-app"')&&!html.includes('id="knowledge-app"'))return html;
     return html.replace('</body>','<script type="module" src="/src/studio-runtime.js"></script></body>')
+   }
+  }
+ },{
+  name:'studio-first-paint',
+  apply:'build',
+  transformIndexHtml:{
+   order:'post',
+   handler(html){
+    // Vite rewrites the single main module tag and drops its blocking attribute.
+    if(!html.includes('id="app"'))return html
+    return html.replace(/<script type="module"(?![^>]*\bblocking=)(?=[^>]*\bsrc=)/,'<script type="module" blocking="render"')
    }
   }
  }],

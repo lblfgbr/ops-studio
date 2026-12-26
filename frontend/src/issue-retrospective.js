@@ -1,3 +1,5 @@
+import {localVersion} from '../../shared/issue-version.ts';
+
 const paths={
  layers:'M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5',
  spark:'M10 4c1.2 6 2 7 8 8-6 1.1-6.8 2.1-8 8-1.1-5.9-2-6.9-8-8 6-1 6.9-2 8-8Z M19 2v6m-3-3h6 M19 16v5m-2.5-2.5h5',
@@ -23,6 +25,9 @@ const kindIcon={'补充排查规则':'rules','补充知识':'book','改善检索
 const summary=plan=>[plan?.cause,plan?.solution].filter(Boolean).join('\n')||'仅总结提供的修复材料，无法判断原分析是否有误。';
 const edited=f=>f.text!==f.draft;
 const singleLine=(text,max)=>text.trim().length>=2&&text.trim().length<=max&&!/[\r\n\t]/.test(text.trim());
+
+const compact=value=>value.trim().replace(/\s+/g,' ');
+const sensitive=value=>/(?:密码|令牌|token|password)\s*[:=：]/i.test(value);
 
 export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=document.body}={}){
  const doc=host.ownerDocument,win=doc.defaultView;
@@ -54,7 +59,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  const replayed=()=>record?.replay&&!selectionChanged()&&!state.stale;
  const sourceChanged=()=>sourceForm&&Object.keys(initial).some(k=>sourceForm[k]!==initial[k]);
  const customStarted=()=>!!(manual.symptom.trim()||manual.method.trim()||manual.boundary.trim());
- const moduleName=()=>state.module||'模块待确认';
+ const knownModule=()=>state.module==='无法确定'?'':state.module;
+ const moduleName=()=>knownModule()||'模块待确认';
+ const scopeForm={experienceModule:'',experienceVersion:''};
+ const scopeChanged=()=>state&&(
+  !knownModule()&&scopeForm.experienceModule!==(state.savedScope?.module||'')||
+  !state.version&&scopeForm.experienceVersion!==(state.savedScope?.version||''));
+ const experienceModule=()=>knownModule()||scopeForm.experienceModule.trim();
+ const versionCode=()=>state.version||localVersion(scopeForm.experienceVersion).code;
  const versionName=()=>state.version||'版本待确认';
  const sourceTitle=()=>record.mrs.length?(record.manual?'修复 MR + 正确方案':'修复 MR'):'正确方案 · 人工提供';
  function tell(message,temporary=true){
@@ -90,7 +102,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
     if(state.approval)onLibrary?.(ticket.id);else onLibrary?.();
    }
   };
-  if(mode!=='complete'&&(customStarted()||library&&selected().length||selectionChanged()||unsaved()||sourceChanged())){
+  if(mode!=='complete'&&(customStarted()||scopeChanged()||library&&selected().length||selectionChanged()||unsaved()||sourceChanged())){
    return confirmation(library?'本次尚未确认的内容不会录入。离开将放弃这些修改。':'关闭将放弃未保存的修改。',
     library?'离开并查看':'放弃修改',go);
   }
@@ -137,6 +149,8 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   }
   task=seq??(data.record?data.record.plan?.seq??'':lastStep?'':data.plans[0]?.seq??'');
   adopt(data);
+  scopeForm.experienceModule=data.savedScope?.module||'';
+  scopeForm.experienceVersion=data.savedScope?.version||'';
   if(lastStep)finalStep();else if(record)report();else source();
  }
  function showPlan(){
@@ -319,33 +333,52 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  function finalStep(){
   if(unsaved()){tell('请先保存或取消建议正文的修改。');return;}
   screen('finish');
-  const pending=rows.length-available().length;
+  const choices=available(),direct=!choices.length,pending=rows.length-choices.length;
+  const needsScope=!knownModule()||!state.version;
+  const ticketTitle=ticket.title?.trim()||'';
+  const stage=`<label for="stage">适用阶段</label>
+     <select id="stage"><option>问题解决</option><option>模块识别</option><option>类型判断</option></select>`;
+  const scopeFields=`<div class="scopeFields">
+     <h3>适用条件</h3>
+     ${needsScope?'<p class="tip">请补齐缺少的信息。仅用于本次录入，不修改原问题单。</p>':''}
+     <label for="experienceModule">业务模块</label>
+     <input id="experienceModule" maxlength="120" ${knownModule()?'readonly':'required'} placeholder="填写实际所属模块" aria-describedby="experienceModuleError">
+     <div class="invalid" role="alert" id="experienceModuleError"></div>
+     <label for="experienceVersion">适用版本</label>
+     <input id="experienceVersion" maxlength="160" ${state.version?'readonly':'required'} placeholder="例如 27B 或 MAE V100R027C10" aria-describedby="experienceVersionError">
+     <div class="invalid" role="alert" id="experienceVersionError"></div>
+     <div class="tip" id="versionHint"></div>
+     ${direct?stage:''}
+    </div>`;
   get('content').innerHTML=`<section class="panel finish">
    <div class="finalhead between">
-    <div><h2>哪些经验值得下次使用？</h2><p class="subtle">勾选要保留的建议，或自行补充。只有点击「确认录入」后，经验才会出现在知识中心。</p></div>
+    <div><h2>${direct?'补充问题单经验':'哪些经验值得下次使用？'}</h2><p class="subtle">${direct?'可以直接填写处理经验，无需 AI 复盘。':'勾选要保留的建议，或自行补充。'}点击「确认录入」后保存到知识中心。</p></div>
     ${onLibrary?button('library','问题单经验','book'):''}
    </div>
    ${state.approval?`<div class="warning">本单已有 ${safe(state.count)} 条经验。确认录入会替换原记录，跳过则保留原记录。</div>`:''}
-   <div class="finalbody">
+   <div class="finalbody${direct?' direct':''}">
     <div class="suggest">
-     <div class="between"><h3>待确认的建议</h3><span class="tip">${pending?state.stale?'原复盘已失效，请重新生成':'另有 '+pending+' 条待核实，暂不录入':''}</span></div>
-     ${available().map(f=>`<div class="pick">
+     ${direct||needsScope?scopeFields:''}
+     ${!direct||pending?`<div class="between"><h3>待确认的建议</h3><span class="tip">${pending?state.stale?'原复盘已失效，请重新生成':'另有 '+pending+' 条待核实，暂不录入':''}</span></div>`:''}
+     ${choices.map(f=>`<div class="pick">
        <label><input type="checkbox" data-choose="${rows.indexOf(f)}" ${f.take?'checked':''}><span><b>${safe(f.headline)}</b><small>${safe(f.kind)} · ${safe(f.stage)}</small></span></label>
-       <p>${safe(f.draft)}</p><div class="tip">${safe(f.scope)}</div></div>`).join('')||
-      '<p class="empty">暂无可录入的 AI 建议。可以手动整理这次的处理经验，或稍后再来。</p>'}
+       <p>${safe(f.draft)}</p><div class="tip">${safe(f.scope)}</div></div>`).join('')}
      <div class="between extras">${button('previous',record?'返回复盘，编辑建议':'提供修复材料，进行 AI 复盘','spark','link')}
-      <span class="tip">${safe(moduleName())} · ${safe(versionName())}</span></div>
+      ${direct||needsScope?'':'<span class="tip">'+safe(moduleName())+' · '+safe(versionName())+'</span>'}</div>
     </div>
     <div class="custom">
-     <div class="between"><h3>手动补充经验</h3><span class="tip">选填</span></div>
-     <label for="symptom">遇到什么现象？</label>
-     <textarea rows="2" id="symptom" maxlength="120" placeholder="填写下次可以识别的现象或触发条件"></textarea>
+     <div class="between"><h3>手动补充经验</h3><span class="tip">${direct?'现象和做法各至少 2 字':'选填'}</span></div>
+     <div class="between useTitle"><label for="symptom">遇到什么现象？</label>
+      ${direct&&ticketTitle.trim().length>=2&&ticketTitle.length<=120?button('useTitle','使用问题单标题','','link'):''}</div>
+     <textarea rows="2" id="symptom" maxlength="120" aria-describedby="symptomError" placeholder="填写下次可以识别的现象或触发条件"></textarea>
+     <div class="invalid" role="alert" id="symptomError"></div>
      <label for="method">原因和有效做法</label>
-     <textarea rows="3" id="method" maxlength="260" placeholder="实际原因是什么？怎么排查或解决？"></textarea>
+     <textarea rows="3" id="method" maxlength="260" aria-describedby="methodError" placeholder="实际原因是什么？怎么排查或解决？可粘贴多行内容"></textarea>
+     <div class="invalid" role="alert" id="methodError"></div>
      <label for="boundary">适用范围 <span class="tip">选填</span></label>
-     <input id="boundary" maxlength="240" placeholder="哪些版本或场景适用？">
-     <label for="stage">适用阶段</label>
-     <select id="stage"><option>问题解决</option><option>模块识别</option><option>类型判断</option></select>
+     <textarea rows="1" id="boundary" maxlength="240" aria-describedby="boundaryError" placeholder="哪些场景适用？"></textarea>
+     <div class="invalid" role="alert" id="boundaryError"></div>
+     ${direct?'':stage}
     </div>
    </div>
    <div class="invalid" id="finishError" role="alert"></div>
@@ -355,31 +388,65 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    </div>
   </section><p class="hint">经验仅供同模块、同版本的后续分析参考。暂不录入也可结束本次任务，之后仍能从解决记录进入。</p>`;
   for(const key of Object.keys(manual))get(key).value=manual[key];
+  if(direct||needsScope){
+   get('experienceModule').value=knownModule()||scopeForm.experienceModule;
+   get('experienceVersion').value=state.version||scopeForm.experienceVersion;
+  }
   refreshCount();
  }
+ function inputProblem(code){
+  if(!knownModule()){
+   const name=experienceModule();
+   if(!name||name==='无法确定')return ['experienceModule','请填写业务模块。'];
+   if(name.length>120||!/[\p{L}\d]/u.test(name)||/[<>\r\n\t]/.test(name))return ['experienceModule','请填写有效的业务模块。'];
+   if(sensitive(name))return ['experienceModule','请移除密码、令牌等敏感信息。'];
+  }
+  if(!code||!state.version&&scopeForm.experienceVersion.trim().length>160)
+   return ['experienceVersion','请填写有效版本，例如 27B 或 MAE V100R027C10。'];
+  if(customStarted()||!selected().length){
+   for(const [key,label,max] of [['symptom','问题现象',120],['method','原因和有效做法',260],['boundary','适用范围',240]]){
+    const text=compact(manual[key]);
+    if(key==='boundary'&&!text)continue;
+    if(text.length<2)return [key,label+'至少填写 2 个字。'];
+    if(manual[key].trim().length>max)return [key,label+'不能超过 '+max+' 个字。'];
+    if(sensitive(text))return [key,'请移除密码、令牌等敏感信息。'];
+   }
+  }
+ }
+ function validate(){
+  const invalid=inputProblem(versionCode());
+  if(!invalid)return true;
+  const [key,msg]=invalid;
+  get(key+'Error').textContent=msg;
+  get(key).setAttribute('aria-invalid','true');
+  get(key).focus();
+  return false;
+ }
  function refreshCount(){
-  const n=selected().length,has=customStarted(),ready=singleLine(manual.symptom,120)&&singleLine(manual.method,260)&&
-   (!manual.boundary.trim()||singleLine(manual.boundary,240));
-  const count=n+(ready?1:0);
-  const missing=!state.module||state.module==='无法确定'||!state.version;
+  const n=selected().length,has=customStarted(),code=versionCode(),invalid=inputProblem(code);
+  const count=n+Number(has&&!invalid);
   get('finishError').textContent='';
-  get('selection').textContent=missing?'请先核对问题单的模块和版本。':has&&!ready?'请补全手动经验，使用至少 2 字的单行正文。':
-   '已选 '+n+' 条建议'+(ready?'，另有 1 条手动补充':'')+' · 尚未录入';
-  control('finish').disabled=missing||!count||has&&!ready;
-  control('finish').innerHTML=icon('check')+'确认录入'+(count?'（'+count+' 条）':'');
+  for(const el of dialog.querySelectorAll('[aria-invalid=true]')){
+   el.removeAttribute('aria-invalid');get(el.id+'Error').textContent='';
+  }
+  if(get('versionHint'))get('versionHint').textContent=!state.version&&code?'将按 '+code+' 录入':'';
+  const useTitle=control('useTitle');
+  if(useTitle)useTitle.hidden=!!manual.symptom.trim();
+  const none=!has&&!n&&available().length>0;
+  get('selection').textContent=none?'请勾选建议或手动填写经验。':invalid?invalid[1]:
+   '将录入 '+count+' 条经验 · '+experienceModule()+' · '+code;
+  control('finish').disabled=none;
+  control('finish').innerHTML=icon('check')+'确认录入'+(count&&!invalid?'（'+count+' 条）':'');
  }
  async function complete(skip){
   const payload={action:skip?'skip':'confirm',revision:state.record?.revision??null,seq:task};
   const indexes=selected().map(f=>rows.indexOf(f));
   if(!skip){
    if(control('finish').disabled)return;
-   Object.assign(payload,{approval:state.approval??null,approvalGuard:state.approvalGuard??null,module:state.module,version:state.version,indexes});
-   if(customStarted()){
-    payload.manual={symptom:manual.symptom.trim(),method:manual.method.trim(),scope:manual.boundary.trim(),stage:manual.stage};
-    if(/(?:密码|令牌|token|password)\s*[:=：]/i.test(Object.values(payload.manual).join(' '))){
-     get('finishError').textContent='请移除密码、令牌等敏感信息后再确认。';return;
-    }
-   }
+   Object.assign(payload,{approval:state.approval??null,approvalGuard:state.approvalGuard??null,
+    module:experienceModule(),version:versionCode(),indexes});
+   if(customStarted())payload.manual={symptom:compact(manual.symptom),method:compact(manual.method),
+    scope:compact(manual.boundary),stage:manual.stage};
   }
   const data=await request('/finish','POST',payload,skip?'正在保存选择…':'正在核实并录入经验…');
   if(!data)return;
@@ -397,6 +464,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    rows[Number(el.dataset.choose)].take=el.checked;
    refreshCount();return;
   }
+  if(Object.hasOwn(scopeForm,el.id)){scopeForm[el.id]=el.value;refreshCount();return;}
   if(Object.hasOwn(manual,el.id)){manual[el.id]=el.value;refreshCount();return;}
   if(Object.hasOwn(sourceForm,el.id)){
    sourceForm[el.id]=el.value;
@@ -424,7 +492,12 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   const f=rows[index];
   if(['manual','final','again'].includes(key))return finalStep();
   if(key==='previous')return record?report():source();
+  if(key==='useTitle'){
+   manual.symptom=get('symptom').value=ticket.title.trim();
+   refreshCount();get('method').focus();return;
+  }
   if(key==='finish'){
+   if(!validate())return;
    if(state.approval)return confirmation('将用本次勾选和填写的内容替换本单已录入的经验。','确认替换',()=>complete(false));
    return complete(false);
   }

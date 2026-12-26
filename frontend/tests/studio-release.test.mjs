@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {build} from 'vite';
+import {readFile} from 'node:fs/promises';
+import {build,createServer} from 'vite';
 import {JSDOM,VirtualConsole} from 'jsdom';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
@@ -15,6 +16,29 @@ const html=text(assets.get('index.html'));
 const css=output.filter(item=>item.type==='asset'&&item.fileName.endsWith('.css')).map(text).join('\n');
 const complete=output.map(text).join('\n');
 const modules=output.filter(item=>item.type==='chunk').flatMap(item=>Object.keys(item.modules).map(path=>path.replaceAll('\\','/')));
+
+test('first paint waits for the workspace module in dev and release, without blocking the other entries',async t=>{
+  const server=await createServer({configFile:resolve(root,'frontend/vite.config.ts'),logLevel:'silent',
+    server:{middlewareMode:true,watch:null,hmr:false,preTransformRequests:false},optimizeDeps:{noDiscovery:true}});
+  t.after(()=>server.close());
+  for(const name of ['index.html','issues.html','knowledge.html']){
+    const source=await readFile(resolve(root,'frontend',name),'utf8');
+    const dev=await server.transformIndexHtml('/'+name,source);
+    for(const page of [dev,text(assets.get(name))]){
+      const dom=new JSDOM(page),d=dom.window.document;
+      try{
+        const blocking=[...d.querySelectorAll('script[blocking~="render"]')];
+        assert.equal(blocking.length,name==='index.html'?1:0);
+        if(name!=='index.html')continue;
+        const [entry]=blocking;
+        assert.equal(entry.parentNode,d.head);
+        assert.equal(entry.type,'module');
+        assert.equal(entry.hasAttribute('async'),false);
+        assert.equal(entry.getAttribute('src'),page===dev?'/src/studio-runtime.js':d.querySelector('script[type="module"][src]').getAttribute('src'));
+      }finally{dom.window.close()}
+    }
+  }
+});
 
 test('Vite release HTML resolves its production runtime and includes every accepted workspace stylesheet',()=>{
   const dom=new JSDOM(html),d=dom.window.document;

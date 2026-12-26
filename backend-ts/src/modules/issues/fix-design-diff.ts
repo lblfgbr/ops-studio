@@ -112,8 +112,9 @@ function locate(file:Prepared,edits:{id:number;edit:Edit}[],budget:Budget){
 }
 
 function preview(path:string,file:Prepared,edits:{id:number;edit:Edit}[],budget:Budget):DesignFile{
+ // This is the checked repository-relative map key. The free-text credential
+ // filter treats long directory chains as tokens and would drop the entire diff.
  const result:DesignFile={path,kind:kind(path),fresh:file.fresh,hunks:[]};
- if(evidenceText(path)!==path.trim())return {...result,path:'[路径已脱敏]',redacted:true};
  const size=file.original.length+file.content.length;
  if(privatePath.test(path))return {...result,redacted:true};
  if(!budget.hunks||size>2_000_000||(budget.scan-=size)<0||

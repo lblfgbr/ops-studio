@@ -52,6 +52,9 @@ let modelNames={};
 const listHash=key=>['closed','ignored'].includes(key)?'#/list?scope='+key:'#/list';
 let scope='mine',mode='list',state='',batch=false,scrollLeft=0;
 let syncing=false,attempted=false,syncError='',snapshot=null,todoIds=new Set();
+// Remote reads prove the saved Token works independently of SSO renewal.
+// Keep this local to the page. Refreshing cached rows is not a DTS request.
+let dtsReadSucceeded=false;
 let username='',targetEdit=null,fetchProblems='';
 let refreshing=false,refreshFeedback='';
 let affectedIds=null,priorList=null,recognitionStamp='',legacyRecognitionStamp='';
@@ -186,7 +189,7 @@ function needsDtsLogin(status){
  return status?.mode==='browser'&&status.enabled&&!status.next&&!status.loginPending&&!status.busy;
 }
 function dtsRefreshMessage(status){
- if(!status?.enabled)return '';
+ if(syncing||dtsReadSucceeded||!status?.enabled)return '';
  const browser=status.mode==='browser';
  if(browser&&(status.loginPending||status.busy))return '';
  const retained=browser&&dtsConfigured?'已保留原 Token。':'';
@@ -282,7 +285,7 @@ function fixConfig(targets,previous){
  d.innerHTML=`<form id="fixForm" novalidate ${replace?`data-previous="${esc(previous.seq)}" data-version="${previous.plan.version}"`:''}><h2 id="ixhead">${replace?'核对范围并重新分析':'开始分析 · '+available.length+' 单'}</h2>
  ${replace?`<p class="ixask">提交后，原方案 V${previous.plan.version} 将失效，记录保留。新方案需要重新审阅。</p>`:''}
  <p>每单使用独立目录，最多并行分析 2 单。请逐单核对分析范围与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
- ${available.map(t=>{
+ <fieldset class="fxscope">${available.map(t=>{
   const v=t.version,list=moduleRepos(t);
   const choices=[...new Set([...list.map(r=>r.name),...(cfg.mrs?t.projects||[]:[]),...fixRepos])];
   return `<section class="fxitem" data-id="${esc(t.id)}" data-single="${esc(previous?.repo)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
@@ -297,7 +300,7 @@ function fixConfig(targets,previous){
  }).join('')}
  <label class="fxnote">补充修复要求（选填）<textarea name="note" rows="2" maxlength="4000" placeholder="例如，保持接口兼容，补充边界场景 UT">${esc(previous?.note)}</textarea></label>
  <p>Agent 按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后自动提交、推送并创建 MR。</p>
- <div id="fxerr" role="alert"></div>
+ </fieldset><div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
@@ -1103,17 +1106,12 @@ async function controlMr(button,r){
 }
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
- if(form?.querySelector('[data-log-pending]')){
-  d.querySelector('#fxerr').textContent='正在获取日志摘要，请稍后再生成修复方案。';
-  return;
- }
- const items=form?[...form.querySelectorAll('.fxitem')].map(el=>{
+ const sections=form?[...form.querySelectorAll('.fxitem')]:[];
+ const items=sections.map(el=>{
   const item={id:el.dataset.id,branch:el.querySelector('[name=branch]').value.trim()};
-  const choice=analysis.choice(el);
-  if(choice)item.materials=choice;
   const single=el.querySelector('[name=repo]');
   return single?{...item,repo:single.value.trim()}:{...item,repositories:[...el.querySelectorAll('[data-repository]')].map(li=>li.dataset.repository)};
- }):[];
+ });
  for(const item of items){
   const reason=!item.repo&&!item.repositories?.length?'请选择或填写代码仓。':
    item.repo&&(!/^[A-Za-z0-9][\w.-]{0,119}$/.test(item.repo)||item.repo.includes('..')||item.repo.endsWith('.'))?'请输入有效的代码仓名称，不要填写 Git 地址。':
@@ -1125,10 +1123,23 @@ async function launchFix(form,retry){
  }
  const previous=form?.dataset.version&&form.dataset.previous;
  const path=previous?'/'+encodeURIComponent(previous)+'/reanalyze':retry?'/'+encodeURIComponent(retry)+'/retry':'';
- const body=previous?{version:Number(form.dataset.version),item:items[0],note:form.elements.note.value.trim()}:
-  form?{items,note:form.elements.note.value.trim(),review:true}:{review:true};
  lock(d,true);
  try{
+  if(form){
+   form.querySelector('#fxerr').replaceChildren();
+   const submit=form.querySelector('.ixactions .primary');
+   const work=analysis.collectForPlan(form,()=>{submit.textContent='正在采集服务日志…';});
+   if(work){
+    try{await work;}finally{submit.textContent='生成修复方案';}
+    if(!d.open||!form.isConnected)return;
+   }
+   sections.forEach((section,i)=>{
+    const choice=analysis.choice(section);
+    if(choice)items[i].materials=choice;
+   });
+  }
+  const body=previous?{version:Number(form.dataset.version),item:items[0],note:form.elements.note.value.trim()}:
+   form?{items,note:form.elements.note.value.trim(),review:true}:{review:true};
   const result=await request(base+'/runs'+path,'POST',body);
   for(const item of items)picked.delete(item.id);
   d.close();busy=false;
@@ -1542,7 +1553,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.327 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.331 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1702,7 +1713,9 @@ async function sync(){
  if(syncing||busy||!dtsConfigured)return;
  epoch++;syncing=true;attempted=true;syncError='';msg='';render();
  try{
+  dtsReadSucceeded=false;
   await request(base+'/sync','POST',{});
+  dtsReadSucceeded=true;
   await refresh();
   if(filter&&!inScope().some(t=>t.version.code===filter))filter='';
  }catch(error){syncError=errorHtml(error,'同步我的待处理');}
@@ -1735,7 +1748,11 @@ function showPage(){
 function lock(form,value){
  if(value){epoch++;refreshFeedback='';showRefreshState();}
  busy=value;
- form.querySelectorAll('button,input,textarea').forEach(el=>el.disabled=value);
+ // A fieldset locks late-arriving preview controls without overwriting
+ // disabled states set by the service, environment and time validators.
+ const scope=form.querySelector('#fixForm .fxscope');
+ if(scope)scope.disabled=value;
+ form.querySelectorAll(scope?'#fixForm .ixactions button':'button,input,textarea').forEach(el=>el.disabled=value);
 }
 root.addEventListener('change',async e=>{
  const input=e.target;
@@ -2000,7 +2017,9 @@ async function runFetch(dialog){
  if(ids.length>20||!ids.every(id=>/^DTS\d{5,24}$/.test(id)))return note.innerHTML=issueDiagnostics.validation('请输入 1 至 20 个有效的 DTS 单号，每个单号由 DTS 和 5 至 24 位数字组成。',{action:'按单号抓取'});
  lock(dialog,true);note.textContent='正在抓取 '+ids.length+' 张问题单…';
  try{
+  dtsReadSucceeded=false;
   const data=await request(base+'/fetch','POST',{ids});
+  dtsReadSucceeded=data.items.length>0;
   const updated=new Set(data.items.map(t=>t.id));
   if(!updated.size&&data.errors.length){
    note.innerHTML=data.errors.map(e=>errorHtml(Error(e.message),'按单号抓取',{id:e.id})).join('');return;
@@ -2079,6 +2098,7 @@ async function refreshList(){
   if(renew){
    refreshStatus=renew;
    if(typeof renew.configured==='boolean')dtsConfigured=renew.configured;
+   if(!dtsConfigured)dtsReadSucceeded=false;
   }
   const changed=JSON.stringify(data.todos?.ids)!==JSON.stringify(snapshot?.ids)||
    data.items.length!==rows.length||data.items.some((t,i)=>JSON.stringify(t)!==JSON.stringify(rows[i]));
@@ -2116,6 +2136,7 @@ async function refetch(d){
    failures.push(...data.errors.map(e=>errorHtml(Error(e.message),'重新抓取',{id:e.id})));
   }
  }catch(e){failures.push(errorHtml(e,'重新抓取'));}
+ dtsReadSucceeded=success>0;
  msg='已重新抓取 '+success+' 单';
  fetchProblems=failures.join('');
  try{await refresh();}catch{warning='请刷新列表确认抓取结果';}
@@ -2286,6 +2307,7 @@ async function start(){
   const [settings,status,kb,renew]=await Promise.all([request(base+'/settings'),request('/api/auto-ut/dts-settings'),request('/api/knowledge').catch(()=>null),readDtsRefresh(),refresh()]);
   modelNames=settings.modelNames||{};cfg=settings;dtsConfigured=renew?.configured??status.configured;
   refreshStatus=renew;
+  if(!dtsConfigured)dtsReadSucceeded=false;
   if(!kb)warning='知识中心读取失败，请刷新后再配置知识文档';
   const folders=new Map(kb?.folders.map(f=>[f.id,f.name]));
   docs=(kb?.documents||[]).filter(d=>d.status==='ready'&&/\.(md|txt)$/i.test(d.name)).map(d=>({...d,folder:folders.get(d.folderId)}));

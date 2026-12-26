@@ -59,7 +59,7 @@ export function createIssueOsmu({api,request,esc,select}){
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
     <div class="ia-line ia-log ia-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo"></label></div>
    </div>
-   <p>按管理面时间采集。最近时段按北京时间计算。${collectionNotice}分析只使用脱敏摘要。</p>
+   <p>点击“生成修复方案”后自动采集，已有摘要会直接使用。按管理面时间采集。最近时段按北京时间计算。${collectionNotice}分析只使用脱敏摘要。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
    const collect=box.querySelector('[data-osmu-collect]'),alert=box.querySelector('[role=alert]');
    const input=name=>box.querySelector('[data-evidence='+name+']');
@@ -72,6 +72,7 @@ export function createIssueOsmu({api,request,esc,select}){
     box.querySelector('[data-progress]').innerHTML=items.map(item=>
      `<div class="ia-step" data-state="${item.state}"><b>${esc(item.service)}</b><span>${steps[item.state]}</span>${item.message?'<small>'+esc(item.message)+'</small>':''}</div>`).join('');
    }
+   let attempt,receipt;
    update=()=>{
     box.hidden=fields.logSource!=='osmu';
     if(gateway)gateway.hidden=!box.hidden;
@@ -85,12 +86,13 @@ export function createIssueOsmu({api,request,esc,select}){
      custom&&start&&end&&!valid?'结束时间须晚于开始时间。':'';
     collect.disabled=!fields.osmuEnv||!services.length||!body.branch||custom&&!valid;
     collect.textContent='按服务列表采集';
-    progress(services.map(service=>({service,state:'queued'})));
+    progress([]);
     if(!services.length)status.textContent='请先勾选上方服务';
    };
    function change(el){
     const name=el.dataset.evidence;
     if(!name||fields[name]===el.value)return;
+    attempt=undefined;
     fields[name]=el.value;
     if(name==='osmuCandidate'){
      const date=chosen();
@@ -106,7 +108,7 @@ export function createIssueOsmu({api,request,esc,select}){
    const current=task=>box.isConnected&&(box.closest('dialog')?.open??true)&&tasks.get(ticket.id)===task;
    async function observe(task){
     const {target,selection}=task;
-    const done=()=>{delete node.dataset.logPending;collect.disabled=false;collect.textContent='按服务列表采集';};
+    const done=()=>{delete node.dataset.logPending;collect.disabled=false;collect.textContent='重新采集';};
     node.dataset.logPending='';collect.disabled=true;
     status.textContent='正在采集服务日志…';collect.textContent='采集中…';
     try{
@@ -128,6 +130,7 @@ export function createIssueOsmu({api,request,esc,select}){
        const {logId,log}=await task.summary;
        if(!current(task))return;
        body.materials.logId=logId;
+       receipt={logId,jobId:job.id,target,at:Date.now()};
        node.querySelector('[data-summary]').innerHTML=logMarkup(log,false);
        status.textContent='已获取 '+ready+' / '+services.length+' 个服务摘要 · 15 分钟内有效';
        break;
@@ -146,19 +149,45 @@ export function createIssueOsmu({api,request,esc,select}){
      if(current(task)){done();tasks.delete(ticket.id);}
     }
    }
-   collect.onclick=()=>{
-    if(collect.disabled||box.hidden||tasks.has(ticket.id))return;
-    clear();
-    if(collect.disabled)return;
+   function start(automatic){
+    if(!box.isConnected||!(box.closest('dialog')?.open??true)||collect.disabled||box.hidden||tasks.has(ticket.id))return;
+    if(!automatic)clear();
+    else box.scrollIntoView?.({block:'nearest'});
     const selection={environmentId:Number(fields.osmuEnv),...collectionRange(ranges.indexOf(fields.osmuTime),precise(fields.osmuFrom),precise(fields.osmuTo))};
     const target={...body,materials:{services}};
-    const task={scope,services,target,selection,fields:{...fields},started:request(api+'/osmu','POST',{...target,selection})};
-    tasks.set(ticket.id,task);void observe(task);
-   };
+    // Ask the server to recheck inferred defaults. An explicit environment
+    // or service subset uses the original manual selection contract.
+    const inferred=automatic&&linked?.id===selection.environmentId&&JSON.stringify(services)===JSON.stringify(data.available);
+    const task={scope,services,target,selection,fields:{...fields},started:request(api+'/osmu','POST',{
+     ...target,selection,...(inferred?{autoCollect:true}:{})
+    })};
+    tasks.set(ticket.id,task);
+    attempt=observe(task);
+    return attempt;
+   }
+   collect.onclick=()=>start(false);
    const task=tasks.get(ticket.id);
    if(task&&task.scope===scope&&task.selection.environmentId===Number(fields.osmuEnv)&&JSON.stringify(task.services)===JSON.stringify(services)){
-    void observe(task);
+    attempt=observe(task);
    }else tasks.delete(ticket.id);
+   // Long batches can outlive the 15-minute receipt. Re-read only the
+   // finished local job, with the original ticket and repository scope.
+   async function renew(){
+    if(!receipt||body.materials.logId!==receipt.logId||Date.now()-receipt.at<14*60_000)return;
+    const {target,jobId}=receipt;
+    try{
+     const {logId}=await request(api+'/osmu/summary','POST',{...target,jobId});
+     body.materials.logId=logId;
+     receipt={target,jobId,logId,at:Date.now()};
+    }catch(e){
+     delete body.materials.logId;
+     node.querySelector('[data-summary]').replaceChildren();
+     alert.textContent=e.message;status.textContent='未获取摘要，可继续分析';
+    }
+   }
+   // A failed attempt or a deliberately removed summary counts too.
+   // Only a new scope or an explicit retry starts another job.
+   return {collect:()=>attempt||(!body.materials.logId&&start(true)),renew};
   }
   return {defaults,forget,attach,pending:()=>tasks.has(ticket.id)};
  };

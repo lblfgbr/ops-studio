@@ -7,6 +7,23 @@ function single(path:string,original:string,content:string){
  return designDiff(files,[{path,before:original,after:content}])[0]!;
 }
 
+test('深层目录和版本号保留仓库相对路径及代码差异，敏感内容仍隐藏',()=>{
+ const root='src/main/java/com/example/container/operations/report/service/impl/';
+ for(const path of [root+'ContainerReportServiceImpl.java','website/src/releases/1.2.3.4/index.ts']){
+  const file=single(path,'return 1;','return 2;');
+  assert.equal(file.path,path);
+  assert.equal(file.redacted,undefined);
+  assert.deepEqual(file.hunks[0]?.lines,['-return 1;','+return 2;']);
+ }
+ const key=single(root+'private.key','private-old','private-new');
+ assert.equal(key.path,root+'private.key');
+ assert.equal(key.redacted,true);
+ assert.deepEqual(key.hunks,[]);
+ const config=single(root+'Config.java','int retries = 1;','String password = "private-new";');
+ assert.equal(config.path,root+'Config.java');
+ assert.deepEqual(config.hunks[0]?.lines,['-int retries = 1;','+[已脱敏]']);
+});
+
 test('按最终文件生成行级差异，跟踪乱序、跨文件和多次修改同一片段的方案序号',()=>{
  const path='src/Count.java',unit='src/test/java/CountTest.java';
  const original='class Count {\r\n  int one = 1;\r\n  void keep(){}\r\n  int two = 2;\r\n}';
