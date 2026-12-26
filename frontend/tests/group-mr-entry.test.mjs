@@ -139,6 +139,33 @@ test('待处理支持批量删除已停止的待核对记录，执行中不可�
  assert.deepEqual(JSON.parse(writes[0].body).ids,['waiting','issues','blocked']);assert.equal(records.length,1);
 });
 
+test('等待人工审核可确认单删，驳回待修改可混合批删，执行中和排队中的审核仍受保护',async t=>{
+ const sha='a'.repeat(40);
+ const records=[
+  {id:'waiting',readiness:{sha,checkedAt:new Date().toISOString(),ready:true},pipelinePassed:true},
+  {id:'rejected',humanReview:{sha,decision:'reject',reason:'待修改'}},
+  {id:'issues',phase:'ISSUES'},
+  {id:'running',running:true},
+  {id:'queued',queued:true},
+  {id:'checking',reviewJob:{status:'checking'}}
+ ].map(r=>({repo:'MAE-M/Access/Demo',iid:r.id,phase:'HUMAN',sha,events:[],...r}));
+ const {doc,writes}=await fixture(t,{route:'group-mr',records});
+ const remove=id=>doc.querySelector('[data-group-mr-action="delete"][data-record-id="'+id+'"]');
+ assert.equal(remove('waiting').disabled,false);
+ for(const id of ['running','queued','checking'])assert.equal(remove(id).disabled,true);
+ remove('waiting').click();await flush();doc.querySelector('[data-studio-cancel]').click();await flush();
+ assert.equal(writes.length,0);
+ remove('waiting').click();await flush();doc.querySelector('[data-studio-confirm]').click();await flush();
+ assert.equal(remove('waiting'),null);
+ doc.querySelector('[data-group-mr-check-all]').click();doc.querySelector('[data-group-mr-action="batch"]').click();
+ await flush();doc.querySelector('[data-studio-confirm]').click();await flush();
+ assert.deepEqual(writes.map(w=>[w.method,w.url,JSON.parse(w.body).ids]),[
+  ['POST','/api/automation/group-mr/records/delete',['waiting']],
+  ['POST','/api/automation/group-mr/records/delete',['rejected','issues']]
+ ]);
+ assert.deepEqual(records.map(r=>r.id),['running','queued','checking']);
+});
+
 test('快捷合入显示意见闭环及无权限检视跳过',async t=>{
  const {doc}=await fixture(t,{route:'group-mr',records:[{id:'shortcut',repo:'MAE-M/Access/Demo',iid:'1',sha:'a'.repeat(40),phase:'APPROVE',stage:'APPROVE',shortcut:true,reviewSkipped:true,pipelinePassed:true,reviewComments:[{id:'others',body:'意见',resolved:true}],events:[]}]});
  openDetails(doc);const steps=[...doc.querySelectorAll('.group-mr-flow li')];

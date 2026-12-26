@@ -86,14 +86,18 @@ test('production MR list replaces one-click review with processing and moves aut
   const s=await createStudio({route:'automation/group-mr',beforeParse(w){
     const timeout=w.setTimeout.bind(w);w.setTimeout=(fn,delay,...args)=>timeout(fn,[3000,10000].includes(delay)?100:delay,...args);
   }});t.after(s.close);
+  const remove=()=>s.find('[data-group-mr-record="2"] [data-group-mr-action="delete"]');
+  assert.equal(remove().disabled,false);
   const review=s.find('[data-group-mr-record="2"] [data-group-mr-action="review"]');review.click();review.click();await s.wait(130);await s.w.eval('loadGroupMr()');
   assert.equal(writes(s,'/review-jobs').length,1);
   assert.equal(s.d.querySelector('[data-group-mr-record="2"] [data-group-mr-action="review"]'),null);
   assert.match(s.find('[data-group-mr-record="2"]').textContent,/后台继续核对门禁与合入/);
-  await s.wait(550);
-  assert.equal(s.d.querySelector('[data-group-mr-record="2"]'),null);
+  assert.equal(remove().disabled,true);
+  // Let the next automatic poll observe completion, even on a busy test runner.
+  await t.waitFor(()=>assert.equal(s.d.querySelector('[data-group-mr-record="2"]'),null),{timeout:5000});
   assert.match(s.find('[data-mr-review-feedback]').textContent,/已合入/);
   await s.click('[data-group-mr-tab="history"]');assert.match(s.find('[data-group-mr-record="2"]').textContent,/检视、审核与合并已完成/);
+  assert.equal(remove().disabled,false);
   assert.equal(writes(s,'/merge').length,0);assert.deepEqual(s.errors,[]);
 });
 
