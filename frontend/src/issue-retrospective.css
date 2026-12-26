@@ -226,8 +226,18 @@
 #iq-retrospective .pick .tip{font-size:12px}
 #iq-retrospective .pick:has(:checked) b{color:var(--teal)}
 #iq-retrospective .custom{background:#f9fbfa;border-left:1px solid var(--line)}
-#iq-retrospective .custom label{display:block;font-size:13px;margin:13px 0 5px;font-weight:550}
-#iq-retrospective .custom input,#iq-retrospective .custom textarea,#iq-retrospective .custom select{font-size:14px;line-height:1.6;padding:8px 10px;background:#fff;width:100%;border:1px solid #cedbd6;border-radius:6px;min-width:0}
+#iq-retrospective .custom label,#iq-retrospective .scopeFields label{display:block;font-size:13px;margin:13px 0 5px;font-weight:550}
+#iq-retrospective .scopeFields input,#iq-retrospective .scopeFields select,#iq-retrospective .custom input,#iq-retrospective .custom textarea,#iq-retrospective .custom select{font-size:14px;line-height:1.6;padding:8px 10px;background:#fff;width:100%;border:1px solid #cedbd6;border-radius:6px;min-width:0}
+#iq-retrospective .finalbody.direct{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+#iq-retrospective .scopeFields p{margin:6px 0 10px}
+#iq-retrospective .scopeFields input[readonly]{background:#f6f8f7;color:var(--sub)}
+#iq-retrospective .scopeFields+.between{margin-top:22px}
+#iq-retrospective .finalbody input:focus{outline:3px solid #8dcebb73;outline-offset:2px}
+#iq-retrospective .finalbody [aria-invalid=true]{border-color:#ab4735;outline-color:#ab473530}
+#iq-retrospective .finalbody .invalid:not(:empty){margin-top:5px}
+#iq-retrospective .finalbody input,#iq-retrospective .finalbody textarea{scroll-margin:90px 0 145px}
+#iq-retrospective .finalbody .useTitle{margin:13px 0 5px}
+#iq-retrospective .finalbody .useTitle label{margin:0}
 #iq-retrospective .finalfoot{border-top:1px solid var(--line);background:white}
 #iq-retrospective .finalfoot .tip{font-size:13px}
 #iq-retrospective .finalfoot .btn{min-width:135px}

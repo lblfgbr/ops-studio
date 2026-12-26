@@ -415,3 +415,164 @@ test('采集异常、中断以及范围校验失败均不阻塞继续分析或�
  assert.equal(choice().logId,undefined);assert.equal(requested(collect).length,5);
  assert.equal(requested(collect+'/summary').length,1);
 });
+
+async function skipPlanCollection({analysis,$,requested}){
+ const before=requested(collect).length;
+ const plan=analysis.collectForPlan($('#fixForm'),()=>assert.fail('未启动采集时不应显示采集中'));
+ await tick();
+ assert.equal(requested(collect).length,before);
+ await plan;
+}
+
+test('生成修复方案才自动采集全部服务，部分成功时等待摘要，已有或已移除的摘要不再重采',async t=>{
+ const ctx=await osmuCase(t),{analysis,$,requested,mock,finish,choice,click}=ctx;
+ const target={id:'DTS12345',branch:'master',repositories:['AssistantService','AssistantWeb'],materials:{services:serviceNames}};
+ assert.equal(requested(collect).length,0);
+ const summary=Promise.withResolvers();mock.summary=summary.promise;
+ let done=false;
+ const plan=analysis.collectForPlan($('#fixForm')).then(()=>{done=true;});
+ await tick();
+ assert.deepEqual(requested(collect),[{path:collect,method:'POST',body:{...target,autoCollect:true,
+  selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}}}]);
+ assert.equal(done,false);
+ await finish(['downloaded','failed']);
+ assert.equal(done,false);assert.equal(choice().logId,undefined);
+ assert.deepEqual(requested(collect+'/summary'),[{path:collect+'/summary',method:'POST',body:{...target,jobId:logId}}]);
+ summary.resolve();await plan;
+ assert.deepEqual(choice(),{services:serviceNames,logId});
+ assert.equal($('[data-log-pending]'),null);
+ await skipPlanCollection(ctx);
+ await click('clear');
+ await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:serviceNames});
+});
+
+test('生成修复方案沿用手选容器、时间段和服务子集，不套用默认全选校验',async t=>{
+ const {analysis,$,requested,change,finish,choice}=await osmuCase(t,{link:{state:'ambiguous'}});
+ await change('[data-evidence=osmuEnv]','2');
+ await change('[data-evidence=osmuFrom]','2026-12-15T00:01:02','input');
+ await change('[data-evidence=osmuTo]','2026-12-15T00:20:03','input');
+ $('[data-service][value=报告导出]').click();await tick();
+ assert.equal(requested(collect).length,0);
+ const plan=analysis.collectForPlan($('#fixForm'));await tick();
+ assert.deepEqual(requested(collect).map(c=>c.body),[{
+  id:'DTS12345',branch:'master',repositories:['AssistantService','AssistantWeb'],materials:{services:['网元查询']},
+  selection:{environmentId:2,start:'2026-12-15 00:01:02',end:'2026-12-15 00:20:03'}
+ }]);
+ await finish(['downloaded']);await plan;
+ assert.deepEqual(choice(),{services:['网元查询'],logId});
+});
+
+test('生成修复方案等待已经手动发起的采集，共用原任务和摘要',async t=>{
+ const {analysis,$,requested,start,mock,finish,choice}=await osmuCase(t);
+ const started=Promise.withResolvers();mock.start=started.promise;
+ await start();
+ let done=false;
+ const plan=analysis.collectForPlan($('#fixForm')).then(()=>{done=true;});
+ await tick();
+ assert.equal(done,false);assert.equal(requested(collect).length,1);
+ started.resolve();await tick();
+ assert.equal(done,false);
+ await finish();await plan;
+ assert.equal(requested(collect).length,1);
+ assert.equal(requested(collect+'/summary').length,1);
+ assert.equal(choice().logId,logId);
+});
+
+test('生成修复方案时缺少环境、明确时间、服务或已选择日志网关均不发起 OSMU 采集',async t=>{
+ const ctx=await osmuCase(t),{$,open,mock,change,rows,requested}=ctx;
+ await change('[data-evidence=logSource]','gateway');
+ await skipPlanCollection(ctx);
+ assert.equal(requested(api+'/logs').length,0);
+ await open();
+ for(const name of serviceNames){$('[data-service][value='+name+']').click();await tick();}
+ assert.deepEqual(ctx.choice().services,[]);
+ await skipPlanCollection(ctx);
+ mock.environmentLink={state:'missing'};await open();
+ await skipPlanCollection(ctx);
+ mock.environmentLink=linked(1);rows[0].occurredAt='';await open();
+ await skipPlanCollection(ctx);
+ mock.canCollect=false;await open();
+ await skipPlanCollection(ctx);
+ assert.equal(requested(collect).length,0);
+});
+
+test('批量生成修复方案逐单采集，第一单全失败不阻塞第二单，同一范围不重试',async t=>{
+ const ctx=await osmuCase(t),{analysis,$,rows,requested,finish}=ctx;
+ Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
+ const form=$('#fixForm');
+ form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
+ await analysis.prepare(form,rows);
+ assert.equal(requested(collect).length,0);
+ const plan=analysis.collectForPlan(form);await tick();
+ assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[0].id]);
+ await finish(['failed','failed']);
+ assert.equal(requested(collect+'/summary').length,0);
+ assert.deepEqual(requested(collect).map(c=>c.body.id),rows.map(r=>r.id));
+ await finish();await plan;
+ const [first,second]=form.querySelectorAll('.fxitem');
+ assert.deepEqual(analysis.choice(first),{services:serviceNames});
+ assert.deepEqual(analysis.choice(second),{services:serviceNames,logId});
+ assert.equal($('[data-log-pending]'),null);
+ await skipPlanCollection(ctx);
+});
+
+test('已手动采集失败时生成修复方案不会重试，分析可不带摘要继续',async t=>{
+ const ctx=await osmuCase(t);
+ await ctx.start();await ctx.finish(['failed','failed']);
+ await skipPlanCollection(ctx);
+ assert.equal(ctx.requested(collect).length,1);
+ assert.equal(ctx.requested(collect+'/summary').length,0);
+ assert.deepEqual(ctx.choice(),{services:serviceNames});
+});
+
+test('生成时等待单据预览，刚改分支也按最新范围采集，关闭后不再发起',async t=>{
+ const {analysis,$,open,mock,requested,finish,change}=await osmuCase(t);
+ const preview=Promise.withResolvers();
+ mock.preview=preview.promise;
+ const opening=open();
+ const closing=analysis.collectForPlan($('#fixForm'));
+ $('#ixdialog').close();
+ preview.resolve();
+ await Promise.all([opening,closing]);
+ assert.equal(requested(collect).length,0);
+ await open();
+ await change('[name=branch]','release/27B','input');
+ const plan=analysis.collectForPlan($('#fixForm'));await tick();
+ assert.deepEqual(requested(collect).map(c=>c.body.branch),['release/27B']);
+ await finish();await plan;
+ assert.equal(requested(collect+'/summary')[0].body.branch,'release/27B');
+});
+
+test('批量等待超过摘要有效期仅重读原任务，记录已失效时清除凭据并继续',async t=>{
+ const {analysis,$,start,finish,requested,choice,mock}=await osmuCase(t);
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ await start();await finish();
+ const submit=()=>analysis.collectForPlan($('#fixForm'));
+ now+=16*60_000;
+ await submit();
+ assert.equal(choice().logId,logId);
+ now+=16*60_000;
+ mock.summaryError=true;
+ await submit();
+ assert.deepEqual(requested(collect+'/summary').map(c=>c.body.jobId),[logId,logId,logId]);
+ assert.equal(requested(collect).length,1);
+ assert.deepEqual(choice(),{services:serviceNames});
+ assert.equal($('[data-summary]').textContent,'');
+});
+
+test('生成时等待手动网关请求，选择网关不会自动调用 OSMU',async t=>{
+ const {analysis,$,requested,choice,change,mock,click}=await osmuCase(t);
+ const pending=Promise.withResolvers();
+ mock.pending=pending.promise;
+ await change('[data-evidence=logSource]','gateway');
+ await click('fetch');
+ let done=false;
+ const plan=analysis.collectForPlan($('#fixForm')).then(()=>{done=true;});
+ await tick();assert.equal(done,false);
+ pending.resolve();await plan;
+ assert.equal(choice().logId,logId);
+ assert.equal(requested(collect).length,0);
+ assert.equal(requested(api+'/logs').length,1);
+});

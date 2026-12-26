@@ -4,7 +4,7 @@ const api='/api/issues/analysis';
 const capabilities=[
  ['repository','仓内知识','逐仓读取','核对目标分支后','从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。'],
  ['knowledge','知识中心','自动检索','已关联补充资料时','按服务和版本补充跨仓规范、现场手册和历史案例。仓内文档无需重复上传。'],
- ['logs','服务日志','手动获取','仅本次分析','按单选择服务、环境和故障时间范围。只使用主动获取的统计摘要。']
+ ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时，按所选容器环境、服务和故障时段自动采集。信息不足时可手动补齐，分析只使用脱敏摘要。']
 ];
 const checked=active=>active?'checked':'';
 const button=(action,label,style='',attrs='')=>`<button type="button" class="kc-btn ${style}" data-ia="${action}" ${attrs}>${label}</button>`;
@@ -16,6 +16,7 @@ export function createAnalysis({root,context,esc,request}){
  const active=()=>['#/runs/analysis','#/runs/preview'].includes(location.hash);
  const previewing=()=>location.hash==='#/runs/preview';
  const controls=new WeakMap();
+ const preparing=new WeakMap();
  const choices=(values,current)=>values.map(([id,label])=>`<option value="${esc(id)}" ${id===current?'selected':''}>${esc(label)}</option>`).join('');
  let settings,ticketId='',moduleName='';
  const page=()=>'<div class="kc-panel ia" id="ia-panel" role="region" aria-label="分析能力">正在读取分析设置…</div>';
@@ -161,10 +162,16 @@ export function createAnalysis({root,context,esc,request}){
    state.body={id:t.id,branch,repositories};
   };
   const current=i=>node.isConnected&&controls.get(node)===state&&version===i;
-  async function reload(focus){
+  function reload(focus){
+   clearTimeout(timer);timer=undefined;
+   state.osmu=state.gateway=undefined;
+   state.loading=load(focus);
+   return state.loading;
+  }
+  async function load(focus){
    const i=++version;
    delete node.dataset.logPending;
-   if(!t.module?.name||t.module.name==='无法确定'){node.textContent='业务模块待复核，暂不检索知识或获取日志。';return;}
+   if(!t.module?.name||t.module.name==='无法确定'){node.removeAttribute('aria-busy');node.textContent='业务模块待复核，暂不检索知识或获取日志。';return;}
    const {body}=state;
    if(osmu?.pending())node.dataset.logPending='';
    node.setAttribute('aria-busy','true');
@@ -186,7 +193,7 @@ export function createAnalysis({root,context,esc,request}){
     if(!current(i))return;
     delete node.dataset.logPending;
     node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect);
-    if(collect)osmu.attach(body,data,items,clear,logMarkup);
+    if(collect)state.osmu=osmu.attach(body,data,items,clear,logMarkup);
     else osmu?.forget();
     if(!preview)node.querySelector('[data-scope]')?.remove();
     if(focus)node.querySelectorAll('[data-service]').forEach(el=>{if(el.value===focus)el.focus({preventScroll:true});});
@@ -199,11 +206,15 @@ export function createAnalysis({root,context,esc,request}){
   }
   state.reset=()=>{
    clearTimeout(timer);version++;reset();
+   node.setAttribute('aria-busy','true');
    node.textContent='分析范围已更新';
    timer=setTimeout(()=>{if(current(version))void reload();},300);
   };
+  // A submit can beat the debounced branch/repository preview.
+  state.ready=()=>timer?reload():state.loading;
   function clear(){
    delete node.dataset.logPending;
+   state.gateway=undefined;
    version++;
    if(state.body.materials)delete state.body.materials.logId;
    node.querySelector('[data-summary]').replaceChildren();
@@ -220,13 +231,16 @@ export function createAnalysis({root,context,esc,request}){
     void reload(e.target.value);
    }else if(e.target.closest('[data-gateway]'))clear();
   };
-  node.onclick=async e=>{
+  node.onclick=e=>{
    const btn=e.target.closest('[data-ia]');
    if(!btn)return;
    if(btn.dataset.ia==='retry')return reload();
    if(btn.dataset.ia==='clear')return clear();
    if(btn.dataset.ia!=='fetch')return;
    clear();
+   state.gateway=fetchLogs(btn);
+  };
+  async function fetchLogs(btn){
    const status=node.querySelector('[data-log-status]');
    const i=++version;
    state.body.materials={services:selected(node,'[data-service]')};
@@ -240,7 +254,7 @@ export function createAnalysis({root,context,esc,request}){
     node.querySelector('[data-summary]').innerHTML=logMarkup(log,false);btn.textContent='重新获取';
    }catch(error){if(current(i))status.textContent=error.message;}
    finally{if(current(i)){delete node.dataset.logPending;btn.disabled=false;}}
-  };
+  }
   reset();
   return reload();
  }
@@ -260,7 +274,32 @@ export function createAnalysis({root,context,esc,request}){
     await mount(section.querySelector('[data-material]'),ticket,false,list);
    }
   }
-  await Promise.all([next(),next()]);
+  const ready=Promise.all([next(),next()]);
+  preparing.set(form,ready);
+  try{await ready;}finally{preparing.delete(form);}
+ }
+ function collectForPlan(form,onCollect){
+  const pending=preparing.get(form);
+  if(!pending&&!form.querySelector('.ia-osmu,[data-log-pending],[data-material][aria-busy]'))return;
+  return collect();
+  async function collect(){
+   await pending;
+   const nodes=[...form.querySelectorAll('[data-material]')];
+   await Promise.all(nodes.map(node=>controls.get(node)?.ready()));
+   // OSMU allows one active job. Join any manual acquisition first, even
+   // when it belongs to a later ticket, then process the others in order.
+   const open=()=>form.isConnected&&(form.closest('dialog')?.open??true);
+   const inProgress=node=>node.hasAttribute('data-log-pending');
+   const ordered=[...nodes.filter(inProgress),...nodes.filter(node=>!inProgress(node))];
+   for(const node of ordered){
+    if(!open())return;
+    const state=controls.get(node);
+    const work=state?.gateway||state?.osmu?.collect();
+    if(inProgress(node))onCollect?.();
+    await work;
+   }
+   if(open())await Promise.all(nodes.map(node=>controls.get(node)?.osmu?.renew()));
+  }
  }
  root.addEventListener('input',e=>{
   if(e.target.matches('.fxitem [name=branch],.fxitem [name=repo]'))refresh(e.target.closest('.fxitem'));
@@ -305,5 +344,5 @@ export function createAnalysis({root,context,esc,request}){
    btn.disabled=action==='save'&&capabilities.every(([key])=>panel.querySelector('[data-provider='+key+']').checked===settings.options[key]);
   }
  });
- return {page,show,active,prepare,refresh,choice,snapshot};
+ return {page,show,active,prepare,collectForPlan,refresh,choice,snapshot};
 }

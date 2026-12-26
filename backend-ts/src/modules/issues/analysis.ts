@@ -286,16 +286,25 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  if(osmu){
   const material=z.object({services:names}).strict();
   const source=target.extend({branch:branchName,materials:material});
-  function checked(item:z.infer<typeof source>){
-   const plan=prepare(read(item.id),item);
+  function checked(item:z.infer<typeof source>,autoEnvironmentId?:number){
+   const ticket=read(item.id),plan=prepare(ticket,item);
    if(!plan.options.logs)throw conflict('服务日志能力已停用');
    if(!plan.services.length)throw conflict('请先选择要采集的关联服务');
+   // A queued automatic start must still match the preview. Manual collection
+   // can explicitly use a different container or a subset of the services.
+   if(autoEnvironmentId!==undefined){
+    const link=ticket.environmentLink;
+    if(link?.state!=='matched'||link.type!=='CONTAINER'||link.id!==autoEnvironmentId)
+     throw conflict('关联容器环境已变化，请核对采集环境');
+    if(plan.available.length!==plan.services.length||plan.available.some((name,i)=>name!==plan.services[i]))
+     throw conflict('关联服务已变化，请核对采集范围');
+   }
    return plan;
   }
   const selection=z.object({environmentId:z.number().int().positive(),start:z.string(),end:z.string()}).strict();
   app.post(path+'/osmu',async(req,reply)=>{
-   const {selection:range,...item}=source.extend({selection}).parse(req.body);
-   const plan=checked(item);
+   const {selection:range,autoCollect,...item}=source.extend({selection,autoCollect:z.literal(true).optional()}).parse(req.body);
+   const plan=checked(item,autoCollect?range.environmentId:undefined);
    const job=osmu.start({...range,services:plan.services},plan.osmuKey);
    return reply.code(202).header('Cache-Control','no-store').send({job});
   });

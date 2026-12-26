@@ -19,7 +19,7 @@ function response(overrides={}){
   count:0,approval:null,approvalGuard:null,...overrides});
 }
 
-async function fixture(t,data=response(),options={}){
+async function fixture(t,data=response(),options={},issue=ticket){
  const {window:w}=new JSDOM('<div class="ix"><dialog id="ixdialog" open>原详情</dialog></div>');
  t.after(()=>w.close());
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
@@ -38,8 +38,16 @@ async function fixture(t,data=response(),options={}){
   if(mock.hold)await mock.hold;
   return {ok:!mock.error,json:async()=>mock.error?{message:mock.error}:structuredClone(data)};
  };
- await openRetrospective(ticket,{host,onFinish:data=>completed.push(data.decision),onLibrary:(...args)=>library.push(args),...options});
- return {w,host,$,input,action,click,card,mock,calls,data,completed,library};
+ const expectInvalid=async id=>{
+  assert.equal(action('finish').disabled,false);
+  await click('finish');
+  assert.equal(w.document.activeElement.id,id);
+  assert.ok($('#'+id+'Error').textContent);
+  assert.equal(action('yes'),null);
+  assert.equal(calls.length,1);
+ };
+ await openRetrospective(issue,{host,onFinish:data=>completed.push(data.decision),onLibrary:(...args)=>library.push(args),...options});
+ return {w,host,$,input,action,click,card,mock,calls,data,completed,library,expectInvalid};
 }
 
 test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方案也可生成，等待期间阻止重复提交',async t=>{
@@ -139,12 +147,13 @@ test('保存与选入均只写草稿，保留其他手改，重新验证和取�
 });
 
 test('仅最终确认提交勾选项实际下标和人工补充，替换已有经验前再次确认，失败保留输入',async t=>{
- const {data,calls,input,$,click,action,mock,completed,library}=await fixture(t,response({approval:'old',approvalGuard:'guard',count:1}),{lastStep:true,seq:plan.seq});
+ const {data,calls,input,$,click,action,mock,completed,library,expectInvalid}=await fixture(t,response({approval:'old',approvalGuard:'guard',count:1}),{lastStep:true,seq:plan.seq});
  assert.equal(action('finish').disabled,true);
  assert.equal($('[data-choose="1"]'),null);
- $('[data-choose="2"]').click();
  input('#symptom','任务卡住');
- assert.equal(action('finish').disabled,true);
+ await expectInvalid('method');
+ $('[data-choose="2"]').click();
+ await expectInvalid('method');
  input('#method','核实时间窗');input('#boundary','任务查询');input('#stage','模块识别');
  assert.match(action('finish').textContent,/2 条/);
  await click('finish');await click('no');
@@ -165,8 +174,8 @@ test('仅最终确认提交勾选项实际下标和人工补充，替换已有�
  assert.deepEqual(library,[[ticket.id]]);
 });
 
-test('跳过另一任务不会串用旧建议或覆盖已有库记录，未录入时跳往经验列表',async t=>{
- const {data,calls,$,click,completed,library}=await fixture(t,response(),{lastStep:true,seq:old.seq});
+test('缺少适用条件也可跳过另一任务，不串用旧建议，未录入时跳往经验列表',async t=>{
+ const {data,calls,$,click,completed,library}=await fixture(t,response({module:'',version:''}),{lastStep:true,seq:old.seq});
  assert.equal($('.pick'),null);
  await click('previous');
  assert.equal($('#plan').value,old.seq);
@@ -193,18 +202,90 @@ test('没有复盘记录也能单独录入人工经验，离开前提示未确�
  assert.deepEqual(completed,[data.decision]);
 });
 
-test('已失效的复盘不允许收录旧稿，缺少版本时仅可跳过',async t=>{
+test('已关闭的历史单无任务、无复盘，补齐模块与完整版本后直接录入多行经验',async t=>{
+ const issue={id:'DTS2026110110321',title:'历史告警查询异常',closed:true,status:'已关闭'};
+ const data=response({record:null,plans:[],module:'无法确定',version:''});
+ const {$,input,click,calls,action,mock,expectInvalid}=await fixture(t,data,{lastStep:true},issue);
+ assert.equal($('.pick'),null);
+ for(const field of ['#experienceModule','#experienceVersion']){
+  assert.equal($(field).readOnly,false);
+  assert.equal($(field).value,'');
+ }
+ await expectInvalid('experienceModule');
+ input('#experienceModule','  告警管理  ');
+ input('#experienceVersion','未识别');
+ await expectInvalid('experienceVersion');
+ input('#experienceVersion',' MAE V100R027C10 ');
+ input('#symptom',' \n\t ');
+ await expectInvalid('symptom');
+ await click('useTitle');
+ assert.equal($('#symptom').value,issue.title);
+ assert.equal(action('useTitle').hidden,true);
+ input('#method',' 查 ');
+ await expectInvalid('method');
+ input('#symptom','  查询\n告警\t  不完整 ');
+ input('#method',' 核实条件\r\n\t重新查询 ');
+ input('#boundary','旧');
+ await expectInvalid('boundary');
+ input('#boundary','  历史\n告警\t查询 ');
+ const pending=Promise.withResolvers();
+ mock.hold=pending.promise;
+ data.approval='new';data.count=1;
+ await click('finish');await click('finish');
+ pending.resolve();await tick();
+ assert.deepEqual(calls.slice(1),[{method:'POST',path:'/api/issues/'+issue.id+'/retrospective/finish',body:{
+  action:'confirm',revision:null,seq:'',approval:null,approvalGuard:null,indexes:[],module:'告警管理',version:'27B',
+  manual:{symptom:'查询 告警 不完整',method:'核实条件 重新查询',scope:'历史 告警 查询',stage:'问题解决'}
+ }}]);
+});
+
+test('已有经验回填手动补充的适用条件，敏感内容与取消替换均不写入',async t=>{
+ const data=response({plans:[],record:null,module:'',version:'',savedScope:{module:'告警管理',version:'27B'},
+  approval:'old',approvalGuard:'guard',count:1});
+ const {$,input,click,calls,expectInvalid}=await fixture(t,data,{lastStep:true});
+ assert.equal($('#experienceModule').value,'告警管理');
+ assert.equal($('#experienceVersion').value,'27B');
+ input('#symptom','查询异常');input('#method','请核对\n密码：示例');
+ await expectInvalid('method');
+ assert.match($('#methodError').textContent,/敏感/);
+ input('#method','重新查询');
+ await click('finish');await click('no');
+ assert.equal(calls.length,1);
+ assert.equal($('#method').value,'重新查询');
+});
+
+test('已失效的复盘不能收录旧稿，保留只读模块，可补齐版本代号后仅录入人工经验',async t=>{
  const data=response({stale:true,version:''});
  data.record.findings[0].take=true;
- const {$,input,click,action}=await fixture(t,data);
+ const {$,input,click,action,calls,expectInvalid}=await fixture(t,data);
  assert.equal(action('accept'),null);
  assert.equal(action('edit'),null);
  assert.equal($('#verify').hidden,true);
  await click('final');
  assert.equal($('.pick'),null);
+ assert.equal($('#experienceModule').readOnly,true);
+ assert.equal($('#experienceModule').value,'采集');
  input('#symptom','任务卡住');input('#method','核实时间窗');
- assert.equal(action('finish').disabled,true);
+ await expectInvalid('experienceVersion');
  assert.equal(action('skip').disabled,false);
+ input('#experienceVersion','27b');
+ await click('finish');
+ assert.equal(calls[1].body.version,'27B');
+ assert.deepEqual(calls[1].body.indexes,[]);
+ assert.equal(calls[1].body.manual.method,'核实时间窗');
+});
+
+test('有建议且缺模块时可单独选入建议，已识别版本只读，补充条件不算人工经验',async t=>{
+ const {$,input,click,action,calls,expectInvalid}=await fixture(t,response({module:''}),{lastStep:true});
+ assert.equal($('#experienceVersion').readOnly,true);
+ assert.equal($('#experienceVersion').value,'27B');
+ assert.equal(action('finish').disabled,true);
+ $('[data-choose="0"]').click();
+ await expectInvalid('experienceModule');
+ input('#experienceModule','  采集  ');
+ await click('finish');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:'r1',approval:null,approvalGuard:null,seq:plan.seq,
+  indexes:[0],module:'采集',version:'27B'});
 });
 
 test('首读失败或尚未返回时可以直接关闭，迟到响应不会重建已关闭的复盘',async t=>{

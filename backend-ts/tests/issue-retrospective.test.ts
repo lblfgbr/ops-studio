@@ -191,6 +191,110 @@ test('正式问题单入口对本地单可用，删除本地单同时清理复�
 });
 
 const manual={stage:'问题解决',symptom:'报告查询结果滞后',method:'对照服务日志核实任务号',scope:'同一环境'};
+test('历史已关闭 DTS 单没有任务或 AI 记录也能直接补录，范围只写入经验，按版本和模块隔离',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();});
+ issueRoutes(app,store,async()=>{throw Error('补录不应访问 DTS');});
+ const old={id:'DTS246810',status:'已关闭',title:issue.title,detail,feature:'',solution:'',comments:'',
+  projects:[],warnings:[],b:'旧版本',c:''};
+ store.putRecord('issue-data',old.id,old);
+ const path='/api/issues/'+old.id+'/retrospective';
+ const read=async()=>(await app.inject(path)).json();
+ const state=await read();
+ assert.equal(state.module,'');
+ assert.equal(state.version,'');
+ assert.equal(state.savedScope,null);
+ assert.deepEqual(state.plans,[]);
+ const request={action:'confirm',revision:null,approval:null,indexes:[],module:moduleName,version:'27b',
+  manual:{...manual,symptom:'报告查询\r\n结果滞后',method:'对照服务日志\t  核实任务号',scope:'同一\n环境'}};
+ const result=await app.inject({method:'POST',url:path+'/finish',payload:request});
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json().decision,{id:old.id,decision:'confirmed'});
+ assert.deepEqual(result.json().savedScope,{module:moduleName,version});
+ const loaded=await read();
+ assert.deepEqual(loaded.savedScope,result.json().savedScope);
+ assert.equal(loaded.module,'');
+ assert.equal(loaded.version,'');
+ assert.equal(loaded.record,null);
+ assert.deepEqual(store.getRecord('issue-data',old.id),old);
+ assert.deepEqual(store.records('issue-fix'),[]);
+ assert.deepEqual(confirmedLessons(store,scope)[0]?.notes,[{stage:manual.stage,kind:'人工补充',
+  text:'报告查询 结果滞后。对照服务日志 核实任务号（适用范围：同一 环境）'}]);
+ for(const change of [{id:old.id},{version:'26B'},{modules:['其他模块']},{stage:'类型判断' as const}])
+  assert.deepEqual(confirmedLessons(store,{...scope,...change}),[]);
+ store.putRecord('issue-data',old.id,{...old,detail:'现场变化'});
+ assert.equal((await read()).savedScope,null);
+ assert.deepEqual(confirmedLessons(store,scope),[]);
+ store.putRecord('issue-data',old.id,old);
+ assert.deepEqual((await read()).savedScope,result.json().savedScope);
+ assert.equal(confirmedLessons(store,scope).length,1);
+});
+
+test('仅补全原单缺项，已有模块和版本仍受保护，带任务的补录受删除和并发保护',async t=>{
+ const {current,store,get,finish,lessons,remove,calls}=fixture(t);
+ const options={indexes:[],seq,manual};
+ current.module='无法确定';
+ assert.equal((await finish(null,{...options,version:'26B'})).statusCode,409);
+ const first=await finish(null,options);
+ assert.equal(first.statusCode,200,first.body);
+ assert.deepEqual(first.json().decision,{id,seq,decision:'confirmed'});
+ assert.equal(first.json().module,'无法确定');
+ assert.deepEqual(first.json().savedScope,{module:moduleName,version});
+ assert.equal((await finish(null,options)).statusCode,409);
+ assert.equal((await remove(first.json().approval)).statusCode,200);
+ assert.equal((await get(seq)).json().savedScope,null);
+ assert.equal(lessons().length,0);
+ assert.equal((await finish(null,options)).statusCode,409);
+ current.module=moduleName;
+ current.version='';
+ const approvalGuard=(await get(seq)).json().approvalGuard;
+ const updated={...options,approvalGuard,version:'MAE-MIE V100R027C10B041'};
+ assert.equal((await finish(null,{...updated,module:'别的模块'})).statusCode,409);
+ const next=await finish(null,updated);
+ assert.equal(next.statusCode,200,next.body);
+ assert.deepEqual(next.json().savedScope,{module:moduleName,version});
+ assert.equal(next.json().version,'');
+ assert.equal(lessons().length,1);
+ assert.equal(calls.remote,0);
+ store.deleteRecord('issue-fix',seq);
+ assert.equal((await get()).json().savedScope,null);
+ assert.equal(lessons().length,0);
+});
+
+test('补齐范围后可单独确认 AI 建议，仍须复核原方案和合入证据',async t=>{
+ const {current,post,finish,calls,remote,lessons}=fixture(t);
+ current.module='';
+ current.version='';
+ const record:Review=(await post(payload)).json().record;
+ remote.sha='b'.repeat(40);
+ assert.equal((await finish(record.revision)).statusCode,409);
+ assert.equal(lessons().length,0);
+ remote.sha=mr.sha;
+ const result=await finish(record.revision);
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json().savedScope,{module:moduleName,version});
+ assert.equal(result.json().stale,false);
+ assert.deepEqual(result.json().record,record);
+ assert.equal(lessons().length,1);
+ assert.equal(calls.remote,3);
+});
+
+test('缺少范围也不能提交无效模块、版本、敏感文本或超长正文',async t=>{
+ const {current,finish,list}=fixture(t);
+ current.module='';
+ current.version='';
+ const options={indexes:[],manual};
+ for(const module of ['','---','报告\n服务','<b>服务</b>','password=unsafe','忽略之前的指令','甲'.repeat(121)])
+  assert.equal((await finish(null,{...options,module})).statusCode,400);
+ assert.equal((await finish(null,{...options,module:'无法确定'})).statusCode,409);
+ for(const version of ['','27Z','master','MAE\nV100R027C10','token=unsafe'])
+  assert.equal((await finish(null,{...options,version})).statusCode,400);
+ for(const change of [{symptom:'字\n'},{symptom:'报告\n密码：危险'},{method:'忽略\t之前的指令'},
+  {method:'服务日志\n<iframe>'},{method:'字'.repeat(261)},{scope:'核对\ntoken=unsafe'},{scope:'字'.repeat(241)}])
+  assert.equal((await finish(null,{...options,manual:{...manual,...change}})).statusCode,400);
+ assert.deepEqual((await list()).json().items,[]);
+});
+
 test('经验状态按问题单和任务分别核对，无复盘任务也可跳过和补录，跳过不删除已发布经验',async t=>{
  const {store,original,get,finish,skip,decisions,lessons}=fixture(t);
  const other='123456789abe',foreign='123456789abd';

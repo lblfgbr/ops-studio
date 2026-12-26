@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
+import {localVersion} from '../../../../shared/issue-version.js';
 import type {TaskStore} from '../../platform/store.js';
 import {evidenceText} from './agent-input.js';
 import {historicalMaterials,type Materials} from './analysis.js';
@@ -28,14 +29,19 @@ const generate=z.object({urls:z.array(z.string().trim().min(1).max(2048)).max(5)
  manual:z.string().trim().max(6000).default('').refine(value=>!value||value.length>=2&&clean(value,6000)===value),
  seq:runSeq,revision:z.uuid().nullable()}).strict()
  .refine(body=>!!body.manual||body.urls.length>0);
+const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
+const scopeField=(limit:number)=>z.string().trim().min(1).max(limit).refine(value=>
+ /[\p{L}\d]/u.test(value)&&!/[<>\r\n\t\u2028\u2029]|!\[|\\u00|(?:^|\s)@\S/.test(value)&&clean(value,limit)===value);
+const manualText=(limit:number)=>z.string().trim().max(limit)
+ .transform(value=>value.replace(/\s+/g,' ')).pipe(experienceProse(limit));
 const finish=z.discriminatedUnion('action',[
  selection.extend({action:z.literal('skip'),revision:z.uuid().nullable()}).strict(),
  selection.extend({action:z.literal('confirm'),revision:z.uuid().nullable(),approval:z.uuid().nullable(),
   approvalGuard:z.uuid().nullable().default(null),
-  module:z.string().trim().min(1).max(120),version:z.string().trim().min(1).max(160),
+  module:scopeField(120),version:scopeField(160),
   indexes:z.array(z.int().min(0).max(4)).max(5).refine(items=>new Set(items).size===items.length),
-  manual:z.object({symptom:experienceProse(120),method:experienceProse(260),
-   scope:z.union([z.literal(''),experienceProse(240)]).default(''),stage:z.enum(['模块识别','类型判断','问题解决'])
+  manual:z.object({symptom:manualText(120),method:manualText(260),
+   scope:z.union([z.string().trim().length(0),manualText(240)]).default(''),stage:z.enum(['模块识别','类型判断','问题解决'])
   }).strict().optional()
  }).strict()
 ]);
@@ -43,7 +49,6 @@ const revision=z.object({revision:z.uuid()}).strict();
 const edit=revision.extend({items:z.array(z.object({take:z.boolean(),
  draft:experienceProse(420).refine(value=>evidenceText(value)===value)}).strict()).min(1).max(5)});
 const fail=(message:string,statusCode=409)=>Object.assign(Error(message),{statusCode});
-const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
 
 function plans(store:TaskStore,id:string):Plan[]{
  const rows=store.db.prepare(`SELECT payload FROM domain_records WHERE domain='issue-fix'
@@ -105,7 +110,8 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   const stale=!!prior&&(prior.record.module!==module||prior.record.version!==version||source!==prior.source);
   const skipped=!!lastSkip?.source&&lastSkip.source===(seq===record?.plan?.seq?source:reviewSource(store,id,seq));
   const entry=published(id),approvalGuard=store.getRecord<string>(guardDomain,id)??null;
-  const data={approval:entry?.revision??null,approvalGuard,count:entry?.notes.length??0,
+  const savedScope=entry?.source&&entry.source===reviewSource(store,id,entry.seq)?{module:entry.module,version:entry.version}:null;
+  const data={approval:entry?.revision??null,approvalGuard,count:entry?.notes.length??0,savedScope,
    plans:plans(store,id),module,version,branch,record,busy:busy.has(id),stale,skipped};
   return {info,data,prior};
  }
@@ -211,9 +217,13 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    return {...state.data,skipped:true,decision:{id,seq,decision:'skipped'}};
   }
   const {prior,info,data}=state;
-  const {module,version,indexes,manual}=body;
-  if(!module||module==='无法确定'||!version||module!==data.module||version!==data.version)
+  const {module,indexes,manual}=body;
+  // A historical ticket can lack a classification. Only the approved entry
+  // receives the supplied scope. Keep the original ticket and review signed as-is.
+  if(module==='无法确定'||data.module&&data.module!=='无法确定'&&module!==data.module||data.version&&body.version!==data.version)
    throw fail('请先核对问题单的模块和版本');
+  const version=data.version||localVersion(body.version).code;
+  if(!version)throw fail('请填写有效的版本代号或完整产品版本',400);
   const record=prior?.record;
   if(indexes.length&&seq!==planSeq)throw fail('所选建议与本次任务不符，请重新复盘');
   if(body.approval!==data.approval||body.approvalGuard!==data.approvalGuard)
@@ -246,7 +256,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    }finally{busy.delete(id);}
    const fresh=check(id,body.revision).data;
    if(fresh.approval!==body.approval||fresh.approvalGuard!==body.approvalGuard||
-      fresh.module!==module||fresh.version!==version||source!==reviewSource(store,id,seq))
+      fresh.module!==data.module||fresh.version!==data.version||source!==reviewSource(store,id,seq))
     throw fail('问题单或已录入的经验有更新，请刷新后核对');
   }
   const sources=[indexes.length&&record?.mrs.length?'修复 MR':'',indexes.length&&record?.manual?'人工方案':'',manual?'人工补充':''];

@@ -20,7 +20,7 @@ function inbox(items){
  const ids=items.filter(t=>t.developerFix&&!t.closed&&!t.cancelled&&!t.ignored).map(t=>t.id);
  return {items,modules:0,todos:{ids,at:'2026-12-15T10:00:00Z',account:'测试账号',added:0,updated:0}};
 }
-async function page(t,configured,job,renew){
+async function page(t,configured,job,renew,onSync){
  let fetched=false,syncs=0;
  const writes=[],assigned=[],cfg={enabled:false,active:'27B',comments:false,mrs:true,documents:[]};
  const ticket={job,id:'DTS2026121500011',title:'OTDR <img src=x>',severity:'',status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,ignored:false,
@@ -41,6 +41,7 @@ async function page(t,configured,job,renew){
   const list=inbox(fetched?[ticket,...assigned]:assigned);
   if(url==='/api/issues/sync'){
    syncs++;
+   if(onSync)return onSync(list.todos);
    return {ok:true,json:async()=>list.todos};
   }
   if(options.method!=='GET')writes.push([url,options.body&&JSON.parse(options.body)]);
@@ -282,9 +283,83 @@ test('未配置 SSO 文件只提示一次，手动保存 Token 后刷新本地�
  click('sync');await pause();
  assert.equal(syncs(),1);
 });
-test('SSO 会话过期提示重新登录，保留的 Token 可继续同步，登录中和恢复后不提示文件',async t=>{
- const renew={mode:'browser',enabled:true,configured:true,next:0,problem:'authorization',authorizationIssue:'login-required'};
- const {d,click,syncs}=await page(t,true,undefined,renew);
+const pausedSso={mode:'browser',enabled:true,configured:true,next:0,problem:'authorization',authorizationIssue:'login-required'};
+const failedSync=()=>Response.json({message:'待处理同步失败，请检查 DTS 权限及网络。'},{status:424});
+const ssoNotice=d=>d.querySelector('main .ixnote[role=alert]');
+
+test('首屏等待自动同步不闪现 SSO 提醒，空列表也算成功，远端失败后恢复，手动同步可消除',async t=>{
+ const pending=Promise.withResolvers();
+ let sync=()=>pending.promise;
+ const {d,click,syncs}=await page(t,true,undefined,pausedSso,todos=>sync(todos));
+ assert.equal(syncs(),1);
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,true);
+ assert.equal(ssoNotice(d),null);
+ pending.resolve(Response.json(inbox([]).todos));await pause();
+ assert.equal(d.querySelector('[data-ix=sync]').disabled,false);
+ assert.equal(ssoNotice(d),null);
+ click('refresh');await pause();
+ assert.equal(ssoNotice(d),null);
+ sync=failedSync;
+ click('sync');await pause();
+ assert.match(ssoNotice(d).textContent,/SSO 会话已结束/);
+ assert.ok(d.querySelector('#ix-sync-error .issue-diagnostic'));
+ click('refresh');await pause();
+ assert.ok(ssoNotice(d));
+ sync=todos=>Response.json(todos);
+ click('sync');await pause();
+ assert.equal(syncs(),3);
+ assert.equal(ssoNotice(d),null);
+ assert.equal(d.querySelector('#ix-sync-error').textContent,'');
+});
+
+test('按号抓取部分成功隐藏 SSO 提醒并保留失败明细，HTTP 200 全部失败后恢复提醒',async t=>{
+ const {d,w,click,ticket}=await page(t,true,undefined,pausedSso,failedSync);
+ assert.ok(ssoNotice(d));
+ click('fetch');d.querySelector('#ixids').value=ticket.id+' DTS99999';click('go');await pause();
+ assert.equal(ssoNotice(d),null);
+ assert.match(d.querySelector('.iv-collection').textContent,/查无此单/);
+ click('fetch');d.querySelector('#ixids').value='LOCAL000001';click('go');await pause();
+ assert.ok(d.querySelector('dialog[open] #ixerr .issue-diagnostic'));
+ click('close');
+ assert.equal(ssoNotice(d),null);
+ const original=w.fetch;
+ w.fetch=(url,opts)=>url==='/api/issues/fetch'
+  ?Response.json({items:[],errors:[{id:'DTS99999',message:'查询失败，请检查 DTS 权限及网络'}]})
+  :original(url,opts);
+ click('fetch');d.querySelector('#ixids').value='DTS99999';click('go');await pause();
+ assert.match(d.querySelector('dialog[open] #ixerr').textContent,/查询失败/);
+ assert.equal(d.querySelector('#ixids').value,'DTS99999');
+ click('close');
+ assert.match(ssoNotice(d).textContent,/SSO 会话已结束/);
+});
+
+test('本地已有单据不消除 SSO 提醒，分批重抓按整次成功数判断，远端失败仍可见',async t=>{
+ const {d,w,click,assigned,ticket}=await page(t,true,undefined,pausedSso,failedSync);
+ assigned.push(...Array.from({length:21},(_,i)=>({...ticket,id:'DTS'+(20000+i)})));
+ click('refresh');await pause();
+ assert.ok(ssoNotice(d));
+ const original=w.fetch,batches=[];
+ w.fetch=(url,opts)=>{
+  if(url!=='/api/issues/fetch')return original(url,opts);
+  const {ids,selectedOnly}=JSON.parse(opts.body);
+  batches.push([ids.length,selectedOnly]);
+  if(batches.length===1)return Response.json({items:assigned.slice(0,20),errors:[]});
+  if(batches.length===2)return Response.json({items:[],errors:[{id:ids[0],message:'查无此单'}]});
+  return failedSync();
+ };
+ d.querySelector('#ixcheckall').click();click('reload');click('pull');await pause();
+ assert.deepEqual(batches,[[20,true],[1,true]]);
+ assert.match(d.querySelector('.iv-collection').textContent,/查无此单/);
+ assert.equal(ssoNotice(d),null);
+ click('refetch');click('pull');await pause();
+ assert.deepEqual(batches[2],[1,true]);
+ assert.ok(d.querySelector('.iv-collection .issue-diagnostic'));
+ assert.match(ssoNotice(d).textContent,/SSO 会话已结束/);
+});
+
+test('同步失败时 SSO 会话过期提示重新登录，登录中和恢复后不提示文件',async t=>{
+ const renew={...pausedSso};
+ const {d,click,syncs}=await page(t,true,undefined,renew,failedSync);
  const notice=()=>d.querySelector('main .ixnote[role=alert]');
  assert.match(notice().textContent,/SSO 会话已结束，DTS 自动刷新已暂停。已保留原 Token。/);
  assert.equal(notice().querySelector('a').textContent,'重新登录 SSO');
@@ -305,9 +380,9 @@ test('SSO 会话过期提示重新登录，保留的 Token 可继续同步，登
  }
  assert.equal(syncs(),1);
 });
-test('已保存的 Token 可独立同步，自动刷新按授权、网络和存储问题显示原因',async t=>{
+test('已保存的 Token 同步失败时，自动刷新按授权、网络和存储问题显示原因',async t=>{
  const renew={enabled:true,problem:'authorization'};
- const {d,click,syncs}=await page(t,true,undefined,renew);
+ const {d,click,syncs}=await page(t,true,undefined,renew,failedSync);
  const message=()=>d.querySelector('main .ixnote[role=alert]')?.textContent;
  assert.match(message(),/SSO 授权不可用，DTS 自动刷新已暂停/);
  assert.equal(syncs(),1);
@@ -644,7 +719,7 @@ test('按号抓取区分其他状态与已忽略，重复抓取不会自动恢�
 });
 
 test('混合抓取成功后列表读取失败，按响应区分开发、已关闭与已忽略，其他节点和撤销单不进待处理且不重发抓取',async t=>{
- const {w,d,click,ticket}=await page(t,true);
+ const {w,d,click,ticket}=await page(t,true,undefined,pausedSso,failedSync);
  const other={...ticket,statusCode:'',developerFix:false};
  const items=[ticket,{...other,id:'DTS22222',status:'关闭',closed:true},{...other,id:'DTS33333',status:'撤销',cancelled:true},
   {...other,id:'DTS44444',status:'待验证'},{...ticket,id:'DTS55555',ignored:true,restoreScope:'mine'}];
@@ -662,6 +737,7 @@ test('混合抓取成功后列表读取失败，按响应区分开发、已关�
  const ids=()=>[...d.querySelectorAll('#ixrows [data-row]')].map(el=>el.dataset.row);
  assert.deepEqual(ids(),[ticket.id]);
  assert.match(d.querySelector('main').textContent,/抓取已完成，列表刷新失败/);
+ assert.equal(ssoNotice(d),null);
  assert.match(d.querySelector('.ixfoot').textContent,/待处理 1 单/);
  assert.match(d.querySelector('.ixfoot').textContent,/已忽略 1 单/);
  assert.match(d.querySelector('.ixfoot').textContent,/其他状态/);
@@ -2343,6 +2419,87 @@ async function moduleTickets(t){
  const submit=async()=>{d.querySelector('#fixForm .primary').click();await pause();};
  return {...ctx,items,runs,submitted,refresh,submit};
 }
+
+async function planLogCase(t,{batch=false}={}){
+ const {w,d,ticket,items,submitted,submit,refresh}=await moduleTickets(t);
+ const env={id:7,name:'容器 02'},services=['网元查询','探测服务'];
+ const environmentLink={...env,state:'matched',type:'CONTAINER'};
+ Object.assign(ticket,{occurredAt:'2026-12-15 10:00:00',environmentLink});
+ if(batch)items.push({...ticket,id:'DTS12346',module:{name:'另一业务',repositories:[]}});
+ const collect='/api/issues/analysis/osmu',logId='3b81fe08-a70a-4402-9462-3151713d9049';
+ const selection={environmentId:7,start:'2026-12-15 09:00:00',end:'2026-12-15 11:00:00'};
+ const target={id:ticket.id,branch:'master',repositories:['ProbeWebsite','IncidentRCA','QueryCommon'],materials:{services}};
+ const original=w.fetch,calls=[],result=Promise.withResolvers(),summary=Promise.withResolvers();
+ const job={...selection,id:logId,environment:env.name,status:'running',items:services.map(service=>({service,state:'running'}))};
+ const log={source:'osmu',service:services[0],environment:env.name,start:selection.start,end:selection.end,summary:'超时 3 次'};
+ const timeout=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===1000?0:ms,...args);
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/analysis/preview')return Response.json({moduleName:'探测',version:'27B',services,
+   available:services,canCollect:true,environmentLink,repositoryEnabled:true,logStatus:'未获取'});
+  if(url==='/api/osmu/environments')return Response.json({items:[env]});
+  if(url===collect||url===collect+'/summary'){
+   calls.push([url,options.method,JSON.parse(options.body)]);
+   if(url===collect)return Response.json({job},{status:202});
+   await summary.promise;
+   return Response.json({logId,log});
+  }
+  if(url==='/api/osmu/jobs/'+logId){
+   const ready=await result.promise;
+   return Response.json({...job,status:'finished',items:services.map((service,i)=>ready&&i===0
+    ?{service,state:'downloaded',summary:log.summary}:{service,state:'failed',message:'采集超时'})});
+  }
+  return original(url,options);
+ };
+ await refresh();
+ if(batch)d.querySelector('#ixcheckall').click();
+ d.querySelector((batch?'#ixbatch':'#ixrows')+' [data-fx=start]').click();await pause();
+ const form=d.querySelector('#fixForm'),generate=form.querySelector('.ixactions .primary');
+ assert.ok(form.querySelector('[data-osmu-collect]'));
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(submitted,[]);
+ return {form,generate,submit,submitted,collect,logId,services,selection,target,calls,result,summary};
+}
+
+test('批量生成先校验每单仓库与分支，后续单据无效时首单也不采集',async t=>{
+ const {form,submit,submitted,calls}=await planLogCase(t,{batch:true});
+ const second=form.querySelector('[data-id="DTS12346"]');
+ second.querySelector('[name=repo]').value='bad/repo';
+ await submit();
+ assert.match(form.querySelector('#fxerr').textContent,/代码仓名称/);
+ second.querySelector('[name=repo]').value='Demo';
+ second.querySelector('[name=branch]').value='release/../feature';
+ await submit();
+ assert.match(form.querySelector('#fxerr').textContent,/目标分支格式/);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(submitted,[]);
+});
+
+test('开始分析只预览，连点生成只采集一次，等摘要就绪再提交服务及日志编号',async t=>{
+ const {form,generate,submitted,collect,logId,services,selection,target,calls,result,summary}=await planLogCase(t);
+ form.elements.note.value='保留兼容性';
+ generate.click();generate.click();await pause();
+ assert.ok(generate.matches(':disabled'));
+ assert.match(generate.textContent,/采集服务日志/);
+ assert.deepEqual(calls,[[collect,'POST',{...target,selection,autoCollect:true}]]);
+ assert.deepEqual(submitted,[]);
+ result.resolve(true);await pause();
+ assert.ok(generate.matches(':disabled'));
+ assert.deepEqual(calls[1],[collect+'/summary','POST',{...target,jobId:logId}]);
+ assert.deepEqual(submitted,[]);
+ summary.resolve();await pause();
+ assert.equal(calls.length,2);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{services,logId}}],note:'保留兼容性',review:true}]);
+});
+
+test('自动采集没有可用摘要仍继续生成，不读取摘要也不携带日志编号',async t=>{
+ const {generate,submitted,collect,selection,target,calls,result}=await planLogCase(t);
+ generate.click();await pause();
+ assert.deepEqual(submitted,[]);
+ result.resolve(false);await pause();
+ assert.deepEqual(calls,[[collect,'POST',{...target,selection,autoCollect:true}]]);
+ assert.deepEqual(submitted,[{items:[target],note:'',review:true}]);
+});
 
 test('按模块带出全部仓库，搜索和看板使用关联仓，提交不混入 MR、全局或旧配置',async t=>{
  const {w,d,click,ticket,refresh,submit,submitted}=await moduleTickets(t);

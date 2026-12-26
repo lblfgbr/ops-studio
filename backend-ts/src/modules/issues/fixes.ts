@@ -24,7 +24,7 @@ import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
-import {applyReview,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {applyReview,checkedEditPath,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
 import {canPublish,checkPublication,commitSubject,commitVerified,metadata,publicationDomain,websiteOutputs,type Checkpoint,type Publication} from './fix-publication.js';
 import {compileDefaults,compileService,saveServiceCommand,serviceCommandSnapshot,validateServiceCommand} from './fix-compile.js';
 import {designSnapshots} from './fix-design.js';
@@ -237,8 +237,28 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   reply.header('Cache-Control','no-store');
   const params=z.object({seq:runId,version:z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int())}).safeParse(req.params);
   if(!params.success)return reply.code(400).send({message:'请核对任务编号和方案版本'});
-  const snapshot=designs.read(params.data.seq,params.data.version);
+  const {seq,version}=params.data;
+  const snapshot=designs.read(seq,version);
   if(!snapshot)return reply.code(404).send({message:'未找到该版本的详细设计'});
+  // The plan and its diff were both built in file-map order, not edit order.
+  // Restore only known paths in this response. Never replay edits or read a checkout.
+  const masked='[路径已脱敏]';
+  if(snapshot.seq===seq&&snapshot.version===version&&snapshot.files.some(file=>file.path===masked)){
+   const run=store.getRecord<Run>(domain,seq);
+   const plan=[run?.plan,run?.previousPlan].find(p=>p?.version===version);
+   if(run?.seq===seq&&plan?.hasDesign&&plan.repo===snapshot.repo&&plan.baseSha===snapshot.baseSha&&
+      plan.files.length===snapshot.files.length&&snapshot.files.every((file,i)=>file.path===masked||file.path===plan.files[i])){
+    snapshot.files.forEach((file,i)=>{
+     const path=plan.files[i];
+     if(file.path!==masked||!file.redacted||file.hunks.length||!path||path.length>260)return;
+     try{
+      if(checkedEditPath(path,i)!==path)return;
+      file.path=path;
+      delete file.redacted;
+     }catch{ /* Leave invalid legacy paths hidden. */ }
+    });
+   }
+  }
   return snapshot;
  });
  app.get(base+'/:seq/input',async(req,reply)=>{

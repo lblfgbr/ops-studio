@@ -9,7 +9,7 @@ import {TaskStore} from '../src/platform/store.js';
 import {discussCode,reviewCode,type Execute} from '../src/modules/issues/fix-code.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 
-const base='/api/issues/runs',path='src/limit.ts';
+const base='/api/issues/runs',path='src/CustomerServiceConfigurationRefreshPermissionValidationController.ts';
 const repositories=['Service','Client'];
 const sha=(repo:string)=>(repo==='Service'?'a':'b').repeat(40);
 const remote=(repo:string)=>'https://szv.codehub.huawei.com/o/'+repo+'.git';
@@ -133,6 +133,28 @@ test('SDD 按方案版本读取合并后的真实差异，切换仓库保留旧�
  await rm(parent,{recursive:true});
  assert.deepEqual(await snapshot(1,'Service'),first);
  assert.deepEqual(await snapshot(2,'Client'),second);
+ // Old snapshots discarded the hunks when the path looked like a long token.
+ const legacy='[路径已脱敏]';
+ const update=store.db.prepare('UPDATE issue_fix_designs SET payload=? WHERE run=? AND version=?');
+ for(const data of [first,second]){
+  const files=[{...data.files[0],path:legacy,redacted:true,hunks:[]}];
+  const payload=JSON.stringify({...data,files});
+  update.run(payload,seq,data.version);
+  const recovered=(await fetchDesign(data.version)).json<Snapshot>();
+  assert.equal(recovered.files[0]?.path,path);
+  assert.equal(Object.hasOwn(recovered.files[0]!,'redacted'),false);
+  assert.deepEqual(recovered.files[0]?.hunks,[]);
+  assert.equal(store.db.prepare('SELECT payload FROM issue_fix_designs WHERE run=? AND version=?').get(seq,data.version)?.payload,payload);
+  for(const change of [{repo:'Other'},{baseSha:'f'.repeat(40)},{version:3},{files:[...files,...files]}]){
+   update.run(JSON.stringify({...data,files,...change}),seq,data.version);
+   assert.equal((await fetchDesign(data.version)).json<Snapshot>().files[0]?.path,legacy);
+  }
+  update.run(payload,seq,data.version);
+ }
+ const saved=store.getRecord<{plan:{files:string[]}}>('issue-fix',seq)!;
+ store.putRecord('issue-fix',seq,{...saved,plan:{...saved.plan,files:['../outside.ts']}});
+ assert.equal((await fetchDesign(2)).json<Snapshot>().files[0]?.path,legacy);
+ store.putRecord('issue-fix',seq,saved);
  const stored=()=>store.db.prepare('SELECT version FROM issue_fix_designs WHERE run=? ORDER BY version').all(seq).map(r=>r.version);
  assert.deepEqual(stored(),[1,2]);
  await post('/remove',{seqs:[seq]});

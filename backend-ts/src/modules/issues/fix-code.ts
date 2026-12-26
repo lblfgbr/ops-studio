@@ -182,7 +182,7 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
  if(typeof corrected==='string')throw new FixError('Agent 重新生成后仍'+corrected+'，请检查模型的结构化输出和输出长度限制');
  return corrected;
 }
-function checkedEditPath(input:string,index:number,repositories?:string[]){
+export function checkedEditPath(input:string,index:number,repositories?:string[]){
  // Keep literal repository paths. No normalization of parent references or Windows aliases.
  const path=input.replaceAll('\\','/').replace(/^\.\//,'');
  const parts=path.split('/');

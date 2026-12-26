@@ -19,13 +19,15 @@
 .ix .ir-table :is(th,td){padding:16px 13px;white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:var(--kc-text);border-color:var(--kc-line)}
 .ix .ir-table th{background:#f6f9f7;color:#5b7267;white-space:nowrap;font-weight:600;padding-block:12px}
 .ix .ir-table :is(th,td):first-child{padding-left:20px}
-.ix .ir-table :is(th,td):last-child{padding-right:20px;white-space:nowrap}
+.ix .ir-table :is(th,td):last-child{padding-right:20px}
+.ix .ir-table th:last-child,.ix .ir-table td.ixops{text-align:right}
 .ix .ir-table th:first-child{width:202px}
 .ix .ir-table th:nth-child(3){width:148px}
 .ix .ir-table th:nth-child(4){width:15%}
 .ix .ir-table th:nth-child(5){width:14%}
 .ix .ir-table th:nth-child(6){width:112px}
-.ix .ir-table th:last-child{width:154px}
+/* 操作区最多 154px，另留左右内边距，窄表保留标题空间。 */
+.ix .ir-table th:last-child{width:min(16cqi,187px)}
 .ix .ir-table .iv-code .ixticket{color:var(--kc-green);text-align:left}
 .ix .ir-table .iv-code .ixpick{flex:none}
 .ix .ir-table td button.ir-title{min-width:0;max-width:100%;overflow-wrap:anywhere;color:var(--kc-text);line-height:1.55;font-weight:600;font-size:14px}
@@ -34,7 +36,7 @@
 .ix .ir-table tr.ixselected td{background:#eef8f4}
 .ix .ir-table small{color:#62776e;margin-top:6px}
 .ix .ir-table small :is(button,a){font-size:12px;color:var(--kc-green);font-weight:500}
-.ix .ir-table .ixops a{margin-right:0;color:var(--kc-green)}
+.ix .ir-table .ixops a{display:inline-block;max-width:100%;text-wrap:balance;margin-right:0;color:var(--kc-green)}
 .ix .ir-table .ixops :is(a,button){font-weight:550}
 .ix .ir-table .ixops [data-fx=plan]{background:var(--kc-pale);padding:7px 11px;border-radius:7px;border:1px solid #dbeadf}
 .ix .ir-table :is(button:not(:disabled),a):hover{text-decoration:underline}
@@ -48,7 +50,7 @@
 @container (max-width:1010px){
  .ix .ir-table table,.ix .ir-table tbody{display:block}
  .ix .ir-table thead{display:none}
- .ix .ir-table tr{display:grid;grid-template-columns:172px minmax(0,1fr) 148px 128px;gap:6px 12px;padding:14px;align-items:center;border-bottom:1px solid var(--kc-line);
+ .ix .ir-table tr{display:grid;grid-template-columns:172px minmax(0,1fr) 148px 154px;gap:6px 12px;padding:14px 20px;align-items:center;border-bottom:1px solid var(--kc-line);
   grid-template-areas:"code title title actions" "dts repo run actions" "status repo run actions"}
  .ix .ir-table tr:last-child{border-bottom:0}
  .ix .ir-table tr:hover{background:#f7faf8}
@@ -65,7 +67,7 @@
  .ix .ir-table tr .ir-empty{grid-column:1/-1}
 }
 @container (max-width:650px){
- .ix .ir-table tr{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px;
+ .ix .ir-table tr{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px 16px;
   grid-template-areas:"code status" "title title" "dts dts" "repo actions" "run actions"}
  .ix .ir-table td:nth-child(6){justify-self:end}
  .ix .ir-table td.ixops{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
