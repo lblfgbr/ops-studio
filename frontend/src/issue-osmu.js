@@ -14,6 +14,8 @@ export function createIssueOsmu({api,request,esc,select}){
   const initial=candidates.length===1?candidates[0]:null;
   const fields={logSource:'osmu',osmuTime:'自定义',osmuFrom:initial?.from||'',osmuTo:initial?.to||''};
   let scope,linkKey,update;
+  const repositoryMode=data=>Array.isArray(data.osmuServices)?
+   (node.closest('.fxitem')?.querySelector('[name=repo]')?'single':'all'):undefined;
   function syncScope(body,data){
    const link=data.environmentLink??ticket.environmentLink;
    const key=JSON.stringify([link?.state,link?.type,link?.id,link?.name,link?.match]);
@@ -21,7 +23,7 @@ export function createIssueOsmu({api,request,esc,select}){
     linkKey=key;
     delete fields.osmuEnv;
    }
-   scope=JSON.stringify([body.branch,[...body.repositories].sort(),data.moduleName,data.version,data.available,
+   scope=JSON.stringify([body.branch,[...body.repositories].sort(),data.moduleName,data.version,repositoryMode(data),data.osmuServices??data.available,
     ticket.title,ticket.detail,ticket.occurredAt,linkKey]);
    if(tasks.get(body.id)?.scope!==scope)tasks.delete(body.id);
    return link;
@@ -29,9 +31,10 @@ export function createIssueOsmu({api,request,esc,select}){
   function defaults(body,data){
    syncScope(body,data);
    const task=tasks.get(body.id);
-   if(!task)return data.available;
-   Object.assign(fields,task.fields);
-   return task.services;
+   if(task)Object.assign(fields,task.fields);
+   // Knowledge filters are independent of the services derived from repositories.
+   if(repositoryMode(data))return data.services||[];
+   return task?.services??data.available;
   }
   function forget(){
    tasks.delete(ticket.id);
@@ -40,7 +43,8 @@ export function createIssueOsmu({api,request,esc,select}){
   function attach(body,data,environments,clear,logMarkup){
    const box=node.querySelector('.ia-osmu'),status=node.querySelector('[data-log-status]');
    const gateway=node.querySelector('[data-gateway]'),source=node.querySelector('[data-evidence=logSource]');
-   const {services}=body.materials;
+   const repositoryScope=repositoryMode(data);
+   const services=repositoryScope?data.osmuServices:body.materials.services;
    const field=(name,label,items)=>`<label>${label}${select(items,fields[name],'data-evidence="'+name+'"')}</label>`;
    if(!gateway)fields.logSource='osmu';
    // The service-specific preview may have a newer association than the ticket list.
@@ -48,7 +52,8 @@ export function createIssueOsmu({api,request,esc,select}){
    const linked=link?.state==='matched'&&link.type==='CONTAINER'&&environments.find(e=>e.id===link.id);
    fields.osmuEnv??=linked?String(linked.id):'';
    if(!environments.some(e=>String(e.id)===fields.osmuEnv))fields.osmuEnv='';
-   box.innerHTML=`<p data-collect-note></p>
+   box.innerHTML=`${repositoryScope&&services.length?`<p data-log-services><b>采集服务</b>　${esc(services.join('、'))}<br>取自本次分析的模块关联仓库，仓库名自动转为小写。</p>`:''}
+   <p data-collect-note></p>
    <p>${linked?'关联环境 · '+esc(linked.name):'请选择本次采集使用的容器环境。'}</p>
    <div class="ia-line ia-log">
     ${field('osmuEnv','容器环境',[['','请选择环境'],...environments.map(e=>[String(e.id),e.name])])}
@@ -90,18 +95,20 @@ export function createIssueOsmu({api,request,esc,select}){
      valid?'将按手动填写的时间段采集。':candidates.length?'单据中有多个时间，请选择发生时间或手动填写起止时间。':'未识别到明确的发生时间，请填写起止时间或选择最近时段。';
     alert.textContent=!environments.length?'未读取到可用的容器环境，可跳过日志继续分析。':
      custom&&start&&end&&!valid?'结束时间须晚于开始时间。':'';
-    missing=!environments.length?'unavailable':!services.length?'services':!fields.osmuEnv?'environment':
+    missing=!environments.length?'unavailable':!services.length?(repositoryScope?'repositories':'services'):
+     services.length>80?'limit':!fields.osmuEnv?'environment':
      !body.branch?'branch':custom&&!valid?'time':'';
     const reason={unavailable:'没有可用的容器环境',services:'未选择服务',environment:'未选择容器环境',
+     repositories:'本次分析范围内没有模块关联仓库',limit:'采集服务超过 80 个',
      branch:'未填写目标分支',time:start&&end?'结束时间须晚于开始时间':'未设置完整采集时段'}[missing];
     collect.disabled=!!missing;
     if(missing)collect.title=reason;
     else collect.removeAttribute('title');
     note.textContent=missing?(missing==='branch'?reason:reason+'，直接生成方案将跳过日志。'):
-     '点击「生成修复方案」时，从 OSMU 自动采集上方勾选的 '+services.length+' 个服务的日志。也可提前采集。';
+     '点击「生成修复方案」时，从 OSMU 自动采集'+(repositoryScope?'以上 ':'上方勾选的 ')+services.length+' 个服务的日志。也可提前采集。';
     collect.textContent='立即采集';
     progress([]);
-    if(!services.length)status.textContent='请先勾选上方服务';
+    if(!repositoryScope&&!services.length)status.textContent='请先勾选上方服务';
    };
    function change(el){
     const name=el.dataset.evidence;
@@ -176,10 +183,10 @@ export function createIssueOsmu({api,request,esc,select}){
     if(!automatic)clear();
     else box.scrollIntoView?.({block:'nearest'});
     const selection={environmentId:Number(fields.osmuEnv),...collectionRange(ranges.indexOf(fields.osmuTime),precise(fields.osmuFrom),precise(fields.osmuTo))};
-    const target={...body,materials:{services}};
-    // Ask the server to recheck inferred defaults. An explicit environment
-    // or service subset uses the original manual selection contract.
-    const inferred=automatic&&linked?.id===selection.environmentId&&JSON.stringify(services)===JSON.stringify(data.available);
+    // The server derives service names again and verifies the current module.
+    const target={...body,materials:{services:body.materials.services},...(repositoryScope?{repositoryScope}:{})};
+    const inferred=automatic&&linked?.id===selection.environmentId&&
+     (!!repositoryScope||JSON.stringify(services)===JSON.stringify(data.available));
     const task={scope,services,target,selection,fields:{...fields},started:request(api+'/osmu','POST',{
      ...target,selection,...(inferred?{autoCollect:true}:{})
     })};
@@ -216,7 +223,7 @@ export function createIssueOsmu({api,request,esc,select}){
     collect.textContent='重新采集';
    }
    return {
-    collect:()=>attempt||(!outcome&&!body.materials.logId&&start(true)),renew,removed,
+    collect:()=>attempt||(!outcome&&!body.materials.logId&&start(true)),renew,removed,repositoryScope,
     result:()=>outcome||(missing&&missing!=='branch'?{logSkip:missing}:undefined)
    };
   }

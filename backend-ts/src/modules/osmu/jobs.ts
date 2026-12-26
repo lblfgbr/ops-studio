@@ -234,9 +234,10 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     active={controller,execution};
     return structuredClone(job);
   }
-  function read(id:string,scope?:string):Job {
+  function read(id:string,...scopes:string[]):Job {
     const record=jobId.safeParse(id).success&&store.getRecord<Stored>(domain,id);
-    if(!record||(scope!==undefined&&record.scope!==scope)||record.job.id!==id)throw error(404,'采集任务不存在');
+    if(!record||record.job.id!==id||scopes.length&&(record.scope===undefined||!scopes.includes(record.scope)))
+      throw error(404,'采集任务不存在');
     return record.job;
   }
   app.addHook('onClose',async()=>{active?.controller.abort();await active?.execution;});

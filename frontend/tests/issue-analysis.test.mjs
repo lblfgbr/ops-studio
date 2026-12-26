@@ -32,10 +32,10 @@ function setup(t,route='analysis'){
   };
   if(path==='/api/knowledge/documents/guide')return {status:'ready',sections:[{text:'<img src=x> 分析指引'}]};
   if(path===api+'/preview'){
-   const available=body.repositories.map(repo=>repo==='AssistantService'?'网元查询':'报告导出');
+   const available=mock.available??body.repositories.map(repo=>repo==='AssistantService'?'网元查询':'报告导出');
    if(mock.preview)await mock.preview;
    return {moduleName:'故障助手',version:'27B',available,services:body.materials?.services??available.slice(0,1),
-    environmentLink:mock.environmentLink,
+    environmentLink:mock.environmentLink,...(mock.osmuServices?{osmuServices:mock.osmuServices}:{}),
     repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:mock.canFetch??true,canCollect:mock.canCollect,canUpload:mock.canUpload,logStatus:'未获取'};
   }
   if(path===api+'/logs'){
@@ -191,11 +191,12 @@ test('分析快照只读展示仓库版本、文档片段和日志，所有外�
 const collect=api+'/osmu';
 const serviceNames=['网元查询','报告导出'];
 const linked=id=>({state:'matched',type:'CONTAINER',id,name:id===1?'容器一':'容器二',match:'名称'});
-async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=true,link=linked(1)}={}){
+async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=true,link=linked(1),osmuServices,available}={}){
  const ctx=setup(t),{mock,root,$,rows,calls,analysis}=ctx;
  Object.assign(rows[0],{occurredAt:occurrence,detail,environmentLink:linked(1)});
  mock.environmentLink=link;
  mock.canCollect=true;mock.canFetch=gateway;
+ if(osmuServices)Object.assign(mock,{canUpload:true,osmuServices,available});
  const polls=[];
  root.ownerDocument.defaultView.setTimeout=fn=>polls.push(fn);
  const open=async(branch='master')=>{
@@ -212,7 +213,7 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
   if(path==='/api/osmu/environments')return {items:mock.environments};
   if(path===collect){
    mock.task={...body.selection,id:logId,environment:mock.environments.find(e=>e.id===body.selection.environmentId).name,status:'queued',
-    items:body.materials.services.map(service=>({service,state:'queued',message:'等待采集'}))};
+    items:(body.repositoryScope?mock.osmuServices:body.materials.services).map(service=>({service,state:'queued',message:'等待采集'}))};
    await mock.start;
    return {job:structuredClone(mock.task)};
   }
@@ -423,6 +424,71 @@ async function skipPlanCollection({analysis,$,requested}){
  assert.equal(requested(collect).length,before);
  await plan;
 }
+
+const repoServices=['assistantservice','assistantweb'];
+test('模块仓库自动采集无需配置补充资料，开始和读取摘要均保留原仓库名及全部仓范围',async t=>{
+ const {analysis,$,requested,choice,finish}=await osmuCase(t,{osmuServices:repoServices,available:[]});
+ assert.equal($('[data-service]'),null);
+ assert.match($('[data-log-services]').textContent,/assistantservice.*assistantweb/s);
+ assert.equal($('[data-osmu-collect]').disabled,false);
+ assert.equal(requested(collect).length,0);
+ const target={id:'DTS12345',branch:'master',repositories:['AssistantService','AssistantWeb'],repositoryScope:'all',materials:{services:[]}};
+ const plan=analysis.collectForPlan($('#fixForm'));await tick();
+ assert.deepEqual(requested(collect)[0].body,{...target,autoCollect:true,
+  selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}});
+ await finish();await plan;
+ assert.deepEqual(requested(collect+'/summary')[0].body,{...target,jobId:logId});
+ assert.deepEqual(choice(),{services:[],logId});
+});
+
+test('补充资料按预览勾选，切换知识服务不改变仓库采集名单或重采已有摘要',async t=>{
+ const ctx=await osmuCase(t,{osmuServices:repoServices}),{$,start,finish,choice,requested}=ctx;
+ assert.deepEqual(choice().services,['网元查询']);
+ await start();
+ assert.equal(requested(collect)[0].body.repositoryScope,'all');
+ assert.deepEqual(requested(collect)[0].body.materials.services,['网元查询']);
+ $('[data-service][value=网元查询]').click();await tick();
+ assert.ok($('[data-log-pending]'));
+ assert.deepEqual(choice().services,[]);
+ await finish();
+ assert.deepEqual(choice(),{services:[],logId});
+ $('[data-service][value=报告导出]').click();await tick();
+ assert.deepEqual(requested(api+'/preview').at(-1).body.materials,{services:['报告导出']});
+ assert.match($('[data-log-services]').textContent,/assistantservice.*assistantweb/s);
+ await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:['报告导出'],logId});
+ assert.equal(requested(collect).length,1);
+ assert.equal(requested(collect+'/summary').length,1);
+});
+
+test('单仓切换只采集预览中的关联仓库，未关联或超限时不会回退到补充资料服务',async t=>{
+ const ctx=await osmuCase(t,{osmuServices:repoServices}),{analysis,$,requested,mock,finish,choice,start,open}=ctx;
+ await start();await finish();
+ assert.equal(choice().logId,logId);
+ const section=$('.fxitem');
+ section.insertAdjacentHTML('afterbegin','<input name="repo" value="AssistantWeb">');
+ mock.osmuServices=['assistantweb'];analysis.refresh(section);
+ const plan=analysis.collectForPlan($('#fixForm'));await tick();
+ assert.equal(choice().logId,undefined);
+ assert.equal(requested(collect).length,2);
+ assert.match($('[data-log-services]').textContent,/assistantweb/);
+ assert.doesNotMatch($('[data-log-services]').textContent,/assistantservice/);
+ await finish(['downloaded']);await plan;
+ for(const path of [collect,collect+'/summary']){
+  const {body}=requested(path).at(-1);
+  assert.equal(body.repositoryScope,'single');
+  assert.deepEqual(body.repositories,['AssistantWeb']);
+ }
+ assert.equal(choice().logId,logId);
+ for(const [names,reason] of [[[],'repositories'],[Array.from({length:81},(_,i)=>'repo'+i),'limit']]){
+  mock.osmuServices=names;await open();
+  assert.ok($('[data-service]:checked'));
+  assert.ok($('[data-osmu-collect]').disabled);
+  await start();await skipPlanCollection(ctx);
+  assert.equal(choice().logSkip,reason);
+ }
+ assert.equal(requested(collect).length,2);
+});
 
 test('生成修复方案才自动采集全部服务，部分成功时等待摘要，已有或已移除的摘要不再重采',async t=>{
  const ctx=await osmuCase(t),{analysis,$,requested,mock,finish,choice,click}=ctx;

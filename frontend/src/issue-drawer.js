@@ -72,7 +72,8 @@ function logReport(input,esc){
  if(source==='gateway'&&included)return badge('success','日志采集 · 成功','已附日志网关摘要');
  if(!items.length){
   if(included)return badge('success','服务日志','已附日志摘要');
-  const missing={environment:'未选择容器环境',services:'未选择服务',time:'未设置有效采集时段',removed:'已移除摘要',unavailable:'日志采集不可用'}[reason];
+  const missing={environment:'未选择容器环境',services:'未选择服务',time:'未设置有效采集时段',
+   repositories:'本次分析范围内没有模块关联仓库',limit:'采集服务超过 80 个',removed:'已移除摘要',unavailable:'日志采集不可用'}[reason];
   return missing?badge('skipped','日志采集 · 已跳过',missing+'，本次分析不含日志'):
    badge('partial','日志采集 · 未确认','本次分析不含日志');
  }

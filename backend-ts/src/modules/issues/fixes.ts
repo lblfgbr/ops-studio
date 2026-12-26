@@ -363,7 +363,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   else if(!r.plan){
    const scope=history.read(r.seq).scope;
    if(scope){
-    info.selection=materials.prepare(info,{id:r.id,branch:r.branch,repositories,materials:{services:scope.services,logId:scope.logId}});
+    info.selection=materials.prepare(info,{id:r.id,branch:r.branch,repositories,repositoryScope:r.repositories?'all':'single',
+     materials:{services:scope.services,logId:scope.logId}});
     if(fingerprint(info.selection)!==scope.fingerprint)throw fail('资料范围已变化，请重新发起分析');
    }
   }
@@ -422,7 +423,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const selected=sources.length===1?sources[0]!.name:'';
    const {materials:choice,...scope}=item;
    if(info.moduleName!==undefined){
-    info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),materials:choice});
+    info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),
+     repositoryScope:'repositories' in item?'all':'single',materials:choice});
     info.collection=materials.collection(info.selection,choice);
    }
    const r:Run={...scope,repo:selected,
