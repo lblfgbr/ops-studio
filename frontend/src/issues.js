@@ -17,6 +17,7 @@ import './issue-design.css';
 import {createIssueDrawer} from './issue-drawer.js';
 import './issue-recognition.css';
 import './issue-analysis.css';
+import './issue-log-upload.css';
 import {createAnalysis} from './issue-analysis.js';
 import {createRecognition} from './issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
@@ -81,7 +82,7 @@ const latestFor=t=>fixRuns.find(r=>r.id===t.id&&!r.superseded);
 const targetFor=t=>issueTarget.current(t,latestFor(t));
 const targetButton=t=>issueTarget.button(targetFor(t),syncing||working(t));
 const moduleRepos=t=>t?.module?.repositories??(fixCards.find(c=>c.name===t?.module?.name)?.repos||[]).map(name=>({name}));
-const analysis=createAnalysis({root,request,esc,context:()=>({rows,cards:fixCards,moduleRepos,targetFor})});
+const analysis=createAnalysis({root,request,esc,icon:kcIcon,context:()=>({rows,cards:fixCards,moduleRepos,targetFor})});
 const repoCount=list=>list?.length?list.length+' 个关联仓':'待选仓库';
 const runRepo=r=>r.repo||repoCount(r.repositories);
 const repoFor=(t,run)=>run?runRepo(run):repoCount(moduleRepos(t));
@@ -1128,9 +1129,11 @@ async function launchFix(form,retry){
   if(form){
    form.querySelector('#fxerr').replaceChildren();
    const submit=form.querySelector('.ixactions .primary');
-   const work=analysis.collectForPlan(form,()=>{submit.textContent='正在采集服务日志…';});
+   const work=analysis.collectForPlan(form,mode=>{
+    submit.textContent=mode==='upload'?'正在处理本地日志…':'正在采集服务日志…';
+   });
    if(work){
-    try{await work;}finally{submit.textContent='生成修复方案';}
+    try{if(await work===false)return;}finally{submit.textContent='生成修复方案';}
     if(!d.open||!form.isConnected)return;
    }
    sections.forEach((section,i)=>{
@@ -1553,7 +1556,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.331 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.332 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

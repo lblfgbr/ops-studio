@@ -36,7 +36,7 @@ function setup(t,route='analysis'){
    if(mock.preview)await mock.preview;
    return {moduleName:'故障助手',version:'27B',available,services:body.materials?.services??available.slice(0,1),
     environmentLink:mock.environmentLink,
-    repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:mock.canFetch??true,canCollect:mock.canCollect,logStatus:'未获取'};
+    repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:mock.canFetch??true,canCollect:mock.canCollect,canUpload:mock.canUpload,logStatus:'未获取'};
   }
   if(path===api+'/logs'){
    if(mock.pending)await mock.pending;
@@ -517,6 +517,32 @@ test('批量生成修复方案逐单采集，第一单全失败不阻塞第二�
  await skipPlanCollection(ctx);
 });
 
+test('批量生成时切换本地上传，等待已开始的手动采集再采集另一单，两单只带各自的摘要',async t=>{
+ const {analysis,$,rows,requested,finish,mock}=await osmuCase(t);
+ const uploadId='0ce41af2-c829-4d7f-b6c0-4b00ab8ad51e',job=mock.job;
+ mock.canUpload=true;
+ mock.job=(path,body)=>path===api+'/upload'?
+  {logId:uploadId,log:{source:'upload',files:1,skipped:0,summary:'ERROR 1 行'}}:job(path,body);
+ Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
+ const form=$('#fixForm'),w=form.ownerDocument.defaultView;
+ form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
+ await analysis.prepare(form,rows);
+ const [first,second]=form.querySelectorAll('.fxitem');
+ second.querySelector('[data-osmu-collect]').click();await tick();
+ second.querySelector('[data-log-mode=upload]').click();
+ const files=second.querySelector('[data-log-files=files]');
+ Object.defineProperty(files,'files',{value:[new w.File(['ERROR'],'test.log')]});
+ files.dispatchEvent(new w.Event('change',{bubbles:true}));
+ const plan=analysis.collectForPlan(form);await tick();
+ assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[1].id]);
+ await finish();
+ assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[1].id,rows[0].id]);
+ await finish();await plan;
+ assert.equal(requested(api+'/upload').length,1);
+ assert.deepEqual(analysis.choice(first),{services:serviceNames,logId});
+ assert.deepEqual(analysis.choice(second),{services:serviceNames,logId:uploadId});
+});
+
 test('已手动采集失败时生成修复方案不会重试，分析可不带摘要继续',async t=>{
  const ctx=await osmuCase(t);
  await ctx.start();await ctx.finish(['failed','failed']);
@@ -575,4 +601,55 @@ test('生成时等待手动网关请求，选择网关不会自动调用 OSMU',a
  assert.equal(choice().logId,logId);
  assert.equal(requested(collect).length,0);
  assert.equal(requested(api+'/logs').length,1);
+});
+
+test('立即采集后切换本地日志不串用凭据，切回后复用，显式移除不再重采',async t=>{
+ const ctx=await osmuCase(t),{mock,open,start,finish,$,choice,click,requested}=ctx;
+ mock.canUpload=true;await open();
+ const btn=$('[data-osmu-collect]');
+ assert.equal(btn.textContent,'立即采集');
+ await start();
+ assert.equal(btn.getAttribute('aria-busy'),'true');
+ await finish();
+ assert.equal(btn.hasAttribute('aria-busy'),false);
+ assert.equal(btn.textContent,'重新采集');
+ $('[data-log-mode=upload]').click();
+ assert.ok($('[data-summary]').hidden);
+ assert.deepEqual(choice(),{services:serviceNames});
+ $('[data-log-mode=osmu]').click();
+ assert.equal($('[data-summary]').hidden,false);
+ await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:serviceNames,logId});
+ await click('clear');
+ await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:serviceNames,logSkip:'removed'});
+ assert.equal(requested(collect).length,1);
+});
+
+test('日志采集时段、服务、网络和中断分别记录，未确认的结果不伪装成功或失败',async t=>{
+ const ctx=await osmuCase(t),{mock,rows,open,choice,start,finish,poll,$}=ctx;
+ mock.canUpload=true;rows[0].occurredAt='';await open();
+ assert.equal(choice().logSkip,'time');
+ assert.match($('[data-osmu-collect]').title,/时段/);
+ for(const el of serviceNames){$('[data-service][value='+el+']').click();await tick();}
+ assert.equal(choice().logSkip,'services');
+ rows[0].occurredAt='2026-12-15 00:15:45';await open();
+ mock.pollError=true;await start();await poll();
+ assert.equal(choice().logSkip,'unknown');
+ mock.pollError=false;await start();await finish(['failed','failed'],'interrupted');
+ assert.deepEqual(choice(),{services:serviceNames,osmuJobId:logId});
+ mock.canCollect=false;await open();
+ assert.equal(choice().logSkip,'unavailable');
+ assert.ok($('[data-log-mode=upload]'));
+ assert.equal($('[data-gateway]'),null);
+});
+
+test('本地上传的已存摘要展示统计结果，不显示网关或 OSMU 专属字段',t=>{
+ const {analysis,root}=setup(t);
+ root.innerHTML=analysis.snapshot({repositories:[],knowledge:[],services:[],log:{
+  source:'upload',files:2,skipped:1,summary:'ERROR 3 行 <img src=x>'
+ }},'master');
+ assert.match(root.textContent,/本地日志.*已处理 2 个文件.*跳过 1 个文件.*ERROR 3 行/);
+ assert.doesNotMatch(root.textContent,/undefined|故障前后/);
+ assert.equal(root.querySelector('img'),null);
 });

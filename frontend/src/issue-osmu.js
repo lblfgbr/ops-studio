@@ -48,18 +48,19 @@ export function createIssueOsmu({api,request,esc,select}){
    const linked=link?.state==='matched'&&link.type==='CONTAINER'&&environments.find(e=>e.id===link.id);
    fields.osmuEnv??=linked?String(linked.id):'';
    if(!environments.some(e=>String(e.id)===fields.osmuEnv))fields.osmuEnv='';
-   box.innerHTML=`<p>${linked?'关联环境 · '+esc(linked.name):'请选择本次采集使用的容器环境。'}</p>
+   box.innerHTML=`<p data-collect-note></p>
+   <p>${linked?'关联环境 · '+esc(linked.name):'请选择本次采集使用的容器环境。'}</p>
    <div class="ia-line ia-log">
     ${field('osmuEnv','容器环境',[['','请选择环境'],...environments.map(e=>[String(e.id),e.name])])}
     ${field('osmuTime','时间段',ranges.map(v=>[v,v]))}
-    <button type="button" class="kc-btn" data-osmu-collect>按服务列表采集</button>
+    <button type="button" class="kc-btn" data-osmu-collect>立即采集</button>
    </div>
    <div data-custom>
     <p class="ia-incident" role="status"></p>
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
     <div class="ia-line ia-log ia-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo"></label></div>
    </div>
-   <p>点击“生成修复方案”后自动采集，已有摘要会直接使用。按管理面时间采集。最近时段按北京时间计算。${collectionNotice}分析只使用脱敏摘要。</p>
+   <p>已有摘要会直接使用。自定义时段按管理面时间，最近时段按北京时间。${collectionNotice}分析只使用脱敏摘要。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
    const collect=box.querySelector('[data-osmu-collect]'),alert=box.querySelector('[role=alert]');
    const input=name=>box.querySelector('[data-evidence='+name+']');
@@ -72,10 +73,15 @@ export function createIssueOsmu({api,request,esc,select}){
     box.querySelector('[data-progress]').innerHTML=items.map(item=>
      `<div class="ia-step" data-state="${item.state}"><b>${esc(item.service)}</b><span>${steps[item.state]}</span>${item.message?'<small>'+esc(item.message)+'</small>':''}</div>`).join('');
    }
-   let attempt,receipt;
+   const note=box.querySelector('[data-collect-note]');
+   let attempt,receipt,outcome,missing;
    update=()=>{
-    box.hidden=fields.logSource!=='osmu';
-    if(gateway)gateway.hidden=!box.hidden;
+    attempt=receipt=outcome=undefined;
+    collect.removeAttribute('aria-busy');
+    if(gateway){
+     box.hidden=fields.logSource!=='osmu';
+     gateway.hidden=!box.hidden;
+    }
     const custom=fields.osmuTime==='自定义',date=chosen();
     const start=precise(fields.osmuFrom),end=precise(fields.osmuTo),valid=start&&end&&start<end;
     box.querySelector('[data-custom]').hidden=!custom;
@@ -84,15 +90,22 @@ export function createIssueOsmu({api,request,esc,select}){
      valid?'将按手动填写的时间段采集。':candidates.length?'单据中有多个时间，请选择发生时间或手动填写起止时间。':'未识别到明确的发生时间，请填写起止时间或选择最近时段。';
     alert.textContent=!environments.length?'未读取到可用的容器环境，可跳过日志继续分析。':
      custom&&start&&end&&!valid?'结束时间须晚于开始时间。':'';
-    collect.disabled=!fields.osmuEnv||!services.length||!body.branch||custom&&!valid;
-    collect.textContent='按服务列表采集';
+    missing=!environments.length?'unavailable':!services.length?'services':!fields.osmuEnv?'environment':
+     !body.branch?'branch':custom&&!valid?'time':'';
+    const reason={unavailable:'没有可用的容器环境',services:'未选择服务',environment:'未选择容器环境',
+     branch:'未填写目标分支',time:start&&end?'结束时间须晚于开始时间':'未设置完整采集时段'}[missing];
+    collect.disabled=!!missing;
+    if(missing)collect.title=reason;
+    else collect.removeAttribute('title');
+    note.textContent=missing?(missing==='branch'?reason:reason+'，直接生成方案将跳过日志。'):
+     '点击「生成修复方案」时，从 OSMU 自动采集上方勾选的 '+services.length+' 个服务的日志。也可提前采集。';
+    collect.textContent='立即采集';
     progress([]);
     if(!services.length)status.textContent='请先勾选上方服务';
    };
    function change(el){
     const name=el.dataset.evidence;
     if(!name||fields[name]===el.value)return;
-    attempt=undefined;
     fields[name]=el.value;
     if(name==='osmuCandidate'){
      const date=chosen();
@@ -108,8 +121,15 @@ export function createIssueOsmu({api,request,esc,select}){
    const current=task=>box.isConnected&&(box.closest('dialog')?.open??true)&&tasks.get(ticket.id)===task;
    async function observe(task){
     const {target,selection}=task;
-    const done=()=>{delete node.dataset.logPending;collect.disabled=false;collect.textContent='重新采集';};
-    node.dataset.logPending='';collect.disabled=true;
+    const done=()=>{
+     delete node.dataset.logPending;
+     collect.removeAttribute('aria-busy');
+     collect.disabled=false;collect.textContent='重新采集';
+     note.textContent=body.materials.logId?'本次分析将使用下方可用的摘要。':'未获取摘要，生成方案时不会自动重采。';
+    };
+    outcome={logSkip:'unknown'};
+    node.dataset.logPending='';collect.disabled=true;collect.setAttribute('aria-busy','true');
+    note.textContent='正在从 OSMU 采集日志。';
     status.textContent='正在采集服务日志…';collect.textContent='采集中…';
     try{
      const {job:started}=await task.started;
@@ -121,6 +141,8 @@ export function createIssueOsmu({api,request,esc,select}){
       }
       task.latest=job;
       progress(job.items);
+      // Only refer to a validated terminal job. The server derives each service's outcome.
+      if(job.status==='interrupted'||job.status==='finished')outcome={osmuJobId:job.id};
       if(job.status==='interrupted'){status.textContent='采集已中断，可继续分析';break;}
       if(job.status==='finished'){
        const ready=job.items.filter(item=>item.state==='downloaded'&&item.summary).length;
@@ -181,13 +203,22 @@ export function createIssueOsmu({api,request,esc,select}){
      receipt={target,jobId,logId,at:Date.now()};
     }catch(e){
      delete body.materials.logId;
+     note.textContent='摘要已失效，生成方案时不会自动重采。';
      node.querySelector('[data-summary]').replaceChildren();
      alert.textContent=e.message;status.textContent='未获取摘要，可继续分析';
     }
    }
    // A failed attempt or a deliberately removed summary counts too.
    // Only a new scope or an explicit retry starts another job.
-   return {collect:()=>attempt||(!body.materials.logId&&start(true)),renew};
+   function removed(){
+    outcome={logSkip:'removed'};
+    note.textContent='摘要已移除。如需使用日志，请先重新采集。';
+    collect.textContent='重新采集';
+   }
+   return {
+    collect:()=>attempt||(!outcome&&!body.materials.logId&&start(true)),renew,removed,
+    result:()=>outcome||(missing&&missing!=='branch'?{logSkip:missing}:undefined)
+   };
   }
   return {defaults,forget,attach,pending:()=>tasks.has(ticket.id)};
  };

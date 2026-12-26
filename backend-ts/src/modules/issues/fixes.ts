@@ -21,7 +21,7 @@ import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
 import {remoteBases,reviewReads,type ReviewScope} from './fix-remote.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
-import {analysisRoutes,materialChoice,type Materials} from './analysis.js';
+import {analysisRoutes,materialChoice,type LogCollection,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
 import {applyReview,checkedEditPath,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
@@ -95,7 +95,8 @@ const analysisInput=z.object({
  images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
 export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
-type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
+type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;collection?:LogCollection|undefined;
+ selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Round={
  run:Run;controller:AbortController;restore:string;intent?:'stopped';done?:Promise<void>;reply?:string;
  inbox?:ReturnType<typeof discussionInbox>;
@@ -140,7 +141,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const all=()=>store.records<Run>(domain);
  const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
  const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
-  ...analysisInput.parse({...info,note:r.note}),materials:info.materials,agent:info.agent
+  ...analysisInput.parse({...info,note:r.note}),materials:info.materials,agent:info.agent,collection:info.collection
  },r.created);
  const execution=()=>store.getRecord<{config:{workspaceRoot?:string;username?:unknown}}>('auto-ut-report-config','main')?.config;
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
@@ -267,7 +268,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(!params.success)return reply.code(400).send({message:'请核对任务编号'});
   const {seq}=params.data;
   if(!store.getRecord<Run>(domain,seq))return reply.code(404).send({message:'解决任务记录不存在，请刷新后重试'});
-  const record=store.getRecord<z.infer<typeof analysisInput>&{materials?:Materials;agent?:AgentPreview}>(inputDomain,seq);
+  const record=store.getRecord<z.infer<typeof analysisInput>&{materials?:Materials;agent?:AgentPreview;collection?:LogCollection}>(inputDomain,seq);
   const {agent,...snapshot}=record??{};
   return {input:record?snapshot:null,...(req.headers['x-ops-agent-input']==='1'?{agent:agent??null}:{})};
  });
@@ -308,12 +309,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(r.source!==repairBranch(r))throw fail('工号或修复分支规则已变化，请删除旧方案后重新分析');
  }
  function reviewInput(r:Run){
-  const snapshot=store.getRecord<{materials?:Materials;images?:FixInput['images']}>(inputDomain,r.seq);
+  const snapshot=store.getRecord<{materials?:Materials;images?:FixInput['images'];collection?:LogCollection}>(inputDomain,r.seq);
   const info:WorkInput=read(r.id,{...r,hasMaterials:!!snapshot?.materials});
   // A new review paused before collection is not a legacy plan. Keep the
   // same ticket context that was signed on launch, without the old full KB.
   if(!r.plan&&r.discussionTurn)delete info.legacyContext;
   if(snapshot?.materials)info.materials=snapshot.materials;
+  info.collection=snapshot?.collection;
   // A revision keeps its original preview IDs, even if the ticket was fetched again.
   if(snapshot)info.images=snapshot.images;
   if(r.recognitionStamp&&info.recognitionStamp&&r.recognitionStamp!==info.recognitionStamp)
@@ -419,7 +421,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const sources=resolveSources(store,info.dependencies,item);
    const selected=sources.length===1?sources[0]!.name:'';
    const {materials:choice,...scope}=item;
-   if(info.moduleName!==undefined)info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),materials:choice});
+   if(info.moduleName!==undefined){
+    info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),materials:choice});
+    info.collection=materials.collection(info.selection,choice);
+   }
    const r:Run={...scope,repo:selected,
     ...(info.suggestedBranch?{suggestedBranch:info.suggestedBranch}:{}),
     ...(info.activeVersion===undefined?{}:{activeVersion:info.activeVersion}),

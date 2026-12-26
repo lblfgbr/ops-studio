@@ -34,7 +34,7 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  app.decorate('osmu',osmu);
  const link=(id:number):EnvironmentLink=>({state:'matched',match:'手动关联',name:'示例',type:'CONTAINER',id});
  const moduleName='示例模块',ticket={moduleName,environmentLink:link(1),occurredAt:'2026-01-02 03:40:00',versionCode:'27B',title:'异常',dependencies:[{name:'Probe'},{name:'Portal'}]};
- const {prepare,collect}=analysisRoutes(app,store,()=>ticket,new AbortController().signal,{logs:undefined});
+ const {prepare,collection,collect}=analysisRoutes(app,store,()=>ticket,new AbortController().signal,{logs:undefined});
  const api='/api/issues/analysis';
  const post=(url:string,body:object)=>app.inject({url:api+url,method:'POST',payload:body});
  const put=(url:string,body:object)=>app.inject({url:api+url,method:'PUT',payload:body});
@@ -81,8 +81,24 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  assert.match(log.summary,/ERROR/);
  const choice={...item,materials:{services,logId}};
  assert.deepEqual((await collect(prepare(ticket,choice))).log,log);
+ const items=[
+  {service:'portal-js',state:'skipped',included:false},
+  {service:'service-js',state:'downloaded',included:true},
+  {service:'missing',state:'failed',included:false}
+ ];
+ assert.deepEqual(collection(prepare(ticket,choice),choice.materials),{source:'osmu',included:true,items});
+ const outcome={services,osmuJobId:jobId};
+ const noReceipt=prepare(ticket,{...item,materials:outcome});
+ assert.equal(noReceipt.log,undefined);
+ assert.deepEqual(collection(noReceipt,outcome),{source:'osmu',included:false,items:items.map(i=>({...i,included:false}))});
+ const unknown={source:'osmu',included:false,reason:'unknown'};
+ for(const change of [{id:'DTS99999'},{branch:'other'},{repositories:['Probe','Portal','Extra']}]){
+  const other=prepare(ticket,{...item,...change,materials:outcome});
+  assert.deepEqual(collection(other,outcome),unknown);
+ }
  assert.throws(()=>prepare(ticket,{...choice,branch:'other'}),/分析范围/);
  ticket.environmentLink=link(2);
+ assert.deepEqual(collection(prepare(ticket,{...item,materials:outcome}),outcome),unknown);
  assert.equal((await post('/osmu/summary',summary)).statusCode,404);
  assert.throws(()=>prepare(ticket,choice),/分析范围/);
  assert.throws(()=>prepare({...ticket,environmentLink:{state:'missing'}},choice),/分析范围/);
@@ -92,12 +108,16 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  const empty=await start({...none,selection});
  assert.equal((await post('/osmu/summary',{...none,jobId:empty})).statusCode,409);
  assert.equal((await collect(prepare(ticket,none))).log,undefined);
+ const skipped={...none.materials,osmuJobId:empty};
+ assert.deepEqual(collection(prepare(ticket,{...none,materials:skipped}),skipped),{source:'osmu',included:false,items:[items[0]]});
  const removed=await start(request);
  const receipt=await post('/osmu/summary',{...item,jobId:removed});
  assert.equal(receipt.statusCode,200);
  const expired={...item,materials:{services,logId:receipt.json().logId}};
  assert.ok(prepare(ticket,expired).log);
  assert.equal((await app.inject({method:'DELETE',url:'/api/osmu/jobs/'+removed})).statusCode,204);
+ const lost={services,osmuJobId:removed};
+ assert.deepEqual(collection(prepare(ticket,{...item,materials:lost}),lost),unknown);
  assert.equal((await post('/osmu/summary',{...item,jobId:removed})).statusCode,404);
  assert.throws(()=>prepare(ticket,expired),/日志摘要已过期/);
  assert.deepEqual(prepare(ticket,choice).log,log);

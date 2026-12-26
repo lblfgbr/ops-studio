@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {backup} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
+import multipart from '@fastify/multipart';
 import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
 import {runProcess,type PiKnowledgeEnv,type ProcessResult} from '../src/infrastructure/process.js';
@@ -1380,6 +1381,73 @@ test('分析资料按启动时的提交采集，调整复用原始快照，审�
  assert.equal(store.getRecord('issue-fix-input',first.seq),undefined);
 });
 
+test('手工问题单无采集环境和关联服务也可上传多份日志，方案只使用统计摘要，调整时沿用原结果',async t=>{
+ const prompts:string[]=[];
+ const {app,post,wait,mr,store}=await fixture(t,undefined,{local:true},{moduleName:'故障助手',versionCode:'27B',prompts});
+ await app.register(multipart);
+ const {id,repo,branch}=localItem,form=new FormData();
+ form.append('target',JSON.stringify({id,branch,repositories:[repo],materials:{services:[]}}));
+ form.append('files',new Blob(['ERROR private-service-token timeout']),'private-system.log');
+ form.append('files',new Blob(['INFO ready']),'private-worker.txt');
+ form.append('files',new Blob(['\x00binary']),'private-invalid.log');
+ const body=new Response(form);
+ const response=await app.inject({method:'POST',url:'/api/issues/analysis/upload',
+  headers:{'content-type':body.headers.get('content-type')!},payload:Buffer.from(await body.arrayBuffer())});
+ assert.equal(response.statusCode,200,response.body);
+ const {logId,log}=response.json<{logId:string;log:{summary:string}}>();
+ assert.match(log.summary,/ERROR 1 行.*超时 1 行/);
+ const start=await post('',{items:[{id,repo,branch,materials:{services:[],logId}}],review:true});
+ assert.equal(start.statusCode,200,start.body);
+ const seq=start.json<{ids:[string]}>().ids[0];
+ const expected={source:'upload',included:true,files:2,skipped:1};
+ const input=async()=>(await app.inject(base+'/'+seq+'/input')).json().input;
+ assert.deepEqual((await input()).collection,expected);
+ const first=await wait(seq);
+ assert.equal(first.state,'待确认',first.message);
+ assert.deepEqual((await input()).materials.log,log);
+ store.deleteRecord('issue-analysis-log',logId);
+ assert.equal((await post('/'+seq+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ assert.equal((await wait(seq)).plan?.version,2);
+ assert.deepEqual((await input()).collection,expected);
+ assert.equal(prompts.length,2);
+ for(const prompt of prompts)assert.ok(prompt.includes(log.summary));
+ assert.doesNotMatch(JSON.stringify([response.body,prompts,mr.events,await input()]),/private-(?:service-token|worker|system|invalid)/);
+});
+
+test('任务提交时冻结无摘要的采集结果，调整方案保留快照，不传入模型或轮询列表',async t=>{
+ const services=['demo-js','other-js'],osmuJobId=randomUUID(),repo='Other';
+ let reads=0;
+ const data:AnalysisFixture={moduleName:'故障助手',versionCode:'27B',prompts:[],osmu:{
+  available:()=>[{id:1,name:'测试',url:'https://example.test'}],
+  read:id=>{
+   if(++reads>1)throw Error('采集记录已删除');
+   return {id,environmentId:1,environment:'测试',start:'2026-01-01 11:30:00',end:'2026-01-01 12:30:00',
+    createdAt:new Date().toISOString(),status:'interrupted',items:[
+     {service:'demo-js',state:'downloaded',message:'仅原包下载'},
+     {service:'other-js',state:'failed',message:'private-osmu-error'}
+    ]};
+  }
+ }};
+ const {app,post,wait,store}=await fixture(t,undefined,{},data);
+ store.putRecord('issue-analysis-links',data.moduleName,{moduleName:data.moduleName,
+  scopes:services.map(service=>({service,repositories:[repo],documents:[],folders:[]}))});
+ const start=await post('',{items:[{...item,repo,materials:{services,osmuJobId}}],review:true});
+ assert.equal(start.statusCode,200,start.body);
+ const seq=start.json<{ids:[string]}>().ids[0];
+ const expected={source:'osmu',included:false,reason:'interrupted',items:[
+  {service:'demo-js',state:'downloaded',included:false},{service:'other-js',state:'failed',included:false}
+ ]};
+ const input=async()=>(await app.inject(base+'/'+seq+'/input')).json().input;
+ assert.deepEqual((await input()).collection,expected);
+ assert.equal((await wait(seq)).state,'待确认');
+ assert.equal((await input()).materials.log,undefined);
+ assert.equal((await post('/'+seq+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ assert.equal((await wait(seq)).plan?.version,2);
+ assert.deepEqual((await input()).collection,expected);
+ assert.equal(reads,1);
+ assert.doesNotMatch(data.prompts.join('')+(await app.inject(base)).body,/private-osmu-error|osmuJobId|interrupted|downloaded/);
+});
+
 for(const change of ['发生时间','关联环境'])for(const action of ['revise','approve']){
  test('OSMU 日志已停用或'+change+'已变更时，不复用旧摘要 '+action,async t=>{
   const service='demo-js',occurredAt='2026-01-01 12:00:00',summary='ERROR 1 行';
@@ -1401,6 +1469,9 @@ for(const change of ['发生时间','关联环境'])for(const action of ['revise
   const seq=start.json<{ids:[string]}>().ids[0],first=await wait(seq);
   assert.equal(first.state,'待确认',first.message);
   assert.ok(data.prompts[0]?.includes(summary));
+  assert.deepEqual((await app.inject(base+'/'+seq+'/input')).json().input.collection,{
+   source:'osmu',included:true,items:[{service,state:'downloaded',included:true}]
+  });
   const changeLogs=(logs:boolean)=>app.inject({method:'PUT',url:api,payload:{repository:true,knowledge:true,logs}});
   const submit=()=>post('/'+seq+'/'+action,action==='revise'?{version:1,note:'改为 3'}:{version:1});
   assert.equal((await changeLogs(false)).statusCode,200);

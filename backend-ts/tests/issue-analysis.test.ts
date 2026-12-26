@@ -16,10 +16,10 @@ function fixture(t:TestContext,overrides:Partial<AnalysisProviders>={}){
  const app=Fastify(),store=new TaskStore(':memory:'),controller=new AbortController();
  t.after(async()=>{controller.abort();await app.close();store.close();});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
- const {prepare,collect,checkRevision,followUp}=analysisRoutes(app,store,()=>ticket,controller.signal,{logs:undefined,...overrides});
+ const {prepare,collection,collect,checkRevision,followUp}=analysisRoutes(app,store,()=>ticket,controller.signal,{logs:undefined,...overrides});
  const post=(route:string,body:object)=>app.inject({url:api+route,method:'POST',payload:body});
  const put=(route:string,body:object)=>app.inject({url:api+route,method:'PUT',payload:body});
- return {app,store,prepare,collect,post,put,checkRevision,followUp};
+ return {app,store,prepare,collection,collect,post,put,checkRevision,followUp};
 }
 test('知识中心按模块、关联仓库、服务、版本隔离，目录含子目录，去重且只取就绪文档',async t=>{
  const previous=process.env.OPS_RAG_KEYWORD_ONLY;
@@ -79,7 +79,7 @@ test('预览不会拉取仓库或自动请求日志，停用的能力不执行�
  assert.equal((await put('',{repository:true,knowledge:true,logs:false,url:'https://invalid'})).statusCode,400);
 });
 test('按单显式获取聚合日志，摘要引用校验服务、单号、分支、仓库和有效期，拒绝自带正文',async t=>{
- const {post,put,prepare,collect,store}=fixture(t,{logs:async query=>{
+ const {post,put,prepare,collection,collect,store}=fixture(t,{logs:async query=>{
   assert.deepEqual(query,{...selection,id:item.id,branch:item.branch,moduleName});
   return {total:11,errors:3,timeouts:1,p95Ms:6600};
  }});
@@ -93,6 +93,7 @@ test('按单显式获取聚合日志，摘要引用校验服务、单号、分�
  assert.match(log.summary,/超时 1 次.*6600/);
  const choice={...item,materials:{services:[service],logId}};
  assert.deepEqual((await collect(prepare(ticket,choice))).log,log);
+ assert.deepEqual(collection(prepare(ticket,choice),choice.materials),{source:'gateway',included:true});
  for(const change of [{id:'DTS99999'},{branch:'other'},{repositories:['Query']},{materials:{services:[],logId}}]){
   assert.throws(()=>prepare(ticket,{...choice,...change}),/重新获取/);
  }
@@ -102,6 +103,22 @@ test('按单显式获取聚合日志，摘要引用校验服务、单号、分�
  store.deleteRecord('auto-ut-report-config','main');
  store.putRecord('issue-analysis-log',logId,{...store.getRecord<object>('issue-analysis-log',logId),expires:0});
  assert.throws(()=>prepare(ticket,choice),/过期/);
+});
+test('采集结果只能提供一种引用或跳过原因，不能上传自报成功或服务状态',async t=>{
+ const {post,prepare,collection}=fixture(t);
+ const logId=randomUUID(),osmuJobId=randomUUID(),logSkip='unknown';
+ for(const materials of [{logId,osmuJobId},{logId,logSkip},{osmuJobId,logSkip},{logSkip:'downloaded'},{logSkip:'disabled'},
+  {logSkip:'removed',included:true},{items:[{service,state:'downloaded'}]}]){
+  assert.equal((await post('/preview',{...item,materials})).statusCode,400);
+ }
+ assert.equal(collection(prepare(ticket,item),undefined),undefined);
+ for(const reason of ['environment','services','time','removed','unavailable','unknown'] as const){
+  const materials={logSkip:reason};
+  assert.equal((await post('/preview',{...item,materials})).statusCode,200);
+  const plan=prepare(ticket,{...item,materials});
+  assert.deepEqual(collection(plan,materials),{source:'osmu',included:false,reason});
+  assert.equal(plan.log,undefined);
+ }
 });
 test('日志网关只接受受控 HTTPS 地址与数字，不返回上游错误或原文',async t=>{
  const env={...process.env};

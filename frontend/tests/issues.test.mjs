@@ -2436,7 +2436,7 @@ async function planLogCase(t,{batch=false}={}){
  w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===1000?0:ms,...args);
  w.fetch=async(url,options)=>{
   if(url==='/api/issues/analysis/preview')return Response.json({moduleName:'探测',version:'27B',services,
-   available:services,canCollect:true,environmentLink,repositoryEnabled:true,logStatus:'未获取'});
+   available:services,canCollect:true,canFetch:true,canUpload:true,environmentLink,repositoryEnabled:true,logStatus:'未获取'});
   if(url==='/api/osmu/environments')return Response.json({items:[env]});
   if(url===collect||url===collect+'/summary'){
    calls.push([url,options.method,JSON.parse(options.body)]);
@@ -2458,7 +2458,7 @@ async function planLogCase(t,{batch=false}={}){
  assert.ok(form.querySelector('[data-osmu-collect]'));
  assert.deepEqual(calls,[]);
  assert.deepEqual(submitted,[]);
- return {form,generate,submit,submitted,collect,logId,services,selection,target,calls,result,summary};
+ return {w,form,generate,submit,submitted,collect,logId,services,selection,target,calls,result,summary};
 }
 
 test('批量生成先校验每单仓库与分支，后续单据无效时首单也不采集',async t=>{
@@ -2492,13 +2492,75 @@ test('开始分析只预览，连点生成只采集一次，等摘要就绪再�
  assert.deepEqual(submitted,[{items:[{...target,materials:{services,logId}}],note:'保留兼容性',review:true}]);
 });
 
-test('自动采集没有可用摘要仍继续生成，不读取摘要也不携带日志编号',async t=>{
- const {generate,submitted,collect,selection,target,calls,result}=await planLogCase(t);
+test('自动采集没有可用摘要仍继续生成，仅带采集任务编号供后端核对，不携带摘要凭据',async t=>{
+ const {generate,submitted,collect,selection,target,calls,result,logId}=await planLogCase(t);
  generate.click();await pause();
  assert.deepEqual(submitted,[]);
  result.resolve(false);await pause();
  assert.deepEqual(calls,[[collect,'POST',{...target,selection,autoCollect:true}]]);
- assert.deepEqual(submitted,[{items:[target],note:'',review:true}]);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{...target.materials,osmuJobId:logId}}],note:'',review:true}]);
+});
+
+test('生成方案只显示自动采集和本地上传，缺环境提交跳过原因，悬停不发起请求',async t=>{
+ const {w,form,target,submitted,submit,calls}=await planLogCase(t);
+ const modes=[...form.querySelectorAll('[data-log-mode]')];
+ assert.deepEqual(modes.map(btn=>btn.textContent),['自动采集','上传本地日志']);
+ assert.equal(modes[0].getAttribute('aria-pressed'),'true');
+ assert.equal(form.querySelector('[data-evidence=logSource],[data-gateway]'),null);
+ const env=form.querySelector('[data-evidence=osmuEnv]'),collect=form.querySelector('[data-osmu-collect]');
+ env.value='';env.dispatchEvent(new w.Event('change',{bubbles:true}));
+ assert.ok(collect.disabled);
+ assert.equal(collect.title,'未选择容器环境');
+ assert.equal(collect.hasAttribute('aria-busy'),false);
+ collect.dispatchEvent(new w.MouseEvent('mouseover',{bubbles:true}));
+ await submit();
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{...target.materials,logSkip:'environment'}}],note:'',review:true}]);
+});
+
+test('本地日志在生成时才上传，空选择和上传失败不提交，重试只传日志回执',async t=>{
+ const {w,form,submit,submitted,generate,calls,target,logId}=await planLogCase(t);
+ const original=w.fetch,uploads=[],result=Promise.withResolvers();
+ w.fetch=async(url,options)=>{
+  if(url!=='/api/issues/analysis/upload')return original(url,options);
+  uploads.push(options.body);
+  if(uploads.length===1)return Response.json({message:'没有可用的日志'},{status:400});
+  await result.promise;
+  return Response.json({logId,log:{source:'upload',files:1,skipped:0,summary:'超时 1 行'}});
+ };
+ const pick=mode=>form.querySelector('[data-log-mode='+mode+']').click();
+ pick('upload');await submit();
+ assert.match(form.querySelector('.ia-upload [role=alert]').textContent,/请选择日志文件或文件夹/);
+ assert.equal(generate.matches(':disabled'),false);
+ const files=form.querySelector('[data-log-files=directory]');
+ Object.defineProperty(files,'files',{value:[new w.File(['ERROR timeout'],'private.log')]});
+ files.dispatchEvent(new w.Event('change',{bubbles:true}));
+ pick('osmu');pick('upload');
+ assert.equal(form.querySelectorAll('[data-remove-log]').length,1);
+ assert.equal(uploads.length,0);
+ await submit();
+ assert.equal(uploads.length,1);
+ assert.equal(submitted.length,0);
+ assert.ok(form.querySelector('.ia-upload [role=alert]').textContent);
+ generate.click();generate.click();await pause();
+ assert.ok(generate.matches(':disabled'));
+ assert.match(generate.textContent,/处理本地日志/);
+ assert.equal(uploads.length,2);
+ assert.deepEqual(JSON.parse(uploads[1].get('target')),target);
+ assert.equal(uploads[1].get('files').name,'log-1.log');
+ result.resolve();await pause();
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{...target.materials,logId}}],note:'',review:true}]);
+});
+
+test('批量生成先核对全部本地文件选择，未选文件不会提前采集其他单据',async t=>{
+ const {form,submit,calls,submitted}=await planLogCase(t,{batch:true});
+ const second=form.querySelector('[data-id="DTS12346"]');
+ second.querySelector('[name=repo]').value='Demo';
+ second.querySelector('[data-log-mode=upload]').click();
+ await submit();
+ assert.match(second.querySelector('.ia-upload [role=alert]').textContent,/请选择日志/);
+ assert.deepEqual(calls,[]);assert.deepEqual(submitted,[]);
 });
 
 test('按模块带出全部仓库，搜索和看板使用关联仓，提交不混入 MR、全局或旧配置',async t=>{
@@ -3264,4 +3326,72 @@ test('识别配置变更后核对范围并重新分析，旧方案不能直接�
  await submit();
  assert.deepEqual(posts,[['/api/issues/runs/'+run.seq+'/reanalyze',{version:2,item:{id:ticket.id,branch:'master',
   repositories:['ProbeWebsite','IncidentRCA','QueryCommon']},note:''}]]);
+});
+
+test('日志结果随本次分析输入展示，轮询、方案审阅和调整保留逐服务展开状态',async t=>{
+ const {w,d,runs,open,get,poll}=await discussionPage(t,{state:'分析中',turns:[]});
+ const run=runs[0],original=w.fetch,reads=[];
+ delete run.discussion;
+ await poll();
+ const input={title:'原始标题',detail:'分析描述',collection:{source:'osmu',included:true,items:[
+  {service:'查询 <img src=x>',state:'downloaded',included:true},
+  {service:'导出',state:'downloaded',included:false},
+  {service:'前端',state:'skipped',included:false},
+  {service:'同步',state:'failed',included:false}
+ ]}};
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/input'))return original(url,options);
+  reads.push(url);
+  return Response.json({input});
+ };
+ await open();
+ const report=()=>d.querySelector('.iq-primary>.ia-report:first-child');
+ assert.equal(report().dataset.outcome,'partial');
+ assert.match(report().querySelector('summary').textContent,/部分成功.*已附 1 \/ 4 个服务的摘要/);
+ assert.equal(report().querySelector('img'),null);
+ assert.deepEqual([...report().querySelectorAll('li span')].map(el=>el.textContent),['已采集 · 已附摘要','已采集 · 未附摘要','已跳过','采集失败']);
+ report().querySelector('summary').click();
+ await poll();
+ assert.ok(report().open);
+ assert.equal(reads.length,1);
+ Object.assign(run,{state:'待确认',step:1,plan:{version:1,baseSha:'1234567890',cause:'原因',solution:'修复',files:['Demo.java'],evidence:[]}});
+ await poll();await pause();
+ assert.ok(report().closest('.ip-review'));
+ assert.ok(report().open);
+ get('[data-fx=adjust]').click();
+ assert.ok(report().open);
+ get('[data-fx=cancel-adjust]').click();
+ assert.ok(report().open);
+ assert.equal(d.querySelectorAll('.ia-report').length,1);
+ assert.equal(reads.length,2);
+});
+
+test('日志结果区分上传、本次未使用、采集中断、缺少条件与历史记录，未收到快照不推断成败',async t=>{
+ const {w,d,action,click}=await runList(t,['失败']);
+ const original=w.fetch;
+ let input;
+ w.fetch=async(url,options)=>url.endsWith('/input')?Response.json({input}):original(url,options);
+ for(const [collection,label] of [
+  [{source:'upload',included:true,files:3,skipped:0},/本地日志 · 上传成功.*3 个文件.*已附统计摘要/],
+  [{source:'upload',included:true,files:2,skipped:1},/部分成功.*已处理 2 个文件.*跳过 1 个/],
+  [{source:'osmu',included:false,reason:'time'},/已跳过.*采集时段/],
+  [{source:'osmu',included:false,reason:'unknown'},/未确认.*不含日志/],
+  [{source:'osmu',included:false,reason:'interrupted',items:[{state:'failed'}]},/已中断.*不含日志/],
+  [{source:'osmu',included:false,items:[{state:'failed'}]},/采集 · 失败.*不含日志/],
+  [{source:'osmu',included:false,items:[{state:'skipped'}]},/已跳过.*不含日志/],
+  [{source:'osmu',included:false,items:[{state:'downloaded'}]},/已采集.*不含日志/],
+  [{source:'osmu',included:true,items:[{state:'downloaded',included:true}]},/采集 · 成功.*1 \/ 1/],
+  [{source:'gateway',included:true},/已附日志网关摘要/],
+  [null,null]
+ ]){
+  input=collection?{collection}:null;
+  action('detail');await pause();
+  const report=d.querySelector('.ia-report');
+  if(label)assert.match(report.textContent,label);
+  else assert.equal(report,null);
+  click('close');
+ }
+ input={materials:{repositories:[],knowledge:[],log:{service:'服务',environment:'测试',summary:'统计',minutes:5}}};
+ action('detail');await pause();
+ assert.equal(d.querySelector('.ia-report').textContent,'服务日志已附日志摘要');
 });
