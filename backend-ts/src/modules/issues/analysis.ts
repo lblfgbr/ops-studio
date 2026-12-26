@@ -1,4 +1,4 @@
-import type {osmuRoutes} from '../osmu/jobs.js';
+import type {Job,osmuRoutes} from '../osmu/jobs.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {confirmedLessons,lessonId,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -12,6 +12,7 @@ import {FixError} from './fix-log.js';
 import type {KnowledgeSearch} from './knowledge-channel.js';
 import {repositoryKnowledge,type RepositoryCheckout} from './repository-knowledge.js';
 import {configuredLogSource,fetchLogSummary,logSelection,type LogSource} from './analysis-logs.js';
+import {readLogUpload} from './analysis-upload.js';
 import {branchName,repo} from './fix-repositories.js';
 import {isLocalIssue,issueId} from './issue-id.js';
 
@@ -24,12 +25,19 @@ const scope=z.object({service:label,repositories:z.array(repo).max(100).refine(u
 const binding=z.object({moduleName:label.min(1),scopes:z.array(scope).max(81)}).strict()
  .refine(b=>unique(b.scopes.map(s=>s.service)));
 const options=z.object({repository:z.boolean(),knowledge:z.boolean(),logs:z.boolean()}).strict();
-export const materialChoice=z.object({services:names.optional(),logId:z.uuid().optional()}).strict();
+const logSkip=z.enum(['environment','services','time','removed','unavailable','unknown']);
+export const materialChoice=z.object({services:names.optional(),logId:z.uuid().optional(),osmuJobId:z.uuid().optional(),
+ logSkip:logSkip.optional()}).strict().refine(item=>[item.logId,item.osmuJobId,item.logSkip].filter(Boolean).length<=1);
+type UploadStats={source:'upload';files:number;skipped:number};
+export type LogCollection=UploadStats&{included:true}|{
+ source:'osmu'|'gateway';included:boolean;reason?:z.infer<typeof logSkip>|'interrupted';
+ items?:{service:string;state:'downloaded'|'failed'|'skipped'|'unknown';included:boolean}[];
+};
 type Scope=z.infer<typeof scope>;
 type Settings=z.infer<typeof options>;
 type Ticket={title:string;environmentLink?:EnvironmentLink|undefined;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
 type Target={id:string;branch:string;repositories:string[];materials?:z.infer<typeof materialChoice>|undefined};
-type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|{
+type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|UploadStats&{summary:string}|{
  source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
 };
 type Receipt={key:string;expires:number;log:LogSummary};
@@ -39,6 +47,7 @@ const target=z.object({
  id:issueId,branch:z.string().trim().max(200),
  repositories:z.array(repo).max(100).refine(unique),materials:materialChoice.optional()
 }).strict();
+const source=target.extend({branch:branchName,materials:z.object({services:names}).strict()});
 const conflict=(message:string)=>Object.assign(Error(message),{statusCode:409});
 const domain='issue-analysis',links='issue-analysis-links',receipts='issue-analysis-log';
 const defaults:Settings={repository:true,knowledge:true,logs:true};
@@ -176,11 +185,32 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const result:Prepared={scopeId,moduleName,version,query,services,available,documents,lessons,options,key,osmuKey,canFetch};
   if(item.materials?.logId){
    const receipt=store.getRecord<Receipt>(receipts,item.materials.logId);
-   const allowed=receipt&&('source' in receipt.log?osmu:canFetch);
-   if(!options.logs||!allowed||!receipt||receipt.expires<Date.now()||receipt.key!==('source' in receipt.log?osmuKey:key))throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
+   const kind=receipt&&'source' in receipt.log?receipt.log.source:'gateway';
+   const allowed=kind==='upload'||(kind==='osmu'?!!osmu:canFetch);
+   if(!options.logs||!allowed||!receipt||receipt.expires<=Date.now()||receipt.key!==(kind==='osmu'?osmuKey:key))throw conflict('日志摘要已过期或分析范围有变化，请重新获取或移除摘要');
    result.log=receipt.log;
   }
   return result;
+ }
+ // Freeze display metadata only. A job reference is not a receipt and cannot add evidence.
+ function collection(plan:Prepared,choice:Target['materials']):LogCollection|undefined{
+  if(plan.log&&!('source' in plan.log))return {source:'gateway',included:true};
+  if(plan.log?.source==='upload')return {source:'upload',included:true,files:plan.log.files,skipped:plan.log.skipped};
+  if(choice?.logSkip)return {source:'osmu',included:false,reason:choice.logSkip};
+  const id=choice?.logId??choice?.osmuJobId;
+  if(!id)return;
+  const included=!!plan.log;
+  const unknown:LogCollection={source:'osmu',included,reason:'unknown'};
+  if(!osmu||!plan.options.logs)return unknown;
+  let job:Job;
+  try{job=osmu.read(id,plan.osmuKey);}catch{return unknown;}
+  if(job.status!=='finished'&&job.status!=='interrupted'||job.items.length!==plan.services.length||
+    job.items.some((item,i)=>item.service!==plan.services[i]))return unknown;
+  return {source:'osmu',included,...(job.status==='interrupted'?{reason:'interrupted'}:{}),
+   items:job.items.map(({service,state,summary})=>({
+    service,state:state==='downloaded'||state==='failed'||state==='skipped'?state:'unknown',
+    included:included&&state==='downloaded'&&!!summary
+   }))};
  }
  async function retrieve(plan:Prepared,stop:AbortSignal){
   stop.throwIfAborted();
@@ -265,10 +295,31 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
   return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.canFetch,
-   environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu()};
+   environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu(),canUpload:plan.options.logs};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());
  purge();
+ function saveLog(log:LogSummary,key:string,logId:string=randomUUID()){
+  purge();
+  store.putRecord(receipts,logId,{log,key,expires:Date.now()+15*60_000});
+  return {logId,log};
+ }
+ app.post(path+'/upload',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const upload=await readLogUpload(req);
+  const parsed=source.safeParse(upload.target);
+  if(!parsed.success)throw Object.assign(Error('请核对问题单、目标分支和分析范围'),{statusCode:400});
+  const item=parsed.data,plan=prepare(read(item.id),item);
+  if(!plan.options.logs)throw conflict('服务日志能力已停用');
+  // The incoming stream also closes after a complete upload. Only cancel
+  // parsing on server shutdown or when the response connection closes.
+  const controller=new AbortController();
+  reply.raw.once('close',()=>controller.abort());
+  const result=await upload.summarize(AbortSignal.any([signal,controller.signal]));
+  const current=prepare(read(item.id),item);
+  if(!current.options.logs||current.key!==plan.key)throw conflict('分析范围已变化，请重新上传日志');
+  return saveLog({source:'upload',...result},plan.key);
+ });
  app.post(path+'/logs',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
   const {selection,...item}=target.extend({branch:branchName,selection:logSelection}).parse(req.body);
@@ -276,16 +327,11 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   if(!plan.canFetch||!providers.logs)throw conflict('未启用或未配置日志源');
   if(!item.branch||!plan.services.includes(selection.service))throw conflict('请核对目标分支和已选服务');
   const log=await fetchLogSummary(providers.logs,{...selection,id:item.id,branch:item.branch,moduleName:plan.moduleName},signal);
-  purge();
-  const logId=randomUUID();
-  store.putRecord(receipts,logId,{log,key:plan.key,expires:Date.now()+15*60_000});
-  return {logId,log};
+  return saveLog(log,plan.key);
  });
  // Services come exclusively from this ticket's current, repository-scoped bindings.
- // Only the job service can supply the aggregate. The browser never uploads log text.
+ // Only the job service can supply an OSMU aggregate.
  if(osmu){
-  const material=z.object({services:names}).strict();
-  const source=target.extend({branch:branchName,materials:material});
   function checked(item:z.infer<typeof source>,autoEnvironmentId?:number){
    const ticket=read(item.id),plan=prepare(ticket,item);
    if(!plan.options.logs)throw conflict('服务日志能力已停用');
@@ -318,10 +364,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    const log:LogSummary={source:'osmu',environment:job.environment,start:job.start,end:job.end,
     service:results.map(i=>i.service).join('、'),summary:results.map(i=>i.service+' · '+i.summary).join('\n')};
    // Re-opening the same result does not create unbounded receipts.
-   const logId=job.id;
-   purge();
-   store.putRecord(receipts,logId,{log,key:plan.osmuKey,expires:Date.now()+15*60_000});
-   return reply.header('Cache-Control','no-store').send({logId,log});
+   return reply.header('Cache-Control','no-store').send(saveLog(log,plan.osmuKey,job.id));
   });
  }
  // A revision sends evidence to the model again. Check withdrawals even for log-only plans.
@@ -344,7 +387,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    !available.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt)))
    throw Object.assign(new FixError('原方案使用的知识中心资料已撤回，请重新分析'),{statusCode:409});
  }
- return {prepare,collect,checkRevision,checkEvidence,followUp};
+ return {prepare,collection,collect,checkRevision,checkEvidence,followUp};
 }
 export type Materials=Awaited<ReturnType<ReturnType<typeof analysisRoutes>['collect']>>;
 

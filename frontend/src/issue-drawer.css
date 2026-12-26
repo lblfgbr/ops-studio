@@ -87,6 +87,16 @@
 .ix #ixdialog .iq-review-grid{min-height:100%;display:grid;grid-template-columns:minmax(0,1fr) 40%;grid-template-rows:auto 1fr;align-content:start}
 .ix #ixdialog .iq-review-grid>*{min-width:0;padding:22px var(--task-pad)}
 .ix #ixdialog .iq-review-grid .iq-primary{padding-bottom:0}
+.ix #ixdialog .ia-report{font-size:13px;line-height:1.6;color:#28483d;background:#f0f8f4;border:1px solid #cce6d9;border-radius:8px;margin:0 0 14px;overflow-wrap:anywhere}
+.ix #ixdialog .ia-report[data-outcome=partial]{color:#805216;background:#fffaee;border-color:#ebdbb6}
+.ix #ixdialog .ia-report[data-outcome=failed]{color:#943928;background:#fff5f2;border-color:#f3d1c9}
+.ix #ixdialog .ia-report[data-outcome=skipped]{color:#536362;background:#f6f8f8;border-color:#dce5e3}
+.ix #ixdialog .ia-report summary,.ix #ixdialog .ia-report>div{padding:10px 12px}
+.ix #ixdialog .ia-report summary{cursor:pointer;color:inherit}
+.ix #ixdialog .ia-report b{margin-right:8px}
+.ix #ixdialog .ia-report ul{list-style:none;padding:0;margin:0 12px 8px}
+.ix #ixdialog .ia-report li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid #172f2417;color:#374647}
+.ix #ixdialog .ia-report li span{flex-shrink:0}
 .ix #ixdialog .iq-review-grid .iq-source{padding-top:0}
 .ix #ixdialog .iq-review-grid :is(.iq-plan-text,.iq-activity)>h3,.ix #ixdialog .iq-status h3{
  display:flex;gap:9px;align-items:center;flex-wrap:wrap;font-size:17px;font-weight:650;line-height:1.5
@@ -264,6 +274,7 @@
  .ix #ixdialog .iq-review-grid{display:flex;flex-direction:column}
  .ix #ixdialog .iq-review-grid .iq-activity{background:#fbfcfb;border:0;border-block:1px solid var(--iq-stroke);margin-top:18px}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary{display:contents}
+ .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.ia-report{order:-3;margin:15px var(--task-pad) 0}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>:is(.iq-status,.issue-diagnostic){order:-2;margin:15px var(--task-pad) 0}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-plan-text{padding-inline:var(--task-pad)}
  .ix #ixdialog .iq-panel:is([data-stage=analysis],[data-stage=running]) .iq-activity{order:-1;margin:14px 0 0}

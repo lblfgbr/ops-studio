@@ -1,0 +1,13 @@
+.ix #ixdialog .ia-upload p{margin:10px 0}
+.ix #ixdialog .ia-upload .ia-log-files{padding:14px;border-radius:8px;border:1px dashed #a8c9bc;background:#fbfdfc}
+.ix #ixdialog .ia-upload .ia-line{justify-content:flex-start;margin:0}
+.ix #ixdialog .ia-upload .kc-btn{padding:7px 12px;color:var(--kc-green);border-color:#bfd8cf;background:white}
+.ix #ixdialog .ia-upload .kc-btn:hover{background:var(--kc-pale)}
+.ix #ixdialog .ia-upload small{display:block;margin-top:10px;line-height:1.6}
+.ix #ixdialog .ia-upload ul{list-style:none;padding:0;margin:6px 0 0;max-height:160px;overflow:auto}
+.ix #ixdialog .ia-upload li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--kc-line)}
+.ix #ixdialog .ia-upload li>.kc-icon{flex:none}
+.ix #ixdialog .ia-upload li>span:not(.kc-icon){flex:1;min-width:0;overflow-wrap:anywhere}
+.ix #ixdialog .ia-upload [data-remove-log]{padding:4px 0;font-size:12px;color:var(--kc-green);background:none;border:none}
+.ix #ixdialog .ia-upload [role=alert]:not(:empty){margin:8px 0 0;color:#943928}
+.ix #ixdialog .ia-upload [role=status]:not(:empty){margin-top:12px;color:var(--kc-green);font-weight:550}

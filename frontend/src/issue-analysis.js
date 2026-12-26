@@ -1,17 +1,18 @@
 import {createIssueOsmu} from './issue-osmu.js';
+import {createLogUpload} from './issue-log-upload.js';
 
 const api='/api/issues/analysis';
 const capabilities=[
  ['repository','仓内知识','逐仓读取','核对目标分支后','从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。'],
  ['knowledge','知识中心','自动检索','已关联补充资料时','按服务和版本补充跨仓规范、现场手册和历史案例。仓内文档无需重复上传。'],
- ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时，按所选容器环境、服务和故障时段自动采集。信息不足时可手动补齐，分析只使用脱敏摘要。']
+ ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时自动采集服务日志，或上传所选的本地日志文件。分析只使用统计摘要。']
 ];
 const checked=active=>active?'checked':'';
 const button=(action,label,style='',attrs='')=>`<button type="button" class="kc-btn ${style}" data-ia="${action}" ${attrs}>${label}</button>`;
 const selected=(el,selector)=>[...el.querySelectorAll(selector+':checked')].map(n=>n.value);
 const emptyScope=()=>({service:'',repositories:[],documents:[],folders:[]});
 
-export function createAnalysis({root,context,esc,request}){
+export function createAnalysis({root,context,esc,request,icon}){
  const location=root.ownerDocument.defaultView.location;
  const active=()=>['#/runs/analysis','#/runs/preview'].includes(location.hash);
  const previewing=()=>location.hash==='#/runs/preview';
@@ -47,7 +48,7 @@ export function createAnalysis({root,context,esc,request}){
    panel.innerHTML=`<h2>分析能力</h2><p>只在分析问题时使用。调整设置不会触发重新识别或改变已有方案。</p>
    ${capabilities.map(([key,title,mode,when,description])=>`<section class="ia-cap">
     <div><strong>${title}</strong><span>${mode}</span><small>${when}</small></div>
-    <p>${description}${key==='logs'&&!result.logConfigured?' 服务器尚未配置日志源。':''}</p>
+    <p>${description}${key==='logs'&&!result.logConfigured?' 未配置远端日志源时可上传本地日志。':''}</p>
     <label><input type="checkbox" data-provider="${key}" ${checked(result.options[key])}>${key==='logs'?'允许按单获取':'启用'}</label></section>`).join('')}
    <div class="ia-line ia-choose"><strong>模块资料</strong>
     ${cards.length?select(cards.map(c=>[c.name,c.name+' · '+c.repos.length+' 个关联仓']),moduleName,'id="ia-module" aria-label="选择业务模块"')+button('sources','查看与关联资料'):'请先在识别配置中保存模块映射。'}</div>
@@ -109,8 +110,10 @@ export function createAnalysis({root,context,esc,request}){
    last.open=true;last.querySelector('[data-name]').focus();save.disabled=false;
   });
  }
- function markup(data,branch,availableRepos=[],scope='',snapshot=false,collect=false){
+ function markup(data,branch,availableRepos=[],scope='',snapshot=false,collect=false,upload=false){
   const {services=[],knowledge=[],log,available=[]}=data;
+  // Keep the gateway in the source preview and on servers without local uploads.
+  const gateway=!snapshot&&!upload&&data.canFetch;
   const rows=snapshot?data.repositories:!data.repositoryEnabled?[]:availableRepos.filter(r=>!scope||scope===r).map(repository=>{
    const prior=data.previous?.find(r=>r.repository===repository);
    return prior?{...prior,summary:'上次分析 · '+prior.summary}:{repository,summary:'待校验分支后读取 AGENTS.md',refs:[]};
@@ -132,10 +135,14 @@ export function createAnalysis({root,context,esc,request}){
     <div class="ia-line ia-services">${available.map(s=>`<label><input type="checkbox" data-service value="${esc(s)}" ${checked(services.includes(s))}>${esc(s)}</label>`).join('')||'未关联服务，仅检索模块通用资料。'}</div>`}
    <div class="ia-line"><b>知识中心</b><span>${esc(data.knowledgeStatus)}</span></div>
    ${knowledge.map(d=>`<details><summary>${esc(d.name)} · ${esc(d.location)} <small>${esc(d.service)}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}
-   <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${esc(data.logStatus)}</span>
-    ${collect&&data.canFetch?`<label>日志来源${select([['osmu','OSMU'],['gateway','日志网关']],'osmu','data-evidence="logSource"')}</label>`:''}</div>
-   ${collect?'<div class="ia-osmu"></div>':''}
-   ${!snapshot&&data.canFetch&&(services.length||collect)?`<div class="ia-line ia-log" data-gateway>
+   <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${upload?'':esc(data.logStatus)}</span>
+    ${collect&&gateway?`<label>日志来源${select([['osmu','OSMU'],['gateway','日志网关']],'osmu','data-evidence="logSource"')}</label>`:''}</div>
+   ${upload?`<div class="ia-log-modes" role="group" aria-label="如何提供服务日志">
+    <button type="button" data-log-mode="osmu" aria-pressed="true">自动采集</button>
+    <button type="button" data-log-mode="upload" aria-pressed="false">上传本地日志</button></div>
+    <div class="ia-upload" hidden></div>`:''}
+   ${collect||upload?'<div class="ia-osmu"></div>':''}
+   ${gateway&&(services.length||collect)?`<div class="ia-line ia-log" data-gateway>
      <label>环境${select([['集成环境','集成环境'],['测试环境','测试环境']],log?.environment,'data-env')}</label>
      <label>服务${select(services.map(s=>[s,s]),log?.service,'data-log-service')}</label>
      <label>时间范围${select([5,15].map(v=>[v,'故障前后 '+v+' 分钟']),log?.minutes,'data-window')}</label>
@@ -143,6 +150,7 @@ export function createAnalysis({root,context,esc,request}){
    <div data-summary>${log?logMarkup(log,snapshot):''}</div>`;
  }
  function logMarkup(log,snapshot){
+  if(log.source==='upload')return `<p>本地日志 · 已处理 ${esc(log.files)} 个文件${log.skipped?'，跳过 '+esc(log.skipped)+' 个文件':''}<br>${esc(log.summary)}</p>`;
   const time=log.source==='osmu'?'OSMU · '+log.start+' 至 '+log.end:'故障前后 '+log.minutes+' 分钟';
   return `<p>${esc(log.service)} · ${esc(log.environment)} · ${esc(time)}<br>${esc(log.summary)}</p>${snapshot?'':button('clear','移除摘要','quiet')}`;
  }
@@ -151,7 +159,8 @@ export function createAnalysis({root,context,esc,request}){
   const form=node.closest('.fxitem');
   const repos=context().moduleRepos(t).map(r=>r.name);
   let version=0,scope='',timer;
-  const state={},osmu=form&&!preview?osmuFor(t,node):null;
+  const state={mode:'osmu'},osmu=form&&!preview?osmuFor(t,node):null;
+  const upload=osmu&&createLogUpload({api,request,esc,icon});
   controls.set(node,state);
   const reset=()=>{
    if(state.body)osmu?.forget();
@@ -164,7 +173,8 @@ export function createAnalysis({root,context,esc,request}){
   const current=i=>node.isConnected&&controls.get(node)===state&&version===i;
   function reload(focus){
    clearTimeout(timer);timer=undefined;
-   state.osmu=state.gateway=undefined;
+   state.osmu=state.gateway=state.upload=state.uploadId=undefined;
+   upload?.clearReceipt();
    state.loading=load(focus);
    return state.loading;
   }
@@ -189,12 +199,22 @@ export function createAnalysis({root,context,esc,request}){
      }
     }
     const collect=!!(osmu&&data.canCollect);
+    const local=!!(upload&&data.canUpload);
+    if(local)body.materials??={services:data.services||[]};
     const items=collect?await environments(i>1):[];
     if(!current(i))return;
     delete node.dataset.logPending;
-    node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect);
+    node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect,local);
     if(collect)state.osmu=osmu.attach(body,data,items,clear,logMarkup);
     else osmu?.forget();
+    if(local){
+     state.upload=upload;
+     const box=node.querySelector('.ia-upload');
+     upload.attach(box);
+     box.addEventListener('logselectionchange',()=>{state.uploadId=undefined;});
+     if(!collect)node.querySelector('.ia-osmu').innerHTML='<p>没有可用的容器环境，直接生成方案将跳过日志。也可以上传本地日志。</p>';
+     showMode();
+    }else state.mode='osmu';
     if(!preview)node.querySelector('[data-scope]')?.remove();
     if(focus)node.querySelectorAll('[data-service]').forEach(el=>{if(el.value===focus)el.focus({preventScroll:true});});
    }catch(e){
@@ -212,6 +232,29 @@ export function createAnalysis({root,context,esc,request}){
   };
   // A submit can beat the debounced branch/repository preview.
   state.ready=()=>timer?reload():state.loading;
+  function showMode(){
+   const local=state.mode==='upload';
+   for(const btn of node.querySelectorAll('[data-log-mode]'))btn.setAttribute('aria-pressed',String(btn.dataset.logMode===state.mode));
+   node.querySelector('.ia-osmu').hidden=local;
+   node.querySelector('.ia-upload').hidden=!local;
+   node.querySelector('[data-log-status]').hidden=local;
+   node.querySelector('[data-summary]').hidden=local;
+  }
+  // The manual collection can finish while the upload tab is selected. Keep
+  // its receipt separate, so toggling back never starts a duplicate job.
+  state.submitUpload=async()=>{
+   const i=version,box=node.querySelector('.ia-upload');
+   state.uploadId=undefined;
+   try{
+    const {logId}=await upload.submit(state.body);
+    if(!current(i))return false;
+    state.uploadId=logId;
+    return true;
+   }catch{
+    if(current(i))box.scrollIntoView?.({block:'center'});
+    return false;
+   }
+  };
   function clear(){
    delete node.dataset.logPending;
    state.gateway=undefined;
@@ -220,7 +263,7 @@ export function createAnalysis({root,context,esc,request}){
    node.querySelector('[data-summary]').replaceChildren();
    const fetch=node.querySelector('[data-ia=fetch]');
    if(fetch){fetch.disabled=!selected(node,'[data-service]').length;fetch.textContent='获取日志';}
-   node.querySelector('[data-log-status]').textContent='未获取';
+   node.querySelector('[data-log-status]').textContent=state.upload?'':'未获取';
    osmu?.forget();
   }
   node.onchange=e=>{
@@ -232,10 +275,20 @@ export function createAnalysis({root,context,esc,request}){
    }else if(e.target.closest('[data-gateway]'))clear();
   };
   node.onclick=e=>{
+   const mode=e.target.closest('[data-log-mode]')?.dataset.logMode;
+   if(mode&&state.upload&&mode!==state.mode){
+    state.mode=mode;
+    showMode();
+    return;
+   }
    const btn=e.target.closest('[data-ia]');
    if(!btn)return;
    if(btn.dataset.ia==='retry')return reload();
-   if(btn.dataset.ia==='clear')return clear();
+   if(btn.dataset.ia==='clear'){
+    clear();
+    if(!node.querySelector('.ia-osmu')?.hidden)state.osmu?.removed();
+    return;
+   }
    if(btn.dataset.ia!=='fetch')return;
    clear();
    state.gateway=fetchLogs(btn);
@@ -259,7 +312,15 @@ export function createAnalysis({root,context,esc,request}){
   return reload();
  }
  function refresh(section){controls.get(section.querySelector('[data-material]'))?.reset();}
- function choice(section){return controls.get(section.querySelector('[data-material]'))?.body.materials;}
+ function choice(section){
+  const state=controls.get(section.querySelector('[data-material]'));
+  const selected=state?.body.materials;
+  if(!state?.upload)return selected;
+  if(state.mode==='upload')return {services:selected.services,...(state.uploadId?{logId:state.uploadId}:{})};
+  if(selected.logId)return selected;
+  // No summary to attach. Pass only a job reference or the reason we skipped it.
+  return {...selected,...(state.osmu?.result()||{logSkip:'unavailable'})};
+ }
  async function prepare(form,targets){
   const items=[...form.querySelectorAll('.fxitem')];
   let environments;
@@ -280,17 +341,23 @@ export function createAnalysis({root,context,esc,request}){
  }
  function collectForPlan(form,onCollect){
   const pending=preparing.get(form);
-  if(!pending&&!form.querySelector('.ia-osmu,[data-log-pending],[data-material][aria-busy]'))return;
+  const nodes=[...form.querySelectorAll('[data-material]')];
+  if(!pending&&!form.querySelector('.ia-osmu,[data-log-pending],[data-material][aria-busy]')&&
+    !nodes.some(node=>controls.get(node)?.mode==='upload'))return;
   return collect();
   async function collect(){
    await pending;
-   const nodes=[...form.querySelectorAll('[data-material]')];
    await Promise.all(nodes.map(node=>controls.get(node)?.ready()));
    // OSMU allows one active job. Join any manual acquisition first, even
    // when it belongs to a later ticket, then process the others in order.
    const open=()=>form.isConnected&&(form.closest('dialog')?.open??true);
    const inProgress=node=>node.hasAttribute('data-log-pending');
-   const ordered=[...nodes.filter(inProgress),...nodes.filter(node=>!inProgress(node))];
+   const local=nodes.filter(node=>controls.get(node)?.mode==='upload');
+   if(local.some(node=>!controls.get(node).upload?.validate()))return false;
+   const automatic=nodes.filter(node=>controls.get(node)?.mode!=='upload');
+   // A manual job still occupies OSMU after switching its ticket to local files.
+   // Wait for it only if another ticket needs OSMU, never use its receipt for the upload.
+   const ordered=automatic.length?[...nodes.filter(inProgress),...automatic.filter(node=>!inProgress(node))]:[];
    for(const node of ordered){
     if(!open())return;
     const state=controls.get(node);
@@ -298,7 +365,13 @@ export function createAnalysis({root,context,esc,request}){
     if(inProgress(node))onCollect?.();
     await work;
    }
-   if(open())await Promise.all(nodes.map(node=>controls.get(node)?.osmu?.renew()));
+   // Upload after slow OSMU jobs so that a receipt is still valid at submission.
+   for(const node of local){
+    if(!open())return false;
+    onCollect?.('upload');
+    if(!await controls.get(node).submitUpload())return false;
+   }
+   if(open())await Promise.all(automatic.map(node=>controls.get(node)?.osmu?.renew()));
   }
  }
  root.addEventListener('input',e=>{

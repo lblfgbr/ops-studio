@@ -60,9 +60,62 @@ function edge(key){
  return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
 }
 
+function logReport(input,esc){
+ const result=input?.collection;
+ const badge=(tone,label,text)=>`<div class="ia-report" data-outcome="${tone}"><div><b>${label}</b>${esc(text)}</div></div>`;
+ // Historical inputs only prove that a summary was attached, not how many services succeeded.
+ if(!result)return input?.materials?.log?badge('success','服务日志','已附日志摘要'):'';
+ const {source,files,skipped,reason,items=[],included}=result;
+ if(source==='upload')return skipped?
+  badge('partial','本地日志 · 部分成功',`已处理 ${files} 个文件 · 跳过 ${skipped} 个 · 已附统计摘要`):
+  badge('success','本地日志 · 上传成功',files+' 个文件 · 已附统计摘要');
+ if(source==='gateway'&&included)return badge('success','日志采集 · 成功','已附日志网关摘要');
+ if(!items.length){
+  if(included)return badge('success','服务日志','已附日志摘要');
+  const missing={environment:'未选择容器环境',services:'未选择服务',time:'未设置有效采集时段',removed:'已移除摘要',unavailable:'日志采集不可用'}[reason];
+  return missing?badge('skipped','日志采集 · 已跳过',missing+'，本次分析不含日志'):
+   badge('partial','日志采集 · 未确认','本次分析不含日志');
+ }
+ const attached=item=>included&&item.state==='downloaded'&&item.included;
+ const count=items.filter(attached).length;
+ const downloaded=items.filter(item=>item.state==='downloaded').length;
+ let tone='partial',title='部分成功';
+ if(reason==='interrupted'){tone='failed';title='已中断';}
+ else if(count===items.length){tone='success';title='成功';}
+ else if(downloaded===items.length&&!count)title='已采集';
+ else if(!downloaded){
+  if(items.every(item=>item.state==='skipped')){tone='skipped';title='已跳过';}
+  else if(items.some(item=>item.state==='unknown'))title='未确认';
+  else{tone='failed';title='失败';}
+ }
+ const status=item=>attached(item)?'已采集 · 已附摘要':
+  ({downloaded:'已采集 · 未附摘要',failed:'采集失败',skipped:'已跳过'})[item.state]||'未确认';
+ return `<details class="ia-report" data-history="collection" data-outcome="${tone}"><summary><b>日志采集 · ${title}</b>${count?'已附 '+count+' / '+items.length+' 个服务的摘要':'本次分析不含日志'}</summary>
+  <ul>${items.map(item=>`<li>${esc(item.service)}<span>${status(item)}</span></li>`).join('')}</ul></details>`;
+}
+
 export function createIssueDrawer(options){
  const {root,esc,icon}=options;
  const inputs=createAgentInput({esc,icon});
+ // The collection snapshot is immutable for a run. Keep its expanded state with
+ // the same input slot when polling or switching between progress and review.
+ const reports=new WeakMap();
+ function mountReport(slot){
+  const report=reports.get(slot);
+  if(report&&!report.isConnected)slot.closest('.iq-panel').querySelector('.iq-primary').prepend(report);
+ }
+ function input(slot,run,data,agent){
+  if(!reports.has(slot)){
+   const html=logReport(data,esc);
+   if(html){
+    const template=slot.ownerDocument.createElement('template');
+    template.innerHTML=html;
+    reports.set(slot,template.content.firstElementChild);
+    mountReport(slot);
+   }
+  }
+  inputs.input(slot,run,data,agent);
+ }
  const designs=createDesignReader(options);
  const pi=createIssuePi({...options,designs}),size=drawerResize(root);
  function track(r,stage,setup,decision,finish){
@@ -135,7 +188,9 @@ export function createIssueDrawer(options){
   if(!dialog.querySelector('.iq-resize'))dialog.insertAdjacentHTML('beforeend',edge('task'));
   size(dialog);
   mountCompile(dialog);
-  inputs.mount(dialog.querySelector('[data-fix-input],[data-plan-input]'));
+  const slot=dialog.querySelector('[data-fix-input],[data-plan-input]');
+  inputs.mount(slot);
+  mountReport(slot);
   designs.mount(dialog.querySelector('.iq-primary'),run.seq);
   pi.mount(run);
  }
@@ -149,7 +204,7 @@ export function createIssueDrawer(options){
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,input:inputs.input,stop,canDecide:pi.canDecide,
+ return {panel,plan,mount,ticket,input,stop,canDecide:pi.canDecide,
   confirmPublish:(panel,run)=>confirmPublish(panel,run,options),
   compileField:(run,draft)=>compileField(run.repo,run,esc,draft),compileChoice,compileDraft};
 }

@@ -3452,6 +3452,7 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
  #iq-flow .iq-review-grid,#iq-flow [data-layout-view=C] .iq-review-grid{display:flex;flex-direction:column}
  #iq-flow .iq-review-grid .iq-activity{background:#fbfcfb;border:0;border-block:1px solid var(--iq-stroke);margin-top:18px}
  #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary{display:contents}
+ #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.ia-report{order:-3;margin:15px var(--task-pad) 0}
  #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-status{order:-2;margin:15px var(--task-pad) 0}
  #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-primary>.iq-plan-text{padding-inline:var(--task-pad)}
  #iq-flow [data-layout-view=A]:is([data-stage=analysis],[data-stage=running]) .iq-activity{order:-1;margin:14px 0 0}
@@ -3740,6 +3741,18 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .rc-collect select{display:block;margin:5px 0 0;font-size:13px;width:100%;padding:7px 8px;height:36px;min-width:0}
 .ix .iq .rc-collect .kc-btn{padding:7px 12px;font-size:13px;height:36px;min-height:36px}
 .ix .iq .rc-osmu .rc-collect label{min-width:0}
+#iq-flow .rc-osmu [data-osmu-collect]:disabled{cursor:not-allowed}
+#iq-flow .rc-osmu [data-osmu-collect][aria-busy=true]:disabled,#iq-flow [data-collecting] [data-iq=analyze]:disabled{cursor:default}
+#iq-flow .ia-report{font-size:13px;line-height:1.6;color:#28483d;background:#f0f8f4;border:1px solid #cce6d9;border-radius:8px;margin:0 0 14px;overflow-wrap:anywhere}
+#iq-flow .ia-report[data-outcome=partial]{color:#805216;background:#fffaee;border-color:#ebdbb6}
+#iq-flow .ia-report[data-outcome=failed]{color:#943928;background:#fff5f2;border-color:#f3d1c9}
+#iq-flow .ia-report[data-outcome=skipped]{color:#536362;background:#f6f8f8;border-color:#dce5e3}
+#iq-flow .ia-report summary,#iq-flow .ia-report>div{padding:10px 12px}
+#iq-flow .ia-report summary{cursor:pointer;color:inherit}
+#iq-flow .ia-report b{margin-right:8px}
+#iq-flow .ia-report ul{list-style:none;padding:0;margin:0 12px 8px}
+#iq-flow .ia-report li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid #172f2417;color:#374647}
+#iq-flow .ia-report li span{flex-shrink:0}
 .ix .iq .rc-osmu input[type=datetime-local]{display:block;width:100%;min-width:0;max-width:100%;margin:5px 0 0;font-size:13px;padding:7px 6px;height:36px}
 .ix .iq .rc-osmu .rc-times{margin:8px 0}
 .ix .iq .rc-osmu .rc-times select{max-width:100%;text-overflow:ellipsis}
@@ -3753,7 +3766,26 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 .ix .iq .rc-osmu .rc-step .failed,.ix .iq .rc-osmu [role=alert]{color:#a54133}
 .ix .iq .rc-osmu .rc-step .skipped{color:#905714}
 .ix .iq .rc-osmu .rc-step .busy{color:#1767a2}
-.ix .iq .rc-source-switch select{max-width:100%;font-size:13px;padding:6px 10px}
+#iq-flow .rc-source-switch{scroll-margin-top:16px}
+#iq-flow .rc-log-modes{display:flex;gap:3px;flex-wrap:wrap;background:#f1f4f3;padding:4px;border-radius:8px}
+#iq-flow .rc-log-modes button{border:1px solid transparent;flex:auto;color:#4c615a;font-size:13px;font-weight:500;border-radius:6px;background:transparent;padding:7px 10px}
+#iq-flow .rc-log-modes button:hover{color:var(--iq-green);background:#ffffffa6}
+#iq-flow .rc-log-modes button[aria-pressed=true]{border-color:#badccd;color:var(--iq-green);font-weight:600;background:white;box-shadow:0 1px 3px #1635270c}
+#iq-flow .rc-log-note{line-height:1.6;color:var(--iq-dim);font-size:13px;margin:10px 0;overflow-wrap:anywhere}
+#iq-flow .rc-log-note b{font-weight:600;color:var(--iq-green)}
+#iq-flow .rc-log-files{padding:14px;border-radius:8px;border:1px dashed #a8c9bc;background:#fbfdfc}
+#iq-flow .rc-log-files .rc-collect{gap:8px}
+#iq-flow .rc-log-files .rc-collect .kc-btn{color:var(--iq-green);border-color:#bfd8cf;background:#fff}
+#iq-flow .rc-log-files .rc-collect .kc-btn:hover{background:var(--iq-tint)}
+#iq-flow .rc-log-files small{display:block;margin-top:10px;line-height:1.6}
+#iq-flow .rc-log-files ul{list-style:none;padding:0;margin:6px 0 0;max-height:160px;overflow:auto}
+#iq-flow .rc-log-files li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--iq-stroke)}
+#iq-flow .rc-log-files li>.kc-icon{flex:none}
+#iq-flow .rc-log-files li>span:not(.kc-icon){flex:1;min-width:0;overflow-wrap:anywhere}
+#iq-flow .rc-log-files button[data-remove-log],#iq-flow [data-example-logs]{padding:4px 0;font-size:12px;color:var(--iq-green);background:none;border:none}
+#iq-flow .rc-log-files [role=alert]:not(:empty){margin:8px 0 0;color:#943928}
+#iq-flow .rc-log-files [role=status]:not(:empty){margin-top:12px;color:var(--iq-green);font-weight:550}
+@media(max-width:520px){#iq-flow .rc-log-modes button{padding-inline:5px}}
 @media(max-width:520px){.ix .iq .rc-osmu .rc-collect .kc-btn{flex:1 1 100%}}
 .ix .iq .rc-preview{padding:14px;background:var(--iq-tint);margin-top:12px;border-radius:7px}
 @media(max-width:1240px){
@@ -20522,6 +20554,46 @@ function createIssueFlow(){
    }
    return [...found.values()];
   }
+  function logModes(session){
+   const modes=[['osmu','自动采集'],['upload','上传本地日志']];
+   return `<div class="rc-log-modes" role="group" aria-label="如何提供服务日志">${modes.map(([value,label])=>
+    `<button type="button" data-log-mode="${value}" aria-pressed="${(session.logSource||'osmu')===value}">${label}</button>`).join('')}</div>`;
+  }
+  function localLogPanel(session){
+   const files=session.uploads||[],total=files.reduce((n,f)=>n+f.size,0);
+   return `<p class="rc-log-note">自己采集好日志后，在这里选择文件或文件夹。点击「生成修复方案」时上传，AI 只接收统计摘要。</p>
+    <div class="rc-log-files">
+     <div class="rc-collect">
+      <button type="button" class="kc-btn" data-pick-logs="files">选择文件</button>
+      <button type="button" class="kc-btn" data-pick-logs="directory">选择文件夹</button>
+      <button type="button" data-example-logs>试用示例日志</button>
+     </div>
+     <input type="file" data-log-files="files" multiple hidden>
+     <input type="file" data-log-files="directory" webkitdirectory multiple hidden>
+     <small>支持 LOG、TXT、OUT、TRACE、JSONL、GZ 和 ZIP。最多 100 个文件，合计 64 MB。文件夹会包含子目录中的日志。</small>
+     <div role="status">${files.length?'已选 '+files.length+' 个文件 · '+(total<1024*1024?Math.ceil(total/1024)+' KB':(total/1024/1024).toFixed(2)+' MB')+' · 待上传':''}</div>
+     <ul>${files.map((file,index)=>`<li>${icon('file')}<span>${esc(file.name)}</span><button type="button" data-remove-log="${index}" aria-label="移除 ${esc(file.name)}">移除</button></li>`).join('')}</ul>
+     <div role="alert">${esc(session.uploadWarning||'')}</div>
+     <small>离线演示只显示选择结果，不读取文件内容，不上传。</small>
+    </div>`;
+  }
+  function updateUpload(node,files,remove){
+   const {session}=evidenceContext(node);
+   const list=session.uploads??=[];
+   if(remove!==undefined)list.splice(remove,1);
+   let ignored=0,bytes=list.reduce((n,f)=>n+f.size,0);
+   for(const f of files){
+    if(!f.size||!/(?:\.(?:log|txt|out|trace|jsonl)|^(?:messages|syslog|stdout|stderr))(?:[._-][\d._-]+)?(?:\.gz)?$|\.(?:zip|gz)$/i.test(f.name)
+      ||list.length>=100||bytes+f.size>64*1024*1024){ignored++;continue;}
+    const name=f.webkitRelativePath||f.name;
+    if(list.some(item=>item.name===name&&item.size===f.size))continue;
+    list.push({name,size:f.size});bytes+=f.size;
+   }
+   session.uploadWarning=ignored?'已忽略 '+ignored+' 个空文件、不支持或超过限制的文件。':'';
+   const panel=node.querySelector('.rc-log-files');
+   const fresh=document.createElement('template');fresh.innerHTML=localLogPanel(session);
+   panel.replaceWith(fresh.content.querySelector('.rc-log-files'));
+  }
   function osmuMaterial(t,session,available,picked,selectable){
    const jobs=session.osmu?.jobs||[];
    const busy=jobs.some(j=>j.state==='busy');
@@ -20540,17 +20612,19 @@ function createIssueFlow(){
     complete?'将按手动填写的时间段采集。':candidates.length?'单据中有多个时间，请选择发生时间或手动填写起止时间。':'未识别到明确的发生时间，请填写起止时间或选择最近时段。';
    const envs=demoEnvs.filter(name=>!name.startsWith('虚机')),times=['最近 30 分钟','最近 1 小时','最近 2 小时','自定义'];
    const linked=matchedEnv(t),selected=session.osmuEnv??(envs.includes(linked)?linked:'');
+   const reason=!picked.length?'未选择服务':!selected?'未选择容器环境':!(t.draft.branch??t.branch).trim()?'未填写目标分支':
+    custom&&!complete?(from&&to?'结束时间须晚于开始时间':'未设置完整采集时段'):'';
    return `<div class="rc-osmu">
-    <p class="rc-help">${linked&&envs.includes(linked)?'关联环境 · '+esc(linked):'请选择本次采集使用的容器环境。'}</p>
+    <p class="rc-log-note">${busy?'正在从 OSMU 采集日志。':jobs.length?'已完成采集，本次分析将使用下方可用的摘要。':session.removed?'摘要已移除。如需使用日志，请先重新采集。':reason?esc(reason)+'，直接生成方案将跳过日志。':'点击「生成修复方案」时，从 OSMU 自动采集上方勾选的 <b>'+picked.length+' 个服务</b>的日志。也可提前采集。'}</p>
     <div class="rc-collect">
      ${selectable(['osmuEnv','容器环境'],[['','请选择环境'],...envs.map(v=>[v,v])],selected)}
      ${selectable(['osmuTime','时间段'],times.map(v=>[v,v]),mode)}
-     <button type="button" class="kc-btn" data-osmu-collect ${busy||!selected||!picked.length||custom&&!complete?'disabled':''}>${busy?'采集中 '+progress+' / '+jobs.length:jobs.length?'重新采集':'按服务列表采集'}</button>
+     <button type="button" class="kc-btn" data-osmu-collect ${busy?'disabled aria-busy="true"':reason?'disabled title="'+esc(reason)+'"':''}>${busy?'采集中 '+progress+' / '+jobs.length:jobs.length?'重新采集':'立即采集'}</button>
     </div>
     ${custom?`<p class="rc-help rc-incident" role="status">${esc(hint)}</p>
      ${candidates.length>1?`<div class="rc-collect rc-times">${selectable(['osmuCandidate','故障时间'],[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])],session.osmuCandidate)}</div>`:''}`:''}
     ${custom?`<div class="rc-collect rc-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom" value="${esc(from||'')}"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo" value="${esc(to||'')}"></label></div>`:''}
-    <p class="rc-help">点击“生成修复方案”后自动采集，已有摘要会直接使用。按管理面时间采集。最近时段按北京时间计算。仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。分析只使用脱敏摘要。</p>
+    <p class="rc-help">仅限已获客户书面授权的采集。系统自动确认授权并下载日志包，AI 只接收统计摘要。自定义时段按管理面时间，最近时段按北京时间。</p>
     <div role="alert">${custom&&from&&to&&!complete?'结束时间须晚于开始时间。':''}</div>
     <div aria-live="polite">${rows.map(j=>{
      const repo=available.find(([s])=>s===j.service)?.[1];
@@ -20589,7 +20663,7 @@ function createIssueFlow(){
     if(!job)return done?.();
     setTimeout(()=>{
      const repo=available.find(([s])=>s===job.service)?.[1];
-     if(/Website$|View$/.test(repo))Object.assign(job,{state:'skipped',note:'该 JS 服务在所选时段没有运行日志，已跳过。'});
+     if(!document.documentElement.hasAttribute('data-log-result-preview')&&/Website$|View$/.test(repo))Object.assign(job,{state:'skipped',note:'该 JS 服务在所选时段没有运行日志，已跳过。'});
      else if(env.endsWith('02')&&i===0)Object.assign(job,{state:'failed',note:'采集超时，其他服务会继续采集。'});
      else Object.assign(job,{state:'ready',note:job.service==='探测采集'?'脱敏摘要 · 共 318 行，ERROR 4 行，超时 2 行。':'脱敏摘要 · 所选时间段内未发现匹配的异常。'});
      step(i+1);
@@ -20614,9 +20688,11 @@ function createIssueFlow(){
     <div class="rc-section"><b>知识中心</b><span aria-live="polite">${esc(knowledge.summary)}</span></div>
     ${entries.map(d=>`<details class="rc-ref"><summary>${icon('file')}${esc(d.title)} ${d.section}<small>${esc(d.service)} · ${d.version}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}
     <div class="rc-section rc-source-switch"><b>服务日志 <small>离线模拟</small></b>
-     ${materials.options.logs&&!previewOnly?selectable(['logSource','日志来源'],[['osmu','OSMU'],['gateway','日志网关']],session.logSource):''}
     </div>
-    ${materials.options.logs&&!previewOnly&&session.logSource!=='gateway'?osmuMaterial(t,session,available,picked,selectable):`
+    ${materials.options.logs&&!previewOnly?logModes(session):''}
+    ${materials.options.logs&&!previewOnly&&session.logSource==='upload'?localLogPanel(session):
+      materials.options.logs&&!previewOnly&&session.logSource!=='gateway'?osmuMaterial(t,session,available,picked,selectable):`
+    ${materials.options.logs&&!previewOnly?'<p class="rc-log-note">通过已配置的日志查询接口，按单据中的故障时间获取指定服务的统计摘要。点击「获取日志」后才会查询。</p>':''}
     <span role="status" class="${logs.failed?'rec-warn':''}">${esc(logs.summary)}</span>
     ${materials.options.logs&&picked.length?`<div class="rc-collect">
      ${selectable(['env','环境'],[['集成环境','集成环境'],['测试环境','测试环境']],session.env)}
@@ -20648,6 +20724,7 @@ function createIssueFlow(){
    if(el.dataset.evidence==='scope'){delete session.selected;delete session.service}
    delete session.request;
    delete session.osmu;
+   session.removed=action==='clear';
    if(action==='fetch'&&session.selected.includes(session.service)){
     const {env,service,window,result}=session;
     session.request={env,service,window,result};
@@ -20665,9 +20742,28 @@ function createIssueFlow(){
    focus?.focus({preventScroll:true});
   }
   document.addEventListener('change',e=>{
+   if(e.target.matches('#iq-flow [data-log-files]'))return updateUpload(e.target.closest('[data-source-for]'),e.target.files);
    if(e.target.matches('#iq-flow [data-service],#iq-flow [data-evidence]'))editMaterial(e.target,'select');
   });
   document.addEventListener('click',e=>{
+   const mode=e.target.closest('#iq-flow [data-log-mode]');
+   if(mode){
+    const node=mode.closest('[data-source-for]'),{session}=evidenceContext(node);
+    if(mode.getAttribute('aria-pressed')==='true')return;
+    session.logSource=mode.dataset.logMode;
+    const parent=node.parentNode;
+    editMaterial(mode,'select');
+    const next=parent.querySelector('[data-source-for="'+node.dataset.sourceFor+'"]');
+    next.querySelector('[data-log-mode][aria-pressed=true]').focus({preventScroll:true});
+    next.querySelector('.rc-source-switch').scrollIntoView({block:'start'});return;
+   }
+   const local=e.target.closest('#iq-flow .rc-log-files');
+   if(local){
+    const node=local.closest('[data-source-for]'),button=e.target.closest('button');
+    if(button?.dataset.pickLogs)return local.querySelector('[data-log-files="'+button.dataset.pickLogs+'"]').click();
+    if(button?.hasAttribute('data-remove-log'))return updateUpload(node,[],Number(button.dataset.removeLog));
+    if(button?.hasAttribute('data-example-logs'))return updateUpload(node,[{name:'probe/server.log',size:158812},{name:'probe/worker.log.gz',size:671202}]);
+   }
    const osmu=e.target.closest('#iq-flow [data-osmu-collect],#iq-flow [data-osmu-reset]');
    if(osmu)return osmu.hasAttribute('data-osmu-collect')?collectOsmu(osmu):editMaterial(osmu,'clear');
    const target=e.target.closest('#iq-flow [data-log-request],#iq-flow [data-clear-log]');
@@ -20682,8 +20778,24 @@ function createIssueFlow(){
   }
   function collectForPlan(targets,dialog,proceed){
    if(!dialog?.open||dialog.dataset.collecting)return;
-   const buttons=targets.map(t=>dialog.querySelector('[data-source-for="'+t.id+'"] [data-osmu-collect]'))
-    .filter(btn=>btn&&!btn.disabled&&!evidenceContext(btn.closest('[data-source-for]')).session.osmu);
+   const buttons=[];
+   for(const t of targets){
+    const source=dialog.querySelector('[data-source-for="'+t.id+'"]');
+    if(source?.querySelector('.rc-log-files')){
+     const evidence=t.draft.evidence;
+     if(!evidence.uploads?.length){
+      const alert=source.querySelector('.rc-log-files [role=alert]');
+      alert.textContent='请选择日志文件或文件夹。';
+      alert.scrollIntoView({block:'center'});return;
+     }
+     buttons.push(source.querySelector('.rc-log-files'));continue;
+    }
+    const button=source?.querySelector('[data-osmu-collect]');
+    if(!button)continue;
+    const session=t.draft.evidence;
+    session.missing=button.title;
+    if(!button.disabled&&!session.osmu&&!session.removed)buttons.push(button);
+   }
    if(!buttons.length)return proceed();
    dialog.dataset.collecting='true';
    const submit=dialog.querySelector('[data-iq=analyze],.iq-actions [data-iq=confirm]');
@@ -20696,6 +20808,13 @@ function createIssueFlow(){
      return;
     }
     button.scrollIntoView({block:'center'});
+    if(button.matches('.rc-log-files')){
+     submit.textContent='正在处理本地日志…';
+     dialog.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
+     button.querySelector('[role=status]').textContent='正在生成统计摘要…';
+     return setTimeout(next,900);
+    }
+    submit.textContent='正在采集服务日志…';
     collectOsmu(button,next);
    }
    next();
@@ -20714,7 +20833,8 @@ function createIssueFlow(){
     ['仓内知识',repoRefs.join('\n')||data.repository.summary],
     ['补充资料范围',data.picked.join('、')||'模块通用'],
     ['知识中心',refs.join('\n')||data.knowledge.summary],
-    ['服务日志',safe?.length?['OSMU',osmu.env,osmu.time,...safe.map(j=>j.service+' · '+j.note)].join(' · '):
+    ['服务日志',t.draft.evidence?.logSource==='upload'?'本地上传 · '+t.draft.evidence.uploads.length+' 个文件 · 已附统计摘要（模拟）':
+     safe?.length?['OSMU',osmu.env,osmu.time,...safe.map(j=>j.service+' · '+j.note)].join(' · '):
      log?[log.env,log.service,'故障前后 '+log.window,log.sample].join(' · '):data.logs.summary]
    ];
   }
@@ -21729,6 +21849,20 @@ function createIssueFlow(){
    <h3>${icon(done?'check':analyzing?'spark':'clock')}${esc(current)}${done||waiting(t)?'':'<time aria-hidden="true" data-updated="'+t.updatedAt+'"></time>'}</h3>
    <p>${esc(next)}</p></div><section class="iq-plan-text">${status}</section>`;
  }
+ function logReport(session){
+  if(!session)return '';
+  const rows=session.osmu?.jobs||[],count=rows.filter(j=>j.state==='ready').length;
+  const badge=(tone,label,text)=>`<div class="ia-report" data-outcome="${tone}"><div><b>日志采集 · ${label}</b>${esc(text)}</div></div>`;
+  if(session.logSource==='upload')return `<div class="ia-report" data-outcome="success"><div><b>本地日志 · 上传成功</b>${session.uploads.length} 个文件 · 已附统计摘要（模拟）</div></div>`;
+  if(!rows.length){
+   if(session.logSource==='gateway'&&session.request?.result==='ok')return badge('success','成功','已附日志网关摘要');
+   return badge('skipped','已跳过',(session.removed?'已移除摘要':session.missing||'未获取摘要')+'，本次分析不含日志');
+  }
+  const tone=count===rows.length?'success':count?'partial':rows.some(j=>j.state==='failed')?'failed':'skipped';
+  const title={success:'成功',partial:'部分成功',failed:'失败',skipped:'已跳过'}[tone];
+  return `<details class="ia-report" data-history="collection" data-outcome="${tone}"><summary><b>日志采集 · ${title}</b>${count?'已附 '+count+' / '+rows.length+' 个服务的摘要':'本次分析不含日志'}</summary>
+   <ul>${rows.map(j=>`<li>${esc(j.service)}<span>${j.state==='ready'?'已采集 · 已附摘要':j.state==='failed'?'采集失败':'已跳过'}</span></li>`).join('')}</ul></details>`;
+ }
  function taskContent(t){
   const failed=['failed','verify'].includes(t.stage);
   const warning=t.recheck?`<div class="iq-tip iq-attention">${esc(recheckText(t))}</div>`:'';
@@ -21739,7 +21873,7 @@ function createIssueFlow(){
   const panes=[['main',t.stage==='verify'?'核对状态':failed?'失败诊断':isReview(t)?'修复方案':'当前进度'],['events',stageIndex(t)<2?'Agent 分析记录':'任务动态'],['inputs','分析输入']];
   const nav=layout==='C'?`<nav aria-label="任务内容">${panes.map(([id,name],i)=>`<button type="button" data-pane="${id}" aria-pressed="${!i}">${name}</button>`).join('')}</nav>`:'';
   const inputs=layout==='C'?input:`<details class="iq-fold" data-history="inputs" ${example==='screenshots'?'open':''}><summary>${t.input?.legacy?'问题单信息':'本次分析输入与资料'}<small>查看与复制</small></summary>${input}</details>`;
-  return `<div class="iq-review-grid" data-show="main" ${piState(t).wide?'data-pi-wide':''}>${nav}<div class="iq-primary">${t.publishDemo&&!t.advancing?publishSwitch(t):''}${primary}${confirmed}</div>${taskActivity(t)}<div class="iq-source">${inputs}</div></div>`;
+  return `<div class="iq-review-grid" data-show="main" ${piState(t).wide?'data-pi-wide':''}>${nav}<div class="iq-primary">${logReport(t.input?.logs)}${t.publishDemo&&!t.advancing?publishSwitch(t):''}${primary}${confirmed}</div>${taskActivity(t)}<div class="iq-source">${inputs}</div></div>`;
  }
 
  // 只将演示中已知的事实写入快照，保留失败时的任务编号与分支。不要拼接原始日志、表单内容或账号。
@@ -21767,7 +21901,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.331 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.332 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -21800,7 +21934,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.331 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.332 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -21833,7 +21967,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.331 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.332 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'||field.startsWith('local-')?panel.querySelector('#iq-'+field):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -21853,7 +21987,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.331 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.332 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -23271,8 +23405,9 @@ textarea:focus{border-color:var(--teal)}
   }else{
    t.edits.push(t.draft.change.trim());t.v++;
   }
+  const logs=revise?t.input?.logs:structuredClone(t.draft.evidence);
   const frozen=revise?t.input?.evidence:recognition.snapshotFor(t);
-  t.legacy=false;captureInputs(t);t.input.evidence=frozen;
+  t.legacy=false;captureInputs(t);t.input.evidence=frozen;t.input.logs=logs;
   t.draft={};t.task=true;t.stage='analysis';t.queued=true;
   t.pi={rows:[],follow:true,top:0,view:'output'};
   if(!revise)t.events=[];
@@ -23741,7 +23876,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.331 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.332 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 按号抓取保留在当前标签页</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -24194,7 +24329,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.331</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.331</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.332</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.332</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -26649,7 +26784,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.331 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.332 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'仅展示在问题单任务中确认录入的经验。删除后停止复用，原问题单和任务保留。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
