@@ -112,7 +112,7 @@ test('采集结果只能提供一种引用或跳过原因，不能上传自报�
   assert.equal((await post('/preview',{...item,materials})).statusCode,400);
  }
  assert.equal(collection(prepare(ticket,item),undefined),undefined);
- for(const reason of ['environment','services','time','removed','unavailable','unknown'] as const){
+ for(const reason of ['environment','services','repositories','limit','time','removed','unavailable','unknown'] as const){
   const materials={logSkip:reason};
   assert.equal((await post('/preview',{...item,materials})).statusCode,200);
   const plan=prepare(ticket,{...item,materials});

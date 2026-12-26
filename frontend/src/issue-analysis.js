@@ -5,7 +5,7 @@ const api='/api/issues/analysis';
 const capabilities=[
  ['repository','仓内知识','逐仓读取','核对目标分支后','从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。'],
  ['knowledge','知识中心','自动检索','已关联补充资料时','按服务和版本补充跨仓规范、现场手册和历史案例。仓内文档无需重复上传。'],
- ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时自动采集服务日志，或上传所选的本地日志文件。分析只使用统计摘要。']
+ ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时，按本次分析的模块关联仓库名转小写采集服务日志，或上传本地日志。分析只使用统计摘要。']
 ];
 const checked=active=>active?'checked':'';
 const button=(action,label,style='',attrs='')=>`<button type="button" class="kc-btn ${style}" data-ia="${action}" ${attrs}>${label}</button>`;
@@ -93,7 +93,7 @@ export function createAnalysis({root,context,esc,request,icon}){
    <div class="ia-items">${folders.map(f=>`<label><input type="checkbox" data-folder value="${esc(f.id)}" ${checked(s.folders.includes(f.id))}>关联整个目录 · ${esc(path(f.id))}</label>`).join('')}
     ${docs.map(doc=>`<div><label><input type="checkbox" data-doc value="${esc(doc.id)}" ${checked(s.documents.includes(doc.id))}>${esc(doc.name)} <small>${esc(path(doc.folderId))}</small></label>${button('read','预览','quiet')}</div>`).join('')||'<p>知识中心暂无可用文档。</p>'}</div></details>`;
   library.innerHTML=`<details class="ia-extra"><summary>知识中心 · 服务与补充资料</summary>
-   <p>模块通用资料对该模块的所有仓库生效。每个服务可关联多个仓库，按服务筛选资料和日志。名称或目录带有 27A、27B 等版本的资料仅在对应版本使用。</p>
+   <p>模块通用资料对该模块的所有仓库生效。每个服务可关联多个仓库，用于筛选知识中心资料。自动采集使用模块关联仓库名。名称或目录带有 27A、27B 等版本的资料仅在对应版本使用。</p>
    <div class="ia-scopes">${scopes.map((s,i)=>scope(s,i===0)).join('')}</div>
    ${card.repos.length?button('add','＋ 添加服务','quiet'):''}</details>
    <div class="ia-line ia-actions">${button('bind','保存补充资料','primary','disabled')}</div>`;
@@ -110,8 +110,13 @@ export function createAnalysis({root,context,esc,request,icon}){
    last.open=true;last.querySelector('[data-name]').focus();save.disabled=false;
   });
  }
+ function knowledgeMarkup({knowledgeStatus,knowledge=[]}){
+  return `<div class="ia-line"><b>知识中心</b><span>${esc(knowledgeStatus)}</span></div>
+   ${knowledge.map(d=>`<details><summary>${esc(d.name)} · ${esc(d.location)} <small>${esc(d.service)}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}`;
+ }
  function markup(data,branch,availableRepos=[],scope='',snapshot=false,collect=false,upload=false){
-  const {services=[],knowledge=[],log,available=[]}=data;
+  const {services=[],log,available=[]}=data;
+  const separate=(collect||upload)&&Array.isArray(data.osmuServices);
   // Keep the gateway in the source preview and on servers without local uploads.
   const gateway=!snapshot&&!upload&&data.canFetch;
   const rows=snapshot?data.repositories:!data.repositoryEnabled?[]:availableRepos.filter(r=>!scope||scope===r).map(repository=>{
@@ -131,10 +136,9 @@ export function createAnalysis({root,context,esc,request,icon}){
    }).join('')}
    ${rows.length>1?'<p>分析范围覆盖上列仓库，修复只改一个仓。涉及多仓联改时需拆分。</p>':''}
    ${snapshot?`<div class="ia-line"><b>关联服务</b>${esc(services.join('、')||'仅模块通用')}</div>`:
-   `<div class="ia-line"><b>补充资料</b><small>按服务筛选知识中心和日志</small></div>
+   `<div class="ia-line"><b>补充资料</b><small>${separate?'仅筛选知识中心资料':'按服务筛选知识中心和日志'}</small></div>
     <div class="ia-line ia-services">${available.map(s=>`<label><input type="checkbox" data-service value="${esc(s)}" ${checked(services.includes(s))}>${esc(s)}</label>`).join('')||'未关联服务，仅检索模块通用资料。'}</div>`}
-   <div class="ia-line"><b>知识中心</b><span>${esc(data.knowledgeStatus)}</span></div>
-   ${knowledge.map(d=>`<details><summary>${esc(d.name)} · ${esc(d.location)} <small>${esc(d.service)}</small></summary><p>${esc(d.excerpt)}</p></details>`).join('')}
+   <div data-knowledge-preview>${knowledgeMarkup(data)}</div>
    <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${upload?'':esc(data.logStatus)}</span>
     ${collect&&gateway?`<label>日志来源${select([['osmu','OSMU'],['gateway','日志网关']],'osmu','data-evidence="logSource"')}</label>`:''}</div>
    ${upload?`<div class="ia-log-modes" role="group" aria-label="如何提供服务日志">
@@ -192,7 +196,7 @@ export function createAnalysis({root,context,esc,request,icon}){
     if(osmu&&data.canCollect&&!body.materials){
      const services=osmu.defaults(body,data);
      body.materials={services};
-     // Knowledge preview and collection must use the same selected services.
+     // An older server may use the entire selection for both knowledge and logs.
      if(JSON.stringify(data.services)!==JSON.stringify(services)){
       data=await request(api+'/preview','POST',body);
       if(!current(i))return;
@@ -266,11 +270,28 @@ export function createAnalysis({root,context,esc,request,icon}){
    node.querySelector('[data-log-status]').textContent=state.upload?'':'未获取';
    osmu?.forget();
   }
+  // Replacing the collector here would discard a running job or its receipt.
+  async function refreshKnowledge(services){
+   const {body}=state,slot=node.querySelector('[data-knowledge-preview]');
+   body.materials.services=services;
+   state.uploadId=undefined;
+   const active=()=>slot.isConnected&&body.materials.services===services;
+   slot.textContent='正在预览分析资料…';
+   try{
+    const data=await request(api+'/preview','POST',{...body,materials:{services}});
+    if(active())slot.innerHTML=knowledgeMarkup(data);
+   }catch(error){if(active())slot.textContent=error.message;}
+  }
   node.onchange=e=>{
    if(e.target.matches('[data-scope]')){scope=e.target.value;reset();void reload();}
    else if(e.target.matches('[data-service]')){
+    const services=selected(node,'[data-service]');
+    if(state.osmu?.repositoryScope){
+     state.loading=refreshKnowledge(services);
+     return;
+    }
     osmu?.forget();
-    state.body.materials={services:selected(node,'[data-service]')};
+    state.body.materials={services};
     void reload(e.target.value);
    }else if(e.target.closest('[data-gateway]'))clear();
   };

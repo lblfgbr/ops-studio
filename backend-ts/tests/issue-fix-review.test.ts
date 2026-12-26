@@ -1414,6 +1414,35 @@ test('手工问题单无采集环境和关联服务也可上传多份日志，�
  assert.doesNotMatch(JSON.stringify([response.body,prompts,mr.events,await input()]),/private-(?:service-token|worker|system|invalid)/);
 });
 
+for(const repositoryScope of ['all','single'] as const){
+ test('识别配置关联仓库无需绑定服务即可带入日志，生成方案时校验采集范围 '+repositoryScope,async t=>{
+  const {id,branch}=item,repo='Other',service='other',summary='ERROR 17 行';
+  const data:AnalysisFixture={moduleName:'故障助手',versionCode:'27B',prompts:[],osmu:{
+   available:()=>[{id:1,name:'测试',url:'https://example.test'}],
+   read:jobId=>({id:jobId,environmentId:1,environment:'测试',start:'2026-01-01 11:30:00',end:'2026-01-01 12:30:00',
+    createdAt:new Date().toISOString(),status:'finished',items:[{service,state:'downloaded',summary,message:'已保存'}]})
+  }};
+  const {app,post,wait}=await fixture(t,undefined,{},data);
+  const response=await app.inject({method:'POST',url:'/api/issues/analysis/osmu/summary',payload:{
+   id,branch,repositories:[repo],repositoryScope,materials:{services:[]},jobId:randomUUID()
+  }});
+  assert.equal(response.statusCode,200,response.body);
+  const {logId}=response.json<{logId:string}>();
+  const submit=(all:boolean)=>post('',{items:[{id,branch,...(all?{repositories:[repo]}:{repo}),materials:{services:[],logId}}],review:true});
+  const wrong=await submit(repositoryScope!=='all');
+  assert.equal(wrong.statusCode,409,wrong.body);
+  const start=await submit(repositoryScope==='all');
+  assert.equal(start.statusCode,200,start.body);
+  const seq=start.json<{ids:[string]}>().ids[0],run=await wait(seq);
+  assert.equal(run.state,'待确认',run.message);
+  const input=(await app.inject(base+'/'+seq+'/input')).json().input;
+  assert.deepEqual(input.collection,{source:'osmu',included:true,items:[{service,state:'downloaded',included:true}]});
+  assert.deepEqual(input.materials.services,[]);
+  assert.equal(input.materials.log.service,service);
+  assert.ok(data.prompts[0]?.includes(summary));
+ });
+}
+
 test('任务提交时冻结无摘要的采集结果，调整方案保留快照，不传入模型或轮询列表',async t=>{
  const services=['demo-js','other-js'],osmuJobId=randomUUID(),repo='Other';
  let reads=0;

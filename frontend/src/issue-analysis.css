@@ -56,6 +56,7 @@
  .ix .ia-scope summary small{display:block;margin:4px 0}
 }
 
+.ix .ia-osmu [data-log-services] b{color:var(--kc-green);font-size:13px}
 .ix .ia-osmu .ia-log label{display:block}
 .ix .ia-osmu .ia-log select,.ix .ia-osmu .ia-log input{display:block;width:100%;margin-top:5px;min-width:0}
 .ix .ia-osmu .ia-times label{flex-basis:190px}

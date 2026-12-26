@@ -140,14 +140,25 @@ test('问题单按当前业务模块展示仓名与角色，手动修正立即�
   return response.json<{items:{module:{repositories:unknown[]}}[]}>().items[0]!.module.repositories;
  }
  assert.deepEqual(await list(),[{name:'SiteUI',role:'前端',shared:false}]);
+ const logTargets=async(repositories:string[])=>{
+  const res=await app.inject({method:'POST',url:'/api/issues/analysis/preview',payload:{id,branch:'main',repositories}});
+  assert.equal(res.statusCode,200,res.body);
+  const plan=res.json();
+  assert.deepEqual(plan.available,[]); // 本例没有配置任何补充资料服务
+  return plan.osmuServices;
+ };
+ assert.deepEqual(await logTargets(['SiteUI']),['siteui']);
+ assert.deepEqual(await logTargets(['ReportService']),[]);
  const corrected=await app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module:'Reports'}});
  assert.equal(corrected.statusCode,200);
  assert.deepEqual(await list(),[{name:'ReportService',role:'后端',shared:false},{name:'SiteUI',role:'前端',shared:true}]);
+ assert.deepEqual(await logTargets(['ReportService','SiteUI']),['reportservice','siteui']);
  // 还未确认问题类型时可以检查分析资料，但不能提前开始分析。别名必须沿用正式模块的绑定。
  const target={id,branch:'main',repositories:['ReportService']};
  const preview=await app.inject({method:'POST',url:'/api/issues/analysis/preview',payload:target});
  assert.equal(preview.statusCode,200);
  assert.equal(preview.json().moduleName,'统计（Reports）');
+ assert.deepEqual(preview.json().osmuServices,['reportservice']);
  assert.equal(preview.json().version,'');
  assert.doesNotMatch(preview.body,/codehub|\.git/);
  const blocked=await app.inject({method:'POST',url:'/api/issues/runs',payload:{items:[target],review:true}});

@@ -56,7 +56,7 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  assert.equal((await post('/osmu',{...request,materials:{services:['unsupported']}})).statusCode,409);
  assert.equal((await post('/osmu',{...request,repositories:['Probe']})).statusCode,409);
  assert.equal((await post('/osmu',{...request,materials:{services:[]}})).statusCode,409);
- assert.deepEqual(calls,[]);
+ assert.equal(calls.length,0);
  async function start(body:object){
   const res=await post('/osmu',body);
   assert.equal(res.statusCode,202,res.body);
@@ -155,7 +155,96 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
   assert.equal(receipt.json().logId,jobId);
   assert.deepEqual(prepare(ticket,{...item,materials:{services,logId:jobId}}).log,log);
  });
+ const byRepo={...item,repositoryScope:'all' as const,materials:{services:[]}};
+ await t.test('自动采集按模块仓库转小写，知识中心选项不控制采集或摘要，提交顺序变化不丢报告',async()=>{
+  const repositories=['Portal','Probe'];
+  const preview=(await post('/preview',{...item,repositories,materials:{services:[]}})).json();
+  assert.deepEqual(preview.osmuServices,['portal','probe']);
+  assert.deepEqual(preview.available,services);
+  assert.deepEqual(preview.services,[]);
+  const target={...byRepo,repositories};
+  const jobId=await start({...target,materials:none.materials,selection,autoCollect:true});
+  assert.deepEqual(calls.at(-1),{services:['portal','probe'],unattended:true});
+  const summary=await post('/osmu/summary',{...target,jobId});
+  assert.equal(summary.statusCode,200,summary.body);
+  const {log,logId}=summary.json();
+  assert.equal(log.service,'portal、probe');
+  const materials={services:['service-js'],logId};
+  const plan=prepare(ticket,{...byRepo,materials});
+  const snapshot=await collect(plan);
+  assert.deepEqual(snapshot.services,materials.services);
+  assert.deepEqual(snapshot.log,log);
+  const expected=['portal','probe'].map(service=>({service,state:'downloaded',included:true}));
+  assert.deepEqual(collection(plan,materials),{source:'osmu',included:true,items:expected});
+  const result={services:[],osmuJobId:jobId};
+  assert.deepEqual(collection(prepare(ticket,byRepo),result),
+   {source:'osmu',included:false,items:expected.map(i=>({...i,included:false}))});
+  for(const change of [{id:'DTS00002'},{branch:'release'},{repositories:['Probe']}]){
+   assert.throws(()=>prepare(ticket,{...byRepo,...change,materials}),/分析范围/);
+   assert.deepEqual(collection(prepare(ticket,{...byRepo,...change}),result),unknown);
+  }
+  const changed={...ticket,dependencies:[...ticket.dependencies,{name:'NewService'}]};
+  assert.throws(()=>prepare(changed,{...byRepo,materials}),/分析范围/);
+  assert.deepEqual(collection(prepare(changed,byRepo),result),unknown);
+  assert.throws(()=>prepare({...ticket,environmentLink:link(2)},{...byRepo,materials}),/分析范围/);
+  assert.throws(()=>prepare({...ticket,occurredAt:'2026-01-02 14:10:00'},{...byRepo,materials}),/分析范围/);
+  assert.equal((await post('/osmu/summary',{...item,jobId})).statusCode,404);
+  assert.equal((await post('/osmu/summary',{...byRepo,materials:item.materials,jobId:choice.materials.logId})).statusCode,404);
+ });
+ await t.test('手选单仓仅接受当前模块的关联仓，仓库名不区分大小写，无需配置任何补充资料',async c=>{
+  const original=ticket.dependencies;
+  c.after(async()=>{ticket.dependencies=original;await put('/bindings',{moduleName,scopes});});
+  await put('/bindings',{moduleName,scopes:[]});
+  const long='API_'+('A'.repeat(116));
+  ticket.dependencies=[{name:'FMEmateService'},{name:'Portal-JS'},{name:long}];
+  const repositories=['Portal-js','portal-js','Unbound','FMEmateService',long];
+  const preview=(await post('/preview',{...item,repositories,materials:{services:[]}})).json();
+  assert.deepEqual(preview.osmuServices,['portal-js','fmemateservice',long.toLowerCase()]);
+  assert.deepEqual(preview.available,[]);
+  const all={...byRepo,repositories:repositories.filter(r=>r!=='Unbound')};
+  const jobId=await start({...all,selection,autoCollect:true});
+  assert.deepEqual(calls.at(-1)?.services,preview.osmuServices);
+  assert.equal((await post('/osmu/summary',{...all,jobId})).json().log.service,'fmemateservice、'+long.toLowerCase());
+  const single={...byRepo,repositoryScope:'single' as const,repositories:['fmEMateService']};
+  const id=await start({...single,selection});
+  assert.deepEqual(calls.at(-1)?.services,['fmemateservice']);
+  const response=await post('/osmu/summary',{...single,jobId:id});
+  assert.equal(response.statusCode,200,response.body);
+  const materials={services:[],logId:id};
+  assert.deepEqual(prepare(ticket,{...single,materials}).log,response.json().log);
+  ticket.dependencies=[{name:'FMEmateService'}];
+  assert.equal((await post('/osmu/summary',{...single,repositoryScope:'all',jobId:id})).statusCode,404);
+  assert.throws(()=>prepare(ticket,{...single,repositoryScope:'all',materials}),/分析范围/);
+  ticket.dependencies=[];
+  assert.equal((await post('/osmu/summary',{...single,jobId:id})).statusCode,409);
+  assert.throws(()=>prepare(ticket,{...single,materials}),/分析范围/);
+ });
+ await t.test('关联仓变更、手填未关联仓、篡改服务、范围或关联容器、超过 80 个服务均不提交',async c=>{
+  const before=calls.length,original=ticket.dependencies;
+  c.after(()=>{ticket.dependencies=original;ticket.environmentLink=link(env.id);});
+  const body={...byRepo,selection};
+  for(const input of [{repositories:[]},{repositories:['Portal']},{repositories:['Other'],repositoryScope:'single'},
+   {repositories:['Probe','Portal','Extra']},{repositoryScope:'single'}]){
+   assert.equal((await post('/osmu',{...body,...input})).statusCode,409);
+  }
+  for(const input of [{repositoryScope:'other'},{repositoryScope:null},{osmuServices:['tampered']},
+   {materials:{services:[],repositoryScope:'single'}},{selection:{...selection,services:['extra']}}]){
+   assert.equal((await post('/osmu',{...body,...input})).statusCode,400);
+  }
+  ticket.environmentLink=link(env.id+1);
+  assert.equal((await post('/osmu',{...body,autoCollect:true})).statusCode,409);
+  ticket.environmentLink=link(env.id);
+  ticket.dependencies=[...original,{name:'New'}];
+  assert.equal((await post('/osmu',{...body,autoCollect:true})).statusCode,409);
+  const repositories=Array.from({length:81},(_,i)=>'Repo'+i);
+  ticket.dependencies=repositories.map(name=>({name}));
+  const over=await post('/osmu',{...body,repositories});
+  assert.equal(over.statusCode,409);
+  assert.match(over.body,/80/);
+  assert.equal(calls.length,before);
+ });
  await put('',{repository:true,knowledge:true,logs:false});
+ assert.equal((await post('/osmu',{...byRepo,selection})).statusCode,409);
  assert.equal((await post('/osmu',request)).statusCode,409);
  assert.equal((await post('/osmu',automatic)).statusCode,409);
  assert.equal((await post('/osmu/summary',summary)).statusCode,409);
