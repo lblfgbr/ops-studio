@@ -42,12 +42,41 @@ test('review jobs return 202 before remote reads finish and identical submission
  try{
   const response=await app.inject({method:'POST',url:'/api/automation/group-mr/records/'+f.e.id+'/review-jobs',payload:input});
   assert.equal(response.statusCode,202);const accepted=response.json<Entry>();assert.equal(accepted.reviewJob?.status,'checking');assert.equal(accepted.humanReview,undefined);assert.equal(f.saved().humanReview,undefined);
+  const waiting=entry('2');f.store.putRecord('group-mr-entry',waiting.id,waiting);
+  const removal=await app.inject({method:'POST',url:'/api/automation/group-mr/records/delete',payload:{ids:[waiting.id,f.e.id]}});
+  assert.equal(removal.statusCode,409);assert.equal(f.service.summary().pending.length,2);
   const duplicate=f.service.submitReviewJob(f.e.id,input);assert.equal(duplicate.reviewJob?.id,accepted.reviewJob?.id);assert.equal(f.calls.length,1);
   assert.throws(()=>f.service.submitReviewJob(f.e.id,{...input,reason:'changed request'}),/已有审核任务/);
   assert.throws(()=>f.service.submitReviewJob(f.e.id,{...input,sha:'b'.repeat(40)}),/提交已变化/);
   held.release();await settle(f.service);assert.equal(f.saved().reviewJob?.status,'completed');assert.equal(f.saved().phase,'DONE');
   const count=f.calls.length;assert.equal(f.service.submitReviewJob(f.e.id,input).reviewJob?.id,accepted.reviewJob?.id);assert.equal(f.calls.length,count);
  }finally{held.release();await app.close();await f.close();}
+});
+
+test('等待人工审核的记录可单独移除，停止跟进并拒绝旧页面再次提交审核',async()=>{
+ const f=fixture(),app=Fastify();groupMrRoutes(app,f.service);
+ try{
+  const url='/api/automation/group-mr/records/'+f.e.id;
+  const response=await app.inject({method:'DELETE',url});
+  assert.equal(response.statusCode,200);assert.deepEqual(response.json(),{ok:true,deleted:1});
+  assert.equal(f.service.summary().pending.length,0);assert.deepEqual(f.saved(),f.e);
+  f.service.refreshRemoteStates();await settle(f.service);
+  const stale=await app.inject({method:'POST',url:url+'/review-jobs',payload:input});
+  assert.equal(stale.statusCode,409);assert.equal(f.calls.length,0);
+ }finally{await app.close();await f.close();}
+});
+
+test('人工审核驳回后可与其他待处理记录批量移除，保留原审核结论',async()=>{
+ const f=fixture(),app=Fastify();groupMrRoutes(app,f.service);
+ try{
+  await f.service.submitReview(f.e.id,{sha,decision:'reject',reason:'待修改'});await settle(f.service);
+  const before=f.saved(),calls=f.calls.length;
+  assert.equal(before.phase,'HUMAN');assert.equal(before.humanReview?.decision,'reject');
+  const other=entry('2');other.phase='ISSUES';f.store.putRecord('group-mr-entry',other.id,other);
+  const response=await app.inject({method:'POST',url:'/api/automation/group-mr/records/delete',payload:{ids:[f.e.id,other.id]}});
+  assert.equal(response.statusCode,200);assert.deepEqual(response.json(),{ok:true,deleted:2});
+  assert.equal(f.service.summary().pending.length,0);assert.deepEqual(f.saved(),before);assert.equal(f.calls.length,calls);
+ }finally{await app.close();await f.close();}
 });
 
 test('status reads are local and do not start CodeHub inspection',async()=>{
