@@ -19,14 +19,15 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
  const store=new TaskStore(':memory:'),app=Fastify();
  const ticket:Description={id,title:'网元查询',ticket:'缓存未刷新',module:'故障助手',type:'功能单',version:'27B',branch:'master',
   status:initial,code:'',solution:'',corrections:[],working:false};
- const source={ticket,online:true,codehub:true,mrs:[change()],refuse:false,calls:0,inputs:new Array<ExperienceInput>(),pause:Promise.resolve()};
+ const source={ticket,online:true,codehub:true,mrs:[change()],refuse:false,calls:0,inputs:new Array<ExperienceInput>(),
+  pause:Promise.resolve(),mrPause:Promise.resolve(),beforeMr:()=>{}};
  if(legacy)store.putRecord(experienceDomain,id,{...ticket,summary:{notes:[{...positive,text:'旧版过早确认'}]},decision:'confirmed',
   checked:Date.now(),label:'已确认',group:'confirmed',attempt:'',cycle:1,revision:crypto.randomUUID(),rev:1,
   history:[],mrs:[change()],seen:[],excluded:[],key:'legacy',previous:[],developed:true,advanced:true});
  const tracker=experienceRoutes(app,store,{
   connect:async()=>async()=>({}),details:async()=>source.online?new Map([[id,{}]]):new Map(),
   describe:()=>({...ticket}),changed:()=>{},
-  mrs:async()=>{source.calls++;if(!source.codehub)throw Error();return source.mrs;},
+  mrs:async()=>{source.calls++;source.beforeMr();await source.mrPause;if(!source.codehub)throw Error();return source.mrs;},
   summarize:async(_store,input)=>{
    source.inputs.push(input);await source.pause;
    if(source.refuse)throw Error('internal-secret');
@@ -61,10 +62,154 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
   assert.equal(tracker.labels().size,0);
  };
  const review=(row:Row,action='confirm',notes=row.notes)=>post('/'+id+'/review',{revision:row.revision,action,...(action==='confirm'?{notes}:{})});
+ const remove=(row:Row,index?:number)=>app.inject({method:'DELETE',url:api+'/'+id,payload:{revision:row.revision,index}});
  const recall=(stage:ExperienceNote['stage']='问题解决')=>confirmedLessons(store,{stage,modules:[ticket.module],version:'27B',id:'DTS99999'});
  if(!legacy)tracker.local(id);
- return {app,store,ticket,tracker,source,read,idle,post,sync,hidden,review,recall};
+ return {app,store,ticket,tracker,source,read,idle,post,sync,hidden,review,recall,remove};
 }
+
+test('经验库仅展示有效的已确认记录，待确认、待合入、已忽略、过期和撤回的内容留在核对流程',async t=>{
+ const {app,store,source,sync,review,idle}=setup(t);
+ async function visible(count:number){
+  for(const suffix of ['?confirmed=1','?confirmed=1&brief=1']){
+   const response=await app.inject(api+suffix);
+   assert.equal(response.statusCode,200);
+   const rows=response.json<{items:Row[]}>().items;
+   assert.equal(rows.length,count);
+   if(count)assert.equal(rows[0]?.group,'confirmed');
+  }
+ }
+ source.mrs=[];
+ assert.equal((await sync('已关闭')).group,'tracking');await visible(0);
+ source.mrs=[change()];
+ const draft=await sync();
+ assert.equal(draft.group,'draft');await visible(0);
+ assert.equal((await review(draft,'skip')).statusCode,200);await visible(0);
+ assert.equal((await review(await idle(),'edit')).statusCode,200);
+ assert.equal((await review(await idle(),'confirm',[positive,{...negative,take:false}])).statusCode,200);await visible(1);
+ const published=(await app.inject(api+'?confirmed=1')).json<{items:Row[]}>().items[0]!;
+ assert.deepEqual(published.notes,[positive]);
+ assert.deepEqual(published.previous,[]);
+ assert.equal((await idle()).notes.length,2);
+ const approved=store.getRecord<Row>(experienceDomain,id)!;
+ store.putRecord(experienceDomain,id,{...approved,checked:Date.now()-30*60_000});
+ await visible(0);
+ const current=await sync();await visible(1);
+ assert.equal((await review(current,'edit')).statusCode,200);await visible(0);
+});
+
+test('删除已确认经验校验版本，立即停止召回并保留原单和任务，重新同步及重启都不重建',async t=>{
+ const {app,store,ticket,tracker,source,post,sync,review,remove,recall,idle,hidden}=setup(t);
+ const draft=await sync('已关闭');
+ assert.equal((await review(draft)).statusCode,200);
+ const confirmed=await idle();
+ const fix={id,seq:'112233445566',branch:'master',url:'保留原 MR'};
+ store.putRecord('issue-data',id,ticket);store.putRecord('issue-fix',fix.seq,fix);
+ assert.equal((await remove(draft)).statusCode,409);
+ for(const [key,payload] of [[id,{}],[id,{revision:confirmed.revision,force:true}],['LOCAL000001',{revision:confirmed.revision}]] as const)
+  assert.equal((await app.inject({method:'DELETE',url:api+'/'+key,payload})).statusCode,400);
+ assert.equal(recall().length,1);
+ const before=source.calls;
+ const response=await remove(confirmed);
+ assert.equal(response.statusCode,200,response.body);assert.deepEqual(response.json(),{id});
+ assert.equal(store.getRecord(experienceDomain,id),undefined);
+ assert.deepEqual(store.records('issue-experience-deleted'),[{id}]);
+ assert.deepEqual(recall(),[]);
+ assert.deepEqual(store.getRecord('issue-data',id),ticket);
+ assert.deepEqual(store.getRecord('issue-fix',fix.seq),fix);
+ assert.equal((await remove(confirmed)).statusCode,409);
+ assert.equal((await review(confirmed,'edit')).statusCode,409);
+ assert.equal((await post('/refresh',{id})).statusCode,409);
+ tracker.local(id);tracker.refresh();await hidden();
+ assert.equal(source.calls,before);
+ const restart=Fastify(),seen:string[]=[];
+ try{
+  const restored=experienceRoutes(restart,store,{
+   describe:key=>{seen.push(key);return ticket;},changed:()=>{},connect:async()=>async()=>({}),
+   details:async(_call,ids)=>{seen.push(...ids);return new Map();}
+  });
+  restored.local(id);restored.refresh();await tick();
+  assert.deepEqual(seen,[]);
+  assert.deepEqual((await restart.inject(api)).json(),{items:[]});
+ }finally{await restart.close();}
+});
+
+test('跟踪、草稿与已忽略经验都可删除，不能因再次抓取而恢复',async t=>{
+ for(const group of ['tracking','draft','ignored'])await t.test(group,async t=>{
+  const {source,idle,sync,review,remove,tracker,hidden}=setup(t);
+  if(group==='tracking')source.mrs=[];
+  const draft=await sync('已关闭');
+  if(group==='ignored')assert.equal((await review(draft,'skip')).statusCode,200);
+  const row=await idle();
+  assert.equal(row.group,group);
+  assert.equal((await remove(row)).statusCode,200);
+  tracker.remove(id);tracker.local(id);await hidden();
+ });
+});
+
+test('单条删除使用已勾选序号，保留同单其它经验并更新审批版本，最后一条删除后不再回查',async t=>{
+ const {source,store,review,sync,idle,recall,remove,tracker,hidden}=setup(t);
+ const draft=await sync('已关闭');
+ assert.equal((await remove(draft,0)).statusCode,409);
+ const extra={...positive,text:'先检查网元缓存版本',source:'用户补充'};
+ assert.equal((await review(draft,'confirm',[{...positive,take:false},negative,extra])).statusCode,200);
+ const approved=await idle(),approval=recall()[0]?.revision;
+ assert.equal(recall('类型判断').length,1);
+ assert.equal((await remove(approved,-1)).statusCode,400);
+ assert.equal((await remove(approved,2)).statusCode,409);
+ const response=await remove(approved,0);
+ assert.equal(response.statusCode,200,response.body);
+ const {item}=response.json<{item:Row}>();
+ assert.equal(item.group,'confirmed');assert.notEqual(item.revision,approved.revision);
+ assert.deepEqual(item.notes,[extra]);assert.deepEqual(recall('类型判断'),[]);
+ assert.notEqual(recall()[0]?.revision,approval);
+ assert.equal((await remove(approved,0)).statusCode,409);
+ const fresh=await sync();
+ assert.deepEqual(fresh.notes,[{...positive,take:false},extra]);
+ assert.deepEqual(recall('类型判断'),[]);assert.equal(recall().length,1);
+ assert.equal(source.inputs.length,1);
+ assert.equal((await remove(fresh,0)).statusCode,200);
+ assert.equal(store.getRecord(experienceDomain,id),undefined);
+ tracker.local(id);await hidden();assert.deepEqual(recall(),[]);
+});
+
+test('回查 MR 或生成草稿时删除，已启动的请求不能写回经验',async t=>{
+ for(const step of ['mrPause','pause'] as const)await t.test(step,async t=>{
+  const {source,ticket,post,read,remove,tracker,hidden,store}=setup(t);
+  let release!:()=>void;
+  source[step]=new Promise<void>(resolve=>{release=resolve;});
+  try{
+   ticket.status='已关闭';
+   await post('/refresh',{});await tick();
+   assert.equal(source.calls,1);
+   assert.equal(source.inputs.length,step==='pause'?1:0);
+   const active=await read();
+   assert.equal(active?.busy,true);
+   assert.equal((await remove(active!)).statusCode,200);
+   tracker.local(id);
+  }finally{release();}
+  await tick();await hidden();
+  assert.equal(source.calls,1);
+  assert.equal(store.getRecord(experienceDomain,id),undefined);
+ });
+});
+
+test('确认入库期间删除优先，迟到的合入校验不得复活已删除经验',async t=>{
+ const {source,sync,review,remove,recall,read}=setup(t);
+ const draft=await sync('已关闭');
+ let release!:()=>void;
+ const started=new Promise<void>(resolve=>{source.beforeMr=resolve;});
+ source.mrPause=new Promise<void>(resolve=>{release=resolve;});
+ const approval=review(draft).then(response=>response.statusCode);
+ try{
+  await started;
+  assert.equal((await read())?.busy,true);
+  assert.equal((await remove(draft)).statusCode,200);
+ }finally{release();}
+ assert.equal(await approval,409);
+ assert.equal(await read(),undefined);
+ assert.deepEqual(recall(),[]);
+});
 
 test('只在问题单关闭且同分支 MR 全部合入后总结，确认、忽略和撤回均按草稿版本生效',async t=>{
  const {app,sync,source,review,idle,recall,hidden}=setup(t);

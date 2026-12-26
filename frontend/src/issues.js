@@ -1,6 +1,7 @@
+import {openRetrospective} from './issue-retrospective.js';
 import {version,localVersion} from '../../shared/issue-version.ts';
 import {isLocalIssue} from './issue-id.js';
-import {localEditor,localEnvironmentOptions,readLocal} from './issue-local.js';
+import {bindLocalPictures,localEditor,localEnvironmentOptions,localScreenshots,readLocal} from './issue-local.js';
 import './knowledge-center.css';
 import './issues.css';
 import {agentDisplayText,agentModelName} from './agent-display.js';
@@ -414,8 +415,65 @@ function groupButtons(){
  const matches=matchingRuns();
  return Object.entries(runGroups).map(([key,label])=>`<button type="button" data-group="${key}" aria-pressed="${!analysis.active()&&runFilter===key}">${label}<span>${key==='all'?matches.length:matches.filter(r=>runGroup(r)===key).length}</span></button>`).join('');
 }
-function runAction(r){
+// The same issue can have multiple attempts. A ticket-level decision must
+// never complete another attempt, even when they share the same MR.
+let decisions=new Map(),decisionsAt=0,decisionRequest=0;
+const decisionKey=(id,seq)=>id+'/'+(seq||'');
+const decisionOf=r=>decisions.get(decisionKey(r.id,r.seq));
+const decisionLabel=r=>({confirmed:'经验已确认',skipped:'经验已跳过'})[decisionOf(r)]||'';
+const canFinish=(r,t)=>published(r)&&!r.superseded&&t&&!t.ignored;
+function showDecisions(next){
+ const prior=decisions;
+ decisions=next;
+ const changed=r=>decisionOf(r)!==prior.get(decisionKey(r.id,r.seq));
+ if(!fixRuns.some(changed))return;
+ refreshRuns();
+ const panel=root.querySelector('#ixdialog[open] [data-fix-detail]');
+ const run=panel&&fixRuns.find(r=>r.seq===panel.dataset.fixDetail);
+ if(run&&changed(run))updateFixDetail(run,run);
+}
+async function loadDecisions(){
+ if(!fixRuns.some(published)||Date.now()-decisionsAt<60000)return;
+ const generation=++decisionRequest;
+ decisionsAt=Date.now();
+ try{
+  const {items}=await request(base+'/experience/decisions');
+  if(generation!==decisionRequest)return;
+  showDecisions(new Map(items.map(({id,seq,decision})=>[decisionKey(id,seq),decision])));
+ }catch{
+  // A status badge must not block access to the task or its MR. The
+  // confirmation dialog always fetches and verifies the current record.
+  if(generation===decisionRequest)decisionsAt=Date.now()-50000;
+ }
+}
+function reviewExperience(ticket,button){
+ const seq=button.dataset.seq;
+ if(seq&&!fixRuns.some(r=>r.id===ticket.id&&r.seq===seq&&canFinish(r,ticket)))return;
+ return openRetrospective(ticket,{
+  seq,lastStep:button.dataset.ix==='finishExperience',
+  onLibrary:id=>{location.href='/knowledge.html#experience'+(id?'?id='+encodeURIComponent(id)+'&source=retrospective':'');},
+  onFinish:({decision})=>{
+   ++decisionRequest;
+   decisionsAt=0;
+   if(decision&&decision.id===ticket.id){
+    const next=new Map(decisions);
+    if(decision.decision==='confirmed'){
+     for(const [key,state] of next)if(key.startsWith(ticket.id+'/')&&state==='confirmed')next.delete(key);
+    }
+    next.set(decisionKey(ticket.id,decision.seq),decision.decision);
+    showDecisions(next);
+   }
+   void loadDecisions();
+  }
+ });
+}
+function finishButton(r,detail=false){
+ const label=detail?decisionOf(r)?'查看经验确认':'下一步 · 确认经验':'确认经验';
+ return `<button type="button" class="${detail?'kc-btn primary':'ixticket'}" data-ix="finishExperience" data-id="${esc(r.id)}" data-seq="${esc(r.seq)}">${label}</button>`;
+}
+function runAction(r,ticket){
  const url=safeMrUrl(r),seq=esc(r.seq);
+ if(canFinish(r,ticket)&&!decisionOf(r))return finishButton(r);
  if(url&&(published(r)||r.state==='待核对'||mrSetupFailed(r)))return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)} ↗</a>`;
  if(awaitingPlan(r))return `<button data-fx="plan" data-seq="${seq}">${changedSuggestion(r)||recognitionChanged(r)?'核对变化':r.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
  const label=r.state==='等待补充'?'继续讨论':r.superseded||published(r)?'查看详情':fixing(r)?'查看进度':r.state==='待核对'?'核对状态':'查看原因';
@@ -438,8 +496,8 @@ function fixRows(visible){
   <td>${issueDtsBadge(ticket||{id:r.id})}</td>
   <td title="${esc(r.repositories?.join('、')||r.repo)}">${esc(runRepo(r))}<small>${esc(r.branch)}</small></td>
   <td>#${seq}<small>${esc(record)}${history}</small></td>
-  <td><span class="iv-tag iv-${failure==='verify'?'warm':runTones[group]||'plain'}">${esc(label)}</span></td>
-  <td class="ixops">${runAction(r)}
+  <td><span class="iv-tag iv-${failure==='verify'?'warm':runTones[group]||'plain'}">${esc(label)}</span>${decisionLabel(r)?'<small>'+decisionLabel(r)+'</small>':''}</td>
+  <td class="ixops">${runAction(r,ticket)}
   <button data-fx="remove" data-seq="${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>删除</button></td></tr>`;
  }).join('')||'<tr><td class="ir-empty" colspan="7">没有符合条件的解决任务 <button data-group="reset">清除筛选</button></td></tr>';
 }
@@ -735,6 +793,7 @@ function fixDetail(r){
  const ready=published(r),merged=r.state==='已合入',check=r.state==='待核对',queued=r.state==='排队中';
  const setup=configuringMr(r),automatic=checkingMr(r),readOnly=automatic&&r.mrRecovery.readOnly;
  const diagnostic=issueDiagnostics.run(r),action=fixDetailAction(r);
+ const finish=canFinish(r,ticket),decision=decisionLabel(r);
  const replaced=r.superseded&&r.state==='已中断'&&!diagnostic;
  const failed=['失败','已中断','UT 失败'].includes(r.state);
  const waiting=r.state==='等待补充',reviewing=['待确认','已暂缓'].includes(r.state),analyzing=r.state==='分析中';
@@ -770,7 +829,7 @@ function fixDetail(r){
  const stage=failed||check?'failed':ready?'done':analysisPending?'analysis':'running';
  const primary=`${diagnostic?diagnostic+(action?'<div class="ir-followup">'+action+'</div>':''):`<div class="it-callout iq-status ${tone}" role="status">
   <div><h3>${kcIcon(ready?'check':failed||check?'alert':analysisPending?'spark':'clock')}${esc(summary)}${fixing(r)?'<time data-pi-elapsed aria-hidden="true"></time>':''}</h3>
-  <p>${esc(next)}</p></div>${action}</div>`}
+  <p>${esc(next)}${finish?' '+(decision?decision+'。':'可确认处理经验，或暂不录入。'):''}</p></div>${action}</div>`}
   <div id="fxerr" role="alert"></div>
   <div class="iq-plan-text it-info">
    ${analysisPending?`<h4>分析范围</h4><p>${esc(r.repositories?.join('、')||r.repo||'尚未定位')}</p>
@@ -794,8 +853,9 @@ function fixDetail(r){
  const footer=`<div class="iq-hint">${fixing(r)?'关闭详情后，任务仍会在后台继续。':''}</div>
   <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${runNav(r,true)}
    ${r.discussion?.canSend&&analysisPending?discussionButton:''}
+   ${finish?finishButton(r,true):''}
    ${canPublishRetry(r)?'<button type="button" class="kc-btn primary" data-fx="publish-check" data-seq="'+esc(r.seq)+'">核对并重试</button>':''}</div>`;
- return taskDrawer.panel(r,{...drawerHeading(r,ticket),stage,setup,primary,footer});
+ return taskDrawer.panel(r,{...drawerHeading(r,ticket),stage,setup,primary,footer,decision,finish});
 }
 // Each drawer owns its request. A late response cannot populate a different task.
 const inputRequests=new WeakMap();
@@ -928,6 +988,7 @@ async function loadFixes(discussionSeq){
   const previous=fixRuns;
   const changed=JSON.stringify(data.runs)!==JSON.stringify(previous);
   fixError='';fixRuns=data.runs;fixRepos=data.repositories||[];username=data.username||'';
+  void loadDecisions();
   root.querySelector('#ix-fix-error')?.replaceChildren();
   const selectable=new Set(fixRuns.filter(removable).map(r=>r.seq));
   for(const seq of fixPicked)if(!selectable.has(seq))fixPicked.delete(seq);
@@ -1252,7 +1313,7 @@ root.addEventListener('keydown',e=>{
 function experienceLink(t,detail=false){
  if(!t.closed||!t.experience)return '';
  const label=t.experience==='待确认'?'经验待确认':'经验 · '+esc(t.experience);
- return `<small><a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${label}${detail?' · 去知识中心':''}</a></small>`;
+ return `<small><a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${label}${detail?' · 核对经验':''}</a></small>`;
 }
 function ticketCode(value,pick,viewable=false){
  const id=esc(value);
@@ -1481,7 +1542,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.326 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.327 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1633,7 +1694,10 @@ async function refresh(){
  const data=await request(base);
  if(generation===epoch)accept(data);
 }
-document.addEventListener('visibilitychange',()=>schedule(0));
+document.addEventListener('visibilitychange',()=>{
+ schedule(0);
+ if(!document.hidden){decisionsAt=0;void loadDecisions();}
+});
 async function sync(){
  if(syncing||busy||!dtsConfigured)return;
  epoch++;syncing=true;attempted=true;syncError='';msg='';render();
@@ -1660,6 +1724,7 @@ async function sync(){
 function showPage(){
  taskDrawer.stop();
  planReview=null;
+ decisionsAt=0;
  if(currentPage()==='runs'){render();void loadFixes();return;}
  fixPicked.clear();
  if(currentPage()==='list'&&!affectedIds)switchScope(['closed','ignored'].find(key=>location.hash===listHash(key))||'mine');
@@ -1802,8 +1867,9 @@ function issueTabs(t,active){
 }
 function records(t){
  const runs=fixRuns.filter(r=>r.id===t.id);
- if(!runs.length)return '<p>此问题单暂无解决记录。</p>';
- return runs.map(r=>`<button type="button" class="iv-record" data-fx="${awaitingPlan(r)?'plan':'detail'}" data-seq="${esc(r.seq)}">
+ const entry=`<div class="ixline"><button type="button" class="kc-btn" data-ix="retrospective" data-id="${esc(t.id)}">AI 复盘</button><button type="button" class="kc-btn" data-ix="finishExperience" data-id="${esc(t.id)}">确认或补充经验</button></div>`;
+ if(!runs.length)return entry+'<p>此问题单暂无解决记录。</p>';
+ return entry+runs.map(r=>`<button type="button" class="iv-record" data-fx="${awaitingPlan(r)?'plan':'detail'}" data-seq="${esc(r.seq)}">
   <b>${esc(fixStatus(r))}${r.superseded?' · 已替代':''}</b><span>#${esc(r.seq)}</span>
   <small>${esc([r.repo,r.branch,agentDisplayText(r.message)].filter(Boolean).join(' · '))}</small></button>`).join('');
 }
@@ -1858,6 +1924,7 @@ function details(t,tab='view'){
   ${m.hints?.length?'<p>辅助线索　'+esc(m.hints.join('、'))+'</p>':''}</details>`+actions;
  if(isLocalIssue(t))return header+common+`
   <h3>问题描述</h3><p style="overflow-wrap:anywhere">${esc(t.detail||'未填写')}</p>
+  ${localScreenshots(t,issueDiagnostics.screenshots(t.id,t.ai?.images).text)}
   <h3>问题版本</h3><p>${esc(v.raw||'未填写')}</p>
   <h3>发生时间</h3><p>${esc(t.occurredAt||'未填写')}</p>
   <h3>发生环境</h3><p>${esc(t.environmentLink?.name||'未关联')}</p>
@@ -1879,6 +1946,7 @@ let localDraft;
 async function openLocal(d,ticket){
  localDraft=ticket;
  d.innerHTML=localEditor(ticket,[],kcIcon);
+ bindLocalPictures(d,ticket,kcIcon);
  d.oncancel=e=>{if(busy)e.preventDefault();};
  if(!d.open)d.showModal();
  d.scrollTop=0;
@@ -2143,6 +2211,7 @@ root.addEventListener('click',e=>{
  if(key==='target'&&ticket)return openTarget(ticket);
  if(key==='version'&&ticket)d.innerHTML=versionDetails(ticket,targetFor(ticket).branch);
  if(['delete','drop','apply','run'].includes(key))return void change(d,key,ticket);
+ if((key==='retrospective'||key==='finishExperience')&&ticket)return void reviewExperience(ticket,button);
  if(key==='newLocal'||key==='editLocal'&&canEditLocal(ticket))return void openLocal(d,ticket);
  if(key==='saveLocal')return void saveLocal(d);
  if(key==='fetch')d.innerHTML=fetchDialog();

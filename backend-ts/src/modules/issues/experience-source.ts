@@ -115,6 +115,46 @@ function evidence(output:string,remote:MrView,mr:Link){
  return {sha,file:names.length>350?names.slice(0,330)+'… 等 '+files.length+' 个文件':names,diff:diff.trimEnd()};
 }
 
+async function inspect(mr:Link,signal:AbortSignal,run:typeof runProcess){
+ const code=async(action:'view'|'changes')=>{
+  signal.throwIfAborted();
+  const result=await run(['codehub-cli','mr',action,String(mr.iid),'-p',mr.repo,'--no-cache','--format','json'],
+   process.cwd(),120000,undefined,undefined,undefined,signal,4*1024*1024);
+  signal.throwIfAborted();
+  if(result.exitCode!==0||result.outputTruncated)throw Error();
+  return result.output;
+ };
+ const remote=parseMr(await code('view'));
+ const urls=[remote.mr_url,remote.web_url].filter(s=>s!==undefined);
+ if(mrIid(remote)!==String(mr.iid)||!urls.length||urls.some(url=>link(url).url!==mr.url))throw Error();
+ const tickets=remote.e2e_issues?.flatMap(i=>[i.id,i.issue_id,i.issue_num,i.number].map(String).filter(n=>/^DTS\d+$/i.test(n)));
+ return {remote,tickets,changes:async()=>evidence(await code('changes'),remote,mr)};
+}
+
+// A manual pairing never modifies the DTS relationship list or the closed-ticket workflow.
+export async function retrospectiveMrs(id:string,branch:string,urls:string[],signal:AbortSignal,run=runProcess):Promise<ExperienceMr[]>{
+ let step='请提供 1 至 5 个不同的 CodeHub MR 链接';
+ try{
+  const links=urls.map(link);
+  if(!links.length||links.length>5||new Set(links.map(m=>m.url)).size!==links.length)throw Error();
+  const result:ExperienceMr[]=[];
+  for(const mr of links){
+   step='无法核实 CodeHub MR 身份，请检查链接和读取权限';
+   const {remote,tickets,changes}=await inspect(mr,signal,run);
+   step='请使用已合入目标分支、与本问题单相符的 MR';
+   branch||=remote.target_branch??'';
+   if(remote.state!=='merged'||!branchName.safeParse(branch).success||remote.target_branch!==branch||
+      id.startsWith('DTS')&&tickets?.length&&!tickets.some(n=>n.toUpperCase()===id))throw Error();
+   step='无法读取 MR 的有效代码差异，请检查变更和 CodeHub 访问权限';
+   result.push({...mr,branch,merged:true,...await changes()});
+  }
+  return result;
+ }catch{
+  signal.throwIfAborted();
+  throw Error(step);
+ }
+}
+
 export async function experienceMrs(call:Call,request:Request,signal:AbortSignal,run:typeof runProcess=runProcess):Promise<ExperienceMr[]>{
  const {id,branch}=request;
  if(!/^DTS\d{5,24}$/.test(id)||!branchName.safeParse(branch).success||branch.trim()!==branch)throw Error('请先核对问题单号和目标分支');
@@ -123,29 +163,18 @@ export async function experienceMrs(call:Call,request:Request,signal:AbortSignal
   const mrs:ExperienceMr[]=[];
   const {links,local}=await relations(call,request,signal);
   for(const mr of links){
-   const code=async(action:'view'|'changes')=>{
-    signal.throwIfAborted();
-    const result=await run(['codehub-cli','mr',action,String(mr.iid),'-p',mr.repo,'--no-cache','--format','json'],
-     process.cwd(),120000,undefined,undefined,undefined,signal,4*1024*1024);
-    signal.throwIfAborted();
-    if(result.exitCode!==0||result.outputTruncated)throw Error();
-    return result.output;
-   };
    step='无法核实 CodeHub MR 的身份、分支或状态，请检查关联关系和读取权限';
-   const remote=parseMr(await code('view'));
-   const urls=[remote.mr_url,remote.web_url].filter(s=>s!==undefined);
-   if(mrIid(remote)!==String(mr.iid)||!urls.length||urls.some(url=>link(url).url!==mr.url))throw Error();
+   const {remote,changes,tickets}=await inspect(mr,signal,run);
    if(remote.state!=='merged'&&(remote.merged_at||remote.merge_commit_sha))throw Error();
    if(remote.state==='closed')continue;
    if(!remote.target_branch?.trim())throw Error();
    if(remote.target_branch!==branch)continue;
-   const tickets=remote.e2e_issues?.flatMap(i=>[i.id,i.issue_id,i.issue_num,i.number].map(String).filter(n=>/^DTS\d+$/i.test(n)));
    if(tickets?.length&&!tickets.some(n=>n.toUpperCase()===id))continue;
    if(local.has(mr.url)&&!tickets?.length)throw Error();
    if(remote.state!=='merged'&&remote.state!=='opened')throw Error();
    const merged=remote.state==='merged';
    step='无法读取已合入 MR 的完整代码差异，请核对变更和 CodeHub 访问权限';
-   const change=merged?evidence(await code('changes'),remote,mr):{sha:'',file:'',diff:''};
+   const change=merged?await changes():{sha:'',file:'',diff:''};
    mrs.push({...mr,branch,merged,...change});
   }
   return mrs;

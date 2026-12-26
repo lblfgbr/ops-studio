@@ -5,6 +5,7 @@ import {rasterType} from '../knowledge/preview.js';
 const dtsHost='dts-szv.clouddragon.huawei.com';
 const dtsImageHost='s3-kp-szv-gen.hics.huawei.com';
 const maxBytes=5*1024*1024,maxImages=5,maxTags=50;
+export {maxBytes as maxScreenshotBytes,maxImages as maxScreenshots};
 // Five 5 MiB images expand to ~35 MB of base64, before line wraps and surrounding HTML.
 export const maxScreenshotHtml=40*1024*1024;
 const tooLarge='单张截图超过 5 MB';
@@ -39,7 +40,7 @@ function checkedUrl(href:string):Remote|Skip{
  return {kind:'url',href:url.href};
 }
 
-function image(data:Buffer):Image|undefined{
+export function screenshotImage(data:Buffer):Image|undefined{
  const type=rasterType(data);
  if(type==='png'||type==='jpeg'||type==='webp')return {data,mime:`image/${type}`};
 }
@@ -60,7 +61,7 @@ function embedded(href:string):ScreenshotSource{
  if(data.length>maxBytes)return skip(tooLarge);
  const canonical=data.toString('base64');
  if(encoded!==canonical&&encoded!==canonical.replace(/=+$/,''))return bad;
- const picture=image(data);
+ const picture=screenshotImage(data);
  if(!picture||picture.mime!=='image/'+(match[1]==='jpg'?'jpeg':match[1]))return skip('内嵌截图内容与声明格式不符');
  return {kind:'inline',...picture};
 }
@@ -153,7 +154,7 @@ export async function readScreenshot(source:ScreenshotSource,signal:AbortSignal)
    chunks.push(chunk);
   }
   signal.throwIfAborted();
-  return image(Buffer.concat(chunks))??{state:'failed',reason:size?unsupported:'截图响应为空'};
+  return screenshotImage(Buffer.concat(chunks))??{state:'failed',reason:size?unsupported:'截图响应为空'};
  }catch(error){
   signal.throwIfAborted();
   return {state:'failed',reason:timeout.aborted?'截图下载超时':downloadFailure(error)};

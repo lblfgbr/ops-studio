@@ -115,6 +115,43 @@ test('本地建单无需 DTS Token，只填标题即可保存并从筛选状态�
  assert.deepEqual(writes,[]);
 });
 
+test('本地建单带图使用浏览器 multipart，上传失败保留草稿，手动重试成功后详情可查看原图',async t=>{
+ const {w,d,click,ticket,assigned}=await page(t,false);
+ const original=w.fetch,submitted=[];
+ const id='ffffffff-1234-4abc-8888-123456789abc',item={...localTicket(ticket),screenshotIds:[id]};
+ w.URL.createObjectURL=()=>'blob:test/1';
+ w.HTMLImageElement.prototype.decode=async()=>{};
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/environments')return {ok:true,json:async()=>({items:[]})};
+  if(url!=='/api/issues/local')return original(url,options);
+  submitted.push(options);
+  if(submitted.length===1)return {ok:false,status:413,json:async()=>({message:'截图过大'})};
+  assigned.push(item);
+  return {ok:true,status:201,json:async()=>({item})};
+ };
+ click('newLocal');await pause();
+ const title=d.querySelector('#ix-local-title');
+ title.value=item.title;
+ const event=new w.Event('paste',{bubbles:true,cancelable:true});
+ event.clipboardData={files:[new w.File(['1'],'private.png',{type:'image/png'})],getData:()=>''};
+ title.dispatchEvent(event);await pause();
+ click('saveLocal');await pause();
+ assert.equal(submitted.length,1);
+ const {method,headers,body}=submitted[0];
+ assert.equal(method,'POST');
+ assert.equal(headers,undefined);
+ assert.ok(body instanceof w.FormData);
+ assert.equal(JSON.parse(body.get('fields')).title,item.title);
+ assert.equal(body.getAll('screenshots').length,1);
+ assert.ok(d.querySelector('dialog[open] #ixerr').textContent.trim());
+ assert.ok(d.querySelector('dialog[open] [data-remove-shot]'));
+ click('saveLocal');await pause();
+ assert.equal(submitted.length,2);
+ d.querySelector('.iv-ticket-title').click();
+ assert.equal(d.querySelector('dialog[open] [data-shot] img').getAttribute('src'),'/api/issues/'+item.id+'/screenshots/'+id);
+ assert.equal(d.querySelector('dialog[open] [data-remove-shot]'),null);
+});
+
 test('本地建单从详情编辑，提交冲突时保留草稿，刷新后重新编辑携带最新版本号',async t=>{
  const {w,d,click,ticket,assigned,writes}=await page(t,false);
  const original=w.fetch,item=localTicket(ticket),updates=[];
@@ -866,6 +903,60 @@ test('缺少类型、识别中或待复核不可单独启动，混选整批禁�
  click('only-ready');
  assert.deepEqual([...d.querySelectorAll('[data-pick]:checked')].map(el=>el.dataset.pick),['DTS12340']);
  assert.equal(batch.disabled,false);
+});
+
+test('经验确认按解决任务隔离，跳过后可补录，删除后回到待确认且原 MR 保留',async t=>{
+ const {w,d,ticket,assigned,click,writes}=await page(t,false);
+ const run={id:ticket.id,title:ticket.title,seq:'abcdef123456',state:'已合入',repo:'Demo',files:[],step:5,
+  branch:'main',iid:'23',url:'https://example.com/merge_requests/23'};
+ assigned.push(ticket);
+ const original=w.fetch,opens=[];
+ let items=[{id:ticket.id,decision:'confirmed'},{id:ticket.id,seq:'123456abcdef',decision:'skipped'}];
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/experience/decisions')return Response.json({items});
+  if(url==='/api/issues/runs')return Response.json({runs:[run]});
+  if(url.endsWith('/input'))return Response.json({input:{}});
+  return original(url,options);
+ };
+ w.openRetrospective=(item,options)=>opens.push([item.id,options]);
+ click('refresh');await pause();
+ d.querySelector('[data-fx=runs]').click();await pause();
+ const view=()=>d.querySelector('#ixdialog [data-fix-detail]');
+ const row=()=>d.querySelector('#fxrows [data-run]');
+ assert.doesNotMatch(row().textContent,/经验已/);
+ row().querySelector('[data-ix=finishExperience]').click();
+ const [id,options]=opens.pop();
+ assert.equal(id,ticket.id);assert.equal(options.lastStep,true);assert.equal(options.seq,run.seq);
+ assert.equal(writes.length,0);
+ items=[{id,seq:run.seq,decision:'skipped'}];
+ options.onFinish({decision:items[0]});await pause();
+ assert.match(row().textContent,/经验已跳过/);
+ assert.equal(row().querySelector('.ixops a').href,run.url);
+ row().querySelector('.ir-title').click();await pause();
+ assert.equal(view().querySelector('.iq-track li:last-child b').getAttribute('aria-label'),'经验已跳过');
+ view().querySelector('[data-ix=finishExperience]').click();
+ items=[{id,seq:run.seq,decision:'confirmed'}];
+ opens.pop()[1].onFinish({decision:items[0]});await pause();
+ assert.match(view().textContent,/经验已确认/);
+ assert.match(row().textContent,/经验已确认/);
+ items=[];
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.equal(view().querySelector('.iq-track [aria-current=step]').textContent,'6经验确认');
+ assert.equal(view().querySelector('.it-callout a').href,run.url);
+ assert.ok(row().querySelector('[data-ix=finishExperience]'));
+ assert.equal(writes.length,0);
+});
+
+test('解决记录支持单据级复盘和手动录入，不要求先创建 MR',async t=>{
+ const {w,d,ticket,assigned,click,writes}=await page(t,false);
+ const calls=[];
+ w.openRetrospective=(item,options)=>calls.push([item.id,options.lastStep,options.seq]);
+ assigned.push(ticket);click('refresh');await pause();
+ d.querySelector('.iv-ticket-title').click();
+ d.querySelector('.iv-tabs [data-ix=records]').click();
+ click('retrospective');click('finishExperience');
+ assert.deepEqual(calls,[[ticket.id,false,undefined],[ticket.id,true,undefined]]);
+ assert.equal(writes.length,0);
 });
 
 async function runList(t,states){

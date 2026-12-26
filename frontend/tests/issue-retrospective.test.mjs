@@ -1,0 +1,228 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setImmediate as tick} from 'node:timers/promises';
+import {JSDOM} from 'jsdom';
+import {openRetrospective} from '../src/issue-retrospective.js';
+
+const url='https://codehub.huawei.com/group/repo/merge_requests/';
+const api='/api/issues/LOCAL000001/retrospective';
+const plan={seq:'000000000021',revision:3,cause:'超时',solution:'延长等待',branch:'master'};
+const old={...plan,seq:'000000000022',cause:'刷新间隔过大'};
+const ticket={id:'LOCAL000001',title:'<img src=x> 采集失败'};
+const finding={kind:'补充排查规则',headline:'检查创建时间',stage:'问题解决',why:'时区不同',evidence:'</dd><img src=x>',
+ draft:'核对时区',scope:'仅限跨时区',test:'核对同区、跨区',take:false};
+function response(overrides={}){
+ const record={revision:'r1',module:'采集',version:'27B',branch:'master',plan,manual:'',
+  mrs:[{repo:'repo',iid:3,url:url+3,file:'task.ts'}],solution:'统一时间基准',
+  findings:[finding,{...finding,kind:'保留待核实项',draft:'待核实'},{...finding,kind:'改善检索',draft:'关联任务资料'}]};
+ return structuredClone({plans:[plan,old],record,module:'采集',version:'27B',branch:'master',busy:false,stale:false,
+  count:0,approval:null,approvalGuard:null,...overrides});
+}
+
+async function fixture(t,data=response(),options={}){
+ const {window:w}=new JSDOM('<div class="ix"><dialog id="ixdialog" open>原详情</dialog></div>');
+ t.after(()=>w.close());
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
+ const host=w.document.body,$=selector=>host.querySelector('#iq-retrospective '+selector);
+ const action=name=>$('[data-act="'+name+'"]');
+ const click=async name=>{action(name).click();await tick();};
+ const card=i=>$('[data-idx="'+i+'"]').click();
+ const input=(selector,value)=>{
+  $(selector).value=value;
+  $(selector).dispatchEvent(new w.Event('input',{bubbles:true}));
+ };
+ const calls=[],completed=[],library=[],mock={};
+ w.fetch=async(path,{method,body})=>{
+  calls.push({path,method,body:body&&JSON.parse(body)});
+  if(mock.hold)await mock.hold;
+  return {ok:!mock.error,json:async()=>mock.error?{message:mock.error}:structuredClone(data)};
+ };
+ await openRetrospective(ticket,{host,onFinish:data=>completed.push(data.decision),onLibrary:(...args)=>library.push(args),...options});
+ return {w,host,$,input,action,click,card,mock,calls,data,completed,library};
+}
+
+test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方案也可生成，等待期间阻止重复提交',async t=>{
+ const {host,$,input,action,click,mock,calls,data}=await fixture(t,response({record:null,plans:[]}));
+ assert.deepEqual(calls,[{method:'GET',path:api,body:undefined}]);
+ assert.equal(host.querySelector('#ixdialog').open,true);
+ assert.equal($('img'),null);
+ assert.match($('#summary').textContent,/无法判断原分析/);
+ await openRetrospective(ticket,{host});
+ for(const urls of ['',url+'3\n'+url+'3/diffs',Array.from({length:6},(_,i)=>url+i).join('\n'),'javascript:alert(1)','https://other.example/a/b/merge_requests/3']){
+  input('#links',urls);await click('generate');
+  assert.ok($('#error').textContent);
+ }
+ assert.equal(calls.length,1);
+ input('#links',' '+url+'3\n'+url+'5 ');
+ const pending=Promise.withResolvers();
+ mock.hold=pending.promise;
+ await click('generate');await click('generate');
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[1],{method:'POST',path:api,body:{urls:[url+'3',url+'5'],manual:'',seq:'',revision:null}});
+ assert.equal(action('close').disabled,true);
+ data.record=response().record;
+ delete data.record.plan;
+ pending.resolve();await tick();
+ assert.match($('.compare').textContent,/无法判断原分析/);
+ assert.equal($('.compare a').href,url+'3');
+ await click('evidence');await click('proof');
+ assert.equal($('img'),null);
+ await click('close');
+ assert.equal(host.querySelector('#iq-retrospective'),null);
+ assert.equal(host.querySelector('#ixdialog').open,true);
+});
+
+test('预选指定任务，接受单独文字或两份材料，重新生成前确认替换，保留原有经验',async t=>{
+ const {data,calls,input,$,click,mock}=await fixture(t,response({approval:'prior',count:2}),{seq:old.seq});
+ assert.equal(calls[0].path,api+'?seq='+old.seq);
+ assert.equal($('#plan').value,old.seq);
+ assert.equal($('#solution').value,'');
+ assert.match($('#summary').textContent,/刷新间隔/);
+ const manual='校对任务时区 <img src=x>';
+ input('#solution',manual);await click('generate');await click('no');
+ assert.equal(calls.length,1);
+ assert.equal($('#solution').value,manual);
+ data.record.plan=old;data.record.manual=manual;data.record.mrs=[];data.record.revision='r2';
+ await click('generate');await click('yes');
+ assert.deepEqual(calls[1].body,{seq:old.seq,revision:'r1',urls:[],manual});
+ assert.match($('.compare').textContent,/人工说明/);
+ assert.equal($('img'),null);
+ await click('source');input('#links',url+5);input('#plan',plan.seq);
+ mock.error='<img src=x> 服务不可用';
+ await click('generate');await click('yes');
+ assert.equal($('#error').textContent,mock.error);
+ assert.equal($('#solution').value,manual);
+ assert.deepEqual(calls[2].body,{seq:plan.seq,revision:'r2',urls:[url+5],manual});
+ assert.equal($('img'),null);
+ await click('report');await click('yes');await click('final');
+ assert.match($('.warning').textContent,/已有 2 条/);
+});
+
+test('保存与选入均只写草稿，保留其他手改，重新验证和取消选择使用最新修订号',async t=>{
+ const {data,calls,input,$,card,click,action,mock,completed}=await fixture(t);
+ await click('edit');input('#draft','第一个修改');
+ card(2);await click('edit');input('#draft','第二个修改');
+ card(0);
+ assert.equal($('#draft').value,'第一个修改');
+ mock.error='版本冲突';
+ await click('save');
+ assert.equal($('#notice').textContent,mock.error);
+ await click('copy');
+ assert.equal($('#draft').selectionEnd,'第一个修改'.length);
+ mock.error='';data.record.revision='r2';
+ data.record.findings[0].draft='第一个修改';
+ await click('save');
+ assert.deepEqual(calls[2],{method:'PUT',path:api,body:{revision:'r1',items:[
+  {take:false,draft:'第一个修改'},{take:false,draft:'待核实'},{take:false,draft:'关联任务资料'}]}});
+ data.record.revision='r3';data.record.findings[0].take=true;
+ await click('accept');
+ assert.equal(calls[3].body.items[0].take,true);
+ assert.equal(calls[3].body.revision,'r2');
+ data.record.replay='核查本机时间 <script>0</script>';data.record.revision='r4';
+ await click('replay');await click('run');
+ assert.deepEqual(calls[4],{method:'POST',path:api+'/replay',body:{revision:'r3'}});
+ assert.match($('#replay').textContent,/核查本机时间/);
+ assert.equal($('script'),null);
+ card(2);
+ assert.equal($('#draft').value,'第二个修改');
+ await click('final');assert.ok($('#detail'));
+ await click('cancel');card(0);
+ data.record.findings[0].take=false;delete data.record.replay;
+ await click('withdraw');
+ assert.equal(calls[5].body.revision,'r4');
+ assert.equal(calls[5].body.items[0].take,false);
+ assert.equal($('#replay').textContent,'');
+ card(1);
+ assert.equal(action('accept'),null);
+ assert.deepEqual(completed,[]);
+});
+
+test('仅最终确认提交勾选项实际下标和人工补充，替换已有经验前再次确认，失败保留输入',async t=>{
+ const {data,calls,input,$,click,action,mock,completed,library}=await fixture(t,response({approval:'old',approvalGuard:'guard',count:1}),{lastStep:true,seq:plan.seq});
+ assert.equal(action('finish').disabled,true);
+ assert.equal($('[data-choose="1"]'),null);
+ $('[data-choose="2"]').click();
+ input('#symptom','任务卡住');
+ assert.equal(action('finish').disabled,true);
+ input('#method','核实时间窗');input('#boundary','任务查询');input('#stage','模块识别');
+ assert.match(action('finish').textContent,/2 条/);
+ await click('finish');await click('no');
+ assert.equal(calls.length,1);
+ mock.error='录入失败';
+ await click('finish');await click('yes');
+ assert.equal($('#method').value,'核实时间窗');
+ assert.deepEqual(completed,[]);
+ assert.deepEqual(calls[1],{method:'POST',path:api+'/finish',body:{action:'confirm',revision:'r1',seq:plan.seq,
+  indexes:[2],approval:'old',approvalGuard:'guard',module:'采集',version:'27B',
+  manual:{symptom:'任务卡住',method:'核实时间窗',scope:'任务查询',stage:'模块识别'}}});
+ data.decision={id:ticket.id,seq:plan.seq,decision:'confirmed'};
+ data.approval='new';data.count=2;mock.error='';
+ await click('finish');await click('yes');
+ assert.deepEqual(completed,[data.decision]);
+ assert.match($('.complete').textContent,/录入 2 条/);
+ await click('library');
+ assert.deepEqual(library,[[ticket.id]]);
+});
+
+test('跳过另一任务不会串用旧建议或覆盖已有库记录，未录入时跳往经验列表',async t=>{
+ const {data,calls,$,click,completed,library}=await fixture(t,response(),{lastStep:true,seq:old.seq});
+ assert.equal($('.pick'),null);
+ await click('previous');
+ assert.equal($('#plan').value,old.seq);
+ await click('manual');
+ data.decision={id:ticket.id,seq:old.seq,decision:'skipped'};
+ await click('skip');
+ assert.deepEqual(calls[1],{method:'POST',path:api+'/finish',body:{action:'skip',seq:old.seq,revision:'r1'}});
+ assert.deepEqual(completed,[data.decision]);
+ await click('library');
+ assert.deepEqual(library,[[]]);
+});
+
+test('没有复盘记录也能单独录入人工经验，离开前提示未确认内容',async t=>{
+ const {data,calls,input,$,click,completed}=await fixture(t,response({record:null}),{lastStep:true});
+ input('#symptom','异常时长');input('#method','检查超时时间');
+ await click('library');await click('no');
+ await click('previous');await click('manual');
+ assert.equal($('#method').value,'检查超时时间');
+ assert.equal(calls.length,1);
+ data.approval='new';data.count=1;data.decision={id:ticket.id,decision:'confirmed'};
+ await click('finish');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:null,approval:null,approvalGuard:null,seq:'',indexes:[],module:'采集',version:'27B',
+  manual:{symptom:'异常时长',method:'检查超时时间',scope:'',stage:'问题解决'}});
+ assert.deepEqual(completed,[data.decision]);
+});
+
+test('已失效的复盘不允许收录旧稿，缺少版本时仅可跳过',async t=>{
+ const data=response({stale:true,version:''});
+ data.record.findings[0].take=true;
+ const {$,input,click,action}=await fixture(t,data);
+ assert.equal(action('accept'),null);
+ assert.equal(action('edit'),null);
+ assert.equal($('#verify').hidden,true);
+ await click('final');
+ assert.equal($('.pick'),null);
+ input('#symptom','任务卡住');input('#method','核实时间窗');
+ assert.equal(action('finish').disabled,true);
+ assert.equal(action('skip').disabled,false);
+});
+
+test('首读失败或尚未返回时可以直接关闭，迟到响应不会重建已关闭的复盘',async t=>{
+ const {window:w}=new JSDOM('<body></body>');
+ t.after(()=>w.close());
+ const host=w.document.body;
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
+ w.fetch=async()=>{throw Error('接口未响应');};
+ await openRetrospective(ticket,{host});
+ assert.match(host.querySelector('#notice').textContent,/接口未响应/);
+ host.querySelector('[data-act=close]').click();
+ assert.equal(host.querySelector('dialog'),null);
+ const pending=Promise.withResolvers();
+ w.fetch=()=>pending.promise;
+ const load=openRetrospective(ticket,{host});
+ host.querySelector('[data-act=close]').click();
+ pending.resolve({ok:true,json:async()=>response()});
+ await load;
+ assert.equal(host.querySelector('dialog'),null);
+});

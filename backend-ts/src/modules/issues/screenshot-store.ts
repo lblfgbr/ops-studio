@@ -29,10 +29,17 @@ export class ScreenshotStore {
    BEGIN DELETE FROM issue_screenshots WHERE id=OLD.image; END;
   `);
  }
- replace(id:string,images:ScreenshotBlob[]):void{
+ replace(id:string,images:ScreenshotBlob[],retain:readonly string[]=[]):void{
   issueId.parse(id);
   const db=this.store.db;
-  if(!images.length){
+  // A preview may still exist for a historical run after the user removed
+  // it. Only a current reference on this ticket may survive an edit.
+  if(retain.length){
+   const current=db.prepare("SELECT 1 FROM issue_screenshot_refs WHERE domain='issue-data' AND owner=? AND image=?");
+   if(!retain.every(key=>current.get(id,key)))
+    throw Object.assign(Error('截图已变更，请重新打开问题单'),{statusCode:409});
+  }
+  if(!images.length&&!retain.length){
    db.prepare("DELETE FROM issue_screenshot_refs WHERE domain='issue-data' AND owner=?").run(id);
    return;
   }
@@ -48,7 +55,7 @@ export class ScreenshotStore {
     attach.run(id,key);
    }
    db.prepare(`DELETE FROM issue_screenshot_refs WHERE domain='issue-data' AND owner=?
-    AND image NOT IN (SELECT value FROM json_each(?))`).run(id,JSON.stringify(images.map(image=>image.id)));
+    AND image NOT IN (SELECT value FROM json_each(?))`).run(id,JSON.stringify([...retain,...images.map(image=>image.id)]));
    db.exec('RELEASE replace_screenshots');
   }catch(error){
    if(db.isTransaction)db.exec('ROLLBACK TO replace_screenshots; RELEASE replace_screenshots');

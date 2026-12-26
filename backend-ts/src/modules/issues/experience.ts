@@ -29,6 +29,8 @@ type Entry=Description&{
 const note=z.object({kind:z.enum(['正向','负向']),stage:z.enum(['模块识别','类型判断','问题解决']),
  text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean()}).strict();
 const review=z.object({revision:z.uuid(),action:z.enum(['confirm','skip','edit']),notes:z.array(note).max(20).optional()}).strict();
+const removal=review.pick({revision:true}).extend({index:z.int().nonnegative().optional()});
+const removedDomain='issue-experience-deleted';
 const conflict=()=>Object.assign(Error('单据、合入证据或经验草稿已变化，请刷新后核对。'),{statusCode:409});
 const missing='DTS 状态或合入差异未核实，暂停生成、确认和复用。';
 // A merge still belongs to the old cycle if CodeHub later fills in a missing commit SHA.
@@ -74,13 +76,16 @@ function publish(e:Entry,checked:number){
  e.group=e.decision;e.reason='';e.checked=checked;
  e.label={draft:'待确认',ignored:'已忽略',confirmed:'已确认'}[e.decision];
 }
-function expired(e:Entry){return e.group!=='tracking'&&e.checked<Date.now()-freshness;}
+function expired(e:Entry){return e.group!=='tracking'&&(e.checked??0)<Date.now()-freshness;}
 function output(e:Entry,busy:boolean){
  const {id,title,module,type,version,branch,status,ticket,revision,rev,cycle,history,mrs,previous}=e;
  const stale=expired(e);
  return {id,title,module,type,version,branch,status,ticket,revision,rev,cycle,history,mrs,previous,busy,
   group:stale?'tracking':e.group,label:stale?'待核实':e.label,reason:stale?missing:e.reason,
   ...e.summary??{solution:'',adoption:'',compare:[],notes:[]}};
+}
+function published(row:ReturnType<typeof output>){
+ return {...row,previous:[],notes:row.notes.filter(n=>n.take)};
 }
 function evidence(store:TaskStore,e:Entry){
  const plan=experiencePlanKey(store,e.id,e.branch,e.version);
@@ -90,6 +95,9 @@ function evidence(store:TaskStore,e:Entry){
 
 export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Dependencies){
  const get=(id:string)=>store.getRecord<Entry>(domain,id);
+ // Deleting experience is independent of deleting a ticket. Remember only the
+ // DTS number so a refresh, a late worker or a restart cannot recreate it.
+ const removed=new Set(store.records<{id:string}>(removedDomain).map(row=>row.id));
  const lifetime=new AbortController(),{signal}=lifetime;
  // Until DTS closes a ticket, issue-data is its only persistent home. Keep a
  // generation token to discard stale batch responses after edits or deletion.
@@ -103,7 +111,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   else open.set(id,randomUUID());
  }
  function save(e:Entry){
-  if(signal.aborted)return;
+  if(signal.aborted||removed.has(e.id))return;
   const before=get(e.id);
   if(!closed(e)&&!e.closureSeen&&!e.rev&&e.cycle===1&&!e.attempt){
    if(before)store.deleteRecord(domain,e.id);
@@ -119,7 +127,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   store.putRecord(domain,e.id,e);deps.changed();
  }
  function local(id:string){
-  if(!idSchema.safeParse(id).success)return;
+  if(!idSchema.safeParse(id).success||removed.has(id))return;
   const d=deps.describe(id);
   if(!d)return;
   const before=get(id);
@@ -213,7 +221,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   worker=Promise.resolve().then(drain).catch(()=>app.log.error('问题单经验回查失败')).finally(()=>{worker=undefined;pump();});
  }
  function enqueue(ids:string[],retry=false){
-  for(const id of ids)if(idSchema.safeParse(id).success)pending.set(id,retry||!!pending.get(id));
+  for(const id of ids)if(idSchema.safeParse(id).success&&!removed.has(id))pending.set(id,retry||!!pending.get(id));
   pump();
  }
  function refresh(exclude=new Set<string>()){
@@ -230,7 +238,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    json_extract(payload,'$.label') AS label,json_extract(payload,'$.group') AS state,json_extract(payload,'$.checked') AS checked
    FROM domain_records WHERE domain=?`).all(domain);
   return rows.filter(r=>isDtsClosed(String(r.status??''),String(r.code??''))).map(r=>{
-   const stale=!!r.checked&&Number(r.checked)<Date.now()-freshness;
+   const stale=r.state!=='tracking'&&Number(r.checked??0)<Date.now()-freshness;
    return {id:String(r.id),label:stale?'待核实':String(r.label),group:stale?'tracking':String(r.state)};
   });
  }
@@ -254,7 +262,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
  open.clear();
  for(const row of inbox){
   const id=String(row.id);
-  if(!idSchema.safeParse(id).success)continue;
+  if(!idSchema.safeParse(id).success||removed.has(id))continue;
   const status=String(row.status??''),code=String(row.code??''),previous=get(id);
   if(previous){
    if(previous.status!==status||previous.code!==code)local(id);
@@ -265,10 +273,44 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
  timer.unref();
  app.addHook('onClose',async()=>{clearInterval(timer);lifetime.abort();pending.clear();await worker;});
  const path='/api/issues/experience';
- const items=()=>({items:store.records<Entry>(domain).filter(closed).map(e=>output(e,busy(e.id)))});
+ const items=()=>store.records<Entry>(domain).filter(closed).map(e=>output(e,busy(e.id)));
  app.get(path,async(req,reply)=>{
   reply.header('Cache-Control','no-store');
-  return z.object({brief:z.literal('1').optional()}).parse(req.query).brief?{items:brief()}:items();
+  const query=z.object({brief:z.literal('1').optional(),confirmed:z.literal('1').optional()}).parse(req.query);
+  if(query.brief)return {items:brief().filter(row=>!query.confirmed||row.group==='confirmed')};
+  const rows=items();
+  return {items:query.confirmed?rows.filter(row=>row.group==='confirmed').map(published):rows};
+ });
+ app.delete(path+'/:id',async req=>{
+  const params=z.object({id:idSchema}).safeParse(req.params),input=removal.safeParse(req.body);
+  if(!params.success||!input.success)throw Object.assign(Error('请核对问题单号和经验版本。'),{statusCode:400});
+  const {id}=params.data,{index,revision}=input.data;
+  const entry=get(id);
+  if(!entry||entry.revision!==revision)throw conflict();
+  if(index!==undefined){
+   if(!entry.summary||!closed(entry)||entry.group!=='confirmed'||expired(entry))throw conflict();
+   // The UI indexes the published notes only. Preserve any unselected notes
+   // in the review, but retire the approval used by old analysis snapshots.
+   const selected=entry.summary.notes.filter(n=>n.take);
+   const target=selected[index];
+   if(!target)throw conflict();
+   if(selected.length>1){
+    entry.summary.notes=entry.summary.notes.filter(n=>n!==target);
+    entry.approval=randomUUID();
+    history(entry,'用户删除一条经验，保留 '+(selected.length-1)+' 条已确认经验');
+    save(entry);
+    return {id,item:published(output(entry,busy(id)))};
+   }
+  }
+  store.db.exec('BEGIN IMMEDIATE');
+  try{
+   store.putRecord(removedDomain,id,{id});
+   store.deleteRecord(domain,id);
+   store.db.exec('COMMIT');
+  }catch(error){store.db.exec('ROLLBACK');throw error;}
+  removed.add(id);open.delete(id);pending.delete(id);
+  deps.changed();
+  return {id};
  });
  app.post(path+'/refresh',async req=>{
   const {id}=z.object({id:idSchema.optional()}).strict().parse(req.body);
@@ -276,7 +318,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    if(!current(id)||busy(id))throw conflict();
    enqueue([id],true);
   }else refresh();
-  return items();
+  return {items:items()};
  });
  app.post(path+'/:id/review',async req=>{
   const {id}=z.object({id:idSchema}).parse(req.params);

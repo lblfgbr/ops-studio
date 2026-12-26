@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {experienceMrs} from '../src/modules/issues/experience-source.js';
+import {experienceMrs,retrospectiveMrs} from '../src/modules/issues/experience-source.js';
 import type {runProcess} from '../src/infrastructure/process.js';
 
 const id='DTS2026121500001',branch='release/27B',head='a'.repeat(40),commit='b'.repeat(40);
@@ -14,6 +14,54 @@ const ok=(data:unknown)=>({exitCode:0,output:JSON.stringify(data)});
 function code(remote:unknown=view,changes:unknown={changes:[change]}):typeof runProcess{
  return async args=>ok(args[2]==='view'?remote:changes);
 }
+
+test('手动复盘按粘贴顺序核对多仓合入差异，无目标分支时以首个 MR 为准',async()=>{
+ const links=[url('Ui',7).replace('/merge_requests/','/-/merge_requests/')+'/diffs?token=unsafe',url('Api')+'#notes'];
+ const calls:string[]=[];
+ const read:typeof runProcess=async(args,_cwd,_timeout,log,_line,_input,abort)=>{
+  const [, ,action,iid, ,repo]=args;
+  assert.deepEqual(args,['codehub-cli','mr',action,iid,'-p',repo,'--no-cache','--format','json']);
+  assert.equal(log,undefined);
+  assert.equal(abort,signal);
+  calls.push(repo+' '+iid+' '+action);
+  if(action==='changes')return ok({changes:[change]});
+  return ok({...view,iid:Number(iid),web_url:url(repo!.slice(4),Number(iid)),e2e_issues:[{issue_num:id}]});
+ };
+ const mrs=await retrospectiveMrs('LOCAL000012','',links,signal,read);
+ assert.deepEqual(calls,['org/Ui 7 view','org/Ui 7 changes','org/Api 1 view','org/Api 1 changes']);
+ assert.deepEqual(mrs.map(m=>m.url),[url('Ui',7),url('Api')]);
+ assert.ok(mrs.every(m=>m.branch===branch&&m.merged&&m.sha===commit&&m.diff.endsWith(change.diff)));
+ const [manual]=await retrospectiveMrs(id,branch,[url('Api')],signal,code());
+ assert.equal(manual?.url,url('Api'));
+});
+
+test('复盘先校验全部链接，非 CodeHub、越界、重复、超量或取消均不调用 CLI',async()=>{
+ let calls=0;
+ const never:typeof runProcess=async()=>{calls++;return ok(view);};
+ const api=url('Api');
+ for(const urls of [[],[api,api+'/diffs?token=unsafe'],Array.from({length:6},(_,i)=>url('Api',i+1)),
+  ...[api.replace('huawei.com','huawei.com.example'),url('../Api'),url('Api/%2e%2e/Other'),
+   url('Api',0),api+'/commits',api+'\nother'].map(wrong=>[url('Ui'),wrong])]){
+  await assert.rejects(retrospectiveMrs(id,branch,urls,signal,never),/1 至 5 个不同的 CodeHub/);
+ }
+ await assert.rejects(retrospectiveMrs(id,branch,[api],AbortSignal.abort(),never),{name:'AbortError'});
+ assert.equal(calls,0);
+});
+
+test('复盘拒绝非本单、未合入、分支或身份不符的 MR，任一失败不返回部分证据',async()=>{
+ const links=[url('Api')];
+ for(const change of [{state:'opened'},{state:'closed'},{target_branch:'other'},{e2e_issues:[{issue_id:id+'2'}]}]){
+  await assert.rejects(retrospectiveMrs(id,branch,links,signal,code({...view,...change})),/已合入目标分支/);
+ }
+ for(const change of [{iid:4},{web_url:url('Other')},{mr_url:url('Other')}]){
+  await assert.rejects(retrospectiveMrs(id,branch,links,signal,code({...view,...change})),/无法核实 CodeHub/);
+ }
+ await assert.rejects(retrospectiveMrs(id,branch,links,signal,code(view,{changes:[{...change,truncated:true}]})),/有效代码差异/);
+ await assert.rejects(retrospectiveMrs(id,'',[url('Api'),url('Ui')],signal,async args=>{
+  if(args[2]==='changes')return ok({changes:[change]});
+  return ok(args[5]==='org/Ui'?{...view,target_branch:'other',web_url:url('Ui')}:view);
+ }),/已合入目标分支/);
+});
 
 test('分页发现多仓及人工 MR，合并本地线索并过滤关闭、其它目标分支和其它单号',async()=>{
  const other='https://szv.codehub.huawei.com/org/Other/merge_requests/9';

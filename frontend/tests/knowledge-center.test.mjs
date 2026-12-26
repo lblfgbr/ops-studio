@@ -615,11 +615,13 @@ async function openExperience(t,hash,respond){
  const dom=new JSDOM('<div id="knowledge-app"></div>',{url:'http://localhost/knowledge.html'+hash,runScripts:'outside-only',pretendToBeVisual:true});
  t.after(()=>dom.window.close());
  const w=dom.window,d=w.document,calls=[];
+ w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+ w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
  w.fetch=async(url,opts)=>{
   if(url.startsWith('/api/knowledge'))return {ok:true,json:async()=>({folders:[],documents:[]})};
   const body=opts.body?JSON.parse(opts.body):undefined;
   calls.push([opts.method,url,body]);
-  const {status=200,...data}=respond(url,body);
+  const {status=200,...data}=await respond(url,body,opts.method);
   return {ok:status===200,status,json:async()=>structuredClone(data)};
  };
  w.eval(source);await tick();
@@ -630,18 +632,32 @@ async function openExperience(t,hash,respond){
  }
  return {w,d,calls,change,click:key=>d.querySelector(`[data-kx="${key}"]`).click()};
 }
-test('经验筛选和待确认计数只包含已关闭的问题单，验证通过和已撤销仍不显示',async t=>{
+const publishedUrl='/api/issues/experience?confirmed=1',manualUrl='/api/issues/experience/retrospectives';
+function published(){
+ return {...experienceFixture(),group:'confirmed',label:'已确认'};
+}
+function manualEntry(id='LOCAL000027'){
+ return {id,title:'本地问题单 <img src=x>',module:'日志采集',version:'27B',revision:'m1',origin:'人工方案 + 人工补充',stale:false,
+  notes:[{kind:'补充知识',stage:'问题解决',text:'核对时区',scope:'仅跨日'},
+   {kind:'人工补充',stage:'模块识别',text:'观察采集服务 <img src=x>',scope:'仅限本模块'}]};
+}
+test('经验库只列出已确认的 DTS 和人工录入，按单号筛选，回查退回的单据不再显示',async t=>{
  const statuses=['待验证','验证通过','待关闭','已撤销','DTS999','开发人员实施修改','关闭','已关闭'];
- const items=statuses.map((status,i)=>({...experienceFixture(),id:'DTS30000'+i,status}));
- const {d,w}=await openExperience(t,'#experience',()=>({items}));
- assert.deepEqual([...d.querySelectorAll('.kx-ticket')].map(b=>b.dataset.id),['DTS300006','DTS300007']);
- assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'2');
- assert.equal(d.querySelector('[data-group=all] span').textContent,'2');
- assert.equal(d.querySelector('[data-group=draft] span').textContent,'2');
+ const items=statuses.map((status,i)=>({...published(),id:'DTS30000'+i,status}));
+ items.push(experienceFixture());
+ const {d,w,calls}=await openExperience(t,'#experience',url=>({items:url===manualUrl?[manualEntry()]:items}));
+ assert.deepEqual(calls.map(c=>c[1]),[publishedUrl,manualUrl]);
+ assert.deepEqual([...d.querySelectorAll('.kx-ticket')].map(b=>b.dataset.id),['LOCAL000027','DTS300006','DTS300007']);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count'),null);
+ assert.equal(d.querySelector('#kx-count').textContent,'已录入 3 单');
+ assert.equal(d.querySelector('#kx img'),null);
+ assert.match(d.querySelector('.kx-review').textContent,/仅跨日/);
+ const query=d.querySelector('#kx-query');
+ query.value='dts';query.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert.equal(d.querySelectorAll('.kx-ticket').length,2);
  items[6].status='退回开发';
  d.dispatchEvent(new w.Event('visibilitychange'));await tick();
- assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
- assert.equal(d.querySelector('[data-group=all] span').textContent,'1');
+ assert.equal(d.querySelector('#kx-count').textContent,'已录入 1 单');
  assert.equal(d.querySelector('[data-id=DTS300006]'),null);
  assert.equal(d.querySelector('.kx-detail').dataset.id,'DTS300007');
 });
@@ -656,13 +672,13 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
  });
  assert.equal(d.querySelector('.kx-detail').dataset.id,row.id);
  assert.ok(d.querySelector('#kx a[href="/issues.html#/list?scope=closed"]'));
- assert.match(d.querySelector('.kc-heading').textContent,/DTS 关闭并核实合入代码后/);
+ assert.match(d.querySelector('.kc-heading').textContent,/确认录入的经验/);
  assert.equal(d.querySelector('[data-action=upload]'),null);
- assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count'),null);
  assert.equal(d.querySelector('.kx-adopt').textContent,'部分采纳');
  d.querySelector('#kx-rules').click();
- assert.match(d.querySelector('.kx-rules').textContent,/仅 DTS 状态为“关闭”或“已关闭”才总结/);
- assert.match(d.querySelector('.kx-rules').textContent,/未采纳建议不等于建议有误/);
+ assert.match(d.querySelector('.kx-rules').textContent,/已关闭并核实合入/);
+ assert.match(d.querySelector('.kx-rules').textContent,/刷新跟踪不会恢复/);
  d.querySelector('[data-kx-evidence] summary').click();
  assert.equal(d.querySelectorAll('.kx-source a').length,1);
  assert.equal(d.querySelector('.kx-source a').href,row.mrs[0].url);
@@ -676,10 +692,9 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
  assert.ok(d.querySelector('[data-kx-evidence]').open);
  assert.ok(d.querySelector('[data-kx=confirm]').disabled);
  change(2,'stage','模块识别');change(2,'text','先查结果订阅');
- d.querySelector('[data-group=tracking]').click();
- assert.equal(d.querySelector('.kx-detail').dataset.id,other.id);
- assert.equal(d.querySelector('[data-kx=confirm]'),null);
- d.querySelector('[data-group=draft]').click();
+ assert.equal(d.querySelector('.kx-ticket'),null);
+ assert.doesNotMatch(d.querySelector('#kx').textContent,/DTS100002/);
+ d.querySelector('#kx-rules').click();
  assert.equal(d.querySelector('textarea[data-note="2"]').value,'先查结果订阅');
  assert.equal(calls.length,1);
  click('confirm');await tick();
@@ -706,7 +721,7 @@ test('问题单经验按单号打开，按实际合入核对部分采纳，逐�
 });
 test('确认冲突后只读刷新，新轮次不会沿用过期草稿或再次提交',async t=>{
  let row=experienceFixture();
- const {d,calls,click,change}=await openExperience(t,'#experience',(_url,body)=>{
+ const {d,calls,click,change}=await openExperience(t,'#experience?id='+row.id,(_url,body)=>{
   if(!body)return {items:row?[row]:[]};
   row=null;
   return {status:409,message:'单据或合入证据已变化'};
@@ -725,36 +740,38 @@ test('确认冲突后只读刷新，新轮次不会沿用过期草稿或再次�
  assert.equal(d.querySelector('textarea[data-note="0"]').value,row.notes[0].text);
  assert.equal(calls.filter(c=>c[0]==='POST').length,1);
 });
-test('知识页面仅获取待确认计数，单独回查才会指定失败单，批量刷新不发送重试单号',async t=>{
+test('知识首页不加载待确认草稿，仅指定任务才展示回查与重新生成',async t=>{
  const row={...experienceFixture(),group:'tracking',label:'待核实',reason:'总结失败，请单独回查本单后重新生成。',notes:[]};
- const {d,calls,click}=await openExperience(t,'#home',(url,body)=>{
-  if(url.endsWith('?brief=1'))return {items:[{id:row.id,group:'draft'}]};
-  return {items:[{...row,busy:!!body?.id}]};
+ let busy=false;
+ const {w,d,calls,click}=await openExperience(t,'#home',(url,body)=>{
+  if(body?.id)busy=true;
+  return {items:[{...row,busy}]};
  });
- assert.deepEqual(calls,[['GET','/api/issues/experience?brief=1',undefined]]);
- assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count').textContent,'1');
- d.querySelector('.kc-tabs [data-value=experience]').click();await tick();
- assert.equal(calls[1][1],'/api/issues/experience');
+ assert.deepEqual(calls,[]);
+ assert.equal(d.querySelector('.kc-tabs [data-value=experience] .kc-count'),null);
+ w.history.replaceState({},'','#experience?id='+row.id);
+ w.dispatchEvent(new w.Event('popstate'));await tick();
+ assert.equal(calls[0][1],'/api/issues/experience');
  assert.equal(d.querySelector('[data-kx=refreshOne]').textContent,'重试总结');
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
  click('refresh');await tick();click('refreshOne');await tick();
- assert.deepEqual(calls.slice(2),[['POST','/api/issues/experience/refresh',{}],['POST','/api/issues/experience/refresh',{id:row.id}]]);
+ assert.deepEqual(calls.filter(c=>c[0]==='POST'),[['POST','/api/issues/experience/refresh',{}],['POST','/api/issues/experience/refresh',{id:row.id}]]);
  assert.equal(d.querySelector('[data-kx=refreshOne]'),null);
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
 });
 test('失效深链不会误选其他问题单，加载失败可重试',async t=>{
  let online=false;
- const {d,click}=await openExperience(t,'#experience?id=DTS40404',()=>online?{items:[experienceFixture()]}:{status:503,message:'服务不可用'});
+ const {d,click}=await openExperience(t,'#experience?id=DTS40404',url=>online?{items:url===manualUrl?[]:[published()]}:{status:503,message:'服务不可用'});
  assert.match(d.querySelector('#kx [role=alert]').textContent,/服务不可用/);
  online=true;click('reload');await tick();
  assert.match(d.querySelector('.kx-empty').textContent,/未找到问题单 DTS40404/);
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
- d.querySelector('.kx-empty [data-kx=filter]').click();
+ d.querySelector('.kx-empty [data-kx=all]').click();await tick();
  assert.equal(d.querySelector('.kx-detail').dataset.id,experienceFixture().id);
 });
 test('回到经验页面时只读检查，原草稿不打断编辑，新证据须重新核对',async t=>{
  let row={...experienceFixture(),busy:true};
- const {d,w,calls,change}=await openExperience(t,'#experience',()=>({items:[row]}));
+ const {d,w,calls,change}=await openExperience(t,'#experience?id='+row.id,()=>({items:[row]}));
  const visible=async()=>{d.dispatchEvent(new w.Event('visibilitychange'));await tick();};
  assert.equal(d.querySelector('[data-kx=confirm]'),null);
  row.busy=false;
@@ -769,4 +786,66 @@ test('回到经验页面时只读检查，原草稿不打断编辑，新证据�
  assert.match(d.querySelector('#kx [role=status]').textContent,/之前的编辑未提交/);
  assert.equal(d.querySelector('textarea[data-note="0"]').value,row.notes[0].text);
  assert.deepEqual(calls.map(c=>c[0]),['GET','GET','GET','GET']);
+});
+
+test('同单号的人工与 DTS 经验独立删除，取消不提交，单条使用可见序号，整单使用最新修订号',async t=>{
+ const tracked=published();
+ tracked.notes.unshift({...tracked.notes[0],take:false,text:'不应展示'});
+ const manual=manualEntry(tracked.id);
+ let local=[manual],items=[tracked];
+ const {d,w,calls,click}=await openExperience(t,'#experience?id='+tracked.id+'&source=retrospective',(url,body,method)=>{
+  if(method==='DELETE'){
+   if(url===manualUrl+'/'+manual.id){
+    if(body.index!==undefined){manual.notes.splice(body.index,1);manual.revision='m2';}
+    else local=[];
+   }else items=[];
+   return {id:manual.id};
+  }
+  return {items:url===manualUrl?local:items};
+ });
+ const writes=()=>calls.filter(c=>c[0]==='DELETE');
+ const confirm=async()=>{d.querySelector('[data-kx-confirm]').click();await tick();};
+ assert.equal(d.querySelectorAll('.kx-ticket').length,2);
+ assert.equal(d.querySelector('#kx-count').textContent,'已录入 1 单');
+ assert.match(d.querySelector('.kx-detail').textContent,/人工补充/);
+ click('delete');
+ assert.match(d.querySelector('#kx-remove').textContent,/原问题单和解决任务将保留/);
+ const count=calls.length;
+ d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+ assert.equal(calls.length,count);
+ d.querySelector('[data-kx-cancel]').click();
+ assert.equal(writes().length,0);
+ click('deleteNote');
+ const button=d.querySelector('[data-kx-confirm]');
+ button.click();button.click();await tick();
+ assert.deepEqual(writes(),[['DELETE',manualUrl+'/'+manual.id,{revision:'m1',index:0}]]);
+ assert.doesNotMatch(d.querySelector('.kx-review').textContent,/核对时区/);
+ assert.match(d.querySelector('.kx-review').textContent,/观察采集服务/);
+ click('delete');await confirm();
+ assert.deepEqual(writes()[1],['DELETE',manualUrl+'/'+manual.id,{revision:'m2'}]);
+ assert.equal(d.querySelectorAll('.kx-ticket').length,1);
+ assert.doesNotMatch(d.querySelector('.kx-review').textContent,/不应展示/);
+ d.querySelectorAll('[data-kx=deleteNote]')[1].click();
+ assert.match(d.querySelector('#kx-remove').textContent,/DTS 跟踪/);
+ await confirm();
+ assert.deepEqual(writes()[2],['DELETE','/api/issues/experience/'+tracked.id,{revision:'r1',index:1}]);
+ assert.equal(d.querySelectorAll('.kx-ticket').length,0);
+});
+
+test('经验删除冲突只读取最新版本，已失效的复盘仍可清除且不提示复用',async t=>{
+ const row=manualEntry();
+ const {d,click,calls}=await openExperience(t,'#experience?id='+row.id+'&source=retrospective',(url,body,method)=>{
+  if(method==='DELETE'){
+   row.revision='m2';row.stale=true;row.notes[0].text='新版本经验';
+   return {status:409,message:'经验已变更'};
+  }
+  return {items:url===manualUrl?[row]:[]};
+ });
+ click('delete');d.querySelector('[data-kx-confirm]').click();await tick();
+ assert.match(d.querySelector('#kx [role=alert]').textContent,/经验已变更/);
+ assert.match(d.querySelector('.kx-detail').textContent,/新版本经验/);
+ assert.match(d.querySelector('.kx-detail').textContent,/暂停复用/);
+ assert.equal(d.querySelector('[data-kx-usage]'),null);
+ assert.ok(d.querySelector('[data-kx=delete]'));
+ assert.equal(calls.filter(c=>c[0]==='DELETE').length,1);
 });

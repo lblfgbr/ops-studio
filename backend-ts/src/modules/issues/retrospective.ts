@@ -1,0 +1,305 @@
+import {randomUUID} from 'node:crypto';
+import type {FastifyInstance} from 'fastify';
+import {z} from 'zod';
+import type {TaskStore} from '../../platform/store.js';
+import {evidenceText} from './agent-input.js';
+import {historicalMaterials,type Materials} from './analysis.js';
+import type {Description} from './experience.js';
+import {experienceText} from './experience-evidence.js';
+import {experienceProse} from './experience-model.js';
+import {retrospectiveMrs} from './experience-source.js';
+import type {FixInput,Run} from './fixes.js';
+import {issueId} from './issue-id.js';
+import {checkLesson,draftRetrospective,replayRetrospective,type RetroContext} from './retrospective-model.js';
+import {decisionKey,lessonText,libraryDomain,retrospectiveDomain as domain,reviewDecisions,reviewSource,skippedDomain,
+ type LibraryEntry,type LibraryNote,type SavedReview} from './retrospective-record.js';
+
+type Dependencies={
+ describe:(id:string)=>Description|undefined;
+ mrs?:typeof retrospectiveMrs;draft?:typeof draftRetrospective;replay?:typeof replayRetrospective;
+};
+type Plan=NonNullable<RetroContext['plan']>&{branch:string};
+type Snapshot=Pick<FixInput,'title'|'detail'|'images'>&{materials?:Materials};
+const identity=z.object({id:issueId});
+const guardDomain='issue-retrospective-approval-guard';
+const runSeq=z.union([z.literal(''),z.string().regex(/^[a-f0-9]{12}$/)]);
+const selection=z.object({seq:runSeq.optional()});
+const generate=z.object({urls:z.array(z.string().trim().min(1).max(2048)).max(5).default([]),
+ manual:z.string().trim().max(6000).default('').refine(value=>!value||value.length>=2&&clean(value,6000)===value),
+ seq:runSeq,revision:z.uuid().nullable()}).strict()
+ .refine(body=>!!body.manual||body.urls.length>0);
+const finish=z.discriminatedUnion('action',[
+ selection.extend({action:z.literal('skip'),revision:z.uuid().nullable()}).strict(),
+ selection.extend({action:z.literal('confirm'),revision:z.uuid().nullable(),approval:z.uuid().nullable(),
+  approvalGuard:z.uuid().nullable().default(null),
+  module:z.string().trim().min(1).max(120),version:z.string().trim().min(1).max(160),
+  indexes:z.array(z.int().min(0).max(4)).max(5).refine(items=>new Set(items).size===items.length),
+  manual:z.object({symptom:experienceProse(120),method:experienceProse(260),
+   scope:z.union([z.literal(''),experienceProse(240)]).default(''),stage:z.enum(['模块识别','类型判断','问题解决'])
+  }).strict().optional()
+ }).strict()
+]);
+const revision=z.object({revision:z.uuid()}).strict();
+const edit=revision.extend({items:z.array(z.object({take:z.boolean(),
+ draft:experienceProse(420).refine(value=>evidenceText(value)===value)}).strict()).min(1).max(5)});
+const fail=(message:string,statusCode=409)=>Object.assign(Error(message),{statusCode});
+const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
+
+function plans(store:TaskStore,id:string):Plan[]{
+ const rows=store.db.prepare(`SELECT payload FROM domain_records WHERE domain='issue-fix'
+  AND json_extract(payload,'$.id')=? ORDER BY created_at DESC,rowid DESC`).all(id);
+ return rows.flatMap(row=>{
+  const run:Run=JSON.parse(String(row.payload));
+  const {seq,branch}=run;
+  const prior=store.getRecord<Omit<Plan,'seq'|'branch'>>('issue-experience-plan',seq);
+  const cause=clean(prior?.cause??run.plan?.cause??'',600);
+  const solution=clean(prior?.solution??run.plan?.solution??'',1000);
+  if(!cause&&!solution)return [];
+  return [{seq,branch,revision:prior?.revision??run.plan?.version??0,cause,solution}];
+ });
+}
+
+function context(store:TaskStore,info:Description,selected?:Plan):RetroContext{
+ const {id,module,version,type}=info;
+ const snapshot=selected?store.getRecord<Snapshot>('issue-fix-input',selected.seq):undefined;
+ const current=!selected?store.getRecord<{ai?:{images?:FixInput['images']}}>('issue-data',id):undefined;
+ const materials:string[]=[],observations:string[]=[];
+ function add(list:string[],source:string,value:string){
+  const text=clean(value,720);
+  if(text)list.push(clean(source,80)+' · '+text);
+ }
+ const notes=snapshot?.images?.notes??current?.ai?.images?.notes??[];
+ for(const note of notes.slice(0,5))add(observations,selected?'任务截图摘要':'当前截图摘要',note);
+ if(snapshot?.materials){
+  const history=historicalMaterials(store,id,snapshot.materials);
+  if(history.log)add(observations,'任务日志摘要',history.log.summary);
+  for(const ref of history.knowledge.slice(0,8))add(materials,'任务资料 '+ref.name,ref.excerpt);
+  for(const repo of history.repositories)for(const ref of repo.refs)
+   if(materials.length<12)add(materials,'仓内资料 '+repo.repository+' '+ref.location,ref.excerpt);
+ }
+ const input:RetroContext={id,module,version,type,materials,observations,branch:selected?.branch||info.branch,
+  title:clean(snapshot?.title??info.title,500),ticket:clean(snapshot?.detail??info.ticket,8000)};
+ if(selected){
+  const {seq,revision,cause,solution}=selected;
+  input.plan={seq,revision,cause,solution};
+ }
+ return input;
+}
+
+export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dependencies){
+ const path='/api/issues/:id/retrospective',busy=new Set<string>(),stop=new AbortController();
+ store.db.exec(`CREATE TRIGGER IF NOT EXISTS issue_retrospective_skip_cleanup
+  AFTER DELETE ON domain_records WHEN OLD.domain='issue-fix' BEGIN
+   DELETE FROM domain_records WHERE domain='${skippedDomain}' AND id=json_extract(OLD.payload,'$.id')||':'||OLD.id;
+  END`);
+ app.addHook('preClose',async()=>stop.abort());
+ const published=(id:string)=>store.getRecord<LibraryEntry>(libraryDomain,id);
+ const saved=(id:string)=>store.getRecord<SavedReview>(domain,id);
+ function read(id:string,requested?:string){
+  const info=deps.describe(id);
+  if(!info)throw fail('问题单不存在，请刷新列表',404);
+  const {module,version,branch}=info,prior=saved(id),record=prior?.record??null;
+  const seq=requested===undefined?record?.plan?.seq:requested||undefined;
+  const lastSkip=store.getRecord<{source:string}>(skippedDomain,decisionKey(id,seq));
+  const source=reviewSource(store,id,record?.plan?.seq);
+  const stale=!!prior&&(prior.record.module!==module||prior.record.version!==version||source!==prior.source);
+  const skipped=!!lastSkip?.source&&lastSkip.source===(seq===record?.plan?.seq?source:reviewSource(store,id,seq));
+  const entry=published(id),approvalGuard=store.getRecord<string>(guardDomain,id)??null;
+  const data={approval:entry?.revision??null,approvalGuard,count:entry?.notes.length??0,
+   plans:plans(store,id),module,version,branch,record,busy:busy.has(id),stale,skipped};
+  return {info,data,prior};
+ }
+ function check(id:string,expected:string|null,replace=false){
+  const state=read(id);
+  if(state.data.busy)throw fail('复盘正在进行，请稍后再试');
+  if((state.data.record?.revision??null)!==expected)throw fail('复盘已更新，请重新打开');
+  if(!replace&&state.data.stale)throw fail('问题单或对照方案已变化，请重新生成复盘');
+  if(state.info.working)throw fail('问题单正在识别，请稍后再试');
+  return state;
+ }
+ // Hold no SQLite transaction while waiting on external reads. Recheck both
+ // the selected task and its inputs before replacing any previous approval.
+ async function analyze(id:string,expected:string|null,request?:z.infer<typeof generate>){
+  const {info,data,prior}=check(id,expected,!!request);
+  const seq=request?request.seq:prior?.record.plan?.seq;
+  const selected=data.plans.find(p=>p.seq===seq);
+  if(seq&&!selected)throw fail('对照方案已失效，请重新选择');
+  const source=reviewSource(store,id,seq);
+  if(!source)throw fail('请先恢复问题单再复盘');
+  const input=context(store,info,selected);
+  const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(300000)]);
+  function ensureCurrent(){
+   signal.throwIfAborted();
+   const latest=deps.describe(id);
+   if(!latest||latest.working||reviewSource(store,id,seq)!==source||(saved(id)?.record.revision??null)!==expected||
+     JSON.stringify(context(store,latest,selected))!==JSON.stringify(input))
+    throw fail('问题单、原始资料或方案已更新，请重新打开复盘');
+  }
+  busy.add(id);
+  try{
+   let next:SavedReview;
+   if(request){
+    const mrs=request.urls.length?await (deps.mrs??retrospectiveMrs)(id,input.branch,request.urls,signal):[];
+    ensureCurrent();
+    const branch=input.branch||mrs[0]?.branch||'';
+    const result=await (deps.draft??draftRetrospective)(store,{...input,branch},mrs,signal,request.manual);
+    next={source,record:{manual:request.manual,
+     revision:randomUUID(),created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
+     mrs:mrs.map(({url,repo,iid,sha,file})=>({url,repo,iid,sha,file})),solution:result.solution,
+     findings:result.findings.map(f=>({...f,take:false}))
+    }};
+   }else{
+    const lessons=prior?.record.findings.filter(f=>f.take&&f.kind!=='保留待核实项').map(lessonText);
+    if(!prior||!lessons?.length)throw fail('请先选择至少一条建议供本次验证');
+    const {plan:_,...original}=input;
+    const replay=await (deps.replay??replayRetrospective)(store,original,lessons,signal);
+    next={...prior,record:{...prior.record,revision:randomUUID(),replay}};
+   }
+   ensureCurrent();
+   store.putRecord(domain,id,next);
+  }catch(error){
+   if(signal.aborted)throw fail('复盘中止或超时，未替换原记录');
+   if(error instanceof Error&&'statusCode' in error)throw error;
+   throw fail(error instanceof Error&&error.message?error.message:'复盘未完成，请检查 MR 和模型配置',422);
+  }finally{busy.delete(id);}
+  return read(id).data;
+ }
+ app.get(path,async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  return read(identity.parse(req.params).id,selection.parse(req.query).seq).data;
+ });
+ app.post(path,async req=>{
+  const parsed=generate.safeParse(req.body);
+  if(!parsed.success)throw fail('请提供有效的修复 MR 或正确方案，移除敏感信息后重试',400);
+  const body=parsed.data;
+  return analyze(identity.parse(req.params).id,body.revision,body);
+ });
+ app.post(path+'/replay',async req=>analyze(identity.parse(req.params).id,revision.parse(req.body).revision));
+ app.put(path,async req=>{
+  const {id}=identity.parse(req.params);
+  const body=edit.safeParse(req.body);
+  if(!body.success)throw fail('请核对草稿格式，使用 2 至 420 字的单行正文，避免敏感信息',400);
+  const {items,revision}=body.data,{prior}=check(id,revision);
+  if(!prior||items.length!==prior.record.findings.length)throw fail('建议数量不符，请重新打开复盘');
+  const record=prior.record;
+  const findings=record.findings.map((f,i)=>{
+   const item=items[i]!;
+   if(item.take&&f.kind==='保留待核实项')
+    throw fail('待核实项暂不可用于验证或录入');
+   if(item.take&&!checkLesson(item.draft,f.scope,record.solution,f.evidence,record.manual,record.plan))
+    throw fail('请去掉个案结论、修复代码或未经核实的归因，再选择通用经验',400);
+   return {...f,...item};
+  });
+  record.findings=findings;
+  record.revision=randomUUID();
+  delete record.replay;
+  store.putRecord(domain,id,prior);
+  return read(id).data;
+ });
+ // Only this explicit final step can publish a lesson. Saving, replaying or
+ // regenerating a draft cannot change an already confirmed library entry.
+ app.post(path+'/finish',async req=>{
+  const {id}=identity.parse(req.params);
+  const body=finish.parse(req.body);
+  const state=check(id,body.revision,body.action==='skip'||!body.indexes.length);
+  const planSeq=state.data.record?.plan?.seq;
+  const seq=body.seq===undefined?(body.action==='skip'||body.indexes.length?planSeq:undefined):body.seq||undefined;
+  const source=reviewSource(store,id,seq);
+  if(!source)throw fail('问题单或原方案已失效，请刷新后核对');
+  if(body.action==='skip'){
+   store.putRecord(skippedDomain,decisionKey(id,seq),{id,seq,source});
+   return {...state.data,skipped:true,decision:{id,seq,decision:'skipped'}};
+  }
+  const {prior,info,data}=state;
+  const {module,version,indexes,manual}=body;
+  if(!module||module==='无法确定'||!version||module!==data.module||version!==data.version)
+   throw fail('请先核对问题单的模块和版本');
+  const record=prior?.record;
+  if(indexes.length&&seq!==planSeq)throw fail('所选建议与本次任务不符，请重新复盘');
+  if(body.approval!==data.approval||body.approvalGuard!==data.approvalGuard)
+   throw fail('问题单或已录入的经验有更新，请刷新后核对');
+  const notes:LibraryNote[]=indexes.map(i=>{
+   const f=record?.findings[i];
+   if(!f||!record||f.kind==='保留待核实项'||!checkLesson(f.draft,f.scope,record.solution,f.evidence,record.manual,record.plan))
+    throw fail('仅可录入有依据的通用建议，请核对选项和草稿');
+   return {kind:f.kind,stage:f.stage,text:f.draft,scope:f.scope};
+  });
+  if(manual){
+   const {stage,symptom,method}=manual;
+   const text=symptom+(/[。？！]$/.test(symptom)?'':'。')+method;
+   const scope=manual.scope||'仅限当前模块和版本';
+   if(!checkLesson(text,scope,'',''))throw fail('请删除敏感信息和个案引用，填写通用经验',400);
+   notes.push({kind:'人工补充',stage,text,scope});
+  }
+  if(!notes.length)throw fail('请勾选建议、手动补充经验，或选择暂不录入',400);
+  if(indexes.length&&record?.mrs.length){
+   const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(180000)]);
+   busy.add(id);
+   try{
+    const current=await (deps.mrs??retrospectiveMrs)(id,record.branch,record.mrs.map(m=>m.url),signal);
+    if(current.length!==record.mrs.length||current.some((m,i)=>m.url!==record.mrs[i]!.url||m.sha!==record.mrs[i]!.sha))
+     throw fail('合入证据已变化，请重新生成复盘');
+    signal.throwIfAborted();
+   }catch(error){
+    if(error instanceof Error&&'statusCode' in error)throw error;
+    throw fail('无法重新核对合入证据，未录入，请检查链接及 CodeHub 权限');
+   }finally{busy.delete(id);}
+   const fresh=check(id,body.revision).data;
+   if(fresh.approval!==body.approval||fresh.approvalGuard!==body.approvalGuard||
+      fresh.module!==module||fresh.version!==version||source!==reviewSource(store,id,seq))
+    throw fail('问题单或已录入的经验有更新，请刷新后核对');
+  }
+  const sources=[indexes.length&&record?.mrs.length?'修复 MR':'',indexes.length&&record?.manual?'人工方案':'',manual?'人工补充':''];
+  const entry:LibraryEntry={id,title:info.title,module,version,source,seq,origin:sources.filter(Boolean).join(' + '),
+   revision:randomUUID(),created:new Date().toISOString(),notes};
+  store.db.exec('BEGIN IMMEDIATE');
+  try{
+   store.putRecord(libraryDomain,id,entry);
+   store.deleteRecord(skippedDomain,decisionKey(id,seq));
+   store.db.exec('COMMIT');
+  }catch(error){store.db.exec('ROLLBACK');throw error;}
+  return {...read(id,seq??'').data,decision:{id,seq,decision:'confirmed'}};
+ });
+ app.get('/api/issues/experience/decisions',async(_req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  return {items:reviewDecisions(store)};
+ });
+ const library='/api/issues/experience/retrospectives';
+ app.get(library,async(_req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const items=store.records<LibraryEntry>(libraryDomain).map(({source,seq,...entry})=>({
+   ...entry,stale:source!==reviewSource(store,entry.id,seq)
+  }));
+  return {items};
+ });
+ app.delete(library+'/:id',async req=>{
+  const {id}=identity.parse(req.params);
+  const body=revision.extend({index:z.int().nonnegative().optional()}).parse(req.body);
+  const entry=published(id);
+  if(!entry||entry.revision!==body.revision)throw fail('经验已变更或已删除，请刷新列表');
+  if(body.index!==undefined){
+   if(!entry.notes[body.index])throw fail('未找到对应的经验条目');
+   entry.notes.splice(body.index,1);
+  }
+  if(body.index===undefined||!entry.notes.length){
+   // A delayed first submission also has approval=null. Invalidate it even
+   // when the draft itself has not changed or there was no draft at all.
+   store.db.exec('BEGIN IMMEDIATE');
+   try{
+    store.deleteRecord(libraryDomain,id);
+    store.putRecord(guardDomain,id,randomUUID());
+    store.db.exec('COMMIT');
+   }catch(error){store.db.exec('ROLLBACK');throw error;}
+   return {id};
+  }
+  entry.revision=randomUUID();
+  store.putRecord(libraryDomain,id,entry);
+  return {id,revision:entry.revision};
+ });
+ return {remove:(id:string)=>{
+  store.deleteRecord(domain,id);
+  store.deleteRecord(libraryDomain,id);
+  store.deleteRecord(guardDomain,id);
+  store.db.prepare('DELETE FROM domain_records WHERE domain=? AND (id=? OR id GLOB ?)').run(skippedDomain,id,id+':*');
+ }};
+}

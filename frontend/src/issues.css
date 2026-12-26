@@ -1,3 +1,4 @@
+@import "./issue-retrospective.css";
 .ix .ixline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .ix .ixbar,.ix .ixfoot{padding:18px 22px;color:#627389;font-size:13px}
 .ix .ixbox{padding:0;overflow:hidden}.ix table{width:100%;font-size:13px;text-align:left;border-collapse:collapse;white-space:nowrap}
@@ -191,7 +192,7 @@
 
 .ix #ixdialog:has(.ix-local-form){width:min(520px,94vw);padding:23px 25px;color:var(--kc-text)}
 .ix .ix-local-head{justify-content:space-between;margin-bottom:16px}
-.ix .ix-local-form{display:grid;grid-template-columns:2fr 3fr;gap:8px 12px}
+.ix .ix-local-form{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:8px 12px}
 .ix .ix-local-form label{min-width:0;margin:0;font-size:13px;font-weight:500}
 .ix .ix-local-form .ix-full{grid-column:1/-1}
 .ix .ix-local-form :is(input,textarea,select){display:block;width:100%;box-sizing:border-box;margin:6px 0;font-weight:400;color:var(--kc-text);border-color:var(--kc-line)}
@@ -199,4 +200,35 @@
 .ix .ix-local-form small{display:inline;font-weight:400;color:var(--kc-muted);margin:0}
 .ix .ix-local-form+#ixerr:not(:empty){margin-top:12px;font-size:13px}
 .ix #ixdialog .ix-local-form~.ixactions{position:static;margin-top:18px;padding-bottom:0}
-@media(max-width:500px){.ix .ix-local-form{grid-template-columns:1fr}}
+.ix .ix-local-form .ix-attach [hidden]{display:none}
+.ix .ix-shot-summary{white-space:pre-wrap;overflow-wrap:anywhere}
+.ix .ix-attach{min-width:0;font-size:13px;margin:-1px 0 4px;color:#395949}
+.ix .ix-attach-head{display:flex;align-items:center;gap:7px;min-height:24px;font-weight:500}
+.ix .ix-attach-head small{font-size:12px;color:var(--kc-muted);font-variant-numeric:tabular-nums}
+.ix .ix-attach-head button{background:none;border:0;padding:0;margin-left:auto;display:flex;align-items:center;gap:3px;color:var(--kc-green);font-size:13px;font-weight:550;cursor:pointer}
+.ix .ix-attach-head button:hover{text-decoration:underline}
+.ix .ix-attach-head button .kc-icon{width:15px;height:15px}
+.ix .ix-drop-image{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px 8px;width:100%;min-height:52px;margin:6px 0 0;border:1px dashed #a1bfb1;border-radius:8px;background:#f7fbf9;font:inherit;color:#4d645b;cursor:pointer;padding:8px 10px}
+.ix .ix-drop-image .kc-icon{width:19px;height:19px;color:var(--kc-green)}
+.ix .ix-drop-image kbd{padding:1px 5px;border-radius:4px;border:1px solid #d2e0d9;background:white;box-shadow:0 1px 0 #d2e0d9;font-weight:500;color:#395949;font-family:inherit;font-size:11px}
+.ix .ix-drop-image:hover,.ix .ix-local-form[data-drag] .ix-attach-body{background:#eff8f2;border-color:var(--kc-green)}
+.ix .ix-local-form[data-drag] .ix-attach-body{outline:2px solid var(--kc-green);outline-offset:2px;border-radius:7px}
+.ix .ix-attach small.ix-image-hint{display:block;font-size:12px;line-height:1.55;margin-top:5px}
+.ix .ix-image-error:not(:empty){color:#a33f30;font-size:12px;margin-top:4px}
+.ix .ix-thumbs{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:7px 0 1px}
+.ix .ix-thumbs .ix-shot{position:relative;margin:0;border:0;padding:0;width:80px;min-width:0}
+.ix .ix-thumbs .ix-shot button[data-shot]{margin:0;background:#f0f5f2;overflow:hidden;height:62px}
+.ix .ix-thumbs .ix-shot button[data-shot] img{width:100%;height:100%;object-fit:contain;border-radius:0}
+.ix .ix-thumbs .ix-shot b{position:absolute;left:4px;bottom:4px;color:white;background:#142d26b8;border-radius:4px;padding:0 5px;font-size:10px;line-height:17px;font-weight:500;margin:0;pointer-events:none}
+.ix .ix-thumbs .ix-shot [data-remove-shot]{position:absolute;right:-4px;top:-4px;width:22px;height:22px;display:grid;place-items:center;background:white;color:#50665c;border:1px solid var(--kc-line);border-radius:50%;box-shadow:0 1px 4px #18382c1f;cursor:pointer;padding:0}
+.ix .ix-thumbs .ix-shot [data-remove-shot]:hover{color:#ac3f2f;background:#fff2ef}
+.ix .ix-thumbs .ix-shot [data-remove-shot] .kc-icon{color:inherit;width:14px;height:14px}
+.ix .ix-thumbs button:focus-visible,.ix .ix-attach button:focus-visible{outline:2px solid var(--kc-green);outline-offset:2px}
+.ix [data-ticket-view]~.ix-thumbs .ix-shot{width:108px}
+.ix [data-ticket-view]~.ix-thumbs .ix-shot [data-shot]{height:82px}
+@media(max-width:500px){
+ .ix .ix-local-form{grid-template-columns:minmax(0,1fr)}
+ .ix .ix-local-form input[type=datetime-local]{min-width:0;max-width:100%;box-sizing:border-box}
+ .ix .ix-thumbs .ix-shot{width:min(80px,calc((100% - 20px) / 3))}
+ .ix #ixdialog:has(.ix-attach){padding:18px}
+}
