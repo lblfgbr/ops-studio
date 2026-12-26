@@ -1,6 +1,6 @@
 import type {osmuRoutes} from '../osmu/jobs.js';
 import type {EnvironmentLink} from './issue-environment.js';
-import {confirmedLessons,rankLessons} from './experience-recall.js';
+import {confirmedLessons,lessonId,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
@@ -319,9 +319,9 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  function checkEvidence(snapshot?:Materials){
   if(snapshot?.log&&!enabled(store).logs)
    throw Object.assign(new FixError('服务日志能力已停用，请移除日志摘要后重新分析'),{statusCode:409});
-  if(!snapshot?.knowledge.some(k=>k.documentId.startsWith('DTS')))return;
+  if(!snapshot?.knowledge.some(k=>lessonId(k.documentId)))return;
   const lessons=confirmedLessons(store,{id:'',modules:[snapshot.moduleName],version:snapshot.version,stage:'问题解决'});
-  if(!enabled(store).knowledge||snapshot.knowledge.some(k=>k.documentId.startsWith('DTS')&&
+  if(!enabled(store).knowledge||snapshot.knowledge.some(k=>lessonId(k.documentId)&&
    !lessons.some(l=>l.id===k.documentId&&l.revision===k.updatedAt&&l.notes.some(n=>n.text===k.excerpt))))
    throw Object.assign(new FixError('原方案使用的问题单经验已撤回或待核实，请重新分析'),{statusCode:409});
  }
@@ -331,10 +331,26 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const scopes=store.getRecord<z.infer<typeof binding>>(links,snapshot.moduleName)?.scopes??[];
   const selected=scopes.filter(s=>!s.service||snapshot.services.includes(s.service)&&s.repositories.some(r=>repositories.includes(r)));
   const available=documentsFor(store,selected,snapshot.version);
-  if(!enabled(store).knowledge||snapshot.knowledge.some(k=>!k.documentId.startsWith('DTS')&&
+  if(!enabled(store).knowledge||snapshot.knowledge.some(k=>!lessonId(k.documentId)&&
    !available.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt)))
    throw Object.assign(new FixError('原方案使用的知识中心资料已撤回，请重新分析'),{statusCode:409});
  }
  return {prepare,collect,checkRevision,checkEvidence,followUp};
 }
 export type Materials=Awaited<ReturnType<ReturnType<typeof analysisRoutes>['collect']>>;
+
+// Reuse only the excerpts that were actually in the original task. Do not
+// silently substitute today's search results or send withdrawn evidence again.
+export function historicalMaterials(store:TaskStore,id:string,snapshot:Materials){
+ const options=enabled(store),{moduleName,version,services}=snapshot;
+ const repositories=options.repository?snapshot.repositories:[];
+ const log=options.logs?snapshot.log:undefined;
+ const knowledge=options.knowledge?snapshot.knowledge:[];
+ if(!knowledge.length)return {repositories,knowledge,log};
+ const lessons=confirmedLessons(store,{id,modules:[moduleName],version,stage:'问题解决'});
+ const scopes=store.getRecord<z.infer<typeof binding>>(links,moduleName)?.scopes??[];
+ const docs=documentsFor(store,scopes.filter(s=>!s.service||services.includes(s.service)),version);
+ return {repositories,log,knowledge:knowledge.filter(k=>lessonId(k.documentId)?
+  lessons.some(l=>l.id===k.documentId&&l.revision===k.updatedAt&&l.notes.some(n=>n.text===k.excerpt)):
+  docs.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt))};
+}

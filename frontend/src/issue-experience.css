@@ -138,3 +138,13 @@
  #kx .kx-tabs span{margin-left:0}
  #kx .kx-tabs .kx-link{margin-left:0}
 }
+#kx #kx-query{width:min(240px,100%);min-width:0;padding:7px 10px;border:1px solid var(--kc-line);border-radius:7px}
+#kx #kx-count{margin-inline:4px;color:var(--kc-muted)}
+#kx .kx-entry>small{display:block;margin-top:4px;white-space:pre-wrap}
+#kx [data-kx=delete],#kx [data-kx=deleteNote]{color:#9a4133;border-color:#e9c8bf}
+#kx [data-kx=delete]:hover{background:#fff5f2}
+#kx #kx-remove{width:min(430px,92vw);padding:22px;margin:auto;border:0;border-radius:12px;color:var(--kc-text);box-shadow:0 10px 44px #173a3024;overflow-wrap:anywhere}
+#kx #kx-remove::backdrop{background:#142e2460}
+#kx #kx-remove p+p{margin:12px 0 20px}
+#kx #kx-remove .kx-actions{justify-content:flex-end}
+#kx #kx-remove [data-kx-confirm]{background:#a33f30;border-color:#a33f30;color:white}

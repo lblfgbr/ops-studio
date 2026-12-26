@@ -206,21 +206,31 @@ function reason(error:unknown){
  return '模型调用失败，请检查模型设置或服务状态';
 }
 
+type ImageInput={data:Buffer;previewId:string|undefined}|ScreenshotItem;
 export async function recognizeScreenshots(html:unknown,t:Input,provider:Providers['vision'],signal:AbortSignal,previews?:ScreenshotBlob[]){
+ // DTS links expire. Read the bounded set before waiting for any model response.
+ const images:ImageInput[]=[];
+ for(const source of screenshotSources(html)){
+  const image=await readScreenshot(source,signal);
+  if('reason' in image){images.push(image);continue;}
+  const previewId=previews?randomUUID():undefined;
+  if(previewId)previews?.push({id:previewId,...image});
+  images.push({data:image.data,previewId});
+ }
+ return summarizeScreenshots(images,t,provider,signal);
+}
+
+export async function summarizeScreenshots(images:ImageInput[],t:Input,provider:Providers['vision'],signal:AbortSignal){
  const notes:string[]=[],items:ScreenshotItem[]=[];
  const model=provider.active&&provider.images?provider.model:'';
  const used=new Set<string>();
  let last=model;
  const prompt=imagePrompt+'\n'+JSON.stringify({单号:t.id,简要描述:withoutAddresses(t.title),特性:withoutAddresses(t.feature)});
- // DTS links expire. Read the bounded set before waiting for any model response.
- const images=[];
- for(const source of screenshotSources(html))images.push(await readScreenshot(source,signal));
  for(const image of images){
   signal.throwIfAborted();
-  if('reason' in image){items.push(image);continue;}
+  if('state' in image){items.push(image);continue;}
   // Keep binary data separate from prompt inputs, responses and diagnostics.
-  const previewId=previews?randomUUID():undefined;
-  if(previewId)previews?.push({id:previewId,...image});
+  const {previewId}=image;
   if(!model){
    items.push({state:'skipped',reason:'视觉模型未启用，未生成摘要',previewId});
    continue;

@@ -1,3 +1,4 @@
+import {retrospectiveRoutes} from './retrospective.js';
 import {experienceRoutes,type Description} from './experience.js';
 import {experienceText} from './experience-evidence.js';
 import {read} from './issue-dts.js';
@@ -6,12 +7,13 @@ import {isDtsCancelled,isDtsClosed,isDtsDeveloperFix} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes,hasActiveFix} from './fixes.js';
 import {dtsId,issueId,isLocalIssue,localId} from './issue-id.js';
-import {localEdit,localFields,reserveLocalId,ticketVersion} from './local-issue.js';
-import {maxScreenshotHtml} from './screenshot-source.js';
+import {localEdit,localFields,readLocalInput,reserveLocalId,ticketVersion} from './local-issue.js';
+import {maxScreenshotHtml,maxScreenshots} from './screenshot-source.js';
 import {ScreenshotStore,type ScreenshotBlob} from './screenshot-store.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance} from 'fastify';
+import multipart from '@fastify/multipart';
 import sanitize from 'sanitize-html';
 import {z} from 'zod';
 import {issueCategories} from '../../../../shared/issue-categories.js';
@@ -22,7 +24,7 @@ import {developmentVersion,developmentVersionCode,saveDevelopmentVersion} from '
 import {compile,findCard,version} from './rules.js';
 
 import {Models} from '../models/models.js';
-import {categorySignature,initialInformation,legacySignature,predict,recognizeScreenshots,ruleScan,signature,type Prediction} from './ai.js';
+import {categorySignature,initialInformation,legacySignature,predict,recognizeScreenshots,ruleScan,signature,summarizeScreenshots,type Prediction} from './ai.js';
 
 const settings=z.object({
  active:developmentVersionCode.default(''),
@@ -150,7 +152,7 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
+type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;screenshotIds?:string[];job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
 const closed=(ticket:Ticket)=>isDtsClosed(ticket.status||'',ticket.statusCode);
 const developerFix=(ticket:Ticket)=>ticket.source==='local'||isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
@@ -212,7 +214,7 @@ function context(store:TaskStore,cfg:Settings){
  return {cfg,providers,kb,warning,stamp,categoryStamp,legacyStamp};
 }
 type Context=ReturnType<typeof context>;
-type Work={ticket:Ticket;html?:unknown;call?:Call};
+type Work={ticket:Ticket;html?:unknown;call?:Call;localScreenshots?:{uploads:ScreenshotBlob[];retain:string[]}};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
 function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,logs?:LogSink){
@@ -243,17 +245,22 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
  }
  function submit(work:Work[],ctx:Context,selection={module:true,category:true,overwrite:false},snapshot?:TodoSnapshot){
   const {cfg,kb,providers,stamp}=ctx;
+  // A later inference can recognize locally saved originals for the first
+  // time. Existing summaries are reused, as for a DTS reclassification.
+  const scan=(t:Ticket,html:unknown)=>cfg.text&&cfg.vision&&(html!==undefined||
+   t.source==='local'&&!!t.screenshotIds?.length&&!t.ai?.images?.notes.length);
   const batch=randomUUID();
   store.db.exec('BEGIN IMMEDIATE');
   try{
-   for(const {ticket,call,html} of work){
+   for(const {ticket,call,html,localScreenshots} of work){
     const mod=cfg.enabled&&selection.module,category=cfg.text&&cfg.category&&selection.category;
-    const pictures=cfg.text&&cfg.vision&&ticket.hasScreenshots&&html!==undefined;
+    const pictures=ticket.hasScreenshots&&scan(ticket,html);
     if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category||pictures){
      ticket.job={batch,stage:'queued',module:mod,category};
     }else delete ticket.job;
     store.putRecord('issue-data',ticket.id,ticket);
-    if(html!==undefined)screenshots.replace(ticket.id,[]);
+    if(localScreenshots)screenshots.replace(ticket.id,localScreenshots.uploads,localScreenshots.retain);
+    else if(html!==undefined)screenshots.replace(ticket.id,[]);
    }
    if(snapshot)store.putRecord('issue-todos','current',snapshot);
    store.db.exec('COMMIT');
@@ -285,14 +292,19 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
      return t;
     }
     try{
-     const scanImages=cfg.text&&cfg.vision&&html!==undefined;
+     const scanImages=scan(ticket,html);
      let t=patch(scanImages||call&&(cfg.comments||cfg.mrs)?'enriching':job.module?'module':'category');
      if(!t)return;
-     // Fetch signed screenshots once per fresh detail, before comments, MR
-     // queries and text inference. A local reclassification has no fresh HTML.
+     // Load local bytes only when the worker starts. Pending jobs hold IDs,
+     // never a queue of large uploads. A local description is always plain text.
      if(scanImages){
       const previews:ScreenshotBlob[]=[];
-      const images=await recognizeScreenshots(html,t,providers.vision,signal,previews);
+      const images=t.source==='local'&&t.screenshotIds
+       ?await summarizeScreenshots(t.screenshotIds.map(previewId=>{
+         const image=screenshots.read(id,previewId);
+         return image?{data:image.data,previewId}:{state:'failed' as const,reason:'截图不存在或已清除'};
+        }),t,providers.vision,signal)
+       :await recognizeScreenshots(html,t,providers.vision,signal,previews);
       t=patch('enriching',row=>{row.ai={...row.ai,images};},previews);
       if(!t)return;
      }
@@ -479,6 +491,7 @@ function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issu
 }
 
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
+ if(!app.hasRequestDecorator('isMultipart'))app.register(multipart);
  const screenshots=new ScreenshotStore(store);
  const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),logs);
  app.addHook('onClose',async()=>queue.close());
@@ -560,8 +573,9 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    version:view.version.code,branch:t.targetBranch||view.version.branch,corrections:records};
  }
  const experiences=experienceRoutes(app,store,{connect:initialize,details:batchDetails,describe,changed:queue.changed});
+ const reviews=retrospectiveRoutes(app,store,{describe});
  function remove(id:string){
-  store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);
+  store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);reviews.remove(id);
  }
  fixRoutes(app,store,(id,prior,preview)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx,issueEnvironments(store));
@@ -586,7 +600,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    ...(t.source==='local'?{occurredAt:t.occurredAt,environmentId:view.environmentLink?.id}:{}),
    manualCategory:view.manual.category||undefined,ai:{...view.ai,images}};
   const recognitionStamp=prior?.recognitionStamp===ctx.legacyStamp?ctx.legacyStamp:ctx.stamp;
-  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,hasScreenshots:t.hasScreenshots,images:view.ai.images,dependencies,recognitionStamp,environmentLink:view.environmentLink,
+  const snapshotImages=view.ai.images??(t.screenshotIds?.length?{
+   status:'未生成截图摘要',notes:[],items:t.screenshotIds.map(previewId=>({state:'skipped' as const,previewId}))
+  }:undefined);
+  return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,hasScreenshots:t.hasScreenshots,images:snapshotImages,dependencies,recognitionStamp,environmentLink:view.environmentLink,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
    context:JSON.stringify(data),
    ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};
@@ -701,7 +718,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  function ensureIdle(id:string){
   if(isLocalIssue(id)&&hasActiveFix(store,id))throw fail('问题单正在排队、分析或执行，请在任务结束后操作',409);
  }
- function saveLocal(fields:z.infer<typeof localFields>,prior?:Ticket){
+ function saveLocal(fields:z.infer<typeof localFields>,uploads:ScreenshotBlob[],prior?:Ticket){
+  const retain=fields.screenshotIds??prior?.screenshotIds??[];
+  if(retain.length+uploads.length>maxScreenshots)throw fail('每张问题单最多 5 张截图',413);
+  if(!prior&&retain.length)throw fail('新建问题单不能引用已有截图');
   const environments=issueEnvironments(store);
   if(fields.environmentId!==null&&!environments.items.some(item=>item.id===fields.environmentId))
    throw fail('环境已不存在，请刷新后重新选择',409);
@@ -711,7 +731,9 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const id=prior?.id??reserveLocalId(store);
   const ticket:Ticket=prior??ticketFromRow(id,{});
   ticket.source='local';
-  ticket.hasScreenshots=false;
+  ticket.hasScreenshots=!!(retain.length||uploads.length);
+  if(ticket.hasScreenshots)ticket.screenshotIds=[...retain,...uploads.map(image=>image.id)];
+  else delete ticket.screenshotIds;
   ticket.status='待处理';
   ticket.localRevision=(ticket.localRevision??0)+1;
   ticket.updated=new Date().toISOString();
@@ -729,25 +751,27 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(fields.environmentId===null)delete ticket.manualEnvironmentId;
   else ticket.manualEnvironmentId=fields.environmentId;
   delete ticket.ai;
-  queue.submit([{ticket}],ctx);
+  queue.submit([{ticket,localScreenshots:{uploads,retain}}],ctx);
   return {item:displayTicket(ticket,ctx,environments,new Set(todoSnapshot()?.ids))};
  }
  app.post(base+'/local',async(req,reply)=>{
-  const input=localFields.safeParse(req.body);
+  const {fields,uploads}=await readLocalInput(req);
+  const input=localFields.safeParse(fields);
   if(!input.success)throw fail('请核对标题、描述、版本、发生时间和环境');
-  const result=saveLocal(input.data);
+  const result=saveLocal(input.data,uploads);
   return reply.code(201).header('Cache-Control','no-store').send(result);
  });
  app.put(base+'/local/:id',async(req,reply)=>{
   const params=z.object({id:localId}).safeParse(req.params);
-  const input=localEdit.safeParse(req.body);
+  const {fields,uploads}=await readLocalInput(req);
+  const input=localEdit.safeParse(fields);
   if(!params.success||!input.success)throw fail('请核对本地问题单号和填写内容');
   const ticket=existing(params.data.id);
   if(ticket.source!=='local'||ticket.localRevision!==input.data.localRevision)
    throw fail('问题单已更新，请刷新列表后重新编辑',409);
   if(active(ticket.job))throw fail('问题单正在识别，请在完成后修改',409);
   ensureIdle(ticket.id);
-  return reply.header('Cache-Control','no-store').send(saveLocal(input.data,ticket));
+  return reply.header('Cache-Control','no-store').send(saveLocal(input.data,uploads,ticket));
  });
  app.get(base+'/environments',async(_req,reply)=>{
   reply.header('Cache-Control','private, no-store');

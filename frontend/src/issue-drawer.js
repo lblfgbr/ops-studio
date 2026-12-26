@@ -65,14 +65,15 @@ export function createIssueDrawer(options){
  const inputs=createAgentInput({esc,icon});
  const designs=createDesignReader(options);
  const pi=createIssuePi({...options,designs}),size=drawerResize(root);
- function track(r,stage,setup){
-  const current=stage==='done'?5:stage==='review'?1:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
+ function track(r,stage,setup,decision,finish){
+  const current=stage==='done'?(decision?6:5):stage==='review'?1:stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.review&&!r.plan&&r.step<=1?0:
    setup||r.step>=3?4:r.step===2?3:2;
   const steps=['Agent 分析','方案审阅','执行修改',r.tests?.includes('文件校验')?'文件校验':'变更验证',setup?'配置 MR':'提交与 MR'];
+  if(stage!=='done'||finish)steps.push('经验确认');
   return `<ol class="iq-track" aria-label="任务进度">${steps.map((label,i)=>{
    const past=i<current,here=i===current,failed=here&&stage==='failed',skipped=i===1&&!r.review&&!r.plan;
    const style=skipped?'':past?'past':failed?'err':here?'current':'';
-   const status=skipped?'已跳过':past?'已完成':here?r.state:'未开始';
+   const status=skipped?'已跳过':i===5?(decision||(here?'待确认':'未开始')):past?'已完成':here?r.state:'未开始';
    return `<li ${here?'aria-current="step"':''} class="${style}"><b aria-label="${esc(status)}">${skipped?'–':past?icon('check'):failed?'!':i+1}</b>${label}</li>`;
   }).join('')}</ol>`;
  }
@@ -96,7 +97,7 @@ export function createIssueDrawer(options){
    ${p.hasDesign?'</article>':''}
   </article>`;
  }
- function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer}){
+ function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer,decision,finish}){
   const review=stage==='review',failed=stage==='failed';
   const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
   const outputHint=r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
@@ -113,7 +114,7 @@ export function createIssueDrawer(options){
     <div class="iq-sub">${context}</div>
     <div class="iq-subtabs">${tabs}<button type="button" data-pi="zoom">Agent 详情</button></div>
    </div>
-   ${track(r,stage,setup)}
+   ${track(r,stage,setup,decision,finish)}
    <div class="iq-scroll"><div class="iq-review-grid" ${pi.wide(r.seq)?'data-pi-wide':''}>
     <div class="iq-primary">${primary}
      ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}

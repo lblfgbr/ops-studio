@@ -4,12 +4,13 @@ import type {TaskStore} from '../../platform/store.js';
 import {complete,Models} from '../models/models.js';
 import {changedBlocks,experiencePlan,experienceText,matchesEdit} from './experience-evidence.js';
 import {isDtsClosed} from './dts-status.js';
-import type {ExperienceInput,ExperienceNote,ExperienceSummary} from './experience-types.js';
+import type {ExperienceInput,ExperienceMr,ExperienceNote,ExperienceSummary} from './experience-types.js';
 
 export {experiencePlanKey,forgetExperiencePlan,rememberExperiencePlan} from './experience-evidence.js';
 
 const prose=(length:number)=>z.string().trim().min(2).max(length)
  .refine(s=>experienceText(s,length)===s&&!/[<>]|!\[|\\u00|[\n\r\t]|(?:^|\s)@\S/.test(s));
+export {prose as experienceProse};
 const citation=z.object({source:z.string().regex(/^(?:M[1-9]\d*|C[1-9]\d*|T)$/),quote:z.string().trim().min(2).max(160)});
 const answer=z.object({
  solution:prose(1000),
@@ -33,20 +34,23 @@ const system=[
  '{"solution":"实际修复摘要","compare":[{"item":1,"change":"调整","suggestion":"建议内容","actual":"实际改动与差异","source":"M1","quote":"变更原文"}],"notes":[{"kind":"正向","stage":"问题解决","text":"条件和做法","source":"M1","quote":"变更原文"}]}'
 ].join('\n');
 
-function evidence(store:TaskStore,input:ExperienceInput){
- if(!input.mrs.length||input.mrs.some(mr=>!mr.merged||mr.branch!==input.branch||!mr.sha||!mr.diff.trim()))
+export function mrEvidence(mrs:ExperienceMr[],branch:string){
+ if(!mrs.length||mrs.some(mr=>!mr.merged||mr.branch!==branch||!mr.sha||!mr.diff.trim()))
   throw Error('缺少目标分支已合入 MR 的实际变更');
- const plan=experiencePlan(store,input.id,input.branch,input.version,input.excludedPlan);
- const ticket=experienceText(input.title,400)+'\n'+experienceText(input.ticket,5000);
- const corrections=input.corrections.slice(0,12).map((s,i)=>({id:'C'+(i+1),text:experienceText(s,300)}));
- const budget=Math.floor(36000/input.mrs.length);
- const mrs=input.mrs.map((mr,i)=>{
+ const budget=Math.floor(36000/mrs.length);
+ return mrs.map((mr,i)=>{
   const diff=experienceText(mr.diff,Math.min(12000,budget));
   const omitted=diff!==mr.diff.trim()||/\[差异已(?:截断|脱敏)\]/.test(diff);
   const blocks=changedBlocks(diff);
   if(!blocks.length)throw Error('缺少可核实的 MR 变更片段');
   return {id:'M'+(i+1),repo:experienceText(mr.repo,512),iid:mr.iid,diff,omitted,blocks};
  });
+}
+function evidence(store:TaskStore,input:ExperienceInput){
+ const mrs=mrEvidence(input.mrs,input.branch);
+ const plan=experiencePlan(store,input.id,input.branch,input.version,input.excludedPlan);
+ const ticket=experienceText(input.title,400)+'\n'+experienceText(input.ticket,5000);
+ const corrections=input.corrections.slice(0,12).map((s,i)=>({id:'C'+(i+1),text:experienceText(s,300)}));
  const context=JSON.stringify({
   问题单:{id:'T',text:ticket,状态:experienceText(input.status,100),模块:experienceText(input.module,120),
    类型:experienceText(input.type,60),版本:experienceText(input.version,80),分支:experienceText(input.branch,200),
@@ -66,6 +70,7 @@ function reference({source,quote}:z.infer<typeof citation>,mrs:Evidence['mrs'],p
  if(!mr||files.size!==1)throw invalid();
  return {mr,label:(mr.repo.slice(-100)+' !'+mr.iid+' · '+[...files][0]).slice(0,240)};
 }
+export {reference as mrReference};
 function noteSource(note:Answer['notes'][number],data:Evidence){
  const {stage,kind,source,quote}=note;
  if(stage==='问题解决'){
@@ -126,7 +131,7 @@ function adoption(rows:Answer['compare'],{plan,mrs}:Evidence){
  return {adoption,compare};
 }
 
-async function ask(store:TaskStore,context:string,signal:AbortSignal){
+export async function askExperience(store:TaskStore,context:string,signal:AbortSignal,system:string){
  const {text}=new Models(store).current();
  if(text.active)return complete(text,context,signal,undefined,system);
  const result=await runProcess(['pi','--print','--no-session','--no-context-files','--no-skills','--no-extensions',
@@ -139,7 +144,7 @@ export async function summarizeExperience(store:TaskStore,input:ExperienceInput,
  if(!isDtsClosed(input.status))throw Error('仅总结 DTS 已关闭的问题单');
  const data=evidence(store,input);
  let output:string;
- try{output=await ask(store,data.context,signal);}
+ try{output=await askExperience(store,data.context,signal,system);}
  catch{signal.throwIfAborted();throw Error('经验总结调用失败，请检查文本模型配置或 Agent');}
  signal.throwIfAborted();
  try{
