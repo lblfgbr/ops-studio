@@ -57,6 +57,9 @@ function portal(range:string,mode:string){
  </div>
  <div hidden id="tab">
   ${en?`<div class="eui-dialog">Remind me after <button onclick="this.parentElement.hidden=true;document.getElementById('run-log-tab').disabled=false">OK</button></div>`:''}
+  ${mode==='notice'?`<div class="ah-exception-notice" style="position:fixed;inset:0;z-index:1">
+   <button aria-label="Close" onclick="console.debug('other')">×</button>
+   <span>Exception</span><button onclick="this.parentElement.hidden=true;console.debug('close-login')">OK</button></div>`:''}
   <button id="run-log-tab" ${en?'disabled':''} onclick="types.hidden=false">${en?'Run Logs':'按运行日志采集'}</button>
  </div>
  <div hidden id="types"><button id="log-type_radio_1" onclick="panel.hidden=false">${en?'Service Logs':'服务日志'}</button></div>
@@ -79,6 +82,14 @@ function portal(range:string,mode:string){
   <div class="eui-message-dialog-pro-button-area"><button class="eui-btn-primary" aria-label="关闭提示" onclick="receipt.hidden=true;panel.hidden=true;tasks.hidden=false">${en?'OK':'确定'}</button></div>
  </div>
  <div hidden id="tasks">
+  ${mode==='notice'?`<div class="eui-exception-notice-panel" style="position:fixed;inset:0;z-index:1">异常通知
+   <button hidden onclick="console.debug('hidden')">确定</button>
+   <button aria-label="收起通知" onclick="this.parentElement.hidden=true;console.debug('close-history')">确定</button></div>`:''}
+  ${mode==='unsafeNotice'?`<div class="exception-notice">异常通知，确认下载授权<button onclick="console.debug('unsafe')">确定</button></div>`:''}
+  ${mode==='formNotice'?`<div class="exception-notice"><input type="checkbox">
+   <div class="exception-notice-body">Exception notification<button onclick="console.debug('unsafe')">OK</button></div></div>`:''}
+  ${mode==='ambiguousNotice'?`<div class="exception-notice">异常通知<button onclick="console.debug('unsafe')">确定</button>
+   <button onclick="console.debug('unsafe')">确定</button></div>`:''}
   <table><tr>${headers.map(header=>'<th>'+header+'</th>').join('')}</tr></table>
   <table><tbody id="rows">${row('2026-12-24 01:14:15','old.zip',interval)}${en?'':row(created,currentFile,range)}</tbody></table>
   ${en?'<button onclick="refreshTasks()">Refresh</button>':''}
@@ -87,6 +98,7 @@ function portal(range:string,mode:string){
   ${checkbox(mode)}
   <div class="eui-message-dialog-pro-button-area"><button ${mode==='checked'?'':'disabled'} class="eui-btn-primary" id="yes" onclick="confirmFile(this.dataset.path)">${en?'Yes':'是'}</button></div>
  </div>
+ <div hidden class="eui-dialog" id="loadingPrompt">Loading…</div>
  <script>
   function filterService(){
    const update=()=>{stats.textContent='${stats(true,false)}';move.disabled=false};
@@ -138,7 +150,12 @@ function portal(range:string,mode:string){
   }
   function authorize(file){
    console.debug('request');
-   ${mode==='direct'?"location.href='/'+file":"yes.dataset.path='/'+file;permission.hidden=false"}
+   yes.dataset.path='/'+file;
+   if(${mode==='direct'})location.href='/'+file;
+   else if(${mode==='slowPrompt'}){
+    loadingPrompt.hidden=false;
+    setTimeout(()=>{loadingPrompt.hidden=true;permission.hidden=false},650);
+   }else permission.hidden=false;
   }
  </script>`;
 }
@@ -152,6 +169,11 @@ for(const [mode,title] of [
  ['disabled','Chromium 无头采集在授权已勾选但下载仍被禁用时不强行确认'],
  ['checked','Chromium 无头采集不重复勾选已确认的书面授权'],
  ['direct','Chromium 无头采集可在没有确认弹窗时直接保存下载'],
+ ['notice','Chromium 收起遮挡运行日志和下载链接的中英文异常通知后只提交、下载一次'],
+ ['unsafeNotice','Chromium 不把涉及下载授权的异常通知当作普通提醒'],
+ ['formNotice','Chromium 不自动确认带有交互表单的嵌套异常通知'],
+ ['ambiguousNotice','Chromium 不点击含多个确认按钮的异常通知'],
+ ['slowPrompt','Chromium 等待延迟加载的授权弹窗，期间不重复点击下载'],
  ['unrelated','Chromium 无头采集遇到无关弹窗不勾选或确认']
 ] as const)
 test(title,
@@ -237,7 +259,8 @@ test(title,
   return;
  }
  const clicks=mode==='direct'?[]:mode==='checked'?['confirm']:['toggle','confirm'];
- assert.deepEqual(actions,[...(en?['filter','refresh','refresh','refresh']:[]),'request',...(en?['ignored-span']:[]),...clicks]);
+ assert.deepEqual(actions,[...(mode==='notice'?['close-login','close-history']:[]),
+  ...(en?['filter','refresh','refresh','refresh']:[]),'request',...(en?['ignored-span']:[]),...clicks]);
  assert.deepEqual(downloads,[en||mode==='warning'||mode==='wrongFile'?'/archive':'/'+currentFile]);
  if(mode==='wrongFile'){
   assert.equal(states.at(-1),'failed',events.join(','));

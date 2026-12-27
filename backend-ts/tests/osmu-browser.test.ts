@@ -246,7 +246,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
    isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,
    getByRole:()=>api(started&&input.unattended&&!selector.includes('drawer')?'receipt-ok':'modal'),
-   count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'?0:
+   count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'||selector.includes('exception-notice')?0:
     selector==='history'&&mode==='history-refresh'||selector==='refresh'&&mode==='history-stale'?0:
     mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
     selector==='input.eui-datepicker-input:visible'?inHistory?0:2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,
@@ -644,6 +644,22 @@ test('拒绝 HTTP 与非法公钥指纹，不启动浏览器',async t=>{
  process.env.OPS_OSMU_TLS_SPKI_SHA256='not-a-pin';
  await collect(input);
  assert.equal(launch.mock.callCount(),0);
+});
+test('无头采集只在浏览器启动失败时尝试 Chromium，所有候选保留沙箱和证书指纹',async t=>{
+ const {input,launch}=fixture(t,'ok');
+ const pin=Buffer.alloc(32,9).toString('base64');
+ process.env.OPS_OSMU_TLS_SPKI_SHA256=pin;
+ launch.mock.mockImplementation(async()=>{throw Error('browser unavailable');});
+ await collect({...input,unattended:true});
+ const attempts=launch.mock.calls.map(call=>call.arguments[0]!);
+ const system=process.platform==='linux'&&existsSync('/usr/bin/chromium');
+ assert.deepEqual(attempts.map(options=>options.channel??options.executablePath??'bundled'),
+  ['chrome','msedge','bundled',...(system?['/usr/bin/chromium']:[])]);
+ for(const options of attempts){
+  assert.equal(options.headless,true);
+  assert.equal(options.chromiumSandbox,true);
+  assert.deepEqual(options.args,['--ignore-certificate-errors-spki-list='+pin]);
+ }
 });
 
 for(const mode of ['readonly','time','picker-error','change-window','authorization','interactive'] as const)
