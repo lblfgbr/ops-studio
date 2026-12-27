@@ -153,13 +153,15 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;screenshotIds?:string[];job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;ignored?:boolean;manualEnvironmentId?:number};
+type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;screenshotIds?:string[];job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;handled?:boolean;ignored?:boolean;manualEnvironmentId?:number};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
-const closed=(ticket:Ticket)=>isDtsClosed(ticket.status||'',ticket.statusCode);
+// The processed list includes local archives without changing the DTS workflow.
+const processed=(ticket:Ticket)=>ticket.handled===true||isDtsClosed(ticket.status||'',ticket.statusCode);
 const developerFix=(ticket:Ticket)=>ticket.source==='local'||isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
 
 function refreshedTicket(id:string,row:Record<string,unknown>,previous?:Ticket){
  const ticket:Ticket=ticketFromRow(id,row,previous?.occurredAt);
+ if(previous?.handled)ticket.handled=true;
  if(previous?.manual)ticket.manual=previous.manual;
  if(previous?.manualEnvironmentId)ticket.manualEnvironmentId=previous.manualEnvironmentId;
  if(previous?.targetBranch)ticket.targetBranch=previous.targetBranch;
@@ -171,7 +173,7 @@ function refreshedTicket(id:string,row:Record<string,unknown>,previous?:Ticket){
 // Keep the server's personal queue separate. A manual fetch survives the next
 // complete sync and status refreshes can move it out of, or back into, the inbox.
 function todoView(tickets:Ticket[],snapshot?:TodoSnapshot){
- const open=tickets.filter(t=>!t.ignored&&developerFix(t));
+ const open=tickets.filter(t=>!t.ignored&&!t.handled&&developerFix(t));
  const available=new Set(open.map(t=>t.id));
  const ids=new Set(snapshot?.ids.filter(id=>available.has(id)));
  let at='';
@@ -218,7 +220,7 @@ type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call;localScreenshots?:{uploads:ScreenshotBlob[];retain:string[]}};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
-function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,logs?:LogSink){
+function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,transition:(id:string,before:Ticket,after:Ticket)=>void,logs?:LogSink){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
@@ -250,7 +252,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
   // time. Existing summaries are reused, as for a DTS reclassification.
   const scan=(t:Ticket,html:unknown)=>cfg.text&&cfg.vision&&(html!==undefined||
    t.source==='local'&&!!t.screenshotIds?.length&&!t.ai?.images?.notes.length);
-  const batch=randomUUID();
+  const batch=randomUUID(),changes:{before:Ticket;after:Ticket}[]=[];
   store.db.exec('BEGIN IMMEDIATE');
   try{
    for(const {ticket,call,html,localScreenshots} of work){
@@ -259,6 +261,14 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
     if((call&&(cfg.comments||cfg.mrs))||(cfg.text&&mod)||category||pictures){
      ticket.job={batch,stage:'queued',module:mod,category};
     }else delete ticket.job;
+    if(call){
+     const before=store.getRecord<Ticket>('issue-data',ticket.id);
+     if(before){
+      // Local completion can occur while a multi-page sync is still in flight.
+      if(before.handled){ticket.handled=true;ticket.ignored=!!before.ignored;}
+      changes.push({before,after:ticket});
+     }
+    }
     store.putRecord('issue-data',ticket.id,ticket);
     if(localScreenshots)screenshots.replace(ticket.id,localScreenshots.uploads,localScreenshots.retain);
     else if(html!==undefined)screenshots.replace(ticket.id,[]);
@@ -267,6 +277,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
    store.db.exec('COMMIT');
   }catch(error){store.db.exec('ROLLBACK');throw error;}
   changed();
+  for(const {before,after} of changes)transition(after.id,before,after);
   for(const {ticket,call,html} of work){
    const {id,job,revision}=ticket;
    cancel(id);
@@ -456,7 +467,7 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
  const information=pending||category?.result?.信息初判?undefined:initialInformation(t,cfg,images);
  const environmentLink=environments?.resolve(cfg.comments?t:{...t,comments:''},category?.result?.信息初判??information,images?.notes??[]);
  const {imageSourceKey:_,manualEnvironmentId:_manual,...ticket}=t;
- const status=t.status||t.statusCode||'',development=developerFix(t),archived=closed(t);
+ const status=t.status||t.statusCode||'',development=developerFix(t),archived=processed(t);
  // Restore a local preference only. An assignment may have changed while hidden.
  const restoreScope=t.ignored&&assigned?
   archived?'closed':development&&(t.manualTodoAt||assigned.has(t.id))?'mine':'none':undefined;
@@ -491,10 +502,37 @@ function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issu
  return view;
 }
 
+// 同步期间，队首的采集和已经采集完毕的任务都需要等同一份问题单快照发布。
+export function issueRefresh(osmu?:Pick<ReturnType<typeof osmuRoutes>,'setIssuesRefreshing'>){
+ let busy=false;
+ const waiting=new Set<()=>void>();
+ function setFetching(value:boolean){
+  busy=value;
+  osmu?.setIssuesRefreshing(value);
+  if(!busy)for(const resume of waiting)resume();
+ }
+ async function wait(signal:AbortSignal){
+  while(busy){
+   signal.throwIfAborted();
+   await new Promise<void>(resolve=>{
+    function resume(){
+     waiting.delete(resume);
+     signal.removeEventListener('abort',resume);
+     resolve();
+    }
+    waiting.add(resume);
+    signal.addEventListener('abort',resume,{once:true});
+   });
+  }
+  signal.throwIfAborted();
+ }
+ return {get busy(){return busy;},setFetching,wait};
+}
+
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
  if(!app.hasRequestDecorator('isMultipart'))app.register(multipart);
  const screenshots=new ScreenshotStore(store);
- const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),logs);
+ const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),(id,before,after)=>fixes.transition(id,before,after),logs);
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
@@ -514,7 +552,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     version:code&&code!==archived.version?'':archived.version,branch:archived.branch,module:archived.module,type:archived.type};
   }
   if(row){
-   const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
+   const before=JSON.stringify(t),fresh=ticketFromRow(id,row),node={status:t.status,statusCode:t.statusCode};
    const titleChanged=row.briefDesc!==undefined&&t.title!==fresh.title;
    const hadImages=t.hasScreenshots??!!(t.ai?.images?.items?.length||t.ai?.images?.notes.length);
    const textChanged=fresh.hasScreenshots!==undefined&&fresh.detail!==t.detail;
@@ -561,6 +599,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     }else store.putRecord('issue-data',id,t);
     if(interrupt)queue.cancel(id);
     queue.changed();
+    fixes.transition(id,node,t);
    }
   }
   const view=analyze(t,context(store,config()));
@@ -578,7 +617,8 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  function remove(id:string){
   store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);reviews.remove(id);
  }
- fixRoutes(app,store,(id,prior,preview)=>{
+ const refresh=issueRefresh(app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined);
+ const fixes=fixRoutes(app,store,(id,prior,preview)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx,issueEnvironments(store));
   if(!preview&&view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
   const card=findCard(ctx.kb,view.module.name),dependencies=card?.dependencies??[];
@@ -620,7 +660,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     experiences.local(id);queue.changed();
    }
   };
- },screenshots);
+ },screenshots,queue.changed,refresh.wait);
  const base='/api/issues';
  app.get(base+'/:id/screenshots/:previewId',async(req,reply)=>{
   reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff')
@@ -630,16 +670,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(!image)return reply.code(404).send({message:'截图不存在或已清除'});
   return reply.type(image.mime).send(image.data);
  });
- let busy=false;
- const osmu=app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined;
- function setFetching(value:boolean){
-  busy=value;
-  osmu?.setIssuesRefreshing(value);
- }
+ const {setFetching}=refresh;
  const versionPath='/api/automation/development-version';
  app.get(versionPath,async()=>({active:developmentVersion(store).active}));
  app.put(versionPath,async req=>{
-  if(busy)throw fail('正在抓取，请稍后保存',409);
+  if(refresh.busy)throw fail('正在抓取，请稍后保存',409);
   const {active,previous}=z.object({active:developmentVersionCode,previous:developmentVersionCode.optional()}).strict().parse(req.body);
   const current=developmentVersion(store).active;
   if(previous!==undefined&&previous!==current)throw fail('在研版本已更新，请重新打开配置。',409);
@@ -654,7 +689,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {...config(),modelNames:{text:text.active?text.model:'Agent',vision:vision.active&&vision.images?vision.model:'未启用图片识别'}};
  });
  app.put(base+'/settings',async req=>{
-  if(busy)throw fail('正在抓取，请稍后保存',409);
+  if(refresh.busy)throw fail('正在抓取，请稍后保存',409);
   const previous=config();
   const cfg=settings.parse({active:previous.active,...obj.parse(req.body)}),kb=knowledge(store,cfg);
   if(new Set(cfg.documents).size!==cfg.documents.length)throw fail('请勿重复选择资料');
@@ -716,7 +751,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return {revision,recognitionStamp:ctx.stamp,legacyRecognitionStamp:ctx.legacyStamp,activeVersion:ctx.cfg.active,todos,warning,modules:kb?.cards.length??0,moduleNames:kb?.cards.map(c=>c.name)??[],repositories:kb?.cards.map(({name,dependencies})=>({name,repos:[...new Set(dependencies.map(d=>d.name))]}))??[],items:tickets.map(t=>({...displayTicket(t,ctx,environments,assigned),experience:labels.get(t.id)})).sort((a,b)=>b.updated.localeCompare(a.updated))};
  });
  function existing(id:string){
-  if(busy)throw fail('正在抓取问题单，请稍后操作',409);
+  if(refresh.busy)throw fail('正在抓取问题单，请稍后操作',409);
   const ticket=store.getRecord<Ticket>('issue-data',id);
   if(!ticket)throw fail('本地记录不存在，请刷新列表',404);
   return ticket;
@@ -822,7 +857,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   for(const id of ids){
    const ticket=existing(id);
    if(locked){
-    if(!closed(ticket)||ticket.ignored)throw fail('单据已不在已处理列表，请刷新后重新选择',409);
+    if(!processed(ticket)||ticket.ignored)throw fail('单据已不在已处理列表，请刷新后重新选择',409);
     if(locked.has(id))throw fail('问题单有关联任务尚未结束，请先核对任务状态',409);
    }else ensureIdle(id);
   }
@@ -901,7 +936,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }catch{throw fail('连接 DTS 失败，请检查内网和配置中心的通用配置中的 DTS Token',424);}
  }
  app.post(base+'/sync',async()=>{
-  if(busy)throw fail('已有抓取任务执行中',409);
+  if(refresh.busy)throw fail('已有抓取任务执行中',409);
   setFetching(true);
   try{
    const call=await initialize();
@@ -918,7 +953,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   if(input.selectedOnly)for(const id of ids){
    if(active(existing(id).job))throw fail('所选问题单仍在推断，请刷新列表后重试',409);
   }
-  if(busy)throw fail('已有抓取任务执行中',409);
+  if(refresh.busy)throw fail('已有抓取任务执行中',409);
   setFetching(true);
   try{
    const call=await initialize();

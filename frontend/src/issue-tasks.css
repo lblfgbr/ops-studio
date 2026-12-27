@@ -26,8 +26,8 @@
 .ix .ir-table th:nth-child(4){width:15%}
 .ix .ir-table th:nth-child(5){width:14%}
 .ix .ir-table th:nth-child(6){width:112px}
-/* 操作区最多 154px，另留左右内边距，窄表保留标题空间。 */
-.ix .ir-table th:last-child{width:min(16cqi,187px)}
+/* 主操作、归档和删除同排，窄屏时移到卡片底部。 */
+.ix .ir-table th:last-child{width:245px}
 .ix .ir-table .iv-code .ixticket{color:var(--kc-green);text-align:left}
 .ix .ir-table .iv-code .ixpick{flex:none}
 .ix .ir-table td button.ir-title{min-width:0;max-width:100%;overflow-wrap:anywhere;color:var(--kc-text);line-height:1.55;font-weight:600;font-size:14px}
@@ -36,10 +36,17 @@
 .ix .ir-table tr.ixselected td{background:#eef8f4}
 .ix .ir-table small{color:#62776e;margin-top:6px}
 .ix .ir-table small :is(button,a){font-size:12px;color:var(--kc-green);font-weight:500}
-.ix .ir-table .ixops a{display:inline-block;max-width:100%;text-wrap:balance;margin-right:0;color:var(--kc-green)}
-.ix .ir-table .ixops :is(a,button){font-weight:550}
-.ix .ir-table .ixops [data-fx=plan]{background:var(--kc-pale);padding:7px 11px;border-radius:7px;border:1px solid #dbeadf}
+.ix .ir-table .ir-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.ix .ir-table .ixops .ir-actions :is(a,button){white-space:nowrap;font-size:13px;font-weight:550;color:var(--kc-green);margin:0}
+.ix .ir-table .ir-actions a{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ix .ir-table .ixops [data-fx=plan]{background:var(--kc-pale);padding:6px 8px;border-radius:7px;border:1px solid #dbeadf}
+.ix .ir-table .ir-actions :is([data-fx=archive],[data-fx=remove]){display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:32px;padding:0 6px;border-radius:6px}
+.ix .ir-table .ir-actions .kc-icon svg{width:15px;height:15px}
+.ix .ir-table .ixops .ir-actions [data-fx=remove]{width:30px;color:#84948e;padding:0}
+.ix .ir-table .ir-actions [data-fx=remove]:disabled{opacity:.45;cursor:not-allowed}
 .ix .ir-table :is(button:not(:disabled),a):hover{text-decoration:underline}
+.ix .ir-table .ir-actions [data-fx=archive]:is(:hover,:focus-visible){background:var(--kc-pale);text-decoration:none}
+.ix .ir-table .ir-actions [data-fx=remove]:enabled:is(:hover,:focus-visible){color:#ae4338;background:#fff2ef}
 @media(max-width:945px){
  .ix .ir-panel #ir-query{flex:1 1 200px;width:auto}
  .ix .ir-panel .ixbar{gap:9px}
@@ -47,10 +54,10 @@
 @media(max-width:760px){
  .ix .ir-panel #ir-group-name{flex:1 1 100%}
 }
-@container (max-width:1010px){
+@container (max-width:1110px){
  .ix .ir-table table,.ix .ir-table tbody{display:block}
  .ix .ir-table thead{display:none}
- .ix .ir-table tr{display:grid;grid-template-columns:172px minmax(0,1fr) 148px 154px;gap:6px 12px;padding:14px 20px;align-items:center;border-bottom:1px solid var(--kc-line);
+ .ix .ir-table tr{display:grid;grid-template-columns:172px minmax(0,1fr) 122px 212px;gap:6px 12px;padding:14px 20px;align-items:center;border-bottom:1px solid var(--kc-line);
   grid-template-areas:"code title title actions" "dts repo run actions" "status repo run actions"}
  .ix .ir-table tr:last-child{border-bottom:0}
  .ix .ir-table tr:hover{background:#f7faf8}
@@ -62,16 +69,15 @@
  .ix .ir-table td:nth-child(4){grid-area:repo}
  .ix .ir-table td:nth-child(5){grid-area:run}
  .ix .ir-table td:nth-child(6){grid-area:status}
- .ix .ir-table td.ixops{grid-area:actions;justify-self:end}
+ .ix .ir-table td.ixops{grid-area:actions}
  .ix .ir-table .iv-prefix{display:inline}
  .ix .ir-table tr .ir-empty{grid-column:1/-1}
 }
-@container (max-width:650px){
+@container (max-width:690px){
  .ix .ir-table tr{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px 16px;
-  grid-template-areas:"code status" "title title" "dts dts" "repo actions" "run actions"}
+  grid-template-areas:"code status" "title title" "dts dts" "repo repo" "run run" "actions actions"}
  .ix .ir-table td:nth-child(6){justify-self:end}
- .ix .ir-table td.ixops{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
- .ix .ir-panel .ir-table td.ixops button{margin:0;min-height:32px}
+ .ix .ir-panel .ir-table td.ixops button{min-height:32px}
  .ix .ir-table .iv-code .iv-copy-id{width:30px;height:32px}
 }
 @media(max-width:560px){

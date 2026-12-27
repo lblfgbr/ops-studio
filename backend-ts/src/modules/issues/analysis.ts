@@ -1,4 +1,4 @@
-import type {Job,osmuRoutes} from '../osmu/jobs.js';
+import {osmuInputSchema,type Job,type RunOwner,type osmuRoutes} from '../osmu/jobs.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {confirmedLessons,lessonId,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -28,8 +28,14 @@ const options=z.object({repository:z.boolean(),knowledge:z.boolean(),logs:z.bool
 const repositoryScope=z.enum(['all','single']);
 type RepositoryScope=z.infer<typeof repositoryScope>;
 const logSkip=z.enum(['environment','services','repositories','limit','time','removed','unavailable','unknown']);
-export const materialChoice=z.object({services:names.optional(),logId:z.uuid().optional(),osmuJobId:z.uuid().optional(),
- logSkip:logSkip.optional()}).strict().refine(item=>[item.logId,item.osmuJobId,item.logSkip].filter(Boolean).length<=1);
+const selection=z.object({environmentId:z.number().int().positive(),start:z.string(),end:z.string()}).strict();
+const osmuRequest=z.union([z.object({jobId:z.uuidv4()}).strict(),
+ z.object({selection,autoCollect:z.literal(true).optional()}).strict()]);
+const choices=z.object({services:names.optional(),logId:z.uuid().optional(),osmuJobId:z.uuid().optional(),
+ logSkip:logSkip.optional()}).strict();
+export const materialChoice=choices.refine(item=>[item.logId,item.osmuJobId,item.logSkip].filter(Boolean).length<=1);
+export const runMaterials=choices.extend({osmu:osmuRequest.optional()})
+ .refine(item=>[item.logId,item.osmuJobId,item.logSkip,item.osmu].filter(Boolean).length<=1);
 type UploadStats={source:'upload';files:number;skipped:number};
 export type LogCollection=UploadStats&{included:true}|{
  source:'osmu'|'gateway';included:boolean;reason?:z.infer<typeof logSkip>|'interrupted';
@@ -38,7 +44,7 @@ export type LogCollection=UploadStats&{included:true}|{
 type Scope=z.infer<typeof scope>;
 type Settings=z.infer<typeof options>;
 type Ticket={title:string;environmentLink?:EnvironmentLink|undefined;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
-type Target={id:string;branch:string;repositories:string[];repositoryScope?:RepositoryScope|undefined;materials?:z.infer<typeof materialChoice>|undefined};
+type Target={id:string;branch:string;repositories:string[];repositoryScope?:RepositoryScope|undefined;materials?:z.infer<typeof runMaterials>|undefined};
 type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|UploadStats&{summary:string}|{
  source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
 };
@@ -126,6 +132,7 @@ export interface AnalysisProviders {
  repository:typeof repositoryKnowledge;
  knowledge:(plan:Prepared,signal:AbortSignal)=>ReturnType<typeof searchKnowledge>;
  logs:LogSource|undefined;
+ waitForRefresh?:((signal:AbortSignal)=>Promise<void>)|undefined;
 }
 export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:string)=>Ticket,signal:AbortSignal,overrides:Partial<AnalysisProviders>={}){
  const retrieval=new Retrieval(store.db);
@@ -324,7 +331,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
   return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.canFetch,
-   environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu(),canUpload:plan.options.logs,osmuServices:plan.osmuServices};
+   environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu(),...(osmu?.wait?{backgroundOsmu:true}:{}),canUpload:plan.options.logs,osmuServices:plan.osmuServices};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());
  purge();
@@ -358,6 +365,85 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const log=await fetchLogSummary(providers.logs,{...selection,id:item.id,branch:item.branch,moduleName:plan.moduleName},signal);
   return saveLog(log,plan.key);
  });
+ function osmuSummary(job:Job,services:string[]):LogSummary|undefined{
+  const results=job.items.filter(i=>i.state==='downloaded'&&i.summary&&services.includes(i.service));
+  if(!results.length)return;
+  return {source:'osmu',environment:job.environment,start:job.start,end:job.end,
+   service:results.map(i=>i.service).join('、'),summary:results.map(i=>i.service+' · '+i.summary).join('\n')};
+ }
+ // OSMU owns the shared FIFO. Waiting for a browser never occupies a Git/Agent slot.
+ function acquisition(item:Target,plan:Prepared,owner:RunOwner,prior?:LogCollection){
+  const choice=item.materials,request=choice?.osmu;
+  const ready=prior?.source==='osmu'&&prior.items?(choice?.logId??choice?.osmuJobId):undefined;
+  if(!request&&!ready)return;
+  if(!osmu?.bindRun){
+   if(request)throw conflict('当前无法后台采集日志');
+   return;
+  }
+  const mode=item.repositoryScope,key=mode&&plan.repositoryKeys[mode];
+  const range=request&&'selection' in request?request.selection:undefined;
+  const id=request&&'jobId' in request?request.jobId:ready;
+  const keys=request&&key?[key]:plan.logKey?[plan.logKey]:[plan.osmuKey,...Object.values(plan.repositoryKeys)];
+  const services=plan.logKey===plan.osmuKey?plan.services:plan.osmuServices;
+  function check(current:Prepared,ticket:Ticket){
+   if(!current.options.logs||!mode||!key||key!==current.repositoryKeys[mode])
+    throw Object.assign(new FixError('日志能力或分析范围已变化，请重新核对'),{statusCode:409});
+   const link=ticket.environmentLink;
+   if(request&&'selection' in request&&request.autoCollect&&
+     (link?.state!=='matched'||link.type!=='CONTAINER'||link.id!==request.selection.environmentId))
+    throw Object.assign(new FixError('关联容器环境已变化，请核对采集环境'),{statusCode:409});
+  }
+  if(request){
+   check(plan,read(item.id));
+   if(range&&(!osmuInputSchema.safeParse({...range,services}).success||!osmu.available().some(e=>e.id===range.environmentId)))
+    throw conflict('请核对容器环境、采集服务和起止时间');
+  }
+  if(id){
+   const job=osmu.checkRun(id,owner,...keys);
+   if(request&&!matchesRepositories(job,services))throw conflict('采集结果与分析仓库不匹配，请核对采集范围');
+  }
+  function recheck(){
+   const ticket=read(item.id);
+   check(prepare(ticket,item),ticket);
+  }
+  let currentId=id;
+  return {
+   progress:()=>currentId?osmu.read(currentId,...keys):undefined,services,
+   async run(stop:AbortSignal){
+    let job:Job;
+    if(id){
+     await osmu.wait(id,stop);
+     stop.throwIfAborted();
+     try{job=await osmu.bindRun(id,owner,...keys);}
+     catch{throw new FixError('日志包未能完整移入本次任务，请核对原采集目录 osmu-logs 和任务目录的文件及权限');}
+    }else{
+     if(!range||!key)throw new FixError('缺少采集范围');
+     stop.throwIfAborted();
+     const started=osmu.start({...range,services},key,()=>{
+      recheck();
+      return !stop.aborted;
+     },owner);
+     currentId=started.id;
+     job=await osmu.wait(started.id,stop);
+    }
+    // A DTS refresh can start while this job is already collecting. Recheck
+    // only after it publishes or fails, without holding either execution slot.
+    await providers.waitForRefresh?.(stop);
+    stop.throwIfAborted();
+    if(!request)return {job,collection:prior,logId:choice?.logId};
+    recheck();
+    if(!key||!matchesRepositories(job,services))throw new FixError('采集结果与分析仓库不匹配');
+    const log=job.status==='finished'?osmuSummary(job,services):undefined;
+    if(log){
+     saveLog(log,key,job.id);
+     plan.log=log;
+     plan.logKey=key;
+    }
+    const logId=log?job.id:undefined;
+    return {job,collection:collection(plan,logId?{logId}:{osmuJobId:job.id}),logId};
+   }
+  };
+ }
  // Older clients select bound services. New clients specify a repository scope
  // only, and the server derives the collection targets again at each step.
  if(osmu){
@@ -381,7 +467,6 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    }
    return {services,key};
   }
-  const selection=z.object({environmentId:z.number().int().positive(),start:z.string(),end:z.string()}).strict();
   app.post(path+'/osmu',async(req,reply)=>{
    const {selection:range,autoCollect,...item}=request.extend({selection,autoCollect:z.literal(true).optional()}).parse(req.body);
    const autoEnvironment=autoCollect?range.environmentId:undefined;
@@ -398,10 +483,8 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    const job=osmu.read(jobId,key);
    if(job.status!=='finished')throw conflict('采集任务尚未完成，请查看采集进度');
    if(item.repositoryScope&&!matchesRepositories(job,services))throw conflict('采集结果与分析仓库不匹配，请核对采集范围');
-   const results=job.items.filter(i=>i.state==='downloaded'&&i.summary&&services.includes(i.service));
-   if(!results.length)throw conflict('没有可用的日志摘要，可跳过日志继续分析');
-   const log:LogSummary={source:'osmu',environment:job.environment,start:job.start,end:job.end,
-    service:results.map(i=>i.service).join('、'),summary:results.map(i=>i.service+' · '+i.summary).join('\n')};
+   const log=osmuSummary(job,services);
+   if(!log)throw conflict('没有可用的日志摘要，可跳过日志继续分析');
    // Re-opening the same result does not create unbounded receipts.
    return reply.header('Cache-Control','no-store').send(saveLog(log,key,job.id));
   });
@@ -426,7 +509,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    !available.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt)))
    throw Object.assign(new FixError('原方案使用的知识中心资料已撤回，请重新分析'),{statusCode:409});
  }
- return {prepare,collection,collect,checkRevision,checkEvidence,followUp};
+ return {prepare,collection,acquisition,osmu,collect,checkRevision,checkEvidence,followUp};
 }
 export type Materials=Awaited<ReturnType<ReturnType<typeof analysisRoutes>['collect']>>;
 

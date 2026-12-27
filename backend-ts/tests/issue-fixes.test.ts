@@ -127,7 +127,8 @@ test('解决任务独立克隆与提交，UT 失败不上传，重试使用新�
   assert.equal(remaining.length,1);assert.equal(remaining[0].seq,first.seq);
   assert.equal(remaining[0].superseded,true);
   assert.equal((await post(base+'/'+first.seq+'/retry',{})).statusCode,409);
-  assert.equal(await git(second.dir,'rev-parse','HEAD'),second.sha);
+  await assert.rejects(readdir(join(root,'issues',id,'run-'+second.seq)),{code:'ENOENT'});
+  assert.equal(await git(first.dir,'branch','--show-current'),source);
   assert.equal(uploads,1);
  }finally{await app.close();store.close();await rm(root,{recursive:true,force:true});}
 });

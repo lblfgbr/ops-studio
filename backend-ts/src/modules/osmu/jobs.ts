@@ -1,12 +1,14 @@
 import {randomUUID} from 'node:crypto';
-import {constants, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync} from 'node:fs';
-import {open} from 'node:fs/promises';
+import {constants, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync} from 'node:fs';
+import {copyFile, open} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {noFileLogs, type LogSink} from '../../infrastructure/file-logs.js';
 import type {TaskStore} from '../../platform/store.js';
 import type {EnvironmentService} from '../environment/environment.js';
+import {checkedRunDirectory, createRunDirectory} from '../issues/fix-workspace.js';
+import {issueId} from '../issues/issue-id.js';
 import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode, type SelectionCounts} from './browser.js';
 import {inspectArchive} from './summary.js';
 
@@ -14,7 +16,7 @@ const domain='osmu-job';
 const jobId=z.uuidv4();
 const time=z.string().regex(/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/)
   .refine(value=>z.iso.date().safeParse(value.slice(0,10)).success);
-const inputSchema=z.object({
+export const osmuInputSchema=z.object({
   environmentId:z.number().int().positive(), start:time, end:time,
   services:z.array(z.string().trim().regex(/^[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]{0,127}$/)).min(1).max(80)
 }).strict().refine(input=>input.start<input.end);
@@ -24,8 +26,10 @@ export type Job={
   status:'queued'|'running'|'finished'|'interrupted';
   items:{service:string; state:'queued'|'running'|'authorization'|'skipped'|'failed'|'downloaded'; message:string; summary?:string; size?:number}[];
 };
-type Stored={job:Job; scope:string|undefined};
-type Pending={record:Stored; url:string; username:string; current:(()=>boolean)|undefined};
+const runOwner=z.object({id:issueId,seq:z.string().regex(/^[a-f0-9]{12}$/),workspaceVersion:z.literal(2)});
+export type RunOwner=z.infer<typeof runOwner>;
+type Stored={job:Job; scope:string|undefined;owner?:RunOwner};
+type Pending={record:Stored;url:string;username:string;current:(()=>boolean)|undefined;resolve:()=>void};
 const maxConcurrent=2;
 type ArchiveResult='archive_saved'|'archive_download_only'|'archive_empty'|'archive_failed';
 type DiagnosticStage=CollectionStage|'采集任务'|'准备目录'|'检查日志包';
@@ -58,7 +62,7 @@ function archive(directory:string,job:Job,index:number) {
   return {path,info};
 }
 
-function removeArchives(base:string,job:Job) {
+function archives(base:string,job:Job) {
   const directory=join(base,job.id);
   for(const path of [base,directory]){
     const info=lstatSync(path,{throwIfNoEntry:false});
@@ -67,14 +71,42 @@ function removeArchives(base:string,job:Job) {
   }
   // 先核对整个目录，再逐个清理，包括失败任务留下的空文件。不能递归删除未知内容。
   const names=new Set(job.items.map((_,index)=>index+'.zip'));
-  const files=readdirSync(directory).map(name=>{
+  return readdirSync(directory).map(name=>{
     if(!names.has(name))throw unavailable();
     const path=join(directory,name);
-    archiveInfo(path);
-    return path;
+    return {name,path,info:archiveInfo(path)};
   });
-  for(const path of files)unlinkSync(path);
-  rmdirSync(directory);
+}
+
+type Files=NonNullable<ReturnType<typeof archives>>;
+function unchanged(files:Files|undefined,expected:Files){
+  if(!files||files.length!==expected.length)throw unavailable();
+  for(const {name,info} of expected){
+    const current=files.find(file=>file.name===name)?.info;
+    if(!current||current.dev!==info.dev||current.ino!==info.ino||current.size!==info.size||current.ctimeMs!==info.ctimeMs)
+      throw unavailable();
+  }
+}
+function removeArchives(base:string,job:Job) {
+  const files=archives(base,job);
+  if(!files)return;
+  for(const file of files)unlinkSync(file.path);
+  rmdirSync(join(base,job.id));
+}
+
+async function waitFor(execution:Promise<void>,signal:AbortSignal){
+  signal.throwIfAborted();
+  // 取消的是当前分析的等待，不能中止其它任务正在使用的管理面会话。
+  await new Promise<void>((resolve,reject)=>{
+    const abort=()=>reject(signal.reason);
+    signal.addEventListener('abort',abort,{once:true});
+    execution.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+  });
+  signal.throwIfAborted();
+}
+
+function sameOwner(a:RunOwner,b:RunOwner){
+  return a.workspaceVersion===b.workspaceVersion&&a.seq===b.seq&&a.id===b.id;
 }
 
 async function inspect(directory:string,job:Job,index:number,file:ReturnType<typeof archive>,signal:AbortSignal):Promise<ArchiveResult|undefined> {
@@ -114,9 +146,25 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   dataDirectory:string,collector:Collector=collect,logs:LogSink=noFileLogs) {
   const save=(record:Stored)=>store.putRecord(domain,record.job.id,record,record.job.createdAt);
   const records=()=>store.records<Stored>(domain);
-  const root=()=>join(realpathSync(dataDirectory),'osmu-logs');
   const waiting:Pending[]=[],active=new Map<Promise<void>,AbortController>();
+  const completions=new Map<string,Promise<void>>();
   let closing=false,issuesRefreshing=false;
+  const moving=new Map<string,{owner:RunOwner;execution:Promise<void>}>();
+  function root(owner?:RunOwner,create=false){
+    if(!owner){
+      if(create)mkdirSync(dataDirectory,{recursive:true,mode:0o700});
+      return join(realpathSync(dataDirectory),'osmu-logs');
+    }
+    const directory=create?createRunDirectory(store,owner):checkedRunDirectory(store,owner);
+    if(!directory)throw unavailable();
+    return join(directory,'logs');
+  }
+  function prepare(owner?:RunOwner){
+    const base=root(owner,true);
+    if(!lstatSync(base,{throwIfNoEntry:false}))mkdirSync(base,{mode:0o700});
+    if(!lstatSync(base).isDirectory()||realpathSync(base)!==base)throw unavailable();
+    return base;
+  }
 
   // 只写固定阶段、诊断码和指定计数。服务按序号定位，不能透传状态文案、浏览器异常或问题单上下文。
   function diagnostic({job,scope}:Stored,stage:DiagnosticStage,code:DiagnosticCode,index?:number,counts?:SelectionCounts) {
@@ -163,11 +211,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     diagnostic(record,'采集任务','job_started');
     let directory:string;
     try{
-      mkdirSync(dataDirectory,{recursive:true,mode:0o700});
-      const base=root();
-      mkdirSync(base,{recursive:true,mode:0o700});
-      if(realpathSync(base)!==base)throw unavailable();
-      directory=join(base,job.id);
+      directory=join(prepare(record.owner),job.id);
       mkdirSync(directory,{mode:0o700});
     }catch{
       diagnostic(record,'准备目录','directory_failed');
@@ -233,9 +277,11 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     }
     diagnostic(record,'采集任务','job_failed');
   }
-  function complete(record:Stored){
+  function complete({record,resolve}:Pending){
     try{finish(record,closing);}
     catch{app.log.error('写入日志采集任务状态失败');}
+    completions.delete(record.job.id);
+    resolve();
   }
   function schedule(){
     while(!closing&&active.size<maxConcurrent&&waiting.length){
@@ -245,7 +291,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       const execution=dispatch(next,controller.signal)
         .catch(()=>{if(!closing)diagnostic(next.record,'采集任务','job_failed');})
         .finally(()=>{
-          complete(next.record);
+          complete(next);
           active.delete(execution);
           schedule();
         });
@@ -256,8 +302,8 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     issuesRefreshing=value;
     if(!value&&waiting.length)queueMicrotask(schedule);
   }
-  function start(input:unknown,scope?:string,current?:()=>boolean):Job {
-    const parsed=inputSchema.safeParse(input);
+  function start(input:unknown,scope?:string,current?:()=>boolean,owner?:RunOwner):Job {
+    const parsed=osmuInputSchema.safeParse(input);
     if(!parsed.success)throw error(400,'请选择容器环境，填写 1 至 80 个服务和有效的起止时间');
     if(closing)throw error(503,'采集服务正在关闭，请稍后再试');
     const {environmentId,services,start,end}=parsed.data;
@@ -265,23 +311,126 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     if(!credentials)throw error(400,'请配置容器环境的 HTTPS 管理面地址、账号和密码');
     const job:Job={id:randomUUID(),environmentId,environment:environment.name,start,end,createdAt:new Date().toISOString(),
       status:'queued',items:[...new Set(services)].map(service=>({service,state:'queued',message:'等待采集'}))};
-    const record={job,scope};
+    if(owner&&!scope)throw error(400,'请核对问题单的采集范围');
+    const record:Stored={job,scope,...(owner?{owner:runOwner.parse(owner)}:{})};
     save(record);
-    waiting.push({record,url:credentials.url,username:credentials.username,current});
+    // 从入队即跟踪本次任务，等待者不依赖两个执行槽的结束顺序。
+    completions.set(job.id,new Promise<void>(resolve=>{
+      waiting.push({record,url:credentials.url,username:credentials.username,current,resolve});
+    }));
     queueMicrotask(schedule);
     return structuredClone(job);
   }
-  function read(id:string,...scopes:string[]):Job {
+  function stored(id:string,...scopes:string[]):Stored {
     const record=jobId.safeParse(id).success&&store.getRecord<Stored>(domain,id);
     if(!record||record.job.id!==id||scopes.length&&(record.scope===undefined||!scopes.includes(record.scope)))
       throw error(404,'采集任务不存在');
-    return record.job;
+    return record;
+  }
+  const read=(id:string,...scopes:string[])=>stored(id,...scopes).job;
+  async function wait(id:string,signal:AbortSignal){
+    signal.throwIfAborted();
+    const completion=completions.get(id);
+    if(completion)await waitFor(completion,signal);
+    return read(id);
+  }
+  const byRun=store.db.prepare(`SELECT id FROM domain_records WHERE domain=?
+    AND json_extract(payload,'$.owner.id')=? AND json_extract(payload,'$.owner.seq')=?
+    AND json_extract(payload,'$.owner.workspaceVersion')=? ORDER BY created_at DESC, rowid DESC`);
+  function findRun(owner:RunOwner){
+    const row=byRun.get(domain,owner.id,owner.seq,owner.workspaceVersion);
+    return row?read(String(row.id)):undefined;
+  }
+  function ensureFinished(job:Job){
+    if(moving.has(job.id))throw error(409,'正在归档采集任务');
+    if(job.status!=='finished'&&job.status!=='interrupted')throw error(409,'采集任务尚未结束，无法删除');
+  }
+  // A failed cross-device move may have left the source in place. Never
+  // claim cleanup succeeded, or retry removing files on another volume.
+  function checkSource(job:Job){
+    if(lstatSync(join(dataDirectory,'osmu-logs',job.id),{throwIfNoEntry:false}))
+      throw error(409,'原采集目录仍存在，请人工核对 osmu-logs 下本次采集的文件');
+  }
+  function forget(id:string){
+    // 问题单用采集任务 ID 作为临时摘要凭据，同步失效，保留已完成的分析记录。
+    store.db.prepare(`DELETE FROM domain_records WHERE id=? AND
+      (domain=? OR (domain='issue-analysis-log' AND json_extract(payload,'$.log.source')='osmu'))`).run(id,domain);
+  }
+  // 调用者在同一事务内清理任务，文件由所属工作目录的清理流程统一处理。
+  function forgetRun(owner:RunOwner){
+    for(const target of moving.values())if(sameOwner(owner,target.owner))throw error(409,'正在归档采集任务');
+    const jobs=byRun.all(domain,owner.id,owner.seq,owner.workspaceVersion).map(row=>read(String(row.id)));
+    for(const job of jobs){ensureFinished(job);checkSource(job);}
+    for(const job of jobs)forget(job.id);
+    return jobs.map(job=>job.id);
+  }
+  async function transfer(record:Stored,owner:RunOwner){
+    const {job}=record,base=root(),source=join(base,job.id),files=archives(base,job);
+    if(job.items.some((item,i)=>item.state==='downloaded'&&files?.find(f=>f.name===i+'.zip')?.info.size!==item.size))
+      throw unavailable();
+    const destination=prepare(owner),folder=join(destination,job.id);
+    if(lstatSync(folder,{throwIfNoEntry:false}))throw unavailable();
+    if(!files)return save({...record,owner});
+    // 同盘只移动任务目录。跨盘逐个异步复制，复制结束前仍从原目录下载。
+    try{renameSync(source,folder);}
+    catch(cause){
+      if(!(cause instanceof Error&&'code' in cause&&cause.code==='EXDEV'))throw cause;
+      mkdirSync(folder,{mode:0o700});
+      const copied:Files=[];
+      try{
+        for(const file of files){
+          if(realpathSync(folder)!==folder)throw unavailable();
+          const path=join(folder,file.name);
+          await copyFile(file.path,path,constants.COPYFILE_EXCL);
+          const info=archiveInfo(path);
+          copied.push({name:file.name,path,info});
+          if(info.size!==file.info.size)throw unavailable();
+        }
+        if(root(owner)!==destination)throw unavailable();
+        unchanged(archives(base,job),files);
+        unchanged(archives(destination,job),copied);
+        save({...record,owner});
+      }catch(failure){
+        // 只在仍为本次创建的文件时回滚，保留原目录与原绑定。
+        unchanged(archives(destination,job),copied);
+        removeArchives(destination,job);
+        throw failure;
+      }
+      removeArchives(base,job);
+      return;
+    }
+    try{save({...record,owner});}
+    catch(cause){renameSync(folder,source);throw cause;}
+  }
+  // Preflight before invalidating an existing plan. Recheck again when the
+  // queued/manual collection finishes, since ownership may have changed.
+  function forRun(id:string,owner:RunOwner,...scopes:string[]){
+    if(!scopes.length)throw error(404,'采集任务不存在');
+    const record=stored(id,...scopes);
+    if(moving.has(id))throw error(409,'正在归档采集任务');
+    if(record.owner&&!sameOwner(record.owner,owner))throw error(409,'采集任务已关联其它分析任务');
+    return record;
+  }
+  async function bindRun(id:string,target:RunOwner,...scopes:string[]){
+    const owner=runOwner.parse(target),record=forRun(id,owner,...scopes),{job}=record;
+    ensureFinished(job);
+    if(record.owner)return job;
+    const execution=transfer(record,owner);
+    moving.set(id,{owner,execution});
+    try{
+      await execution;
+      return job;
+    }catch{
+      if(stored(id,...scopes).owner)checkSource(job);
+      throw error(409,'无法归档采集记录，请检查工作目录和文件权限');
+    }finally{moving.delete(id);}
   }
   app.addHook('onClose',async()=>{
     closing=true;
     for(const controller of active.values())controller.abort();
-    for(const {record} of waiting.splice(0))complete(record);
+    for(const pending of waiting.splice(0))complete(pending);
     await Promise.all(active.keys());
+    await Promise.allSettled([...moving.values()].map(task=>task.execution));
   });
 
   const available=()=>environments.list().flatMap(environment=>{
@@ -293,26 +442,33 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   app.get('/api/osmu/jobs',async()=>({items:records().map(record=>record.job)}));
   app.get<{Params:{id:string}}>('/api/osmu/jobs/:id',async req=>read(req.params.id));
   app.delete<{Params:{id:string}}>('/api/osmu/jobs/:id',async(req,reply)=>{
-    const job=read(req.params.id);
-    if(job.status!=='finished'&&job.status!=='interrupted')throw error(409,'采集任务尚未结束，无法删除');
+    const {job,owner}=stored(req.params.id);
+    ensureFinished(job);
+    if(owner)checkSource(job);
     store.db.exec('BEGIN IMMEDIATE');
     try{
-      // 问题单用采集任务 ID 作为临时摘要凭据，同步失效，保留已完成的分析记录。
-      store.db.prepare(`DELETE FROM domain_records WHERE id=? AND
-        (domain=? OR (domain='issue-analysis-log' AND json_extract(payload,'$.log.source')='osmu'))`).run(job.id,domain);
-      if(lstatSync(dataDirectory,{throwIfNoEntry:false}))removeArchives(root(),job);
+      forget(job.id);
+      if(owner){
+        // 清除本次原包入口，保留已生成的分析、其它作业快照和原始创建时间。
+        store.db.prepare(`UPDATE domain_records SET payload=json_remove(payload,'$.osmu'),updated_at=?
+          WHERE domain='issue-fix' AND id=? AND json_extract(payload,'$.id')=?
+          AND json_extract(payload,'$.osmu.jobId')=?`).run(new Date().toISOString(),owner.seq,owner.id,job.id);
+        const directory=checkedRunDirectory(store,owner);
+        if(directory)removeArchives(join(directory,'logs'),job);
+      }else if(lstatSync(dataDirectory,{throwIfNoEntry:false}))removeArchives(root(),job);
       store.db.exec('COMMIT');
     }catch{
       store.db.exec('ROLLBACK');
       throw error(409,'无法删除采集记录，请检查本地日志目录和文件权限');
     }
+    try{logs.removeOsmuJob?.(job.id);}catch{app.log.error('无法清理 OSMU 采集诊断日志');}
     return reply.code(204).send();
   });
   app.get<{Params:{id:string;index:string}}>('/api/osmu/jobs/:id/files/:index',async(req,reply)=>{
-    const job=read(req.params.id), index=Number(req.params.index), item=job.items[index];
+    const {job,owner}=stored(req.params.id), index=Number(req.params.index), item=job.items[index];
     if(String(index)!==req.params.index||item?.state!=='downloaded')throw unavailable();
     try{
-      const {path,info}=archive(join(root(),job.id),job,index);
+      const {path,info}=archive(join(root(owner),job.id),job,index);
       const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
       try{
         const current=await handle.stat();
@@ -323,5 +479,6 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       }catch{await handle.close();throw unavailable();}
     }catch{throw unavailable();}
   });
-  return {start,read,available,setIssuesRefreshing};
+  const checkRun=(id:string,owner:RunOwner,...scopes:string[])=>forRun(id,owner,...scopes).job;
+  return {start,read,available,setIssuesRefreshing,wait,checkRun,bindRun,findRun,forgetRun};
 }

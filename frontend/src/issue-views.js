@@ -38,7 +38,7 @@ export function issueDtsBadge(t){
 }
 
 export function issueClosedCells(t,menu=''){
- const label=t.experience||'待核实',tone=label==='待确认'?'warm':label==='已确认'?'good':'plain';
+ const label=t.handled?'本地已处理':t.experience||'待核实',tone=label==='待确认'?'warm':label==='已确认'?'good':'plain';
  const next=label==='待确认'?'确认经验':label==='待合入'?'核对 MR':'查看经验';
  const link=t.experience?`<a class="iv-experience" href="/knowledge.html#experience?id=${encodeURIComponent(t.id)}">${next}</a>`:'';
  return `<td><span class="iv-tag iv-${tone}">${esc(label)}</span></td>
@@ -134,6 +134,7 @@ const stageInfo={
  failed:[2,'失败','error'],verify:[2,'MR 待核对','warm'],mr:[3,'已提 MR','good']
 };
 function stageLabel(stage,run,fallback){
+ if(run?.osmu?.pending)return run.osmu.jobId&&!run.osmu.queued?'采集中':'等待采集';
  if(run?.state==='等待补充')return '等待补充';
  if(run?.state==='已合入')return '已合入';
  if(stage==='running'&&run.step===4&&run.iid&&run.mrRecovery?.attempts>0)return '自动核对';

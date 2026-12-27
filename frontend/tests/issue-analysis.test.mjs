@@ -35,7 +35,7 @@ function setup(t,route='analysis'){
    const available=mock.available??body.repositories.map(repo=>repo==='AssistantService'?'网元查询':'报告导出');
    if(mock.preview)await mock.preview;
    return {moduleName:'故障助手',version:'27B',available,services:body.materials?.services??available.slice(0,1),
-    environmentLink:mock.environmentLink,...(mock.osmuServices?{osmuServices:mock.osmuServices}:{}),
+    environmentLink:mock.environmentLink,backgroundOsmu:mock.backgroundOsmu,...(mock.osmuServices?{osmuServices:mock.osmuServices}:{}),
     repositoryEnabled:true,repositories:[],previous:mock.previous,knowledge:[],knowledgeStatus:'没有匹配的补充资料',canFetch:mock.canFetch??true,canCollect:mock.canCollect,canUpload:mock.canUpload,logStatus:'未获取'};
   }
   if(path===api+'/logs'){
@@ -433,6 +433,48 @@ async function skipPlanCollection({analysis,$,requested}){
 }
 
 const repoServices=['assistantservice','assistantweb'];
+test('后台采集按仓库范围提交，手动调整环境不套用默认校验，已移除和已失败的采集不重放',async t=>{
+ const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
+ const {mock,open,choice,change,start,finish,click,requested}=ctx;
+ mock.backgroundOsmu=true;
+ await open();await skipPlanCollection(ctx);
+ const selection={environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'};
+ assert.deepEqual(choice(),{services:[],osmu:{selection,autoCollect:true}});
+ await change('[data-evidence=osmuEnv]','');await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:[],logSkip:'environment'});
+ await change('[data-evidence=osmuEnv]','2');await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:[],osmu:{selection:{...selection,environmentId:2}}});
+ await start();await finish();await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:[],logId});
+ await click('clear');await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:[],logSkip:'removed'});
+ await start();await finish(['failed','failed']);await skipPlanCollection(ctx);
+ assert.deepEqual(choice(),{services:[],osmuJobId:logId});
+ assert.equal(requested(collect).length,2);
+});
+
+test('后台批量分析复用另一单的手动采集，即使手动摘要仍在获取也无需等待或重采',async t=>{
+ const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
+ const {mock,rows,analysis,$,requested,finish}=ctx;
+ mock.backgroundOsmu=true;
+ const pending=Promise.withResolvers();
+ mock.summary=pending.promise;
+ Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
+ const form=$('#fixForm');
+ form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
+ await analysis.prepare(form,rows);
+ const [first,second]=form.querySelectorAll('.fxitem');
+ second.querySelector('[data-osmu-collect]').click();await tick();
+ await finish();await skipPlanCollection(ctx);
+ assert.equal(analysis.choice(first).osmu.selection.environmentId,1);
+ assert.deepEqual(analysis.choice(second),{services:[],osmu:{jobId:mock.task.id}});
+ analysis.submitted(form);
+ $('#ixdialog').close();
+ pending.resolve();await tick();
+ assert.equal(requested(collect).length,1);
+ assert.equal(requested(collect+'/summary').length,1);
+});
+
 test('模块仓库自动采集无需配置补充资料，开始和读取摘要均保留原仓库名及全部仓范围',async t=>{
  const {analysis,$,requested,choice,finish}=await osmuCase(t,{osmuServices:repoServices,available:[]});
  assert.equal($('[data-service]'),null);

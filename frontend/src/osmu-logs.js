@@ -86,6 +86,8 @@ export function mountOsmuLogs(){
  const error=form.querySelector('[role=alert]'),readError=root.querySelector('[data-os-read-error]');
  const deleteError=root.querySelector('[data-os-delete-error]');
  const list=root.querySelector('[data-os-list]'),open=new Set(),removed=new Set();
+ // Keep the hash route intact. A task drawer can link to an older collection.
+ const requested=new URLSearchParams(window.location.search).get('osmuJob');
  const summary=root.querySelector('[data-os-count]'),submitted=new Map();
  const services=()=>[...new Set(form.elements.names.value.split(/[,，\s]+/).filter(Boolean))];
  const formKey=()=>JSON.stringify([env.value,services().sort(),range,range===3?[form.elements.start.value,form.elements.end.value]:null]);
@@ -120,7 +122,7 @@ export function mountOsmuLogs(){
   if(!reading&&timer===undefined)timer=setTimeout(()=>refresh(true),soon?120:readError.textContent?5000:1800);
  }
  async function refresh(poll=false){
-  const requestId=++revision;
+  const requestId=++revision,target=!ready&&requested;
   clearTimeout(timer);
   timer=undefined;
   reading=true;
@@ -140,7 +142,8 @@ export function mountOsmuLogs(){
     const added=jobs.filter(job=>!before.has(job.id)&&!items.some(item=>item.id===job.id));
     jobs=[...added,...items];
    }
-   if(!ready&&jobs.length)open.add(jobs[0].id);
+   if(target&&jobs.some(job=>job.id===target))open.add(target);
+   else if(!target&&!ready&&jobs.length)open.add(jobs[0].id);
    ready=true;
    readError.textContent='';
   }catch(e){
@@ -151,6 +154,11 @@ export function mountOsmuLogs(){
    if(root.isConnected&&requestId===revision){
     reading=false;
     draw();
+    if(target&&ready){
+     const toggle=[...list.querySelectorAll('[data-os-toggle]')].find(el=>el.dataset.osToggle===target);
+     if(toggle)toggle.closest('.os-job').scrollIntoView?.({block:'center'});
+     else readError.textContent='采集记录已删除或不可用。';
+    }
     schedule();
    }
   }

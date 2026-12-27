@@ -43,6 +43,7 @@ export function createIssueOsmu({api,request,esc,select}){
   function attach(body,data,environments,clear,logMarkup){
    const box=node.querySelector('.ia-osmu'),status=node.querySelector('[data-log-status]');
    const gateway=node.querySelector('[data-gateway]'),source=node.querySelector('[data-evidence=logSource]');
+   const background=data.backgroundOsmu===true;
    const repositoryScope=repositoryMode(data);
    const services=repositoryScope?data.osmuServices:body.materials.services;
    const field=(name,label,items)=>`<label>${label}${select(items,fields[name],'data-evidence="'+name+'"')}</label>`;
@@ -111,6 +112,7 @@ export function createIssueOsmu({api,request,esc,select}){
     if(missing)collect.title=reason;
     else collect.removeAttribute('title');
     note.textContent=missing?(missing==='branch'?reason:reason+'，直接生成方案将跳过日志。'):
+     background?'点击「生成修复方案」后，后台将依次采集 '+services.length+' 个服务的日志，再自动分析。可在「解决任务」查看进度。代码和日志分别保存在任务目录的 code/ 和 logs/ 下。':
      '点击「生成修复方案」时，从 OSMU 自动采集'+(repositoryScope?'以上 ':'上方勾选的 ')+services.length+' 个服务的日志。也可提前采集。';
     collect.textContent='立即采集';
     progress([]);
@@ -197,17 +199,19 @@ export function createIssueOsmu({api,request,esc,select}){
      if(current(task)){done();tasks.delete(ticket.id);}
     }
    }
+   function options(automatic){
+    const selection={environmentId:Number(fields.osmuEnv),...collectionRange(ranges.indexOf(fields.osmuTime),precise(fields.osmuFrom),precise(fields.osmuTo))};
+    const inferred=automatic&&linked?.id===selection.environmentId&&
+     (!!repositoryScope||JSON.stringify(services)===JSON.stringify(data.available));
+    return {selection,...(inferred?{autoCollect:true}:{})};
+   }
    function start(automatic){
     if(!open()||collect.disabled||box.hidden||tasks.has(ticket.id))return;
     if(!automatic)clear();
-    const selection={environmentId:Number(fields.osmuEnv),...collectionRange(ranges.indexOf(fields.osmuTime),precise(fields.osmuFrom),precise(fields.osmuTo))};
+    const settings=options(automatic);
     // The server derives service names again and verifies the current module.
     const target={...body,materials:{services:body.materials.services},...(repositoryScope?{repositoryScope}:{})};
-    const inferred=automatic&&linked?.id===selection.environmentId&&
-     (!!repositoryScope||JSON.stringify(services)===JSON.stringify(data.available));
-    const task={scope,services,target,selection,fields:{...fields},started:request(api+'/osmu','POST',{
-     ...target,selection,...(inferred?{autoCollect:true}:{})
-    })};
+    const task={scope,services,target,selection:settings.selection,fields:{...fields},started:request(api+'/osmu','POST',{...target,...settings})};
     tasks.set(ticket.id,task);
     attempt=observe(task);
     return attempt;
@@ -243,13 +247,23 @@ export function createIssueOsmu({api,request,esc,select}){
     note.textContent='摘要已移除。如需使用日志，请先重新采集。';
     collect.textContent='重新采集';
    }
+   function result(){
+    if(background){
+     const pending=tasks.get(ticket.id);
+     // observe() validates the response before publishing latest. An accepted
+     // manual job belongs to the run even while its next progress GET is pending.
+     if(pending?.latest&&current(pending))return {osmu:{jobId:pending.latest.id}};
+     if(!attempt&&!outcome&&!missing&&!box.hidden)return {osmu:options(true)};
+    }
+    return outcome||(missing&&missing!=='branch'?{logSkip:missing}:undefined);
+   }
    return {
+    background,renew,removed,repositoryScope,result,
     collect(){
-     const work=attempt||(!outcome&&!body.materials.logId&&start(true));
+     const work=background?undefined:attempt||(!outcome&&!body.materials.logId&&start(true));
      return {work,started:tasks.get(ticket.id)?.started};
     },
-    renew,removed,repositoryScope,
-    result:()=>outcome||(missing&&missing!=='branch'?{logSkip:missing}:undefined)
+    submitted:()=>tasks.delete(ticket.id)
    };
   }
   return {defaults,forget,attach,pending:()=>tasks.has(ticket.id)};

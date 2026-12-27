@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,issueCompletenessLink,issueInformation,versionButton,versionDetails} from '../src/issue-views.js';
+import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBadge,issueBoard,issueCompletenessLink,issueInformation,versionButton,versionDetails} from '../src/issue-views.js';
 
 const fragment=html=>JSDOM.fragment(html);
 
@@ -180,6 +180,15 @@ test('列表和初判将单号、状态和说明作为纯文本',()=>{
  assert.equal(panel.querySelector('button').dataset.id,unsafe);
  assert.ok(panel.querySelector('button').title.includes(unsafe));
  assert.ok(panel.querySelector('dl').textContent.includes(unsafe));
+});
+
+test('列表与看板仅在等待服务日志时覆盖原分析状态',()=>{
+ const run={state:'排队中',osmu:{pending:true}};
+ const label=()=>fragment(issueBadge('analysis',run)).textContent;
+ assert.equal(label(),'等待采集');
+ run.osmu.jobId='id';run.osmu.queued=true;assert.equal(label(),'等待采集');
+ run.osmu.queued=false;assert.equal(label(),'采集中');
+ run.osmu.pending=false;assert.equal(label(),'排队中');
 });
 
 test('问题版本只读详情可区分手工版本、DTS 原值、建议分支与实际目标分支',()=>{

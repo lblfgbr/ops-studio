@@ -60,6 +60,24 @@ function edge(key){
  return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
 }
 
+const logCount=items=>items.filter(item=>['downloaded','failed','skipped'].includes(item.state)).length;
+function logPack(run,esc){
+ const job=run.osmu;
+ if(!job?.jobId)return '';
+ const location=run.workspaceVersion===2?'原包保存在任务目录的 logs/ 下':'';
+ return `<div class="ia-pack"><span>${esc([job.environment,location].filter(Boolean).join(' · '))}</span>
+  <a href="/?osmuJob=${encodeURIComponent(job.jobId)}#/container/logs" target="_blank" rel="noopener noreferrer">查看采集记录与原包 ↗</a></div>`;
+}
+function logProgress(run,esc){
+ const items=run.osmu.items,done=logCount(items);
+ const labels={queued:'等待采集',running:'采集中',authorization:'等待授权',downloaded:'已采集',skipped:'已跳过',failed:'采集失败'};
+ return `<section class="ia-report" data-outcome="running" aria-label="采集进度">
+  <div role="status"><b>后台采集</b>已处理 ${done} / ${items.length} 个服务
+  <progress max="${items.length}" value="${done}" aria-label="已处理服务数"></progress></div>
+  <ul>${items.map(item=>`<li>${esc(item.service)}<span class="${['running','authorization'].includes(item.state)?'ia-active':''}">${labels[item.state]}</span></li>`).join('')}</ul>
+  ${logPack(run,esc)}</section>`;
+}
+
 function logReport(input,esc){
  const result=input?.collection;
  const badge=(tone,label,text)=>`<div class="ia-report" data-outcome="${tone}"><div><b>${label}</b>${esc(text)}</div></div>`;
@@ -101,18 +119,21 @@ export function createIssueDrawer(options){
  // The collection snapshot is immutable for a run. Keep its expanded state with
  // the same input slot when polling or switching between progress and review.
  const reports=new WeakMap();
- function mountReport(slot){
+ function mountReport(slot,run){
   const report=reports.get(slot);
-  if(report&&!report.isConnected)slot.closest('.iq-panel').querySelector('.iq-primary').prepend(report);
+  if(!report||report.isConnected||run.osmu?.pending)return;
+  report.querySelector('.ia-pack')?.remove();
+  if(run.osmu?.jobId)report.insertAdjacentHTML('beforeend',logPack(run,esc));
+  slot.closest('.iq-panel').querySelector('.iq-primary').prepend(report);
  }
  function input(slot,run,data,agent){
-  if(!reports.has(slot)){
+  if(!run.osmu?.pending&&!reports.has(slot)){
    const html=logReport(data,esc);
    if(html){
     const template=slot.ownerDocument.createElement('template');
     template.innerHTML=html;
     reports.set(slot,template.content.firstElementChild);
-    mountReport(slot);
+    mountReport(slot,run);
    }
   }
   inputs.input(slot,run,data,agent);
@@ -154,8 +175,8 @@ export function createIssueDrawer(options){
  function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer,decision,finish}){
   const review=stage==='review',failed=stage==='failed';
   const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
-  const outputHint=r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
-  const label=r.state==='待确认'?'待审方案':r.state;
+  const outputHint=r.osmu?.pending?'采集完成后会自动分析。':r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
+  const label=r.osmu?.pending?(r.osmu.jobId&&!r.osmu.queued?'采集中':'等待采集'):r.state==='待确认'?'待审方案':r.state;
   const tone=review?'warm':failed?'error':stage==='done'?'good':'live';
   return `<div class="iq-panel ${review?'ip-review':'it-view'}" data-stage="${stage}">
    <div class="iq-head">
@@ -170,7 +191,7 @@ export function createIssueDrawer(options){
    </div>
    ${track(r,stage,setup,decision,finish)}
    <div class="iq-scroll"><div class="iq-review-grid" ${pi.wide(r.seq)?'data-pi-wide':''}>
-    <div class="iq-primary">${primary}
+    <div class="iq-primary">${r.osmu?.pending?logProgress(r,esc):''}${primary}
      ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}
     </div>
     ${pi.panel(r)}
@@ -191,7 +212,7 @@ export function createIssueDrawer(options){
   mountCompile(dialog);
   const slot=dialog.querySelector('[data-fix-input],[data-plan-input]');
   inputs.mount(slot);
-  mountReport(slot);
+  mountReport(slot,run);
   designs.mount(dialog.querySelector('.iq-primary'),run.seq);
   pi.mount(run);
  }
@@ -205,7 +226,7 @@ export function createIssueDrawer(options){
   dialog.innerHTML='<div class="iq-ticket">'+html+'</div>'+edge(fromTask?'task':'ticket');
   size(dialog);
  }
- return {panel,plan,mount,ticket,input,stop,canDecide:pi.canDecide,
+ return {panel,plan,mount,ticket,input,stop,logCount,canDecide:pi.canDecide,
   confirmPublish:(panel,run)=>confirmPublish(panel,run,options),
   compileField:(run,draft)=>compileField(run.repo,run,esc,draft),compileChoice,compileDraft};
 }

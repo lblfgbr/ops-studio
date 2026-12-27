@@ -942,7 +942,7 @@ test('已处理批删仅对当前筛选勾选项生效，取消及切换分组�
  assert.ok(d.querySelector('#ixbatch').hidden);
  all().click();click('discard');click('drop');await pause();
  assert.deepEqual(ids(),[]);
- assert.match(d.querySelector('#ixrows').textContent,/暂无 DTS 已关闭/);
+ assert.match(d.querySelector('#ixrows').textContent,/暂无已处理的问题单/);
  assert.equal(all().disabled,true);
 });
 
@@ -1172,7 +1172,7 @@ test('解决任务按编号单删，取消保留选择，删除最后一条后�
  action('remove');
  assert.equal(d.querySelectorAll('dialog .ixchosen li').length,1);
  assert.equal(d.querySelector('dialog img'),null);
- assert.match(d.querySelector('dialog').textContent,/工作目录、代码分支和远端 MR 均保留/);
+ assert.match(d.querySelector('dialog').textContent,/本地详情、受管工作目录、日志包和采集记录.*无法恢复.*原问题单、远端分支和 MR 不受影响.*旧版.*共享目录保留/);
  click('close');
  assert.equal(writes.length,0);
  assert.equal(d.querySelectorAll('[data-fxpick]:checked').length,2);
@@ -1856,9 +1856,108 @@ async function discussionPage(t,...histories){
  const open=async()=>{
   d.querySelector('#fxrows .ir-title').click();await pause();
  };
- return {w,d,api,runs,set,sources,writes,get,open,field,type,poll:async()=>{await poll();await pause()},
+ return {w,d,api,runs,assigned,set,sources,writes,get,open,field,type,poll:async()=>{await poll();await pause()},
   path:base+'/'+runs[0].seq,send:()=>get('.cd-box [data-cd=send]'),stop:()=>get('.cd-box [data-cd=stop]')};
 }
+
+test('归档单次提交，留在当前筛选和批量视图，历史任务不再激活，原单保留 DTS 状态',async t=>{
+ const failed={state:'失败',turns:[]};
+ const {w,d,assigned,runs,get,poll,path}=await discussionPage(t,failed,failed);
+ const [first,other]=runs;
+ const history={...first,seq:'111111111111',superseded:true};
+ runs.push(history);
+ await poll();
+ const original=w.fetch,calls=[];
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/finish'))return original(url,options);
+  calls.push([url,options.method,JSON.parse(options.body)]);
+  Object.assign(assigned[0],{handled:true,closed:true});
+  runs.shift();
+  return Response.json({removed:[first.seq],id:first.id});
+ };
+ const action=key=>d.querySelector('[data-fx='+key+']');
+ d.querySelector('[data-group=error]').click();
+ input(w,d.querySelector('#ir-query'),'Demo');
+ action('batch').click();d.querySelector('#fxall').click();
+ const archive=action('archive'),remove=action('remove');
+ assert.equal(archive.textContent,'归档');
+ assert.ok(archive.querySelector('svg'));
+ assert.equal(remove.title,'删除本地任务');
+ assert.equal(remove.getAttribute('aria-label'),remove.title);
+ assert.ok(remove.querySelector('svg'));
+ archive.click();
+ assert.match(get('#ixhead').textContent,/归档任务并移至已处理/);
+ assert.match(d.querySelector('dialog[open]').textContent,/不修改远端 DTS 状态、代码分支或 MR.*\s+.*日志包和采集记录.*无法恢复/);
+ get('[data-ix=close]').click();
+ assert.deepEqual(calls,[]);
+ action('archive').click();
+ const submit=get('[data-fx=confirmArchive]');
+ submit.click();submit.click();await pause();
+ assert.deepEqual(calls,[[path+'/finish','POST',{}]]);
+ assert.equal(w.location.hash,'#/runs');
+ assert.equal(d.querySelector('dialog[open]'),null);
+ assert.equal(d.querySelector('#ir-query').value,'Demo');
+ assert.equal(d.querySelector('[data-group=error]').getAttribute('aria-pressed'),'true');
+ assert.equal(action('batch').getAttribute('aria-pressed'),'true');
+ assert.equal(d.querySelector('[data-fxpick]:checked').dataset.fxpick,other.seq);
+ assert.match(d.querySelector('#iv-copy-feedback').textContent,/已归档至「已处理」/);
+ d.querySelector('[data-group=all]').click();await poll();
+ assert.deepEqual([...d.querySelectorAll('#fxrows [data-run]')].map(el=>el.dataset.run),[other.seq]);
+ assert.equal(d.querySelector('[data-fx=runs] .kc-count').textContent,'1');
+ d.querySelector('[data-ix=back]').click();await pause();
+ assert.equal(d.querySelector('[data-row='+first.id+']'),null);
+ d.querySelector('[data-ix=closed]').click();
+ for(const refresh of [false,true]){
+  if(refresh){d.querySelector('[data-ix=refresh]').click();await pause();}
+  const row=d.querySelector('[data-row='+first.id+']');
+  assert.equal(row.querySelector('.iv-dts-state').textContent,'DTS 开发人员实施修改');
+  assert.equal(row.querySelector('.iv-tag').textContent,'本地已处理');
+  assert.ok(row.querySelector('[data-ix=records]'));
+ }
+});
+
+test('最后一条任务已归档但文件清理失败，轮询保留错误提示且只重读原单',async t=>{
+ const {w,d,runs,assigned,poll,get,path}=await discussionPage(t,{state:'失败',turns:[]});
+ const original=w.fetch,calls=[];
+ w.fetch=async(url,options)=>{
+  if(options.method!=='POST')return original(url,options);
+  calls.push(url);
+  runs.length=0;
+  Object.assign(assigned[0],{closed:true,handled:true});
+  return Response.json({message:'本地任务记录已删除，部分文件未能清理'},{status:409});
+ };
+ d.querySelector('[data-fx=archive]').click();get('[data-fx=confirmArchive]').click();
+ await pause();await poll();
+ assert.match(get('#fxerr').textContent,/部分文件未能清理/);
+ assert.equal(get('[data-fx=confirmArchive]'),null);
+ get('[data-ix=close]').click();
+ assert.equal(d.querySelector('#fxrows'),null);
+ d.querySelector('[data-ix=back]').click();await pause();
+ d.querySelector('[data-ix=closed]').click();
+ assert.equal(d.querySelector('#ixrows .iv-tag').textContent,'本地已处理');
+ assert.deepEqual(calls,[path+'/finish']);
+});
+
+test('运行中、待核对和历史任务隐藏归档，响应中断只重读，不重复提交',async t=>{
+ const states=['分析中','排队中','执行中','待核对','失败','UT 失败','已中断'];
+ const {w,d,runs,poll,get}=await discussionPage(t,...states.map(state=>({state,turns:[]})));
+ runs[4].superseded=true;
+ runs[5].osmu={pending:true,items:[]};
+ await poll();
+ assert.deepEqual([...d.querySelectorAll('#fxrows [data-fx=archive]')].map(el=>el.dataset.seq),[runs[6].seq]);
+ const original=w.fetch,calls=[];
+ w.fetch=async(url,options)=>{
+  if(!url.endsWith('/finish'))return original(url,options);
+  calls.push(url);throw Error('响应中断');
+ };
+ d.querySelector('[data-fx=archive]').click();get('[data-fx=confirmArchive]').click();
+ await pause();await poll();
+ assert.match(get('#fxerr').textContent,/响应中断/);
+ assert.equal(get('[data-fx=confirmArchive]'),null);
+ assert.equal(d.querySelectorAll('#fxrows [data-run]').length,states.length);
+ assert.equal(calls.length,1);
+ assert.equal(w.location.hash,'#/runs');
+});
 
 for(const wide of [false,true])test((wide?'展开审阅':'普通分析')+'模式下 Enter 只发送一次，换行和输入法选词不提交',async t=>{
  const plan=wide?discussionPlan(1):undefined,version=plan?.version??0;
@@ -2563,7 +2662,7 @@ test('处理草稿不带入相邻单据，关闭抽屉后再打开使用本单�
  assert.deepEqual(submitted,[]);
 });
 
-async function planLogCase(t,{batch=false,fromTicket=false}={}){
+async function planLogCase(t,{batch=false,fromTicket=false,backgroundOsmu=false}={}){
  const {w,d,ticket,items,submitted,submit,refresh}=await moduleTickets(t);
  const env={id:7,name:'容器 02'},services=['网元查询','探测服务'];
  const environmentLink={...env,state:'matched',type:'CONTAINER'};
@@ -2579,7 +2678,7 @@ async function planLogCase(t,{batch=false,fromTicket=false}={}){
  w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===1000?0:ms,...args);
  w.fetch=async(url,options)=>{
   if(url==='/api/issues/analysis/preview')return Response.json({moduleName:'探测',version:'27B',services,
-   available:services,canCollect:true,canFetch:true,canUpload:true,environmentLink,repositoryEnabled:true,logStatus:'未获取'});
+   available:services,canCollect:true,canFetch:true,canUpload:true,backgroundOsmu,environmentLink,repositoryEnabled:true,logStatus:'未获取'});
   if(url==='/api/osmu/environments')return Response.json({items:[env]});
   if(url===collect||url===collect+'/summary'){
    calls.push([url,options.method,JSON.parse(options.body)]);
@@ -2703,7 +2802,33 @@ test('批量生成先校验每单仓库与分支，后续单据无效时首单�
  assert.deepEqual(submitted,[]);
 });
 
-test('开始分析只预览，连点生成只采集一次，等摘要就绪再提交服务及日志编号',async t=>{
+test('后台采集随解决任务一次提交，生成不创建前台采集任务，连点也只提交一次',async t=>{
+ const {form,generate,submitted,services,selection,target,calls}=await planLogCase(t,{backgroundOsmu:true});
+ assert.match(form.querySelector('[data-collect-note]').textContent,/后台.*解决任务.*code\/.*logs\//);
+ generate.click();generate.click();await pause();
+ assert.equal(form.isConnected,false);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{services,osmu:{selection,autoCollect:true}}}],note:'',review:true}]);
+});
+
+test('手动采集尚未结束，生成方案只等待任务编号，关闭后不再轮询或申请摘要',async t=>{
+ const {w,form,generate,submitted,collect,services,target,logId,calls,result}=await planLogCase(t,{backgroundOsmu:true});
+ const original=w.fetch,started=Promise.withResolvers();
+ w.fetch=async(url,options)=>{
+  if(url===collect)await started.promise;
+  return original(url,options);
+ };
+ form.querySelector('[data-osmu-collect]').click();
+ generate.click();generate.click();await pause();
+ assert.deepEqual(submitted,[]);
+ started.resolve();await pause();
+ assert.equal(form.isConnected,false);
+ assert.deepEqual(submitted,[{items:[{...target,materials:{services,osmu:{jobId:logId}}}],note:'',review:true}]);
+ result.resolve(true);await pause();
+ assert.deepEqual(calls.map(call=>call[0]),[collect]);
+});
+
+test('旧版服务开始分析只预览，连点生成只采集一次，等摘要就绪再提交服务及日志编号',async t=>{
  const {form,generate,submitted,collect,logId,services,selection,target,calls,result,summary}=await planLogCase(t);
  form.elements.note.value='保留兼容性';
  generate.click();generate.click();await pause();
@@ -3581,6 +3706,60 @@ test('识别配置变更后核对范围并重新分析，旧方案不能直接�
  await submit();
  assert.deepEqual(posts,[['/api/issues/runs/'+run.seq+'/reanalyze',{version:2,item:{id:ticket.id,branch:'master',
   repositories:['ProbeWebsite','IncidentRCA','QueryCommon']},note:''}]]);
+});
+
+test('后台采集可关闭重开，监控进度不重复读取输入，同状态采集结束也重取摘要',async t=>{
+ const {w,d,runs,open,get,poll,sources}=await discussionPage(t,{state:'排队中',turns:[]});
+ const run=runs[0],original=w.fetch,jobId='3b81fe08-a70a-4402-9462-3151713d9049';
+ delete run.discussion;
+ const items=[{service:'Probe <img src=x>',state:'queued'},{service:'Web',state:'queued'}];
+ run.workspaceVersion=2;
+ run.osmu={items,pending:true};
+ let reads=0;
+ w.fetch=async(url,opts)=>{
+  if(!url.endsWith('/input'))return original(url,opts);
+  reads++;
+  const input={title:run.title,detail:'描述',collection:run.osmu.pending?{source:'osmu',reason:'unknown'}:
+   {source:'osmu',included:true,items:items.map(item=>({...item,included:item.state==='downloaded'}))}};
+  return Response.json({input});
+ };
+ await poll();await open();
+ assert.match(d.querySelector('#fxrows').textContent,/采集日志 0 \/ 2.*等待采集/s);
+ assert.equal(get('.ia-report').dataset.outcome,'running');
+ assert.equal(get('.ia-report img'),null);
+ assert.equal(get('.ia-report a'),null);
+ assert.equal(get('.iq-pi-status').textContent,'等待日志');
+ get('.iq-actions [data-ix=close]').click();await pause();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ assert.ok(sources[0].closed);
+ run.osmu.jobId=jobId;run.osmu.queued=true;run.osmu.environment='容器 <img src=x>';
+ await poll();await open();
+ assert.match(d.querySelector('#fxrows').textContent,/采集日志 0 \/ 2.*等待采集/s);
+ assert.equal(get('.iq-head .iv-tag').textContent,'等待采集');
+ assert.equal(get('.ia-report a').getAttribute('href'),'/?osmuJob='+jobId+'#/container/logs');
+ run.osmu.queued=false;items[0].state='running';
+ await poll();
+ assert.equal(get('.iq-head .iv-tag').textContent,'采集中');
+ assert.match(get('.ia-report').textContent,/采集中.*等待采集/s);
+ items[0].state='downloaded';items[1].state='authorization';
+ await poll();
+ assert.equal(reads,2);
+ assert.equal(get('.ia-report progress').value,1);
+ assert.match(get('.ia-report').textContent,/已处理 1 \/ 2.*等待授权/s);
+ items[1].state='failed';run.osmu.pending=false;
+ await poll();
+ assert.equal(reads,3);
+ assert.equal(d.querySelectorAll('.ia-report').length,1);
+ assert.equal(get('.ia-report').dataset.outcome,'partial');
+ assert.match(get('.ia-report').textContent,/已附 1 \/ 2.*采集失败.*logs\//s);
+ assert.equal(get('.ia-report img'),null);
+ assert.equal(get('.ia-report a').getAttribute('href'),'/?osmuJob='+jobId+'#/container/logs');
+ delete run.osmu;
+ await poll();
+ assert.equal(get('.ia-report a'),null);
+ assert.equal(get('.ia-report').dataset.outcome,'partial');
+ runs.length=0;await poll();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);assert.ok(sources.at(-1).closed);
 });
 
 test('日志结果随本次分析输入展示，轮询、方案审阅和调整保留逐服务展开状态',async t=>{
