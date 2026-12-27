@@ -255,12 +255,27 @@
 .ix .iv-triage th.iv-dts-cell{width:100px}
 .ix .iv-triage th:nth-last-child(5){width:16%}
 .ix .iv-triage th:nth-last-child(4),.ix .iv-triage th:nth-last-child(2){width:10%}
+.ix .iv-triage:has(.iv-completeness) th:nth-last-child(2){width:max(118px,10%)}
 .ix .iv-triage th:nth-last-child(3){width:9%}
 .ix .iv-triage th:last-child{width:124px}
 .ix .iv-triage table tr>:last-child{padding-right:14px}
 .ix .iv-triage td .iv-field{font-size:13px;color:var(--kc-text);text-align:left}
 .ix .iv-triage td .iv-status{max-width:100%;text-align:left}
 .ix .iv-triage td .iv-status:hover{text-decoration:none;filter:brightness(.96)}
+.ix [data-completeness]{color:var(--kc-muted)}
+.ix [data-completeness=good]{color:var(--kc-green)}
+.ix [data-completeness=warm]{color:#945811}
+.ix [data-completeness=error]{color:#af392e}
+.ix .iv-completeness{display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:1.6;font-weight:600;font-variant-numeric:tabular-nums}
+.ix button.iv-completeness{margin-top:3px;min-height:22px}
+.ix .iv-completeness::before{
+ content:"";width:14px;height:14px;flex:none;border-radius:50%;
+ background:conic-gradient(currentColor var(--complete),var(--kc-line) 0);
+ mask:radial-gradient(closest-side,transparent 60%,black 65%)
+}
+.ix .iv-completeness:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:3px}
+.ix .iv-completeness-summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:13px;color:var(--kc-muted)}
+.ix .iv-completeness-summary .iv-completeness{font-size:14px}
 .ix .iv-triage td .iv-target{padding-block:3px 0;max-width:100%;gap:4px;font-size:12px;color:#63786f}
 .ix .iv-triage td .iv-target span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ix .iv-triage .ixops>div:first-child{display:flex;align-items:center;justify-content:space-between}
@@ -276,6 +291,7 @@
  .ix .iv-triage th:first-child{width:183px}
  .ix .iv-triage th.iv-dts-cell{width:87px}
  .ix .iv-triage th:nth-last-child(2){width:99px}
+ .ix .iv-triage:has(.iv-completeness) th:nth-last-child(2){width:110px}
  .ix .iv-triage th:last-child{width:113px}
  .ix :is(.iv-triage,.ir-table) .iv-code .ixpick{margin-right:3px}
  .ix .iv-triage .iv-tag{padding-inline:6px;gap:4px}

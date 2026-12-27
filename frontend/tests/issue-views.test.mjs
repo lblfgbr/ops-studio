@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,versionButton,versionDetails} from '../src/issue-views.js';
+import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueStage,issueStateMatches,issueBoard,issueCompletenessLink,issueInformation,versionButton,versionDetails} from '../src/issue-views.js';
 
 const fragment=html=>JSDOM.fragment(html);
 
@@ -95,6 +95,91 @@ test('筛选状态按真实任务区分识别、分析、确认、执行、失�
   assert.equal(issueStateMatches({},run,'auto'),['analysis','running'].includes(expected));
   assert.equal(issueStateMatches({},run,'ready'),false);
  }
+});
+
+test('资料完整度与信息初判共用结论，无截图不扣分，资料缺失不改变自动化状态',()=>{
+ const info={发生环境:{状态:'已提供'},发生时间:{状态:'未提供'},问题描述:{状态:'清晰'},复现条件:{状态:'已提供'},
+  影响范围:{状态:'待核实'},详情文本:{状态:'部分清晰'},详情截图:{状态:'部分清晰'},资料矛盾:['端口不一致']};
+ const t={id:'DTS12345',information:{发生环境:{状态:'未提供'}},ai:{category:{result:{信息初判:info}}}};
+ const button=()=>fragment(issueCompletenessLink(t)).querySelector('button.iv-completeness');
+ const link=button();
+ assert.equal(link.dataset.ix,'result');
+ assert.equal(link.dataset.id,t.id);
+ assert.equal(link.dataset.completeness,'error');
+ assert.equal(link.textContent,'完整度 43%');
+ assert.match(link.title,/3\/7 项已提供或清晰.*发生时间 · 未提供.*影响范围 · 待核实.*详情文本 · 部分清晰.*详情截图 · 部分清晰/s);
+ assert.match(link.getAttribute('aria-label'),/资料完整度 43%.*查看识别结果/);
+ const result=issueInformation(t),panel=fragment(result.html);
+ assert.deepEqual(result.conflicts,['端口不一致']);
+ assert.deepEqual(result.gaps,['发生时间','影响范围','详情文本','详情截图']);
+ assert.equal(panel.querySelector('.iv-completeness').textContent,'资料完整度 43%');
+ assert.deepEqual([...panel.querySelectorAll('dd b')].map(b=>b.dataset.completeness),['good','error','good','good','error','warm','warm']);
+ assert.equal(issueStage(t),'ready');
+ info.详情截图.状态='未提供';
+ assert.equal(button().dataset.completeness,'warm');
+ assert.equal(button().textContent,'完整度 50%');
+ assert.match(button().title,/3\/6 项已提供或清晰 · 无截图不计入/);
+ assert.equal(fragment(issueInformation(t).html).querySelector('dd:last-child b').dataset.completeness,'plain');
+ info.发生时间.状态=info.影响范围.状态='已提供';
+ info.详情文本.状态='清晰';
+ info.资料矛盾=[];
+ assert.equal(button().dataset.completeness,'good');
+ assert.equal(button().textContent,'完整度 100%');
+ assert.deepEqual(issueInformation(t).gaps,[]);
+ for(const status of ['未识别','无法判断','不清晰','未评估']){
+  info.详情截图.状态=status;
+  assert.equal(button().textContent,'完整度 86%');
+  assert.deepEqual(issueInformation(t).gaps,['详情截图']);
+ }
+});
+
+test('自动或手动关联环境可补全未提供项，资料冲突仍提示核实',()=>{
+ const question='请确认问题发生时所用的环境。';
+ const info={发生环境:{状态:'未提供',说明:'环境未找到'},建议补充:[question,'请补充时间。']};
+ const t={id:'DTS12345',information:info,hasScreenshots:false};
+ for(const match of ['手动关联','管理面地址']){
+  t.environmentLink={state:'matched',match};
+  const {html,questions}=issueInformation(t,'<div data-environment-link></div>');
+  const panel=fragment(html);
+  assert.match(panel.textContent,/1\/6 项已提供或清晰 · 5 项未评估 · 无截图不计入/);
+  assert.doesNotMatch(panel.textContent,/环境未找到/);
+  assert.equal(panel.querySelector('dd b').textContent,'已提供');
+  assert.ok(panel.querySelector('dd [data-environment-link]'));
+  assert.deepEqual(questions,['请补充时间。']);
+  assert.equal(info.发生环境.状态,'未提供');
+ }
+ info.发生环境={状态:'待核实',说明:'环境不一致'};
+ const {html,questions}=issueInformation(t);
+ assert.deepEqual(questions,info.建议补充);
+ assert.match(fragment(html).textContent,/资料完整度 0%.*发生环境待核实.*环境不一致/s);
+});
+
+test('旧单缺失项显示未评估，未评估不冒充零分，推断中不展示上次的完整度',()=>{
+ const t={id:'DTS12345',information:{详情截图:{状态:'未提供'},其它字段:{状态:'清晰'}}};
+ const button=fragment(issueCompletenessLink(t)).querySelector('button');
+ assert.equal(button.dataset.completeness,'plain');
+ assert.equal(button.textContent,'完整度 待评估');
+ assert.equal(fragment(issueInformation(t).html).querySelectorAll('dt').length,7);
+ t.information.问题描述={状态:'清晰'};
+ assert.equal(fragment(issueCompletenessLink(t)).textContent,'完整度 17%');
+ for(const stage of ['queued','enriching','module','category']){
+  const active={...t,job:{stage}};
+  assert.equal(issueCompletenessLink(active),'');
+  assert.equal(issueInformation(active),null);
+ }
+ assert.equal(issueCompletenessLink({...t,closed:true}),'');
+ assert.equal(issueCompletenessLink({...t,ignored:true}),'');
+ assert.equal(issueInformation({}),null);
+});
+
+test('列表和初判将单号、状态和说明作为纯文本',()=>{
+ const unsafe='"><img src=x onerror="alert(1)">';
+ const ticket={id:unsafe,information:{详情文本:{状态:unsafe,说明:unsafe}}};
+ const panel=fragment(issueCompletenessLink(ticket)+issueInformation(ticket).html);
+ assert.equal(panel.querySelector('img,[onerror]'),null);
+ assert.equal(panel.querySelector('button').dataset.id,unsafe);
+ assert.ok(panel.querySelector('button').title.includes(unsafe));
+ assert.ok(panel.querySelector('dl').textContent.includes(unsafe));
 });
 
 test('问题版本只读详情可区分手工版本、DTS 原值、建议分支与实际目标分支',()=>{

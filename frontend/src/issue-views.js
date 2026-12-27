@@ -149,6 +149,52 @@ export function issueBadge(stage,run){
  return `<span class="iv-tag iv-${tone}">${esc(stageLabel(stage,run,label))}</span>`;
 }
 
+// Count the same facts shown in 信息初判, independently of routing and automation.
+const informationFields=['发生环境','发生时间','问题描述','复现条件','影响范围','详情文本','详情截图'];
+function assessment(t){
+ const info=t.ai?.category?.result?.信息初判??t.information;
+ if(!info||activeJobs.includes(t.job?.stage))return null;
+ const linked=t.environmentLink?.state==='matched'&&info.发生环境?.状态!=='待核实';
+ const rows=informationFields.map(name=>{
+  const fact=info[name],picture=name==='详情截图';
+  const matched=name==='发生环境'&&linked&&(!fact?.状态||fact.状态==='未提供');
+  const status=matched?'已提供':fact?.状态||(picture&&t.hasScreenshots===false?'未提供':'未评估');
+  const optional=picture&&status==='未提供',complete=status==='已提供'||status==='清晰';
+  const tone=optional||status==='未评估'?'plain':complete?'good':status==='部分清晰'?'warm':'error';
+  return {name,status,reason:matched?'':fact?.说明,optional,complete,tone};
+ });
+ const counted=rows.filter(row=>!row.optional);
+ const gaps=counted.filter(row=>!row.complete);
+ const total=counted.length,done=total-gaps.length;
+ const unknown=gaps.filter(row=>row.status==='未评估').length;
+ const percent=total>unknown?Math.round(100*done/total):null;
+ const tone=percent===null?'plain':percent===100?'good':percent<50?'error':'warm';
+ const label=percent===null?'待评估':percent+'%';
+ const attrs=`data-completeness="${tone}" style="--complete:${percent??0}%"`;
+ const summary=[`${done}/${total} 项已提供或清晰`,unknown&&`${unknown} 项未评估`,total<rows.length&&'无截图不计入'].filter(Boolean).join(' · ');
+ return {info,linked,rows,gaps,label,attrs,summary};
+}
+export function issueCompletenessLink(t){
+ if(t.closed||t.ignored)return '';
+ const result=assessment(t);
+ if(!result)return '';
+ const {label,attrs,summary,gaps}=result;
+ const tip=[summary,...gaps.map(row=>row.name+' · '+row.status),'查看识别结果'].join('\n');
+ return `<button type="button" class="iv-completeness" ${attrs} data-ix="result" data-id="${esc(t.id)}"
+  title="${esc(tip)}" aria-label="资料完整度 ${label}，${esc(summary)}，查看识别结果">完整度 ${label}</button>`;
+}
+export function issueInformation(t,environmentHtml=''){
+ const result=assessment(t);
+ if(!result)return null;
+ const {info,linked,rows,gaps,label,attrs,summary}=result;
+ const conflicts=Array.isArray(info.资料矛盾)?info.资料矛盾:[];
+ const questions=Array.isArray(info.建议补充)?info.建议补充.filter(q=>!linked||q!=='请确认问题发生时所用的环境。'):[];
+ const html=`<div class="iv-completeness-summary"><strong class="iv-completeness" ${attrs}>资料完整度 ${label}</strong>${esc(summary)}</div>
+  <dl>${rows.map(({name,status,reason,tone})=>
+   `<dt>${esc(name)}</dt><dd><b data-completeness="${tone}">${esc(status)}</b>　${esc(reason)}${name==='发生环境'?environmentHtml:''}</dd>`).join('')}</dl>`;
+ return {html,questions,conflicts,gaps:gaps.map(row=>row.name)};
+}
+
 export function issueBoard(rows,{latest,blocked,action,target,picked,batch,repo}){
  if(!rows.length)return '<div class="iv-empty"><b>没有符合条件的问题单</b><button type="button" class="kc-btn quiet" data-ix="reset">清除筛选</button></div>';
  const columns=lanes.map(()=>[]);

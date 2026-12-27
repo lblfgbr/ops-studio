@@ -6,7 +6,13 @@
 }
 .ix #ixdialog:has([data-drawer=task]){width:var(--drawer-width,min(1160px,94vw))}
 .ix #ixdialog:has(.iq-resize)::backdrop{background:#152d2866}
-.ix #ixdialog .iq-ticket{padding:28px;overflow:auto;height:100%}
+.ix #ixdialog .iq-ticket{--ticket-pad:28px;padding:var(--ticket-pad);overflow:auto;height:100%;scroll-padding-block:54px 76px}
+.ix #ixdialog .iq-ticket-info{display:contents}
+.ix #ixdialog .iq-ticket .iv-tabs{position:sticky;top:calc(-1 * var(--ticket-pad));z-index:2;background:var(--kc-card)}
+.ix #ixdialog .iq-ticket .iv-tabs button{white-space:nowrap}
+.ix #ixdialog .iq-ticket .iv-tabs button:disabled{opacity:.55;cursor:not-allowed}
+.ix #ixdialog .iq-ticket .iv-gaps{color:#8e560d}
+.ix #ixdialog .iq-ticket #fixForm h3{margin:0;font-size:15px}
 .ix #ixdialog [data-fix-detail]{height:100%}
 .ix #ixdialog .iq-panel{
  display:flex;flex-direction:column;height:100%;min-width:0;min-height:0;max-width:none;
@@ -339,7 +345,7 @@
  .ix #ixdialog .iq-output-bar{gap:11px}
 }
 @media(max-width:650px){
- .ix #ixdialog .iq-ticket{padding:16px}
+ .ix #ixdialog .iq-ticket{--ticket-pad:16px}
  .ix #ixdialog .iq-resize{display:none}
  .ix #ixdialog:has(.iq-resize){width:100vw;border-radius:0}
 }
