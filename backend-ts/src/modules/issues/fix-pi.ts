@@ -1,4 +1,6 @@
-import {redactDiagnostic} from '../autout/diagnostics.js';
+import {progressFinding} from '../../infrastructure/pi-issue-knowledge.js';
+import {evidenceText} from './agent-input.js';
+import {endTool,startTool} from './fix-pi-tools.js';
 
 export type PiActivity={kind:'text'|'tool';title:string;body:string;tool?:string};
 type Completion={model?:string;finishReason?:string;content?:string};
@@ -11,21 +13,6 @@ const publicReasons=new Set(['stop','length','toolUse','error','aborted','pendin
 
 function record(value:unknown):value is Record<string,unknown>{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
-}
-
-// Treat arguments as untrusted. Only a simple source filename and a requested
-// starting line can leave this boundary, never a search term or result text.
-function readTarget(args:unknown){
- if(!record(args)||typeof args.path!=='string'||args.path.length>260)return '';
- const parts=args.path.replaceAll('\\','/').replace(/^\.\//,'').split('/');
- if(parts.some(part=>!/^[-_\p{L}\p{N}][._\p{L}\p{N}-]*$/u.test(part)))return '';
- const name=parts.at(-1);
- if(!name||name.length>90||!/^.+\.[a-z][a-z0-9]{0,11}$/i.test(name)||
-  /(?:password|passwd|credential|private|secret|api[_-]?key|access[_-]?key|token|cookie|authorization|bearer|密钥|私钥|凭据|密码|口令|令牌|gh[pousr]_|sk-|AKIA|[a-z0-9_-]{48,}|\.(?:pem|key|p12|pfx|env)$)/i.test(name)||
-  /(?:^|[._-])[a-z]\d{7,}(?:[._-]|$)/i.test(name)||
-  redactDiagnostic(name)!==name)return '';
- const offset=args.offset;
- return name+(typeof offset==='number'&&Number.isSafeInteger(offset)&&offset>0&&offset<=10000000?'（从第 '+offset+' 行开始）':'');
 }
 
 function assistantText(message:Record<string,unknown>){
@@ -42,7 +29,28 @@ function assistantText(message:Record<string,unknown>){
 // Pi JSON mode writes one record per stdout line. Only completed assistant
 // messages can supply edits. Deltas, tool output and session metadata cannot.
 export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void){
- const pending=new Map<string,{tool:string;action:string}>();
+ const pending=new Map<string,ReturnType<typeof startTool>>();
+ const reads:{file:string;first:number;last:number}[]=[];
+ const reports=new Map<string,NonNullable<ReturnType<typeof progressFinding>>>();
+ const published=new Set<string>();
+ function observed(file:string,first:number,last:number){
+  if(reads.length>=128)reads.shift();
+  reads.push({file,first,last});
+ }
+ function report(event:Record<string,unknown>,id:string){
+  if(event.type==='tool_execution_start'){
+   reports.delete(id);
+   const finding=progressFinding(event.args);
+   if(!finding||reports.size>=16||published.size>=5||evidenceText(finding.summary)!==finding.summary)return;
+   if(reads.some(r=>finding.file===r.file&&finding.line>=r.first&&finding.line<=r.last))reports.set(id,finding);
+   return;
+  }
+  const finding=reports.get(id);
+  reports.delete(id);
+  if(!finding||event.isError!==false||published.size>=5||published.has(finding.summary))return;
+  published.add(finding.summary);
+  emit({kind:'tool',tool:'report_progress',title:'阶段发现 · '+finding.file+':'+finding.line,body:finding.summary});
+ }
  let plain='',streaming=false,awaitingText=false,finalAnswerChars=0;
  let latest:Completion={};
  function reset(){latest={};finalAnswerChars=0;}
@@ -82,6 +90,8 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
   if(!streaming){reset();streaming=true;plain='';}
   switch(event.type){
    case 'agent_start':
+    pending.clear();reports.clear();published.clear();reads.length=0;
+    awaitingText=false;reset();return;
    case 'turn_start':
     awaitingText=false;reset();return;
    case 'message_start':
@@ -110,32 +120,29 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
     if(event.willRetry||event.aborted)reset();
     else if(Array.isArray(event.messages)&&event.messages.length)take(event.messages.at(-1));
     else if(event.messages!==undefined)reset();
-    pending.clear();return;
+    pending.clear();reports.clear();reads.length=0;return;
    case 'agent_settled':
     if(event.aborted)reset();
     return;
-   case 'auto_retry_start':reset();return;
+   case 'auto_retry_start':pending.clear();reports.clear();reset();return;
    case 'tool_execution_start':
    case 'tool_execution_end':reset();break;
    default:return;
   }
   const {toolName:tool,toolCallId:id}=event;
   if(typeof tool!=='string'||typeof id!=='string'||!id||id.length>512)return;
+  if(tool==='report_progress')return report(event,id);
   const title=tools.get(tool);
   if(!title)return;
   if(event.type==='tool_execution_start'){
    if(tool==='read')observeRead?.(record(event.args)?event.args.path:undefined);
-   const target=tool==='read'?readTarget(event.args):'';
-   const action=target?'读取 '+target:title;
-   if(pending.size<128)pending.set(id,{tool,action});
-   emit({kind:'text',title,body:'正在'+action+'…'});
+   const call=startTool(tool,title,event.args);
+   if(pending.size<128)pending.set(id,call);
+   emit({kind:'text',title:call.title,body:'正在'+call.request+'…'});
   }else{
    const start=pending.get(id);
    pending.delete(id);
-   const action=start?.tool===tool?start.action:title;
-   const ms=event.durationMs;
-   const duration=typeof ms==='number'&&ms>=0&&ms<=1800000?' · '+Math.round(ms)+' ms':'';
-   emit({kind:'tool',tool,title,body:(event.isError?action+'未成功':'已'+action)+duration});
+   emit({kind:'tool',tool,...endTool(start?.tool===tool?start:undefined,title,event,event.isError===false?observed:undefined)});
   }
  }
  return {line,finish,completion,diagnostic};

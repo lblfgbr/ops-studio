@@ -99,8 +99,13 @@ test('只推送和同时启用检索的会话隔离，单连接只向所在会�
   assert.equal((await stream(first,second.OPS_ISSUE_KNOWLEDGE_TOKEN)).status,403);
   assert.equal((await stream(first,undefined,'https://example.invalid')).status,403);
   const left=loadSteering(first),right=loadSteering(second);
-  assert.deepEqual(left.tools,[]);
-  assert.deepEqual(right.tools.map(t=>t.name),['experience_search']);
+  assert.deepEqual(left.tools.map(t=>t.name),['report_progress']);
+  assert.deepEqual(right.tools.map(t=>t.name),['report_progress','experience_search']);
+  const input={file:'Count.java',line:21,summary:'列表按条请求，上一条返回才查询下一条。'};
+  const result=await left.tools[0]!.execute('r',input);
+  assert.match(result.content[0]!.text,/已接收/);
+  assert.doesNotMatch(JSON.stringify(result),/列表|Count/);
+  assert.match((await left.tools[0]!.execute('r',{...input,summary:'未经筛选的 token'})).content[0]!.text,/未采用/);
   left.emit('agent_start');right.emit('agent_start');
   await until(()=>a.publishers.length===1&&b.publishers.length===1);
   assert.equal((await stream(first)).status,409);
@@ -110,7 +115,7 @@ test('只推送和同时启用检索的会话隔离，单连接只向所在会�
   await until(()=>left.messages.length===2&&right.messages.length===1);
   assert.deepEqual(left.messages,['steer:'+line,'steer:追加']);
   assert.deepEqual(right.messages,['steer:另一任务']);
-  assert.match((await right.tools[0]!.execute('t',{query:'lookup'})).content[0]!.text,/lookup/);
+  assert.match((await right.tools[1]!.execute('t',{query:'lookup'})).content[0]!.text,/lookup/);
   left.emit('agent_end');
   await until(()=>a.closed()===1);
   left.emit('agent_start');

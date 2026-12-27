@@ -25,7 +25,18 @@ function readEvent(data){
 
 export function createIssuePi(options){
  const {root,esc,icon}=options;
- const discussion=createIssueDiscussion(options);
+ // New tool records carry concrete locations or counts. Keep older, generic
+ // actions in their original expandable group when replaying saved runs.
+ function progress(row){
+  if(row.kind!=='tool')return '';
+  if(row.tool==='report_progress')return `<div class="iq-finding"><b>${esc(row.title)}</b><p>${esc(row.body)}</p></div>`;
+  if(!/^(读取 |匹配到 |找到 |搜索(?:当前工作区|指定范围| )|查找(?:当前工作区|指定范围)|查看(?:当前|测试|指定)目录|补查已确认经验)/.test(row.title))return '';
+  const prefix='已'+row.title+' · ';
+  const body=row.body.startsWith(prefix)?row.body.slice(prefix.length):row.body;
+  return `<div class="iq-fact">${icon(row.tool==='read'?'file':row.tool==='ls'?'folder':'search')}<b>${esc(row.title)}</b>
+   <time>${clock(row.time)}</time>${body?'<p>'+esc(body)+'</p>':''}</div>`;
+ }
+ const discussion=createIssueDiscussion({...options,progress});
  const win=root.ownerDocument.defaultView;
  let current;
  const wide=seq=>current?.run.seq===seq&&!!current.wide;
@@ -52,12 +63,32 @@ export function createIssuePi(options){
    <div class="iq-stage-log"></div></section>`;
  }
  function syncScroll(s){
-  if(s.follow)s.box.scrollTop=s.box.scrollHeight;
+  if(!s.follow||s.view!=='output')return;
+  s.box.scrollTop=s.box.scrollHeight;
+  s.top=s.box.scrollTop;
+ }
+ function follow(s,value){
+  s.follow=value;
+  s.trackReplay=false;
+  if(value){
+   syncScroll(s);
+   const jump=s.area.closest('.iq-panel')?.querySelector('[data-cd=jump][data-return]');
+   if(jump){delete jump.dataset.return;jump.textContent='↑ 本轮过程'}
+  }
+  s.top=s.box.scrollTop;
+  followButton(s);
+ }
+ function followButton(s){
+  const button=s.area.querySelector('[data-pi=follow]');
+  button.hidden=!s.conversation.length&&!s.run.discussion;
+  button.setAttribute('aria-pressed',String(s.follow));
+  button.textContent=s.follow?'✓ 跟随最新':'↓ 回到最新';
  }
  function showView(s){
   s.area.dataset.outputView=s.view;
   for(const tab of s.area.querySelectorAll('.iq-output-bar [aria-pressed]'))tab.setAttribute('aria-pressed',String(tab.dataset.pi===s.view));
-  if(s.view==='output')s.box.scrollTop=s.follow?s.box.scrollHeight:s.top||0;
+  if(s.follow)syncScroll(s);
+  else if(s.view==='output')s.box.scrollTop=s.top||0;
  }
  function elapsed(s){
   const label=s.area.closest('.iq-panel')?.querySelector('[data-pi-elapsed]');
@@ -66,7 +97,7 @@ export function createIssuePi(options){
   label.textContent='本步已用 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
  }
  function controls(s){
-  const {run,area,conversation:rows,replaying,follow}=s;
+  const {run,area,conversation:rows,replaying}=s;
   const live=replaying||active(run)&&!s.ended&&analyzing(run);
   const complete=run.plan&&run.plan.version===s.version&&(!analyzing(run)||!active(run));
   const status=run.osmu?.pending?'等待日志':replaying?'回放中':s.missing?'仅显示任务状态':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
@@ -76,10 +107,7 @@ export function createIssuePi(options){
   const replay=area.querySelector('[data-pi=replay]');
   replay.hidden=!!run.discussion||!s.ended||!rows.length||active(run);
   replay.textContent=replaying?'结束回放':'回放输出';
-  const button=area.querySelector('[data-pi=follow]');
-  button.hidden=!rows.length&&!run.discussion;
-  button.setAttribute('aria-pressed',String(follow));
-  button.textContent=live?(follow?'✓ 跟随最新':'↓ 回到最新'):(follow?'↑ 回到开头':'↓ 查看末尾');
+  followButton(s);
   if(!rows.length&&!replaying){
    if(run.osmu?.pending)s.working.textContent='采集结束后，Agent 将使用可用的统计摘要分析问题。';
    else if(s.ended||s.unavailable){
@@ -105,6 +133,12 @@ export function createIssuePi(options){
   log.scrollTop=top;
  }
  function tool(s,row){
+  const detail=progress(row);
+  if(detail){
+   s.group=null;
+   s.thread.insertAdjacentHTML('beforeend',detail);
+   return;
+  }
   if(!s.group){
    s.thread.insertAdjacentHTML('beforeend',`<details class="iq-tool-group" data-tools="${row.sequence}">
     <summary>${icon(row.tool==='read'?'file':'search')}<span class="iq-tool-caption"></span>${icon('chev')}</summary>
@@ -185,6 +219,17 @@ export function createIssuePi(options){
   }
   syncScroll(s);
  }
+ // When turns arrive after the first SSE batch, keep just one copy in the
+ // DOM. The event cache remains available for tasks without a transcript.
+ function transcript(s,shown){
+  if(s.thread.hidden===shown)return;
+  finishText(s);s.thread.replaceChildren();s.working.textContent='';
+  s.thread.hidden=s.working.hidden=shown;s.group=null;
+  if(!shown){
+   s.version=null;
+   for(const row of s.conversation)append(s,row,false);
+  }
+ }
  function replay(s,start){
   win.clearTimeout(s.playTimer);finishText(s);
   s.replaying=start;
@@ -228,7 +273,8 @@ export function createIssuePi(options){
   const taskFailure=row.kind==='error'&&!analyzing(s.run);
   if(!taskFailure&&(row.kind!=='stage'||introduction(row))){
    s.conversation.push(row);
-   append(s,row,!s.thread.hidden&&active(s.run)&&analyzing(s.run));
+   if(!s.thread.hidden)append(s,row,active(s.run)&&analyzing(s.run));
+   else if(row.version)s.version=row.version;
   }else s.working.textContent='';
  }
  function complete(s){
@@ -345,9 +391,14 @@ export function createIssuePi(options){
  function stop(){
   if(!current)return;
   const s=current;current=null;discussion.stop();
-  observer.disconnect();disconnect(s);
+  observer.disconnect();resize?.disconnect();disconnect(s);
   win.clearInterval(s.clock);win.clearTimeout(s.playTimer);finishText(s);
  }
+ // Changes to the pane width, composer height or async content can move
+ // the bottom without a stream event. Programmatic scrolling never pauses.
+ const resize=win.ResizeObserver&&new win.ResizeObserver(()=>{
+  if(current)syncScroll(current);
+ });
  const observer=new win.MutationObserver(()=>{
   if(current&&(!current.area.isConnected||!current.area.closest('#ixdialog[open]')))stop();
  });
@@ -356,7 +407,8 @@ export function createIssuePi(options){
   const area=find();
   if(!area||area.dataset.piId!==run.seq)return stop();
   if(current?.run.seq!==run.seq)stop();
-  const s=current??={run,rows:[],conversation:[],after:0,failures:0,follow:active(run),view:initialView(run),wide:false,reveals:new Set()};
+  const s=current??={run,rows:[],conversation:[],after:0,failures:0,follow:true,view:initialView(run),wide:false,reveals:new Set(),
+   setFollow:value=>follow(s,value),transcript:shown=>transcript(s,shown)};
   const turnChanged=run.discussion?.turn!==s.run.discussion?.turn;
   const changed=turnChanged||run.discussion?.canStop!==s.run.discussion?.canStop||run.state!==s.run.state||run.plan?.version!==s.run.plan?.version;
   if(changed&&s.replaying)replay(s,false);
@@ -373,7 +425,6 @@ export function createIssuePi(options){
    disconnect(s);s.failures=0;
    if(!s.conversation.length)s.thread.replaceChildren();
    s.ended=false;s.unavailable=!!s.missing;s.stage='';
-   if(active(run))s.follow=true;
   }
   // Reuse the current thread, including open groups and any partially revealed
   // body, when polling replaces the drawer around it.
@@ -386,6 +437,11 @@ export function createIssuePi(options){
    working:area.querySelector('.iq-pi-working'),log:area.querySelector('.iq-stage-log')});
   area.closest('.iq-review-grid')?.toggleAttribute('data-pi-wide',s.wide);
   discussion.mount(s);evidence(s);stages(s);controls(s);showView(s);
+  if(resize){
+   resize.disconnect();
+   resize.observe(s.box);
+   for(const child of s.box.children)resize.observe(child);
+  }
   win.clearInterval(s.clock);
   if(active(run)&&area.closest('.iq-panel')?.querySelector('[data-pi-elapsed]')){
    elapsed(s);
@@ -398,31 +454,44 @@ export function createIssuePi(options){
  root.addEventListener('toggle',e=>{
   const s=current;
   if(!s||!e.target.matches?.('.iq-tool-group[open]')||!s.thread.contains(e.target))return;
-  s.follow=false;s.top=s.box.scrollTop;controls(s);
+  follow(s,false);
+ },true);
+ function pause(e){
+  const s=current;
+  if(s?.view==='output'&&s.box.contains(e.target)&&(s.follow||s.trackReplay))follow(s,false);
+ }
+ // A wheel at the end of the document (or before it overflows) produces
+ // no scroll event. Record the intent before the next update arrives.
+ root.addEventListener('wheel',e=>{
+  if(e.deltaY&&!e.ctrlKey)pause(e);
+ },{passive:true,capture:true});
+ root.addEventListener('keydown',e=>{
+  if(!e.defaultPrevented&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key)&&e.target===current?.box)pause(e);
+ });
+ root.addEventListener('pointerdown',e=>{
+  if(e.target===current?.box&&e.clientX>=current.box.getBoundingClientRect().right-14)pause(e);
  },true);
  root.addEventListener('scroll',e=>{
   const s=current;
   if(!s||e.target!==s.box||!s.box.clientHeight)return;
-  s.top=s.box.scrollTop;
-  if(s.follow&&s.box.scrollHeight-s.box.clientHeight-s.top>4){s.follow=false;controls(s)}
+  const top=s.box.scrollTop;
+  // Also catch a scrollbar drag or keyboard scroll that started outside
+  // the log. A reflow at the same position isn't a request to pause.
+  if(s.follow&&top<s.top&&s.box.scrollHeight-s.box.clientHeight-top>4)follow(s,false);
+  s.top=top;
  },true);
  root.addEventListener('click',e=>{
   const button=e.target.closest('#ixdialog .iq-panel [data-pi],#ixdialog [data-cd=open]'),s=current;
   if(!button||!s||s.area!==find())return;
-  const key=button.dataset.pi,{area,box}=s;
+  const key=button.dataset.pi,{area}=s;
   if(button.dataset.cd==='open'){
-   s.view='output';s.follow=true;
+   s.view='output';follow(s,true);
    discussion.view(s);showView(s);controls(s);
    area.scrollIntoView?.({block:'nearest'});
    discussion.focus(s);
    return;
   }
-  if(key==='follow'){
-   s.follow=!s.follow;
-   if(s.follow)syncScroll(s);
-   else if((!active(s.run)||!analyzing(s.run))&&!s.replaying)box.scrollTop=0;
-   controls(s);return;
-  }
+  if(key==='follow')return follow(s,true);
   if(key==='replay'){
    if(!active(s.run)&&s.ended&&s.conversation.length)replay(s,!s.replaying);
    return;
@@ -431,12 +500,7 @@ export function createIssuePi(options){
   if(key==='expand'||key==='zoom'||key==='back'){
    s.wide=key==='zoom'||key==='expand'&&!s.wide;
    if(key==='zoom')s.view='output';
-   if(s.wide){
-    s.previousTop=scroll.scrollTop;
-    s.previousOutput={top:box.scrollTop,follow:s.follow};
-    // Keep an ongoing conversation at the same place in either layout.
-    if(s.view==='output'&&!s.run.discussion?.canSend){s.follow=false;s.top=0;}
-   }else if(s.previousOutput)Object.assign(s,s.previousOutput);
+   if(s.wide)s.previousTop=scroll.scrollTop;
    controls(s);
    grid.toggleAttribute('data-pi-wide',s.wide);
    scroll.scrollTop=s.wide?0:s.previousTop||0;

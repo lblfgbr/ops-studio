@@ -117,3 +117,17 @@
  .ix #ixdialog .cd-composer{padding-block:5px}
  .ix #ixdialog .cd-box textarea{height:33px}
 }
+
+/* Keep live progress and the jump action outside the scrolling transcript. */
+.ix #ixdialog .iq-activity .iq-output{overflow-anchor:none}
+.ix #ixdialog .iq-activity:has(.cd-composer) .iq-output-tools{min-height:32px}
+.ix #ixdialog .iq-output-tools [data-pi=follow][aria-pressed=false]{color:var(--iq-green);font-weight:650;background:var(--iq-tint);border-radius:6px;padding:5px 10px}
+.ix #ixdialog .cd-events li.cd-activity{display:block}
+.ix #ixdialog .cd-events li.cd-activity:before{display:none}
+.ix #ixdialog .iq-activity .iq-fact{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:2px 9px;align-items:center;font-size:13px;line-height:1.6;color:var(--iq-dim)}
+.ix #ixdialog .iq-fact .kc-icon{width:15px;height:15px;color:var(--iq-dim)}
+.ix #ixdialog .iq-activity .iq-fact b{font-size:13px;font-weight:600}
+.ix #ixdialog .iq-activity .iq-fact p{grid-area:2/2/3/4;margin:0;color:var(--iq-dim);font-size:13px}
+.ix #ixdialog .iq-activity .iq-finding{border-left:3px solid var(--iq-green);background:var(--iq-tint);padding:10px 14px;border-radius:0 8px 8px 0}
+.ix #ixdialog .iq-activity .iq-finding b{color:var(--iq-green);font-size:13px;font-weight:650}
+.ix #ixdialog .iq-activity .iq-finding p{margin:3px 0 0;color:var(--iq-ink);font-size:14px;line-height:1.7}

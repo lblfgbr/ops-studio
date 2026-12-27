@@ -83,7 +83,7 @@ async function fixture(t:TestContext,scenario:'java'|'translation'='java',source
    analyses.push(cwd);
    assert.ok(input);
    prompts.push(input);
-   assert.ok(args.includes('read,grep,find,ls'));
+   assert.deepEqual(args.slice(-2),['--tools','read,grep,find,ls,report_progress']);
    for(const name of repositories){
     assert.ok(input.includes(name));
     assert.equal(await readFile(join(cwd,name,src),'utf8'),original);

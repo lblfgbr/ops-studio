@@ -332,3 +332,40 @@ test('Agent 历史任务只映射平台状态和诊断，保留工具标识、�
  assert.match(stream,/Agent 开始只读分析/);assert.match(stream,/Pi 模块依赖 api\/pi 和 Pi\.java/);
  assert.deepEqual(store.getRecord('issue-fix',seq),original);
 });
+
+test('阶段发现只展示已成功读取的行和经校验的事实，拒绝越界、敏感、重复和未完成的报告',()=>{
+ const {send,events,finish}=fixture();
+ const read={toolName:'read',toolCallId:'read-1'};
+ const report={toolName:'report_progress',toolCallId:'report-1'};
+ const fact={file:'Panel.vue',line:84,summary:'页面将选中的 100 个网元合并为一次请求。'};
+ const publish=(args:unknown,isError=false)=>{
+  send({...report,type:'tool_execution_start',args});
+  send({...report,type:'tool_execution_end',isError,result:{content:'private-detail'}});
+ };
+ send({...read,type:'tool_execution_start',args:{path:'src/Panel.vue',offset:83,limit:100}});
+ publish(fact);
+ send({...read,type:'tool_execution_end',isError:false,result:{content:[{type:'text',text:'private-line\nprivate-line'}]}});
+ send({type:'turn_start'});
+ for(const extra of [{file:'Other.java'},{file:'src/Panel.vue'},{line:82},{line:85},{line:'84'},{raw:'private'},
+  {summary:'正在检查 token'},{summary:'测试账号为张三'}, {summary:'输出一段代码\n第二行'},{summary:'密钥用于此请求。'},
+  {summary:'访问 https://example.test'},{summary:'地址是 127.0.0.1'},{summary:'手机号为13812345678'},
+  {summary:'用户验 证 码为 1234。'},{summary:'检索词是用户信息。'},{summary:'当前用户为 138 0000 0000。'}])publish({...fact,...extra});
+ publish(fact,true);
+ send({...report,type:'tool_execution_end',isError:false});
+ send({...report,type:'tool_execution_start',args:fact});
+ send({type:'auto_retry_start'});
+ send({...report,type:'tool_execution_end',isError:false});
+ assert.equal(events.length,2);
+ publish(fact);
+ publish(fact);
+ assert.deepEqual(events.slice(2),[{kind:'tool',tool:'report_progress',title:'阶段发现 · Panel.vue:84',body:fact.summary}]);
+ for(let i=1;i<=6;i++)publish({...fact,summary:'该批次最多请求 '+i+' 个网元。'});
+ assert.equal(events.length,7);
+ assert.equal(finish(),'');
+ send({type:'agent_start'});
+ publish(fact);
+ assert.equal(events.length,7);
+ send({type:'message_end',message:assistant});
+ assert.equal(finish(),plan);
+ assert.doesNotMatch(JSON.stringify(events),/private|src|token|密码|张三|13812345678/);
+});
