@@ -8,7 +8,7 @@ const stoppable=r=>editable(r)&&r.discussion.canStop&&['排队中','分析中'].
 const validTurn=t=>Number.isSafeInteger(t?.id)&&t.id>=0&&Object.hasOwn(statuses,t.status)&&
  Number.isSafeInteger(t.start)&&t.start>=0&&(t.end==null||Number.isSafeInteger(t.end));
 
-export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,refreshDiscussion,designs}){
+export function createIssueDiscussion({root,esc,icon,progress,request,submitDiscussion,refreshDiscussion,designs}){
  const win=root.ownerDocument.defaultView,drafts=new Map();
  let current;
  const connected=c=>current===c&&c.s.area.isConnected&&c.s.area.closest('#ixdialog[open]');
@@ -16,21 +16,29 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   return c.s.rows.filter(event=>event.sequence>=turn.start&&(turn.end==null||event.sequence<=turn.end));
  }
  function line(event,pending){
+  const detail=progress(event);
+  if(detail)return '<li class="cd-activity">'+detail+'</li>';
   const error=event.kind==='error';
   const state=error?' class="cd-error"':pending?' class="cd-live" role="status"':'';
   return `<li${state}><span>${error?icon('alert'):pending?'':icon('check')}</span>
-   <div><b>${esc(event.title)}</b>${event.body?'<p>'+esc(event.body)+'</p>':''}</div></li>`;
+   <div><b>${esc(event.kind==='text'?event.body||event.title:event.title)}</b>${event.kind!=='text'&&event.body?'<p>'+esc(event.body)+'</p>':''}</div></li>`;
+ }
+ // Text events describe the current operation. Its completed record
+ // replaces that status in live updates, history and replay alike.
+ function visible(events,live){
+  return events.filter((e,i)=>e.kind!=='text'||live&&i===events.length-1);
  }
  function lines(events,live){
-  return '<ol>'+events.map((e,i)=>line(e,live&&i===events.length-1)).join('')+'</ol>';
+  return '<ol>'+visible(events,live).map(e=>line(e,e.kind==='text')).join('')+'</ol>';
  }
  function duration(turn){
   const elapsed=Date.parse(turn.endedAt)-Date.parse(turn.startedAt);
   return Number.isFinite(elapsed)&&elapsed>=0?' · '+Math.round(elapsed/1000)+' 秒':'';
  }
- function traceCount(s,turn,count){
+ function traceCount(s,turn,events){
+  const count=visible(events,turn.status==='running').length;
   const through=Math.min(s.after,turn.end??s.after);
-  const partial=count<through-turn.start+1;
+  const partial=events.length<through-turn.start+1;
   return (partial?'仅保留最近的记录'+(count?' · '+count+' 步':''):count+' 步')+duration(turn);
  }
  function trace(c,turn,last){
@@ -42,7 +50,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   const draft=turn.status==='failed'&&!!turn.reply;
   return `<section class="cd-trace" data-trace="${turn.id}" data-status="${draft?'draft':turn.status}">
    <details ${last?'open':''} data-trace-body>
-    <summary>${icon('spark')}<b>${draft?'分析过程':statuses[turn.status]}</b><small>${traceCount(c.s,turn,events.length)}</small>${icon('chev')}</summary>
+    <summary>${icon('spark')}<b>${draft?'分析过程':statuses[turn.status]}</b><small>${traceCount(c.s,turn,events)}</small>${icon('chev')}</summary>
     <div class="cd-events" aria-live="polite">${lines(events,live)}</div>
     ${stopped?'<p class="cd-interrupted">本轮已结束，未生成新方案。</p>':''}
    </details>
@@ -60,6 +68,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
  function endReplay(c){
   if(!c.playing)return;
   const {button,output,events,timer}=c.playing;
+  c.s.trackReplay=false;
   win.clearTimeout(timer);c.playing=null;
   output.innerHTML=lines(events,false);
   button.textContent='回放过程';delete button.dataset.playing;
@@ -73,7 +82,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   if(wasPlaying)return;
   const output=card.querySelector('.cd-events'),events=traceRows(c,turn);
   if(!events.length)return;
-  c.s.follow=false;
+  c.s.setFollow(false);c.s.trackReplay=true;
   card.querySelector('details').open=true;
   button.dataset.playing='true';button.textContent='结束回放';
   const replay=c.playing={button,output,events};
@@ -81,8 +90,10 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   let index=0;
   function next(){
    if(!connected(c)||!button.isConnected||index===events.length)return endReplay(c);
-   output.firstElementChild.insertAdjacentHTML('beforeend',line(events[index++]));
-   output.lastElementChild.lastElementChild?.scrollIntoView?.({block:'nearest'});
+   const event=events[index++];
+   if(output.firstElementChild.lastElementChild?.classList.contains('cd-live'))output.firstElementChild.lastElementChild.remove();
+   output.firstElementChild.insertAdjacentHTML('beforeend',line(event,event.kind==='text'));
+   if(c.s.trackReplay)output.lastElementChild.lastElementChild?.scrollIntoView?.({block:'nearest'});
    replay.timer=win.setTimeout(next,900);
   }
   next();
@@ -110,9 +121,9 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    if(key&&expanded.has(key))el.open=expanded.get(key);
   }
   designs?.mount(transcript,s.run.seq,()=>{if(s.follow)s.box.scrollTop=s.box.scrollHeight});
-  s.thread.hidden=s.working.hidden=!!turns.length;
+  s.transcript(!!turns.length);
   transcript.hidden=!transcript.firstElementChild;
-  if(s.follow||c.readError)s.box.scrollTop=s.box.scrollHeight;
+  if(s.view==='output')s.box.scrollTop=s.follow?s.box.scrollHeight:s.top||0;
  }
  function receive(s,row){
   const c=current;
@@ -128,15 +139,10 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   const playing=button&&c.playing?.button===button;
   if(playing)c.playing.events.push(row);
   else{
-   const last=list.lastElementChild;
-   if(last?.classList.contains('cd-live')){
-    last.classList.remove('cd-live');last.removeAttribute('role');
-    last.firstElementChild.innerHTML=icon('check');
-   }
-   list.insertAdjacentHTML('beforeend',line(row,turn.status==='running'));
+   if(list.lastElementChild?.classList.contains('cd-live'))list.lastElementChild.remove();
+   if(row.kind!=='text'||turn.status==='running')list.insertAdjacentHTML('beforeend',line(row,row.kind==='text'));
   }
-  const count=playing?c.playing.events.length:list.childElementCount;
-  card.querySelector('small').textContent=traceCount(s,turn,count);
+  card.querySelector('small').textContent=traceCount(s,turn,traceRows(c,turn));
   if(s.follow)s.box.scrollTop=s.box.scrollHeight;
  }
  function controls(c){
@@ -185,7 +191,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   render(c);controls(c);
  }
  function mount(s){
-  if(!s.run.discussion){stop();s.thread.hidden=s.working.hidden=false;return}
+  if(!s.run.discussion){stop();s.transcript(false);return}
   if(current?.s!==s){
    stop();
    const doc=root.ownerDocument,composer=doc.createElement('div'),transcript=doc.createElement('div');
@@ -195,7 +201,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    transcript.addEventListener('click',e=>{
     const summary=e.target.closest('.sd-full:not([open])>summary');
     if(!summary)return;
-    s.follow=false;
+    s.setFollow(false);
     summary.scrollIntoView?.({block:'nearest'});
    });
    composer.className='cd-composer';
@@ -223,7 +229,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   }
   const c=current;
   if(!s.box.contains(c.transcript))s.box.append(c.transcript);
-  if(editable(s.run))s.box.after(c.composer);
+  if(editable(s.run))s.area.querySelector('.iq-output-tools').after(c.composer);
   else c.composer.remove();
   if(c.stamp!==stamp(s.run)){
    c.stamp=stamp(s.run);
@@ -242,7 +248,6 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
    context.before(fold);fold.append(context);
    fold.ontoggle=()=>{c.inputs=fold.open};
   }else if(!s.wide&&history)history.replaceWith(context);
-  s.area.querySelector('.iq-output-tools').hidden=editable(s.run);
   controls(c);
  }
  function focus(s){
@@ -269,8 +274,7 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
     if(!stop&&field.value.trim()===message){
      field.value='';drafts.delete(run.seq);
     }
-    s.follow=true;s.top=0;
-    if(s.wide)s.previousOutput={top:0,follow:true};
+    if(!stop)s.setFollow(true);
    });
   }catch(e){
    if(!connected(c))return;
@@ -292,8 +296,8 @@ export function createIssueDiscussion({root,esc,icon,request,submitDiscussion,re
   if(key==='jump'){
    const trace=[...c.transcript.querySelectorAll('.cd-trace')].at(-1);
    if(!trace)return;
-   s.follow=!!button.dataset.return;
-   if(s.follow){s.box.scrollTop=s.box.scrollHeight;delete button.dataset.return;button.textContent='↑ 本轮过程'}
+   s.setFollow(!!button.dataset.return);
+   if(s.follow)return;
    else{
     trace.querySelector('details').open=true;
     s.box.scrollTop+=trace.getBoundingClientRect().top-s.box.getBoundingClientRect().top-8;

@@ -153,10 +153,11 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
     assert.match(args[extension+1]!,/[\\/]pi-issue-knowledge\.js$/);
     assert.ok(!args.join(' ').includes(token)&&!input?.includes(token));
     if(env?.OPS_ISSUE_STEER==='only'){
-     assert.equal(tools,'read,grep,find,ls');
+     assert.equal(tools,'read,grep,find,ls,report_progress');
+     assert.match(input??'',/report_progress/);
     }else{
      assert.ok(materials?.search);
-     assert.equal(tools,'read,grep,find,ls,experience_search');
+     assert.equal(tools,'read,grep,find,ls,experience_search'+(env?.OPS_ISSUE_STEER?',report_progress':''));
      await materials.search(port,token);
     }
    }else{
@@ -286,7 +287,10 @@ test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点�
   send({type:'message_end',message:{role:'user',content:'private-ticket'}});
   send({type:'tool_execution_start',...call,args:{path:src,offset:1}});
   await gate;
-  send({type:'tool_execution_end',...call,result:{content:'private-output'}});
+  send({type:'tool_execution_end',...call,isError:false,result:{content:[{type:'text',text:'private-output'}]}});
+  const report={toolCallId:'private-report',toolName:'report_progress'};
+  send({type:'tool_execution_start',...report,args:{file:'Demo.java',line:1,summary:'默认值初始化为一，导致结果偏大。'}});
+  send({type:'tool_execution_end',...report,isError:false});
   const text=JSON.stringify({cause:'默认值错误',solution:'使用 2',edits:[{path:src,before:'a=1',after:'a=2'}]});
   send({type:'message_end',message:{role:'assistant',stopReason:'stop',content:[{type:'thinking',thinking:'private-thought'},{type:'text',text}]}});
   line('private-stderr',true);
@@ -318,6 +322,8 @@ test('任务 SSE 在 Pi 返回前推送工具摘要，校验方案后可断点�
  assert.doesNotMatch(stream,/private-|thinking|edits|a=1|a=2|src\/main|w00000001/);
  assert.match(stream,/Agent 开始只读分析/);
  assert.match(stream,/已读取 Demo.java/);
+ assert.match(stream,/阶段发现 · Demo\.java:1/);
+ assert.match(stream,/默认值初始化为一，导致结果偏大。/);
  assert.match(stream,/默认值错误/);assert.match(stream,/使用 2/);
  assert.equal((await wait(seq)).state,'待确认');
  const ids=[...stream.matchAll(/^id: (\d+)$/gm)].map(m=>Number(m[1]));

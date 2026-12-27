@@ -8,7 +8,20 @@ import {createIssuePi} from './issue-pi.js';
 function drawerResize(root){
  const win=root.ownerDocument.defaultView,widths=new Map();
  const minimum=()=>Math.min(480,win.innerWidth);
- let drag=null;
+ let drag=null,splitWidth;
+ function sizeSplit(dialog,width){
+  const handle=dialog.querySelector('.iq-split');
+  if(!handle)return;
+  const grid=handle.parentElement,maximum=Math.max(340,grid.clientWidth-380);
+  // Shrinking the drawer temporarily clamps the left column in CSS. Keep
+  // the user's preferred width for when the drawer is widened again.
+  if(width!=null)splitWidth=Math.round(Math.max(340,Math.min(width,maximum)));
+  if(splitWidth)dialog.style.setProperty('--iq-left',splitWidth+'px');
+  else dialog.style.removeProperty('--iq-left');
+  handle.setAttribute('aria-valuemin','340');
+  handle.setAttribute('aria-valuemax',maximum);
+  handle.setAttribute('aria-valuenow',grid.querySelector('.iq-primary').offsetWidth);
+ }
  function size(dialog,width){
   const edge=dialog?.querySelector('.iq-resize');
   if(!edge)return;
@@ -20,41 +33,68 @@ function drawerResize(root){
   edge.setAttribute('aria-valuemin',minimum());
   edge.setAttribute('aria-valuemax',win.innerWidth);
   edge.setAttribute('aria-valuenow',dialog.offsetWidth);
+  sizeSplit(dialog);
  }
  root.addEventListener('pointerdown',e=>{
-  const edge=e.target.closest('.iq-resize');
+  const edge=e.target.closest('.iq-resize,.iq-split');
   if(!edge||e.button!==0||!e.isPrimary)return;
-  const dialog=edge.closest('dialog');
+  const dialog=edge.closest('dialog'),split=edge.matches('.iq-split');
+  const width=split?edge.parentElement.querySelector('.iq-primary').offsetWidth:dialog.offsetWidth;
   e.preventDefault();
-  drag={dialog,id:e.pointerId,offset:dialog.offsetWidth-e.clientX};
+  drag={dialog,id:e.pointerId,offset:width-e.clientX,resize:split?sizeSplit:size};
   dialog.setPointerCapture(e.pointerId);
-  dialog.classList.add('iq-resizing');
+  dialog.classList.add(split?'iq-splitting':'iq-resizing');
  });
  root.addEventListener('pointermove',e=>{
-  if(drag&&drag.id===e.pointerId)size(drag.dialog,e.clientX+drag.offset);
+  if(drag&&drag.id===e.pointerId)drag.resize(drag.dialog,e.clientX+drag.offset);
  });
  root.addEventListener('lostpointercapture',e=>{
   if(drag&&drag.id===e.pointerId){
-   drag.dialog.classList.remove('iq-resizing');
+   drag.dialog.classList.remove('iq-resizing','iq-splitting');
    drag=null;
   }
  });
  root.addEventListener('dblclick',e=>{
   const dialog=e.target.closest('#ixdialog'),edge=dialog?.querySelector('.iq-resize');
+  // Pointer capture can retarget the double click to the dialog itself.
+  const handle=dialog?.querySelector('.iq-split');
+  if(handle?.offsetWidth){
+   const rect=handle.getBoundingClientRect();
+   if(e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom){
+    splitWidth=undefined;sizeSplit(dialog);return;
+   }
+  }
   if(!edge||Math.abs(e.clientX-dialog.getBoundingClientRect().right)>12)return;
   widths.delete(edge.dataset.drawer);
   size(dialog);
  });
  root.addEventListener('keydown',e=>{
-  const edge=e.target.closest('.iq-resize');
+  const edge=e.target.closest('.iq-resize,.iq-split');
   if(!edge)return;
-  const dialog=edge.closest('dialog'),delta=e.shiftKey?100:24;
-  const values={ArrowLeft:dialog.offsetWidth-delta,ArrowRight:dialog.offsetWidth+delta,Home:minimum(),End:win.innerWidth};
+  const dialog=edge.closest('dialog'),split=edge.matches('.iq-split'),delta=e.shiftKey&&!split?100:24;
+  const width=split?edge.parentElement.querySelector('.iq-primary').offsetWidth:dialog.offsetWidth;
+  const values={ArrowLeft:width-delta,ArrowRight:width+delta,Home:split?340:minimum(),End:split?Infinity:win.innerWidth};
   if(!Object.hasOwn(values,e.key))return;
-  e.preventDefault();size(dialog,values[e.key]);
+  e.preventDefault();
+  if(split)sizeSplit(dialog,values[e.key]);
+  else size(dialog,values[e.key]);
  });
  win.addEventListener('resize',()=>size(root.querySelector('#ixdialog[open]')));
- return size;
+ // Recompute the separator value after returning from expanded output and
+ // when a scrollbar changes the space available to the two columns.
+ const observer=win.ResizeObserver&&new win.ResizeObserver(([entry])=>{
+  const dialog=entry.target.closest('#ixdialog[open]');
+  if(dialog)sizeSplit(dialog);
+ });
+ return dialog=>{
+  observer?.disconnect();
+  size(dialog);
+  const grid=dialog.querySelector('.iq-review-grid');
+  if(grid){
+   observer?.observe(grid);
+   observer?.observe(grid.querySelector('.iq-primary'));
+  }
+ };
 }
 function edge(key){
  return `<div class="iq-resize" data-drawer="${key}" role="separator" tabindex="0" aria-label="拖动调整抽屉宽度" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认宽度"><span></span></div>`;
@@ -194,6 +234,7 @@ export function createIssueDrawer(options){
     <div class="iq-primary">${r.osmu?.pending?logProgress(r,esc):''}${primary}
      ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}
     </div>
+    <div class="iq-split" role="separator" aria-orientation="vertical" aria-label="调整任务信息和 Agent 执行详情宽度" title="拖动分栏，双击恢复默认宽度" tabindex="0"></div>
     ${pi.panel(r)}
     <div class="iq-source"><details class="iq-fold" data-history="inputs"><summary>本次分析输入与资料<small>查看与复制</small></summary>
      ${source}<div ${review?'data-plan-input':'data-fix-input'}></div>

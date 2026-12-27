@@ -90,9 +90,10 @@
 .ix #ixdialog .iq-panel .iq-foot .iq-hint{flex:1 1 200px;font-size:13px}
 .ix #ixdialog .iq-panel .iq-foot button{font-size:13px;min-height:37px;padding:7px 13px}
 .ix #ixdialog .iq-panel .iq-foot .iq-hint.iq-error{color:#aa352a;flex-basis:100%;overflow:auto;max-height:18dvh}
-.ix #ixdialog .iq-review-grid{min-height:100%;display:grid;grid-template-columns:minmax(0,1fr) 40%;grid-template-rows:auto 1fr;align-content:start}
+.ix #ixdialog .iq-review-grid{min-height:100%;display:grid;grid-template-columns:clamp(340px,var(--iq-left,min(40%,460px)),calc(100% - 380px)) minmax(0,1fr);grid-template-rows:auto 1fr;align-content:start}
 .ix #ixdialog .iq-review-grid>*{min-width:0;padding:22px var(--task-pad)}
 .ix #ixdialog .iq-review-grid .iq-primary{padding-bottom:0}
+.ix #ixdialog .iq-review-grid>.iq-split{display:none}
 .ix #ixdialog .ia-report{font-size:13px;line-height:1.6;color:#28483d;background:#f0f8f4;border:1px solid #cce6d9;border-radius:8px;margin:0 0 14px;overflow-wrap:anywhere}
 .ix #ixdialog .ia-report[data-outcome=partial]{color:#805216;background:#fffaee;border-color:#ebdbb6}
 .ix #ixdialog .ia-report[data-outcome=failed]{color:#943928;background:#fff5f2;border-color:#f3d1c9}
@@ -257,7 +258,12 @@
 /* Compact and stacked views use the drawer width, not the viewport. */
 @container iq-drawer (min-width:821px){
  .ix #ixdialog .iq-panel .iq-activity{position:sticky;top:0;align-self:start;height:100cqh}
+ .ix #ixdialog .iq-review-grid:not([data-pi-wide])>.iq-split{grid-area:1/2/3/3;display:grid;place-items:center;justify-self:start;align-self:start;position:sticky;top:0;z-index:3;height:100cqh;padding:0;width:14px;transform:translateX(-50%);cursor:col-resize;touch-action:none;user-select:none;outline:none}
+ .ix #ixdialog .iq-split:before{content:"";height:100%;width:1px;background:var(--iq-stroke);grid-area:1/1}
+ .ix #ixdialog .iq-split:after{content:"";width:8px;height:46px;border:1px solid #afd1c1;border-radius:6px;background:linear-gradient(var(--iq-green),var(--iq-green)) center/2px 20px no-repeat,var(--iq-tint);grid-area:1/1}
+ .ix #ixdialog .iq-split:is(:hover,:focus-visible):before,.ix #ixdialog.iq-splitting .iq-split:before{background:var(--iq-green);width:2px}
 }
+.ix #ixdialog.iq-splitting{cursor:col-resize;user-select:none}
 .ix #ixdialog .iq-status time{margin-left:auto;font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
 .ix #ixdialog .iq-panel .iq-nav{gap:8px}
 @media(max-height:860px){

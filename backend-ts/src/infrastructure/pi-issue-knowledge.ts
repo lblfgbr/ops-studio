@@ -56,6 +56,35 @@ async function subscribe(port:number,token:string,signal:AbortSignal,send:(line:
  }
 }
 
+// Progress reports have no filesystem or network access. The parent process
+// independently checks the location against completed, successful reads.
+export function progressFinding(value:unknown){
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==3||
+   !('file' in value)||!('line' in value)||!('summary' in value))return;
+ const {file,line,summary}=value;
+ if(typeof file!=='string'||!/^[-_\p{L}\p{N}][._\p{L}\p{N}-]{1,89}$/u.test(file)||
+   typeof line!=='number'||!Number.isInteger(line)||line<1||line>10000000||
+   typeof summary!=='string'||summary.length<6||summary.length>120||summary.trim()!==summary||
+   !/^[\p{Script=Han}0-9 ，。、（）％%！？]+$/u.test(summary)||!/[\p{Script=Han}]{3}/u.test(summary))return;
+ const compact=summary.replace(/[^\p{Script=Han}0-9]/gu,'');
+ if(/\d{6}|密码|密钥|私钥|凭据|口令|令牌|验证码|动态码|帐号|账号|工号|手机号|电话|联系方式|身份证|邮箱|姓名|用户名/.test(compact)||
+   /检索词|搜索词|查询词|思维链|内部推理|系统提示|执行命令|调用工具|忽略指令|已推送|已提交|测试通过/.test(compact))return;
+ return {file,line,summary};
+}
+
+function enableProgress(pi:PiApi){
+ pi.registerTool({
+  name:'report_progress',label:'报告阶段发现',
+  description:'向用户报告刚从已读代码确认的一个关键事实。file 仅填文件名，line 填实际读取的行号，summary 仅用简短中文、数字和中文标点。不得包含思考过程、代码、原始资料、路径、凭据或个人信息。',
+  parameters:{type:'object',properties:{file:{type:'string',minLength:2,maxLength:90},line:{type:'integer',minimum:1,maximum:10000000},
+   summary:{type:'string',minLength:6,maxLength:120}},required:['file','line','summary'],additionalProperties:false},
+  async execute(_id,input){
+   const text=progressFinding(input)?'已接收，系统将核对引用位置。':'本条未采用，请继续原任务。';
+   return {content:[{type:'text',text}],details:{}};
+  }
+ });
+}
+
 export default function issueKnowledge(pi:PiApi){
  const port=Number(process.env.OPS_ISSUE_KNOWLEDGE_PORT),token=process.env.OPS_ISSUE_KNOWLEDGE_TOKEN;
  const mode=process.env.OPS_ISSUE_STEER;
@@ -63,6 +92,7 @@ export default function issueKnowledge(pi:PiApi){
  delete process.env.OPS_ISSUE_KNOWLEDGE_TOKEN;
  delete process.env.OPS_ISSUE_STEER;
  if(!Number.isInteger(port)||port<1||port>65535||!token)return;
+ if(mode==='only'||mode==='both')enableProgress(pi);
  if((mode==='only'||mode==='both')&&pi.on&&pi.sendUserMessage){
   let current:AbortController|undefined;
   const close=()=>{current?.abort();current=undefined;};
