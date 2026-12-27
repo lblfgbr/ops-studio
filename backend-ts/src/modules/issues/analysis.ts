@@ -384,8 +384,12 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   const selection=z.object({environmentId:z.number().int().positive(),start:z.string(),end:z.string()}).strict();
   app.post(path+'/osmu',async(req,reply)=>{
    const {selection:range,autoCollect,...item}=request.extend({selection,autoCollect:z.literal(true).optional()}).parse(req.body);
-   const {services,key}=checked(item,autoCollect?range.environmentId:undefined);
-   const job=osmu.start({...range,services},key);
+   const autoEnvironment=autoCollect?range.environmentId:undefined;
+   const {services,key}=checked(item,autoEnvironment);
+   const job=osmu.start({...range,services},key,()=>{
+    const fresh=checked(item,autoEnvironment);
+    return fresh.key===key&&fresh.services.length===services.length&&services.every((name,i)=>fresh.services[i]===name);
+   });
    return reply.code(202).header('Cache-Control','no-store').send({job});
   });
   app.post(path+'/osmu/summary',async(req,reply)=>{

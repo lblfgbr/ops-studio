@@ -17,12 +17,12 @@ const items=z.array(z.object({id:z.string(),status:z.string(),closed:z.boolean()
 const list=z.object({todos:todo.nullable(),items});
 const fetched=z.object({items,errors:z.array(z.object({id:z.string()}))});
 
-async function fixture(t:TestContext){
- const directory=await mkdtemp(join(tmpdir(),'ops-issue-todos-'));
+async function fixture(t:TestContext,inMemory=false){
+ const directory=inMemory?undefined:await mkdtemp(join(tmpdir(),'ops-issue-todos-'));
  const source={mine:new Set<string>(),listed:new Map<string,ReturnType<typeof ticket>>(),
   tickets:new Map([manual,assigned].map(id=>[id,ticket(id)])),offline:false,connections:0};
  const start=async()=>{
-  const store=new TaskStore(join(directory,'state.sqlite')),app=Fastify();
+  const store=new TaskStore(directory?join(directory,'state.sqlite'):':memory:'),app=Fastify();
   issueRoutes(app,store,async()=>async(method,params)=>{
    if(method==='initialize'){source.connections++;return {};}
    if(source.offline)throw Error();
@@ -44,7 +44,7 @@ async function fixture(t:TestContext){
    stop:async()=>{await app.close();store.close();}};
  };
  let current=await start();
- t.after(async()=>{await current.stop();await rm(directory,{recursive:true,force:true});});
+ t.after(async()=>{await current.stop();if(directory)await rm(directory,{recursive:true,force:true});});
  async function ignore(ids:string[],ignored:boolean){
   const before=source.connections;
   const result=await current.post('/ignore',{ids,ignored});
@@ -100,6 +100,92 @@ test('重新抓取既不误加历史单，也不清除已手动加入的单；�
  assert.deepEqual((await service.read()).todos?.ids,[]);
  source.mine.add(assigned);await service.sync();source.mine.clear();
  assert.deepEqual((await service.sync()).ids,[]);
+});
+
+test('已处理单删仅清除本地单据、校正和手动复盘经验，保留历史解决任务与知识中心自动草稿',async t=>{
+ const {service,source}=await fixture(t,true),{app,store}=service;
+ source.tickets.set(manual,ticket(manual,'已关闭'));
+ await service.fetch([manual,assigned]);
+ assert.ok((await service.read()).items.find(item=>item.id===manual)?.closed);
+ const connections=source.connections;
+ const tracking=store.getRecord<Record<string,unknown>>('issue-experience',manual);
+ assert.ok(tracking);
+ const draft={...tracking,rev:1,group:'draft',label:'待确认',checked:Date.now()};
+ const run={seq:'aaaaaaaaaaaa',id:manual,state:'已合入',repo:'Demo',branch:'main',created:new Date().toISOString()};
+ store.putRecord('issue-experience',manual,draft);
+ store.putRecord('issue-fix',run.seq,run);
+ store.putRecord('issue-corrections',manual,['已校正']);
+ store.putRecord('issue-retrospective',manual,{id:manual});
+ store.putRecord('issue-retrospective-experience',manual,{id:manual});
+ const remove=()=>app.inject({method:'DELETE',url:api+'/'+manual+'?scope=closed'});
+ const result=await remove();
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json(),{id:manual});
+ assert.equal((await remove()).statusCode,404);
+ for(const domain of ['issue-data','issue-corrections','issue-retrospective','issue-retrospective-experience']){
+  assert.equal(store.getRecord(domain,manual),undefined,domain);
+ }
+ assert.deepEqual(store.getRecord('issue-experience',manual),draft);
+ assert.deepEqual(store.getRecord('issue-fix',run.seq),run);
+ const after=await service.read();
+ assert.deepEqual(after.items.map(item=>item.id),[assigned]);
+ assert.deepEqual(after.todos?.ids,[assigned]);
+ assert.equal(source.connections,connections);
+});
+
+test('已处理批删仅移除勾选单及其跟踪记录，重复单号去重，缺号时整批保留',async t=>{
+ const {service,source}=await fixture(t,true),other='DTS10004';
+ source.tickets.set(manual,ticket(manual,'关闭'));
+ source.tickets.set(assigned,ticket(assigned,'已关闭'));
+ source.tickets.set(other,ticket(other,'已关闭'));
+ await service.fetch([manual,assigned,other]);
+ const before=await service.read(),connections=source.connections;
+ assert.equal(before.items.length,3);
+ assert.ok(before.items.every(item=>item.closed));
+ const remove=(ids:string[])=>service.post('/remove?scope=closed',{ids});
+ assert.equal((await remove([manual,missing,assigned])).statusCode,404);
+ assert.deepEqual(await service.read(),before);
+ const result=await remove([assigned,manual,assigned]);
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json(),{ids:[assigned,manual]});
+ assert.deepEqual((await service.read()).items,before.items.filter(item=>item.id===other));
+ for(const id of [assigned,manual])assert.equal(service.store.getRecord('issue-experience',id),undefined);
+ assert.ok(service.store.getRecord('issue-experience',other));
+ assert.equal(source.connections,connections);
+});
+
+test('已处理单据在确认期间重新打开、被忽略或有未结束的解决任务时，单删和批删均返回 409，整批不变',async t=>{
+ const {service,source,ignore}=await fixture(t,true);
+ for(const id of [manual,assigned])source.tickets.set(id,ticket(id,'已关闭'));
+ await service.fetch([manual,assigned]);
+ const protect=async(reason:string)=>{
+  const before=await service.read(),connections=source.connections;
+  const single=await service.app.inject({method:'DELETE',url:api+'/'+assigned+'?scope=closed'});
+  assert.equal(single.statusCode,409,reason);
+  const batch=await service.post('/remove?scope=closed',{ids:[manual,assigned]});
+  assert.equal(batch.statusCode,409,reason);
+  assert.deepEqual(await service.read(),before,reason);
+  assert.equal(source.connections,connections);
+ };
+ source.tickets.set(assigned,ticket(assigned));
+ await service.fetch([assigned],true);
+ await protect('重新打开');
+ source.tickets.set(assigned,ticket(assigned,'已关闭'));
+ await service.fetch([assigned],true);
+ await ignore([assigned],true);
+ await protect('已忽略');
+ await ignore([assigned],false);
+ const run={seq:'aaaaaaaaaaaa',id:assigned,repo:'Demo',branch:'main',created:new Date().toISOString()};
+ for(const state of ['排队中','分析中','执行中','待确认','已暂缓','等待补充','待核对']){
+  service.store.putRecord('issue-fix',run.seq,{...run,state});
+  await protect(state);
+ }
+ const failed={...run,state:'失败',diagnostic:{code:'MR_SETUP_FAILED'},step:4,iid:'1',url:'https://git.example/demo/-/merge_requests/1'};
+ service.store.putRecord('issue-fix',run.seq,failed);
+ await protect('MR 配置仍待恢复');
+ service.store.putRecord('issue-fix',run.seq,{...failed,superseded:true});
+ assert.equal((await service.post('/remove?scope=closed',{ids:[manual,assigned]})).statusCode,200);
+ assert.deepEqual((await service.read()).items,[]);
 });
 
 test('待处理仅保留开发人员修改节点，其他状态不改变原有关闭和撤销判断',async t=>{

@@ -280,8 +280,14 @@
  .ix :is(.iv-triage,.ir-table) .iv-code .ixpick{margin-right:3px}
  .ix .iv-triage .iv-tag{padding-inline:6px;gap:4px}
 }
+.ix .iv-triage .iv-closed-all{display:none}
 @container (max-width:914px){
  .ix .iv-triage table thead{display:none}
+ .ix .iv-triage table thead:has(.iv-closed-all),.ix .iv-triage thead:has(.iv-closed-all) :is(tr,th:first-child){display:block;width:100%}
+ .ix .iv-closed .iv-triage tbody tr.ixselected{background:#eef8f4}
+ .ix .iv-closed .iv-triage tbody tr.ixselected:hover{background:#e6f5ef}
+ .ix .iv-triage thead:has(.iv-closed-all) :is(th:not(:first-child),.iv-closed-code){display:none}
+ .ix .iv-triage th .iv-closed-all{display:inline;cursor:pointer}
  .ix .iv-triage :is(table,tbody){display:block;width:100%}
  .ix .iv-triage table tbody tr{display:grid;align-items:center;gap:7px;padding:12px;border-top:1px solid var(--kc-line);
   grid-template-columns:166px minmax(0,1fr) minmax(0,1fr) 149px 94px;

@@ -11,6 +11,8 @@ import {zipSync} from 'fflate';
 import {FileLogs,type LogSink} from '../src/infrastructure/file-logs.js';
 import {SshOperations} from '../src/infrastructure/ssh.js';
 import {environmentInput, EnvironmentService} from '../src/modules/environment/environment.js';
+import {analysisRoutes} from '../src/modules/issues/analysis.js';
+import {issueRoutes} from '../src/modules/issues/issues.js';
 import {maxArchiveBytes, type Collector} from '../src/modules/osmu/browser.js';
 import {osmuRoutes, type Job} from '../src/modules/osmu/jobs.js';
 import {TaskStore} from '../src/platform/store.js';
@@ -93,7 +95,146 @@ test('容器运维和问题单均使用无人值守采集，接口不接受或�
   }
 });
 
-test('后台任务按序去重，不过滤 js，授权中禁止重复启动，跳过、失败与下载分开记录',async t=>{
+test('容器和问题单共享两个采集名额，按提交顺序补位，队首失败也会释放名额',async t=>{
+  const started:string[]=[],release=new Map<string,()=>void>();
+  let peak=0;
+  const {app,jobs,store,environments}=await fixture(t,async({services,signal,update})=>{
+    const service=services[0]!;
+    started.push(service);
+    update(0,'running','采集中');
+    await new Promise<void>(resolve=>{
+      release.set(service,resolve);
+      peak=Math.max(peak,release.size);
+      signal.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    release.delete(service);
+    if(service==='container-b')throw Error('模拟采集失败');
+    update(0,'skipped','无日志');
+  });
+  app.decorate('osmu',jobs);
+  analysisRoutes(app,store,()=>({
+    title:'采集测试',dependencies:[{name:'issue-a'},{name:'issue-b'}],
+    environmentLink:{state:'matched',match:'手动关联',id:1,type:'CONTAINER',name:config.name}
+  }),new AbortController().signal,{logs:undefined});
+  async function container(service:string,environmentId=input.environmentId){
+    const response=await app.inject({method:'POST',url:jobsUrl,payload:{...input,environmentId,services:[service]}});
+    assert.equal(response.statusCode,202,response.body);
+    return response.json<Job>();
+  }
+  async function issue(id:string,service:string){
+    const {environmentId,start,end}=input;
+    const response=await app.inject({method:'POST',url:'/api/issues/analysis/osmu',payload:{
+      id,branch:'main',repositories:[service],repositoryScope:'single',materials:{services:[]},
+      selection:{environmentId,start,end},autoCollect:true
+    }});
+    assert.equal(response.statusCode,202,response.body);
+    return response.json<{job:Job}>().job;
+  }
+  const other=environments.create(environmentInput.parse({...config,name:'另一容器',managementPlaneUrl:'https://other.test'}));
+  const first=await container('container-a'),second=await issue('DTS00001','issue-a');
+  const third=await container('container-b'),fourth=await issue('DTS00002','issue-b');
+  const batch=[first,second,third,fourth,await container('container-c',other.id)];
+  const states=()=>batch.map(job=>jobs.read(job.id).status);
+  assert.ok(batch.every(job=>job.status==='queued'));
+  assert.deepEqual(started,['container-a','issue-a']);
+  assert.deepEqual(states(),['running','running','queued','queued','queued']);
+  for(const {id} of batch){
+    assert.equal((await app.inject({method:'DELETE',url:jobsUrl+'/'+id})).statusCode,409);
+  }
+  // 先结束第二个任务，不能等首个任务结束才开始补位。
+  release.get('issue-a')!();
+  await t.waitFor(()=>assert.deepEqual(states(),['running','finished','running','queued','queued']));
+  assert.deepEqual(started,['container-a','issue-a','container-b']);
+  release.get('container-b')!();
+  await t.waitFor(()=>assert.deepEqual(states(),['running','finished','finished','running','queued']));
+  assert.equal(jobs.read(third.id).items[0]?.state,'failed');
+  release.get('container-a')!();
+  await t.waitFor(()=>assert.deepEqual(states(),['finished','finished','finished','running','running']));
+  release.get('issue-b')!();
+  release.get('container-c')!();
+  await Promise.all(batch.map(job=>finished(jobs,job.id)));
+  assert.equal(peak,2);
+  assert.deepEqual(started,['container-a','issue-a','container-b','issue-b','container-c']);
+  assert.doesNotMatch(JSON.stringify(store.records('osmu-job')),secrets);
+});
+
+test('DTS 同步期间队首问题单等待核对，抓取结束后即使同步失败也按序继续',async t=>{
+  const started:string[]=[];
+  const {jobs,app,store}=await fixture(t,async({services,update})=>{
+    started.push(services[0]!);
+    update(0,'skipped','无日志');
+  });
+  let release!:()=>void,fetching=false;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  app.decorate('osmu',jobs);
+  issueRoutes(app,store,async()=>{
+    fetching=true;
+    await gate;
+    fetching=false;
+    throw Error('模拟 DTS 不可用');
+  });
+  const pending=app.inject({method:'POST',url:'/api/issues/sync'}).then(response=>response.statusCode);
+  try{
+    await t.waitFor(()=>assert.ok(fetching));
+    const first=jobs.start({...input,services:['issue']},'private-scope',()=>!fetching);
+    const second=jobs.start({...input,services:['other']});
+    await delay(0);
+    assert.deepEqual([first,second].map(job=>jobs.read(job.id).status),['queued','queued']);
+    release();
+    assert.equal(await pending,424);
+    await Promise.all([finished(jobs,first.id),finished(jobs,second.id)]);
+    assert.deepEqual(started,['issue','other']);
+  }finally{release();await pending;}
+});
+
+test('出队时拒绝已换管理面、账号或已删除的环境，继续用轮换后的密码执行下一项',async t=>{
+  const started:string[]=[],release:(()=>void)[]=[],events:unknown[]=[];
+  let rotated=false;
+  const {jobs,environments,store}=await fixture(t,async({services,signal,update,password})=>{
+    const service=services[0]!;
+    started.push(service);
+    if(service.startsWith('hold-'))await new Promise<void>(resolve=>{
+      release.push(resolve);
+      signal.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    if(service==='rotate')rotated=password==='rotated-secret';
+    update(0,'skipped','无日志');
+  },{task:(_category,_id,event)=>events.push(event)});
+  const first=jobs.start({...input,services:['hold-a']}),second=jobs.start({...input,services:['hold-b']});
+  await t.waitFor(()=>assert.equal(release.length,2));
+  function enqueue(name:string){
+    const env=environments.create(environmentInput.parse({...config,name}));
+    return jobs.start({...input,environmentId:env.id,services:[name]});
+  }
+  function change(job:Job,fields:Partial<typeof config>){
+    const {id,version,name}=environments.get(job.environmentId);
+    environments.update(id,environmentInput.parse({...config,name,version,...fields}));
+  }
+  const moved=enqueue('move'),renamed=enqueue('account'),removed=enqueue('remove'),next=enqueue('rotate');
+  const invalid=[moved,renamed,removed];
+  change(moved,{managementPlaneUrl:'https://login.test'});
+  change(renamed,{managementPlaneUser:'changed-secret'});
+  environments.delete(removed.environmentId);
+  change(next,{managementPlanePassword:'rotated-secret'});
+  for(const job of [...invalid,next])assert.equal(jobs.read(job.id).status,'queued');
+  assert.doesNotMatch(JSON.stringify(store.records('osmu-job')),secrets);
+  release[0]!();
+  assert.equal((await finished(jobs,next.id)).items[0]?.state,'skipped');
+  assert.deepEqual(started,['hold-a','hold-b','rotate']);
+  assert.equal(rotated,true);
+  assert.equal(jobs.read(second.id).status,'running');
+  for(const job of invalid){
+    const result=jobs.read(job.id);
+    assert.equal(result.status,'finished');
+    assert.equal(result.items[0]?.state,'failed');
+    assert.match(result.items[0]?.message??'',/环境/);
+  }
+  release[1]!();
+  await Promise.all([finished(jobs,first.id),finished(jobs,second.id)]);
+  assert.doesNotMatch(JSON.stringify([store.records('osmu-job'),events]),secrets);
+});
+
+test('后台任务按序去重，不过滤 js，授权中禁止删除，跳过、失败与下载分开记录',async t=>{
   let resume=()=>{},received:Parameters<Collector>[0]|undefined;
   const {app,jobs,store}=await fixture(t,async options=>{
     received=options;
@@ -117,7 +258,6 @@ test('后台任务按序去重，不过滤 js，授权中禁止重复启动，�
   assert.equal(received.url,config.managementPlaneUrl);
   assert.deepEqual(received.services,['api-one','api_two','测试服务.js','last']);
   assert.equal(jobs.read(id).items[0]?.state,'authorization');
-  assert.equal((await app.inject({method:'POST',url:jobsUrl,payload:input})).statusCode,409);
   assert.equal((await app.inject({method:'DELETE',url:jobsUrl+'/'+id})).statusCode,409);
   assert.equal(jobs.read(id).status,'running');
   resume();
@@ -419,6 +559,29 @@ test('超限日志包不解析、不开放下载',{skip:process.platform==='win3
   assert.equal(job.items[0]?.state,'failed');
   assert.match(job.items[0]?.message??'',/超过大小限制/);
   assert.equal((await app.inject(jobsUrl+'/'+job.id+'/files/0')).statusCode,404);
+});
+
+test('关闭时中断两个运行中任务和所有排队任务，不补位，重启后不重放',async t=>{
+  const started:string[]=[],aborted:string[]=[];
+  const {jobs,restart}=await fixture(t,async({services,signal,update})=>{
+    const service=services[0]!;
+    started.push(service);
+    update(0,'running','采集中');
+    await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+    aborted.push(service);
+  });
+  const batch=['first','second','third','fourth'].map((service,index)=>
+    jobs.start({...input,services:[service]},index%2?'private-scope':undefined));
+  await t.waitFor(()=>assert.deepEqual(started,['first','second']));
+  assert.deepEqual(batch.map(job=>jobs.read(job.id).status),['running','running','queued','queued']);
+  const reopened=await restart();
+  assert.deepEqual(aborted.sort(),['first','second']);
+  for(const {id} of batch){
+    const job=reopened.jobs.read(id);
+    assert.equal(job.status,'interrupted');
+    assert.equal(job.items[0]?.state,'failed');
+  }
+  assert.deepEqual(started,['first','second']);
 });
 
 test('关闭中止浏览器，重启仅标记未完成任务，保留已下载结果且不重放',async t=>{

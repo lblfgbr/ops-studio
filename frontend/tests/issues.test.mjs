@@ -644,7 +644,8 @@ test('手工待办按 DTS 节点归类，MR 合入不影响归属，验证通过
  assert.equal(w.location.hash,'#/list?scope=closed');
  assert.match(d.querySelector('thead').textContent,/经验状态/);
  assert.equal(d.querySelector('#ixrows .iv-experience').textContent,'核对 MR');
- assert.equal(d.querySelector('#ixcheckall,[data-pick],#ixbatch,[data-ix=all],[data-ix=target],[data-fx=start],[data-mode=board]'),null);
+ assert.ok(d.querySelector('#ixcheckall')&&d.querySelector('[data-pick]')&&d.querySelector('#ixbatch[hidden]'));
+ assert.equal(d.querySelector('[data-ix=all],[data-ix=target],[data-fx=start],[data-mode=board],#ixbatch [data-ix=reload],#ixbatch [data-ix=ignore]'),null);
  input(w,d.querySelector('#ixquery'),'撤销单');assert.deepEqual(ids(),[]);
  input(w,d.querySelector('#ixquery'),'OTDR');assert.deepEqual(ids(),[ticket.id]);
  Object.assign(ticket,{status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,closed:false,experience:undefined});
@@ -878,6 +879,83 @@ test('按当前选择批量忽略，已处理单支持单独忽略，每次只�
  await change('[data-row=DTS22222] [data-ix=restore]',['DTS22222'],false);
  click('closed');assert.deepEqual(ids(),['DTS22222','DTS33333']);
  assert.deepEqual(writes,[]);
+});
+
+async function closedIssues(t){
+ const ctx=await page(t,false),{w,d,ticket,assigned,click}=ctx;
+ const items=['DTS11111','DTS22222','DTS33333'].map((id,i)=>({...ticket,id,
+  status:'已关闭',closed:true,developerFix:false,statusCode:'',title:i<2?'筛选 <img src=x> '+i:'保留'}));
+ assigned.push(...items,{...ticket,id:'DTS44444'},{...items[0],id:'DTS55555',ignored:true});
+ const requests=[],fetch=w.fetch;
+ const ids=()=>[...d.querySelectorAll('#ixrows [data-row]')].map(row=>row.dataset.row);
+ const mock={};
+ w.fetch=async(url,opts)=>{
+  if(!url.endsWith('?scope=closed'))return fetch(url,opts);
+  const targets=opts.method==='DELETE'?[url.split('/').at(-1).split('?')[0]]:JSON.parse(opts.body).ids;
+  requests.push([opts.method,url,targets]);
+  if(mock.response)return mock.response;
+  for(const id of targets)assigned.splice(assigned.findIndex(row=>row.id===id),1);
+  return Response.json(opts.method==='DELETE'?{id:targets[0]}:{ids:targets});
+ };
+ click('refresh');await pause();click('closed');
+ assert.deepEqual(ids(),items.map(row=>row.id));
+ return {...ctx,ids,requests,mock};
+}
+
+test('已处理单删需确认，取消不请求，成功后同步计数、保留相邻记录和其他分组',async t=>{
+ const {d,click,ids,requests}=await closedIssues(t);
+ const remove=()=>d.querySelector('[data-row="DTS22222"] [data-ix=remove]').click();
+ remove();
+ const dialog=d.querySelector('#ixdialog[open]');
+ assert.match(dialog.textContent,/手动复盘及手动录入的经验.*DTS 原单和历史解决任务会保留/);
+ assert.equal(dialog.querySelector('.ixchosen b').textContent,'DTS22222');
+ assert.equal(dialog.querySelector('img'),null);
+ click('close');assert.deepEqual(requests,[]);
+ remove();click('delete');await pause();
+ assert.deepEqual(requests,[['DELETE','/api/issues/DTS22222?scope=closed',['DTS22222']]]);
+ assert.deepEqual(ids(),['DTS11111','DTS33333']);
+ assert.equal(d.querySelector('#iq-links-list [data-ix=closed] span').textContent,'2');
+ click('mine');assert.deepEqual(ids(),['DTS44444']);
+ click('ignored');assert.deepEqual(ids(),['DTS55555']);
+ assert.equal(d.querySelector('#ixcheckall,[data-pick],#ixbatch,[data-ix=remove]'),null);
+});
+
+test('已处理批删仅对当前筛选勾选项生效，取消及切换分组清空选择，双击不重复提交',async t=>{
+ const {d,w,click,ids,requests}=await closedIssues(t);
+ const all=()=>d.querySelector('#ixcheckall');
+ all().click();click('clear');
+ assert.equal(d.querySelector('[data-pick]:checked'),null);
+ d.querySelector('[data-pick]').click();assert.ok(all().indeterminate);
+ click('mine');click('closed');
+ assert.equal(d.querySelector('[data-pick]:checked'),null);
+ all().click();
+ input(w,d.querySelector('#ixquery'),'筛选');
+ assert.equal(d.querySelector('#ixselected').textContent,'已选 2 单');
+ assert.deepEqual([...d.querySelectorAll('#ixbatch button')].map(btn=>btn.dataset.ix),['discard','clear']);
+ click('discard');
+ assert.deepEqual([...d.querySelectorAll('.ixchosen b')].map(b=>b.textContent),['DTS11111','DTS22222']);
+ click('close');assert.deepEqual(requests,[]);
+ click('discard');click('drop');click('drop');await pause();
+ assert.deepEqual(requests,[['POST','/api/issues/remove?scope=closed',['DTS11111','DTS22222']]]);
+ assert.deepEqual(ids(),['DTS33333']);
+ assert.equal(d.querySelector('#ixselected').textContent,'已选 0 单');
+ assert.ok(d.querySelector('#ixbatch').hidden);
+ all().click();click('discard');click('drop');await pause();
+ assert.deepEqual(ids(),[]);
+ assert.match(d.querySelector('#ixrows').textContent,/暂无 DTS 已关闭/);
+ assert.equal(all().disabled,true);
+});
+
+test('已处理批删遇到并发状态变化时显示错误，保留选择且不自动重试',async t=>{
+ const {d,click,ids,requests,mock}=await closedIssues(t);
+ d.querySelector('#ixcheckall').click();
+ mock.response=Response.json({message:'单据已不在已处理列表，请刷新后重新选择'},{status:409});
+ click('discard');click('drop');await pause();
+ assert.match(d.querySelector('#ixdialog[open] #ixerr').textContent,/已处理列表/);
+ assert.equal(requests.length,1);
+ click('close');
+ assert.equal(d.querySelectorAll('[data-pick]:checked').length,3);
+ assert.deepEqual(ids(),['DTS11111','DTS22222','DTS33333']);
 });
 
 test('刷新保留勾选和筛选，批量删除须确认且只处理可见项',async t=>{

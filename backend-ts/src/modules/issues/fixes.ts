@@ -89,6 +89,9 @@ const domain='issue-fix',draftDomain='issue-fix-draft',inputDomain='issue-fix-in
 export function hasActiveFix(store:TaskStore,id:string):boolean{
  return store.records<Run>(domain).some(r=>r.id===id&&active(r));
 }
+export function lockedFixIds(store:TaskStore){
+ return new Set(store.records<Run>(domain).filter(locked).map(r=>r.id));
+}
 // Evidence is stored with the review input, never in the polled run list or command logs.
 const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,

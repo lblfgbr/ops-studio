@@ -369,22 +369,38 @@ export function createAnalysis({root,context,esc,request,icon}){
   async function collect(){
    await pending;
    await Promise.all(nodes.map(node=>controls.get(node)?.ready()));
-   // OSMU allows one active job. Join any manual acquisition first, even
-   // when it belongs to a later ticket, then process the others in order.
    const open=()=>form.isConnected&&(form.closest('dialog')?.open??true);
+   if(!open())return false;
    const inProgress=node=>node.hasAttribute('data-log-pending');
    const local=nodes.filter(node=>controls.get(node)?.mode==='upload');
    if(local.some(node=>!controls.get(node).upload?.validate()))return false;
    const automatic=nodes.filter(node=>controls.get(node)?.mode!=='upload');
-   // A manual job still occupies OSMU after switching its ticket to local files.
-   // Wait for it only if another ticket needs OSMU, never use its receipt for the upload.
+   // Reuse manual acquisitions even if their ticket has since switched to
+   // uploads. Local files always have their own receipt.
    const ordered=automatic.length?[...nodes.filter(inProgress),...automatic.filter(node=>!inProgress(node))]:[];
-   for(const node of ordered){
-    if(!open())return;
-    const state=controls.get(node);
-    const work=state?.gateway||state?.osmu?.collect();
-    if(inProgress(node))onCollect?.();
-    await work;
+   const notify=()=>{
+    if(!open()||!onCollect)return;
+    const count=state=>form.querySelectorAll('[data-osmu-state="'+state+'"]').length;
+    onCollect('osmu',{running:count('running'),queued:count('queued')});
+   };
+   const results=[];
+   form.addEventListener('osmustatechange',notify);
+   try{
+    for(const node of ordered){
+     if(!open())return false;
+     const state=controls.get(node);
+     const {work,started}=state?.gateway?{work:state.gateway}:state?.osmu?.collect()??{};
+     if(!inProgress(node))continue;
+     if(!results.length)node.scrollIntoView?.({block:'nearest'});
+     results.push(work);
+     notify();
+     // Keep POSTs in order. Only the server schedules execution across both
+     // entry points. Each observer handles its own rejection and summary.
+     if(started)await started.catch(()=>{});
+    }
+    await Promise.all(results);
+   }finally{
+    form.removeEventListener('osmustatechange',notify);
    }
    // Upload after slow OSMU jobs so that a receipt is still valid at submission.
    for(const node of local){

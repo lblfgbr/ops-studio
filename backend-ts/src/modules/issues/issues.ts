@@ -5,7 +5,8 @@ import {read} from './issue-dts.js';
 import {issueEnvironments} from './issue-environment.js';
 import {isDtsCancelled,isDtsClosed,isDtsDeveloperFix} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
-import {fixRoutes,hasActiveFix} from './fixes.js';
+import {fixRoutes,hasActiveFix,lockedFixIds} from './fixes.js';
+import type {osmuRoutes} from '../osmu/jobs.js';
 import {dtsId,issueId,isLocalIssue,localId} from './issue-id.js';
 import {localEdit,localFields,readLocalInput,reserveLocalId,ticketVersion} from './local-issue.js';
 import {maxScreenshotHtml,maxScreenshots} from './screenshot-source.js';
@@ -630,6 +631,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return reply.type(image.mime).send(image.data);
  });
  let busy=false;
+ const osmu=app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined;
+ function setFetching(value:boolean){
+  busy=value;
+  osmu?.setIssuesRefreshing(value);
+ }
  const versionPath='/api/automation/development-version';
  app.get(versionPath,async()=>({active:developmentVersion(store).active}));
  app.put(versionPath,async req=>{
@@ -809,9 +815,17 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }
   return {ids,ignored};
  });
- app.post(base+'/remove',async req=>{
-  const ids=[...new Set(selection.parse(req.body).ids)];
-  for(const id of ids){existing(id);ensureIdle(id);}
+ function removeTickets(ids:string[],query:unknown){
+  // The closed list can change while its confirmation dialog is open.
+  const {scope}=z.object({scope:z.literal('closed').optional()}).parse(query);
+  const locked=scope==='closed'?lockedFixIds(store):undefined;
+  for(const id of ids){
+   const ticket=existing(id);
+   if(locked){
+    if(!closed(ticket)||ticket.ignored)throw fail('单据已不在已处理列表，请刷新后重新选择',409);
+    if(locked.has(id))throw fail('问题单有关联任务尚未结束，请先核对任务状态',409);
+   }else ensureIdle(id);
+  }
   store.db.exec('BEGIN IMMEDIATE');
   try{
    for(const id of ids)remove(id);
@@ -819,15 +833,15 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }catch(error){store.db.exec('ROLLBACK');throw error;}
   for(const id of ids)queue.cancel(id);
   queue.changed();
+ }
+ app.post(base+'/remove',async req=>{
+  const ids=[...new Set(selection.parse(req.body).ids)];
+  removeTickets(ids,req.query);
   return {ids};
  });
  app.delete(base+'/:id',async req=>{
   const {id}=z.object({id:ticketId}).parse(req.params);
-  existing(id);
-  ensureIdle(id);
-  queue.cancel(id);
-  remove(id);
-  queue.changed();
+  removeTickets([id],req.query);
   return {id};
  });
  app.put(base+'/:id/correction',async req=>{
@@ -888,7 +902,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  }
  app.post(base+'/sync',async()=>{
   if(busy)throw fail('已有抓取任务执行中',409);
-  busy=true;
+  setFetching(true);
   try{
    const call=await initialize();
    try{
@@ -897,7 +911,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     return todoView(store.records<Ticket>('issue-data'),snapshot);
    }
    catch{throw fail('待处理同步失败，已保留上次结果。请检查 DTS 权限及网络。',424);}
-  }finally{busy=false;}
+  }finally{setFetching(false);}
  });
  app.post(base+'/fetch',async req=>{
   const input=batch.parse(req.body),ids=new Set(input.ids),cfg=config();
@@ -905,7 +919,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    if(active(existing(id).job))throw fail('所选问题单仍在推断，请刷新列表后重试',409);
   }
   if(busy)throw fail('已有抓取任务执行中',409);
-  busy=true;
+  setFetching(true);
   try{
    const call=await initialize();
    const ctx=context(store,cfg),{warning}=ctx;
@@ -924,6 +938,6 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    queue.submit(work,ctx);
    const assigned=new Set(todoSnapshot()?.ids),environments=issueEnvironments(store);
    return {items:work.map(({ticket})=>displayTicket(ticket,ctx,environments,assigned)),errors,warning};
-  }finally{busy=false;}
+  }finally{setFetching(false);}
  });
 }

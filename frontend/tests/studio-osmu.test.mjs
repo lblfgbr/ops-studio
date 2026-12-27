@@ -184,3 +184,96 @@ test('切页时提交结果只能触发只读同步，较旧的历史请求不�
  assert.equal(posts.length,1);
  assert.deepEqual(errors,[]);
 });
+
+function batch(id,status='queued'){
+ return {...job,id,status,items:[{service:id,state:status==='finished'?'downloaded':status,message:id+' · '+status}]};
+}
+
+test('不同任务可连续提交，读取进度时提交的新任务保留，两个任务并行、其余排队',async t=>{
+ const first=Promise.withResolvers(),second=Promise.withResolvers(),last=Promise.withResolvers();
+ const queries=[],ids=['a','b','c'];
+ const started=[null,Promise.withResolvers(),Promise.withResolvers(),Promise.withResolvers()];
+ let reads=0;
+ const {d,find,input,click,wait,posts,errors}=await setup(t,{
+  items:()=>{
+   started[reads]?.resolve();
+   return [[],first.promise,second.promise,last.promise][reads++];
+  },
+  onSubmit:()=>Response.json(batch(ids.shift()),{status:202}),
+  onPoll:url=>{queries.push(url);return Response.json(job);}
+ });
+ const submit='#os-form [type=submit]';
+ assert.match(find('.os-actions').textContent,/同时最多执行 2 个采集任务.*第 3 个起.*自动排队/);
+ await input('[name=names]','a');
+ await click(submit);
+ assert.ok(find(submit).disabled);
+ await input('[name=names]','a，a');
+ assert.equal(find(submit).textContent,'已提交');
+ await click(submit);
+ await started[1].promise;
+ assert.equal(reads,2);
+ await input('[name=names]','b');
+ assert.equal(find(submit).textContent,'开始采集');
+ await click(submit);
+ await input('[name=names]','c');
+ assert.equal(find(submit).textContent,'加入队列');
+ await click(submit);
+ assert.deepEqual(posts.map(p=>p.services),[['a'],['b'],['c']]);
+ assert.equal(d.querySelectorAll('.os-service').length,3);
+ assert.equal(reads,2);
+ await click('[data-os-toggle="b"]');
+ first.resolve([batch('a','running')]);
+ await started[2].promise;
+ assert.equal(reads,3);
+ assert.equal(d.querySelectorAll('.os-job').length,3);
+ second.resolve([batch('c'),batch('b','running'),batch('a','running')]);
+ await wait();
+ assert.match(find('[data-os-count]').textContent,/进行中 2 \/ 2.*排队中 1/);
+ assert.match(find('.os-job').textContent,/排队中.*轮到后自动开始/);
+ assert.equal(d.querySelectorAll('.os-job-head .running').length,2);
+ assert.equal(find('[data-os-toggle="b"]').getAttribute('aria-expanded'),'false');
+ assert.equal(d.querySelectorAll('[data-os-delete]').length,0);
+ await input('[name=names]','a');
+ assert.ok(find(submit).disabled);
+ last.resolve([batch('c','running'),batch('b','running'),batch('a','finished')]);
+ await started[3].promise;
+ await wait();
+ assert.equal(reads,4);
+ assert.match(find('[data-os-count]').textContent,/进行中 2 \/ 2.*排队中 0/);
+ assert.ok(!find(submit).disabled);
+ assert.equal(find('[data-os-delete]').dataset.osDelete,'a');
+ assert.match(find('.os-job').textContent,/进行中.*c · running/s);
+ assert.deepEqual(queries,[]);
+ assert.deepEqual(errors,[]);
+});
+
+test('多任务进度同步不会恢复已删记录或重复插入先于提交响应返回的任务',async t=>{
+ const snapshot=Promise.withResolvers(),submit=Promise.withResolvers(),started=Promise.withResolvers();
+ const old=[batch('a','running'),batch('b','running'),job];
+ let reads=0;
+ const {d,find,input,click,wait,posts,deletes,errors}=await setup(t,{
+  items:()=>{
+   if(!reads++)return old;
+   started.resolve();
+   return snapshot.promise;
+  },onSubmit:()=>submit.promise
+ });
+ await input('[name=names]','c');
+ await click('#os-form [type=submit]');
+ await started.promise;
+ assert.equal(reads,2);
+ await click('[data-os-delete]');
+ await click('[data-studio-confirm]');
+ snapshot.resolve([batch('c','running'),batch('b','running'),batch('a','finished'),job]);
+ await wait();
+ submit.resolve(Response.json(batch('c'),{status:202}));
+ await wait();
+ assert.equal(posts.length,1);
+ assert.deepEqual(deletes,[api+'/'+job.id]);
+ assert.equal(d.querySelectorAll('.os-job').length,3);
+ assert.equal(d.querySelectorAll('[data-os-toggle="c"]').length,1);
+ assert.equal(find('[data-os-toggle="c"]').getAttribute('aria-expanded'),'true');
+ assert.equal(d.querySelectorAll('.os-job-head .queued').length,0);
+ assert.equal(find('[data-os-delete]').dataset.osDelete,'a');
+ assert.deepEqual(errors,[]);
+});
