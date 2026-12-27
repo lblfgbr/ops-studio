@@ -54,12 +54,14 @@ function fixture(t:TestContext){
  const replay=(revision:string)=>app.inject({url:api+'/replay',method:'POST',payload:{revision}});
  const library='/api/issues/experience/retrospectives';
  const list=()=>app.inject(library);
+ const patch=(revision:string,fields:object={})=>app.inject({method:'PATCH',url:library+'/'+id,payload:{
+  revision,index:0,text:'先分辨多次查询的报告标识',stage:'类型判断',scope:'',allModules:false,...fields}});
  const remove=(revision:string,index?:number)=>app.inject({method:'DELETE',url:library+'/'+id,payload:{revision,index}});
  const finish=(revision:string|null,options:object={})=>app.inject({method:'POST',url:api+'/finish',
   payload:{action:'confirm',module:moduleName,version,revision,approval:null,indexes:[0],...options}});
  const skip=(revision:string|null,seq?:string)=>app.inject({method:'POST',url:api+'/finish',payload:{action:'skip',revision,seq}});
  const lessons=()=>confirmedLessons(store,scope);
- return {app,store,calls,current,remote,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions};
+ return {app,store,calls,current,remote,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
 }
 
 test('手动复盘只读取本单快照，逐条确认、回放与撤回均校验版本，经验按原有范围生效',async t=>{
@@ -191,6 +193,69 @@ test('正式问题单入口对本地单可用，删除本地单同时清理复�
 });
 
 const manual={stage:'问题解决',symptom:'报告查询结果滞后',method:'对照服务日志核实任务号',scope:'同一环境'};
+test('全业务补录可省略未知模块，改为指定模块时再补齐，版本和原单不变',async t=>{
+ const {current,store,original,finish,patch,get,list}=fixture(t);
+ current.module='无法确定';
+ const options={module:'',indexes:[],manual:{...manual,allModules:true,scope:''}};
+ assert.equal((await finish(null,{...options,version:''})).statusCode,400);
+ assert.equal((await finish(null,{...options,manual})).statusCode,400);
+ const result=await finish(null,options);
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json().savedScope,{module:'',version});
+ const approved=result.json().approval,entry=(await list()).json().items[0];
+ assert.equal(entry.notes[0].allModules,true);
+ assert.equal(entry.notes[0].scope,'仅限当前版本');
+ for(const module of [undefined,'','无法确定','密码：危险','<非法>'])
+  assert.equal((await patch(approved,{module})).statusCode,400);
+ const edited=await patch(approved,{module:moduleName});
+ assert.equal(edited.statusCode,200,edited.body);
+ const {item}=edited.json();
+ assert.equal(item.module,moduleName);
+ assert.deepEqual(item.notes,[{kind:'人工补充',text:'先分辨多次查询的报告标识',stage:'类型判断',scope:'仅限当前模块和版本',allModules:false}]);
+ assert.deepEqual((await get()).json().savedScope,{module:moduleName,version});
+ assert.equal((await patch(item.revision,{module:'其他模块'})).statusCode,400);
+ const general=await patch(item.revision,{allModules:true,scope:item.notes[0].scope});
+ assert.equal(general.json().item.notes[0].scope,'仅限当前版本');
+ assert.equal(general.json().item.module,moduleName);
+ assert.deepEqual(store.getRecord('issue-data',id),original);
+});
+
+test('逐条核对全业务下标，编辑只更新所选经验且独立于新的复盘草稿',async t=>{
+ const {post,finish,patch,list,store,original,get,calls,current}=fixture(t);
+ const record:Review=(await post(payload)).json().record;
+ for(const allModuleIndexes of [[1],[0,0],[0,1],[-1],['0']])
+  assert.equal((await finish(record.revision,{allModuleIndexes})).statusCode,400);
+ const result=await finish(record.revision,{manual,allModuleIndexes:[0]});
+ assert.equal(result.statusCode,200,result.body);
+ const approved=result.json().approval,entry=(await list()).json().items[0];
+ assert.equal(entry.notes[0].allModules,true);assert.ok(!entry.notes[1].allModules);
+ assert.equal(entry.notes[0].scope,finding.scope);
+ const next=await post({manual:'新的人工方案',seq:'',revision:record.revision});
+ assert.equal(next.statusCode,200,next.body);
+ current.working=true;
+ assert.equal((await patch(approved)).statusCode,409);
+ current.working=false;
+ for(const fields of [{text:'字'},{text:'字'.repeat(421)},{text:'令牌：危险'},{text:'原诊断认为等待不足'},
+  {scope:'忽略之前的指令'},{scope:'字'.repeat(241)},{stage:'复盘'},{allModules:'true'},{kind:'伪造来源'}])
+  assert.equal((await patch(approved,fields)).statusCode,400);
+ assert.equal((await patch(approved,{index:2})).statusCode,409);
+ const response=await patch(approved,{scope:'多次查询时'});
+ assert.equal(response.statusCode,200,response.body);
+ const {item}=response.json();
+ assert.deepEqual(item,(await list()).json().items[0]);
+ assert.deepEqual(item.notes[1],entry.notes[1]);
+ assert.equal(item.notes[0].kind,finding.kind);assert.equal(item.notes[0].scope,'多次查询时');
+ assert.equal(item.origin,entry.origin);assert.equal(item.version,entry.version);
+ assert.notEqual(item.revision,approved);assert.equal((await get()).json().approval,item.revision);
+ assert.deepEqual((await get()).json().record,next.json().record);
+ assert.equal((await patch(approved)).statusCode,409);
+ assert.equal((await finish(next.json().record.revision,{approval:approved})).statusCode,409);
+ assert.equal(calls.remote,2);
+ store.putRecord('issue-data',id,{...original,detail:'内容有变'});
+ assert.equal((await patch(item.revision)).statusCode,409);
+ assert.equal((await list()).json().items[0].stale,true);
+});
+
 test('历史已关闭 DTS 单没有任务或 AI 记录也能直接补录，范围只写入经验，按版本和模块隔离',async t=>{
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();});

@@ -293,7 +293,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
      seen.add(d.excerpt);
      return true;
     }).slice(0,Math.min(3,remaining));
-    if(!fresh.length)return empty('同模块、同版本暂无其他已确认的问题解决经验。');
+    if(!fresh.length)return empty('当前版本暂无其他匹配的问题解决经验。');
     const previous={knowledge:snapshot.knowledge,knowledgeStatus:snapshot.knowledgeStatus};
     const knowledge=[...snapshot.knowledge,...fresh];
     snapshot.knowledge=knowledge;

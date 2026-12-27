@@ -288,6 +288,86 @@ test('有建议且缺模块时可单独选入建议，已识别版本只读，�
   indexes:[0],module:'采集',version:'27B'});
 });
 
+test('建议与人工经验可分别选择适用业务，按原下标提交，返回或取消替换后保留范围',async t=>{
+ const data=response({approval:'old',approvalGuard:'guard',count:1});
+ const {$,input,click,calls}=await fixture(t,data,{lastStep:true});
+ assert.equal($('[data-business="1"]'),null);
+ assert.equal($('[data-business="0"]').selectedOptions[0].textContent,'仅限采集');
+ assert.equal($('#business').value,'module');
+ $('[data-choose="0"]').click();$('[data-choose="2"]').click();
+ input('[data-business="2"]','all');
+ input('#business','all');
+ assert.match($('#selection').textContent,/2 条经验 · 其中 1 条适用全部业务/);
+ input('#symptom','查询失败');input('#method','核实系统时间');input('#boundary','跨时区 <img src=x>');
+ assert.match($('#selection').textContent,/3 条经验 · 其中 2 条适用全部业务 · 27B/);
+ await click('finish');await click('no');
+ await click('previous');await click('final');
+ assert.equal($('[data-business="0"]').value,'module');
+ assert.equal($('[data-business="2"]').value,'all');
+ assert.equal($('#business').value,'all');
+ assert.equal(calls.length,1);
+ data.count=3;
+ await click('finish');await click('yes');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:'r1',seq:plan.seq,approval:'old',approvalGuard:'guard',
+  module:'采集',version:'27B',indexes:[0,2],allModuleIndexes:[2],manual:{
+   symptom:'查询失败',method:'核实系统时间',scope:'跨时区 <img src=x>',stage:'问题解决',allModules:true
+  }});
+ assert.match($('.receipt').textContent,/仅限采集[\s\S]*改善检索 · 全部业务[\s\S]*人工补充 · 全部业务/);
+ assert.equal($('.receipt img'),null);
+ await click('again');
+ assert.equal($('[data-business="2"]').value,'all');
+ assert.equal($('#business').value,'all');
+});
+
+test('只有通用建议时忽略未选项和未使用的模块输入，改为混合录入后要求模块',async t=>{
+ const {$,input,click,calls,expectInvalid}=await fixture(t,response({module:''}),{lastStep:true});
+ assert.equal($('[data-business="2"]').selectedOptions[0].textContent,'指定模块');
+ input('#experienceModule','无法确定');
+ input('[data-business="0"]','all');input('[data-business="2"]','all');
+ $('[data-choose="2"]').click();
+ assert.equal($('#experienceModule').disabled,true);
+ assert.match($('#selection').textContent,/1 条经验 · 全部业务 · 27B/);
+ input('#symptom','任务异常');input('#method','检查时间');
+ assert.equal($('#experienceModule').required,true);
+ await expectInvalid('experienceModule');
+ input('#symptom','');input('#method','');
+ assert.equal($('#experienceModule').disabled,true);
+ await click('finish');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:'r1',seq:plan.seq,approval:null,approvalGuard:null,
+  module:'',version:'27B',indexes:[2],allModuleIndexes:[2]});
+});
+
+test('历史单单独补充全部业务经验可省略模块，仍须校验版本，切换回指定模块可恢复输入',async t=>{
+ const data=response({plans:[],record:null,module:'无法确定',version:''});
+ const {$,input,click,calls,expectInvalid}=await fixture(t,data,{lastStep:true});
+ input('#experienceModule','告警管理');input('#business','all');
+ input('#symptom','记录重复');input('#method','检查去重条件');
+ assert.equal($('#experienceModule').disabled,true);
+ await expectInvalid('experienceVersion');
+ input('#experienceVersion','MAE V100R027C10');
+ input('#business','module');
+ assert.equal($('#experienceModule').disabled,false);
+ assert.match($('#selection').textContent,/仅限告警管理/);
+ input('#business','all');
+ await click('finish');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:null,seq:'',approval:null,approvalGuard:null,
+  module:'',version:'27B',indexes:[],manual:{symptom:'记录重复',method:'检查去重条件',scope:'',stage:'问题解决',allModules:true}});
+});
+
+test('全部业务保留原单已知模块，跳过时仍不提交范围或正文',async t=>{
+ const {$,input,click,calls}=await fixture(t,response({record:null}),{lastStep:true});
+ input('#business','all');
+ assert.equal($('#experienceModule').readOnly,true);
+ assert.equal($('#experienceModule').value,'采集');
+ input('#symptom','任务异常');input('#method','核实时间');
+ await click('skip');
+ assert.deepEqual(calls[1].body,{action:'skip',revision:null,seq:''});
+ assert.equal($('.receipt'),null);
+ await click('again');await click('finish');
+ assert.equal(calls[2].body.module,'采集');
+ assert.equal(calls[2].body.manual.allModules,true);
+});
+
 test('首读失败或尚未返回时可以直接关闭，迟到响应不会重建已关闭的复盘',async t=>{
  const {window:w}=new JSDOM('<body></body>');
  t.after(()=>w.close());

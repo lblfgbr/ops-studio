@@ -62,10 +62,12 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
   assert.equal(tracker.labels().size,0);
  };
  const review=(row:Row,action='confirm',notes=row.notes)=>post('/'+id+'/review',{revision:row.revision,action,...(action==='confirm'?{notes}:{})});
+ const patch=(row:Row,fields:object={})=>app.inject({method:'PATCH',url:api+'/'+id,payload:{
+  revision:row.revision,index:0,kind:'正向',stage:'问题解决',allModules:true,text:'先核对查询缓存版本',...fields}});
  const remove=(row:Row,index?:number)=>app.inject({method:'DELETE',url:api+'/'+id,payload:{revision:row.revision,index}});
  const recall=(stage:ExperienceNote['stage']='问题解决')=>confirmedLessons(store,{stage,modules:[ticket.module],version:'27B',id:'DTS99999'});
  if(!legacy)tracker.local(id);
- return {app,store,ticket,tracker,source,read,idle,post,sync,hidden,review,recall,remove};
+ return {app,store,ticket,tracker,source,read,idle,post,sync,hidden,review,recall,remove,patch};
 }
 
 test('经验库仅展示有效的已确认记录，待确认、待合入、已忽略、过期和撤回的内容留在核对流程',async t=>{
@@ -171,6 +173,55 @@ test('单条删除使用已勾选序号，保留同单其它经验并更新审�
  assert.equal((await remove(fresh,0)).statusCode,200);
  assert.equal(store.getRecord(experienceDomain,id),undefined);
  tracker.local(id);await hidden();assert.deepEqual(recall(),[]);
+});
+
+test('编辑单条 DTS 经验仅按已收录序号更新，保留来源和同单条目，旧审批和旧版本失效',async t=>{
+ const {source,review,patch,sync,idle,recall,store}=setup(t);
+ const draft=await sync('已关闭');
+ assert.equal((await patch(draft)).statusCode,409);
+ const hidden={...positive,take:false},extra={...positive,source:'用户补充',allModules:true};
+ assert.equal((await review(draft,'confirm',[hidden,negative,extra])).statusCode,200);
+ const approved=await idle(),approval=recall()[0]?.revision;
+ const calls=source.calls;
+ for(const fields of [{kind:'其它'},{stage:'复盘'},{allModules:'true'},{text:'令牌：危险'},{text:'字'.repeat(421)},
+   {text:' '},{source:'替换来源'},{take:false},{index:-1}])
+  assert.equal((await patch(approved,fields)).statusCode,400);
+ assert.equal((await patch(approved,{index:2})).statusCode,409);
+ assert.equal(source.calls,calls);
+ const response=await patch(approved);
+ assert.equal(response.statusCode,200,response.body);
+ const {item}=response.json<{item:Row}>();
+ const edited={...positive,source:negative.source,text:'先核对查询缓存版本',allModules:true};
+ assert.deepEqual(item.notes,[edited,extra]);assert.equal(item.group,'confirmed');
+ assert.notEqual(item.revision,approved.revision);assert.notEqual(recall()[0]?.revision,approval);
+ assert.equal(source.calls,calls+1);
+ assert.equal((await patch(approved)).statusCode,409);
+ assert.deepEqual((await sync()).notes,[hidden,edited,extra]);
+ const saved=store.getRecord<Row>(experienceDomain,id)!;
+ store.putRecord(experienceDomain,id,{...saved,checked:Date.now()-30*60_000});
+ assert.equal((await patch(saved)).statusCode,409);
+});
+
+test('编辑 DTS 条目会重新核验合入证据，并发修改、删除和合入变化不会被迟到的结果覆盖',async t=>{
+ const {source,review,patch,sync,idle,recall,remove}=setup(t);
+ assert.equal((await review(await sync('已关闭'))).statusCode,200);
+ const approved=await idle();
+ let release!:()=>void;
+ const started=new Promise<void>(resolve=>{source.beforeMr=resolve;});
+ source.mrPause=new Promise<void>(resolve=>{release=resolve;});
+ const saving=patch(approved).then(r=>r.statusCode);
+ try{
+  await started;
+  assert.equal((await patch(approved)).statusCode,409);
+  assert.equal((await remove(approved,1)).statusCode,200);
+ }finally{release();}
+ assert.equal(await saving,409);
+ const remaining=await idle();
+ assert.deepEqual(remaining.notes,[positive]);
+ source.mrs.push(change(2));
+ assert.equal((await patch(remaining)).statusCode,409);
+ assert.equal((await idle()).group,'draft');
+ assert.deepEqual(recall(),[]);
 });
 
 test('回查 MR 或生成草稿时删除，已启动的请求不能写回经验',async t=>{
@@ -381,6 +432,18 @@ test('识别的两个阶段独立选用已确认经验，隔离解决细节、�
  assert.match(prompts[1]!,/关联经验乙/);assert.doesNotMatch(prompts[1]!,/关联经验甲/);
  assert.doesNotMatch(prompts.join(''),/本单历史|过期版本|修复细节|没有勾选|未关闭经验/);
  assert.ok(ai.category?.sources.some(s=>s.includes('DTS55555')));
+ // Recognition starts with no matching module or alias. Only the explicit
+ // cross-business note may contribute to the first classification.
+ store.putRecord(experienceDomain,'DTS33333',{...sample,id:'DTS33333',module:'告警管理',title:'跨月统计',summary:{notes:[
+  {...module,allModules:true,text:'跨月统计核对时区'},
+  {...module,text:'跨月统计仅用于告警管理'},
+  {...category,allModules:true,text:'跨月统计分类建议'}
+ ]}});
+ await predict({...input,title:'跨月统计'},cfg,kb,models.current(),'stamp',new AbortController().signal,
+  {module:true,category:false},{},undefined,store);
+ assert.match(prompts[2]!,/跨月统计核对时区/);
+ assert.match(prompts[2]!,/全部业务/);
+ assert.doesNotMatch(prompts[2]!,/仅用于告警管理|跨月统计分类建议/);
 });
 
 test('启动只恢复未关闭单的单号，批量回查确认关闭后才读取合入证据',async t=>{

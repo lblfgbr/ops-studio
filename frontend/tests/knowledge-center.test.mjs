@@ -849,3 +849,114 @@ test('经验删除冲突只读取最新版本，已失效的复盘仍可清除�
  assert.ok(d.querySelector('[data-kx=delete]'));
  assert.equal(calls.filter(c=>c[0]==='DELETE').length,1);
 });
+
+test('同单两种来源逐条编辑，取消不写入，按可见下标保存并按业务预览',async t=>{
+ const tracked=published(),manual=manualEntry(tracked.id);
+ tracked.notes.unshift({...tracked.notes[0],take:false,text:'未勾选'});
+ manual.notes[0].scope='仅限当前模块和版本';
+ const {d,w,calls,click}=await openExperience(t,'#experience',(url,body,method)=>{
+  if(method==='PATCH'){
+   const row=url.startsWith(manualUrl)?manual:tracked;
+   const {revision,index,...patch}=body;
+   Object.assign(row.notes.filter(n=>n.take!==false)[index],patch);
+   row.revision=revision+'x';
+   return {item:row};
+  }
+  return {items:url===manualUrl?[manual]:[tracked]};
+ });
+ const field=id=>d.querySelector('#kx-'+id);
+ const writes=()=>calls.filter(c=>c[0]==='PATCH');
+ const save=async()=>{d.querySelector('[data-kx-save]').click();await tick();};
+ click('editNote');
+ assert.equal(field('condition').value,'');
+ assert.equal(field('business').value,'module');
+ assert.equal(field('kind'),null);
+ field('text').value='暂不保存';
+ d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+ assert.equal(calls.length,2);
+ assert.equal(field('text').value,'暂不保存');
+ d.querySelector('[data-kx-cancel]').click();
+ assert.equal(writes().length,0);
+ click('editNote');
+ assert.equal(field('text').value,'核对时区');
+ field('text').value='比较前先统一时区';
+ field('condition').value='跨日查询时';
+ field('business').value='all';
+ const button=d.querySelector('[data-kx-save]');
+ button.click();button.click();await tick();
+ assert.deepEqual(writes(),[['PATCH',manualUrl+'/'+tracked.id,{revision:'m1',index:0,stage:'问题解决',allModules:true,text:'比较前先统一时区',scope:'跨日查询时'}]]);
+ assert.equal(d.querySelectorAll('.kx-business.all').length,1);
+ assert.equal(d.querySelectorAll('.kx-entry')[1].querySelector('.kx-business').textContent,'仅限日志采集');
+ assert.equal(d.querySelector('#kx img'),null);
+ const preview=field('preview-module');
+ preview.value='other';preview.dispatchEvent(new w.Event('change',{bubbles:true}));
+ assert.equal(d.querySelectorAll('.kx-usage p:not([hidden])').length,1);
+ assert.match(d.querySelector('.kx-usage p:not([hidden])').textContent,/统一时区/);
+ click('editNote');
+ assert.equal(field('business').value,'all');
+ field('business').value='module';await save();
+ assert.equal(writes()[1][2].revision,'m1x');
+ assert.equal(d.querySelectorAll('.kx-usage p:not([hidden])').length,0);
+ d.querySelector('[data-source=dts]').click();
+ d.querySelectorAll('[data-kx=editNote]')[1].click();
+ assert.equal(field('condition'),null);
+ field('kind').value='正向';field('stage').value='问题解决';field('business').value='all';
+ await save();
+ assert.deepEqual(writes()[2],['PATCH','/api/issues/experience/'+tracked.id,{revision:'r1',index:1,stage:'问题解决',kind:'正向',text:'不要直接判为性能问题',allModules:true}]);
+ assert.doesNotMatch(d.querySelector('.kx-review').textContent,/未勾选/);
+ assert.match(d.querySelectorAll('.kx-entry')[1].textContent,/正向 · 问题解决\s+全部业务/);
+});
+
+test('无模块通用经验改为指定业务时须补模块，输入错误保留编辑，冲突只刷新并停用过期经验',async t=>{
+ const row=manualEntry();
+ row.module='';row.notes=[{...row.notes[0],scope:'仅限当前版本',allModules:true}];
+ const {d,w,calls,click}=await openExperience(t,'#experience',(url,body,method)=>{
+  if(method==='PATCH'){
+   if(body.text==='核对时区')return {status:400,message:'请修改内容'};
+   row.stale=true;row.revision='m2';row.notes[0].text='另一版本';
+   return {status:409,message:'经验已变化'};
+  }
+  return {items:url===manualUrl?[row]:[]};
+ });
+ const save=async()=>{d.querySelector('[data-kx-save]').click();await tick();};
+ click('editNote');
+ const module=d.querySelector('#kx-module'),business=d.querySelector('#kx-business');
+ assert.equal(module.parentElement.hidden,true);
+ business.value='module';business.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert.equal(module.parentElement.hidden,false);
+ await save();
+ assert.match(d.querySelector('#kx-edit [role=alert]').textContent,/填写有效的业务模块/);
+ module.value='日志采集';
+ const text=d.querySelector('#kx-text');
+ text.value='password=secret';await save();
+ assert.equal(calls.length,2);
+ text.value='核对时区';await save();
+ assert.equal(calls[2][2].module,'日志采集');
+ assert.match(d.querySelector('#kx-edit [role=alert]').textContent,/请修改内容/);
+ assert.equal(d.querySelector('#kx-text').value,'核对时区');
+ text.value='核对任务号';await save();
+ assert.deepEqual(calls.map(c=>c[0]),['GET','GET','PATCH','PATCH','GET','GET']);
+ assert.equal(d.querySelector('#kx-edit'),null);
+ assert.match(d.querySelector('#kx [role=alert]').textContent,/经验已变化/);
+ assert.match(d.querySelector('.kx-review').textContent,/另一版本/);
+ assert.equal(d.querySelector('[data-kx=editNote]'),null);
+ assert.equal(d.querySelector('[data-kx-usage]'),null);
+ assert.ok(d.querySelector('[data-kx=deleteNote]'));
+});
+
+test('DTS 草稿按条指定业务范围，未修改的条目沿用模块，撤回后保留选择',async t=>{
+ const row=experienceFixture();
+ const {d,calls,change,click}=await openExperience(t,'#experience?id='+row.id,(_url,body)=>{
+  if(!body)return {items:[row]};
+  row.revision+='x';row.notes=body.notes??row.notes;
+  row.group=body.action==='confirm'?'confirmed':'draft';
+  return {item:row};
+ });
+ change(0,'allModules','all');
+ assert.match(d.querySelector('.kx-foot').textContent,/其中 1 条适用全部业务/);
+ click('confirm');await tick();
+ assert.deepEqual(calls[1][2].notes,[{...experienceFixture().notes[0],allModules:true},experienceFixture().notes[1]]);
+ assert.deepEqual([...d.querySelectorAll('.kx-business')].map(el=>el.textContent),['全部业务','仅限故障助手']);
+ click('edit');await tick();
+ assert.equal(d.querySelector('[data-part=allModules]').value,'all');
+});
