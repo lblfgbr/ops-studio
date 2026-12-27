@@ -33,6 +33,9 @@ export function diagnosis(run:LogRun,reason:string,analyzing=false,command?:Comm
 
 // Only messages constructed by this workflow may be recorded verbatim.
 export class FixError extends Error {}
+export class PlanLengthError extends FixError {
+ constructor(){super('Agent 回复达到模型输出长度上限，未采用不完整的方案，请缩小修复范围后重新分析');}
+}
 export class AnalysisError extends FixError {
  constructor(message:string,readonly candidates:CandidateFile[]){super(message);}
 }

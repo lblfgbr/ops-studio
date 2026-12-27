@@ -11,7 +11,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import {noFileLogs,type LogSink} from '../../infrastructure/file-logs.js';
-import {AnalysisError,commandResult,diagnosis,failureReason,FixError,fixLogger,MrRoleFailure,mrSetupLabel,type CommandFailure,type TestReport} from './fix-log.js';
+import {AnalysisError,commandResult,diagnosis,failureReason,FixError,fixLogger,MrRoleFailure,mrSetupLabel,PlanLengthError,type CommandFailure,type TestReport} from './fix-log.js';
 import {runProcess,type ProcessResult} from '../../infrastructure/process.js';
 import {durableSse} from '../../infrastructure/sse.js';
 import {jsExecutionCommand} from '../autout/js-shell.js';
@@ -28,6 +28,7 @@ import {analysisRoutes,runMaterials,type LogCollection,type Materials} from './a
 import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
 import {applyReview,checkedEditPath,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
+import {inspectPlanOutput} from './fix-plan-output.js';
 import {canPublish,checkPublication,commitSubject,commitVerified,metadata,publicationDomain,websiteOutputs,type Checkpoint,type Publication} from './fix-publication.js';
 import {compileDefaults,compileService,saveServiceCommand,serviceCommandSnapshot,validateServiceCommand} from './fix-compile.js';
 import {designSnapshots} from './fix-design.js';
@@ -832,7 +833,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   let failedCommand:CommandFailure|undefined;
   if(automatic)log('mr_heartbeat',{round:r.mrRecovery?.attempts,readOnly:!!r.mrRecovery?.readOnly});
   log('queued',{repo:r.repo,branch:r.branch,previousSeq:previous?.seq});
-  let release:(()=>void)|undefined,reason:string|undefined;
+  let release:(()=>void)|undefined,reason:string|undefined,failureStage:string|undefined;
   try{
    if(info?.acquisition&&info.selection){
     acquiring=true;
@@ -871,7 +872,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     const pi=args[0]==='pi',stdoutOnly=pi||args[0]==='git'&&['ls-remote','diff','ls-files','ls-tree','merge-base','push'].includes(args[1]!)||
      args[0]==='codehub-cli'&&['list','view','create'].includes(args[2]!);
     const stream=pi?piStream(entry=>events.append(r.seq,version,entry),slot?.inbox?.acknowledge,path=>{
-     const multi=sources.length>1&&label.startsWith('Agent 自动纠正');
+     const multi=sources.length>1&&(label.startsWith('Agent 自动纠正')||label.startsWith('Agent 分段生成第'));
      if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
      else reads.observe(cwd,path);
     }):undefined;
@@ -910,9 +911,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
     const captured=stdoutOnly&&(stream||observed)?stdout:result.output;
     const reply=args[0]==='git'&&args.includes('-z')?captured.trimEnd():captured.trim();
-    const outcome=commandResult(result,pi&&!reply);
-    log('command_end',{tool,label,durationMs:Date.now()-started,...outcome});
-    if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||pi&&!reply){
+    const answer=stream?.diagnostic(),lengthLimited=answer?.finishReason==='length';
+    // A length stop is an incomplete answer. A pending supplement can replace it.
+    const emptyReply=pi&&!reply&&!lengthLimited;
+    const outcome=commandResult(result,emptyReply);
+    const format=pi&&reply&&['Agent 定位并生成修改','Agent 修正返回格式','Agent 分段'].some(prefix=>label.startsWith(prefix))?
+     inspectPlanOutput(reply):undefined;
+    log('command_end',{tool,label,durationMs:Date.now()-started,...outcome,...answer,...format});
+    if(outcome.exitCode!==0||outcome.timedOut||outcome.truncated||emptyReply){
      failedCommand={tool,operation,exitCode:outcome.exitCode,timedOut:outcome.timedOut,...(outcome.hint?{hint:outcome.hint}:{})};
     }else if(!['上传 CodeHub MR','创建 CodeHub MR'].includes(failedCommand?.operation??'')||!['核对已有MR','核对远端修复分支','核对远端 MR 详情'].includes(operation)){
      // Successful read-only checks must not erase the original upload diagnostic.
@@ -924,6 +930,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      throw new MrRoleFailure(normalized+'失败，退出码 '+result.exitCode,result.output);
     if(result.exitCode!==0||outcome.timedOut||result.outputTruncated&&['pi','git','codehub-cli'].includes(args[0]!))
      throw new FixError(normalized+' 失败，退出码 '+result.exitCode);
+    if(lengthLimited)throw new PlanLengthError();
     if(args[0]==='mvn'&&cwd===resolve(r.dir,'website')&&args.includes('install'))websiteBuilt=true;
     return reply;
    };
@@ -1247,6 +1254,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined,
     error instanceof CorrectionBlocked?error.correction:undefined);
    if(acquiring)diagnostic.stage='采集服务日志';
+   failureStage=diagnostic.stage;
    r.message=diagnostic.hint?reason+' · '+diagnostic.hint:reason;
    if(automatic&&r.mrRecovery){
     // Keep the original failure and a separate safe explanation of the last check.
@@ -1258,7 +1266,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     scheduleRecovery(r,signal.aborted||error instanceof PauseRecovery||reason.includes('未确认生效'));
    }
   }finally{
-   log('finished',{durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
+   log('finished',{...(failureStage?{stage:failureStage}:{}),durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{
     if(!planned)transaction(()=>{
      save(r);

@@ -36,6 +36,21 @@ test('诊断卡使用真实测试统计、阶段、时间和应用版本，预�
  assert.equal(doc.querySelector('details').open,false);
 });
 
+test('只读方案按格式、模型长度和分段原因给出建议，兼容旧任务的 JSON 错误',t=>{
+ for(const [reason,advice] of [
+  ['Agent 重新生成后仍未返回完整的 JSON 对象，请检查模型的结构化输出和输出长度限制','检查 Agent 的结构化输出和结束原因'],
+  ['Agent 修正格式后仍未返回完整的 JSON 对象，内容在结束前中断。','检查 Agent 的结构化输出和结束原因'],
+  ['Agent 回复达到模型输出长度上限，未采用不完整的方案。','提高模型的最大输出 Token'],
+  ['Agent 分段方案第 2 段与文件清单不一致，未采用部分修改。','核对单仓修改范围和文件清单']
+ ]){
+  const diagnostic={code:'ANALYSIS_FAILED',stage:'只读分析',reason};
+  const {doc,text}=render(t,diagnostics.run({...context,step:1,state:'失败',diagnostic}));
+  assert.ok(doc.querySelector('.issue-diagnostic').textContent.includes(advice));
+  assert.ok(text.includes(reason)&&text.includes(advice));
+  assert.doesNotMatch(text,/核对仓库、分支与工作区/);
+ }
+});
+
 test('多仓基线变化保留实际仓名，诊断卡、诊断复制及排查复制使用同一原因',async t=>{
  const reason='FMEMateWebsite 远端目标分支已变化，请重新发起分析';
  const task={...context,state:'失败',step:1,repo:'FMEMateService',repositories:['FMEMateWebsite','FMEMateService'],

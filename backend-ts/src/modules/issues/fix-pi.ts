@@ -7,6 +7,7 @@ const tools=new Map([
  ['read','读取相关代码'],['experience_search','补查已确认经验']
 ]);
 const limit=600001; // Keep one extra character so the caller can reject an oversized plan.
+const publicReasons=new Set(['stop','length','toolUse','error','aborted','pending']);
 
 function record(value:unknown):value is Record<string,unknown>{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -28,54 +29,66 @@ function readTarget(args:unknown){
 }
 
 function assistantText(message:Record<string,unknown>){
- if(typeof message.content==='string')return message.content.slice(0,limit);
- let answer='';
+ if(typeof message.content==='string')return {text:message.content.slice(0,limit),length:message.content.length};
+ let text='',length=0;
  if(Array.isArray(message.content))for(const part of message.content){
   if(!record(part)||part.type!=='text'||typeof part.text!=='string')continue;
-  answer+=part.text.slice(0,limit-answer.length);
-  if(answer.length===limit)break;
+  length+=part.text.length;
+  if(text.length<limit)text+=part.text.slice(0,limit-text.length);
  }
- return answer;
+ return {text,length};
 }
 
 // Pi JSON mode writes one record per stdout line. Only completed assistant
 // messages can supply edits. Deltas, tool output and session metadata cannot.
 export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void){
  const pending=new Map<string,{tool:string;action:string}>();
- let plain='',streaming=false,answer='',awaitingText=false;
+ let plain='',streaming=false,awaitingText=false,finalAnswerChars=0;
  let latest:Completion={};
+ function reset(){latest={};finalAnswerChars=0;}
  function take(message:unknown){
-  answer='';latest={};
+  reset();
   if(!record(message)||message.role!=='assistant')return;
   if(typeof message.model==='string'&&message.model)latest.model=message.model;
   if(typeof message.stopReason==='string')latest.finishReason=message.stopReason;
   if(message.stopReason!==undefined&&message.stopReason!=='stop'&&message.stopReason!=='length')return;
-  const text=assistantText(message);
+  const {text,length}=assistantText(message);
+  finalAnswerChars=length;
   if(text)latest.content=text;
-  // Classification can diagnose a truncated reply, but edits require a complete answer.
-  if(message.stopReason!=='length')answer=text;
  }
  function completion():Completion{
   return streaming?{...latest}:plain?{content:plain}:{};
+ }
+ // Classification can diagnose a truncated reply, but edits require a complete answer.
+ function finish(){
+  if(!streaming)return plain;
+  return latest.finishReason==='length'?'':latest.content??'';
+ }
+ function diagnostic(){
+  const reason=latest.finishReason;
+  return {finalAnswerChars,finishReason:reason&&publicReasons.has(reason)?reason:'unknown'};
  }
  function line(raw:string){
   let event:unknown;
   try{event=JSON.parse(raw);}catch{event=undefined;}
   if(!record(event)||typeof event.type!=='string'){
    // Older print-mode callers return plain JSON, sometimes over multiple lines.
-   if(!streaming&&plain.length<limit)plain+=((plain?'\n':'')+raw).slice(0,limit-plain.length);
+   if(!streaming){
+    finalAnswerChars+=raw.length+(plain?1:0);
+    if(plain.length<limit)plain+=((plain?'\n':'')+raw).slice(0,limit-plain.length);
+   }
    return;
   }
-  streaming=true;plain='';
+  if(!streaming){reset();streaming=true;plain='';}
   switch(event.type){
    case 'agent_start':
    case 'turn_start':
-    awaitingText=false;answer='';latest={};return;
+    awaitingText=false;reset();return;
    case 'message_start':
     awaitingText=record(event.message)&&event.message.role==='assistant';
-    answer='';latest={};return;
+    reset();return;
    case 'message_update':{
-    latest={};
+    reset();
     const delta=event.assistantMessageEvent;
     // Signal progress once, without forwarding a fragment of an unverified
     // JSON plan (which can contain source code or an entire replacement).
@@ -94,17 +107,16 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
     }
     awaitingText=false;take(event.message);return;
    case 'agent_end':
-    if(event.willRetry){answer='';latest={};}
+    if(event.willRetry||event.aborted)reset();
     else if(Array.isArray(event.messages)&&event.messages.length)take(event.messages.at(-1));
-    else if(event.messages!==undefined)latest={};
-    if(event.aborted)latest={};
+    else if(event.messages!==undefined)reset();
     pending.clear();return;
    case 'agent_settled':
-    if(event.aborted){answer='';latest={};}
+    if(event.aborted)reset();
     return;
-   case 'auto_retry_start':latest={};return;
+   case 'auto_retry_start':reset();return;
    case 'tool_execution_start':
-   case 'tool_execution_end':latest={};break;
+   case 'tool_execution_end':reset();break;
    default:return;
   }
   const {toolName:tool,toolCallId:id}=event;
@@ -112,7 +124,6 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
   const title=tools.get(tool);
   if(!title)return;
   if(event.type==='tool_execution_start'){
-   answer='';
    if(tool==='read')observeRead?.(record(event.args)?event.args.path:undefined);
    const target=tool==='read'?readTarget(event.args):'';
    const action=target?'读取 '+target:title;
@@ -127,5 +138,5 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
    emit({kind:'tool',tool,title,body:(event.isError?action+'未成功':'已'+action)+duration});
   }
  }
- return {line,finish:()=>streaming?answer:plain,completion};
+ return {line,finish,completion,diagnostic};
 }
