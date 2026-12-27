@@ -1,3 +1,4 @@
+import {codeDirectory} from './fix-workspace.js';
 import {realpath} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import type {TaskStore} from '../../platform/store.js';
@@ -31,8 +32,8 @@ export function attached(r:Run){
 
 export async function checkWorkspace(root:string,r:Run,expected:string|undefined,run:Execute){
  if(!attached(r)||!issueId.safeParse(r.id).success||!/^[a-z0-9][\w.-]{0,119}$/i.test(r.repo)||
-    r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||
-    await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))
+    r.dir!==resolve(codeDirectory(root,r),r.repo)||
+    await realpath(resolve(r.dir,'.git'))!==resolve(codeDirectory(await realpath(root),r),r.repo,'.git'))
   throw new PauseRecovery('原 MR 工作目录已变化，请核对仓库');
  const git=(...args:string[])=>run(['git',...args],'Git '+args[0]);
  const origin=await git('remote','get-url','--all','origin');

@@ -239,7 +239,7 @@ const prompts={
  'empty-prompt':'该时间范围内没有日志'
 };
 type Mode=keyof typeof prompts|'ok'|'concurrent'|'cancelled'|'no-logs'|'empty'|'time'|'selection'|'failure'|'login'|'certificate'|'foreign'|'authorization-timeout'|'wrong-file'|'portal'|'expired'|'limited'|'ambiguous'|'service-mode'|'readonly'|'default-range'|'picker-error'|
- 'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
+ 'two-services'|'session-expired'|'removed-transfer'|'two-radios'|'blocked'|'search-timeout'|'history-changed'|'window-closed'|'disk-full'|'download-error'|'unknown'|
  'history-page'|'history-partial'|'history-auto'|'history-late'|'history-empty'|'history-future'|'history-unknown'|'history-unstable'|'history-inline'|'history-compact'|'history-old'|'history-busy'|
  'history-refresh'|'history-stale'|'history-slow'|'history-progress'|'history-loading'|
  'download-refresh'|'download-replaced'|'download-busy'|
@@ -262,13 +262,15 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  const grouped=mode==='service-mode'||mode==='default-range'||scope||mode.startsWith('list-');
  let samples=0,searches=0,downloadReads=0;
  const portal=mode==='portal'||mode==='expired';
+ const batch=mode==='two-services'||mode==='session-expired';
  const controller=new AbortController();
- let pages=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
+ let pages=0,contexts=0,selected=false,started=false,filled=0,closed=false,checks=0,confirmed=false,inHistory=false;
+ const lostSession=()=>mode==='session-expired'&&pages>1;
  const message=Object.entries(prompts).find(([key])=>key===mode)?.[1];
  const input:Parameters<Collector>[0]={
   url:'https://management.invalid',username:target.username,password:'private-password',
-  services:['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[grouped?group:service],
-  start,end,path:()=>file,signal:controller.signal,
+  services:batch||['login','certificate','foreign','expired','limited'].includes(mode)?[service,'another']:[grouped?group:service],
+  start,end,path:index=>join(root,index+'.zip'),signal:controller.signal,
   diagnose:(index,stage,code,counts)=>diagnostics.push({index,stage,code,...(counts?{counts}:{})}),
   update:(index,state,message)=>updates.push({index,state,message})
  };
@@ -290,12 +292,13 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    innerText:async()=>'',isVisible:async()=>{
     if(selector==='#show-type_radio_1:visible')return !grouped;
     if(selector===confirmButton)return !!message&&started&&!confirmed;
+    if(selector==='#run-log-tab:visible'&&lostSession())return false;
     if(selector==='#run-log-tab:visible')return portal?mode==='portal'&&visits.length===3:mode!=='login'&&clicks.includes('div.loginformbutton:visible');
     if(selector.startsWith('#username:visible'))return mode==='login';
     return true;
    },
    waitFor:async()=>{
-    if((mode==='login'||mode==='expired')&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
+    if((mode==='login'||mode==='expired'||lostSession())&&selector==='#run-log-tab:visible')throw Error('private-login-diagnostic');
     if(selector===confirmButton&&!confirmed)throw Error('unanswered');
    },
    fill:async()=>{
@@ -380,6 +383,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
      const rows=[headers,old,recent];
      if(started){
       const task=[...current.slice(0,-1),status];
+      if(batch)task[2]='app-'+input.services[pages-1]+'-blue-01';
       if(['download-refresh','download-replaced','download-busy'].includes(mode)&&diagnostics.at(-1)?.stage==='定位下载链接'){
        if(++downloadReads<=2||mode==='download-busy')return {rows:[rows],busy:[true]};
        if(mode==='download-replaced')task[5]='other.zip';
@@ -430,11 +434,16 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
     },delete:async()=>{}};
   }
  };
- const context={newPage:async()=>{pages++;return page;},newCDPSession:async()=>cdp,route:async()=>{},routeWebSocket:async()=>{}};
+ const context={newPage:async()=>{
+  pages++;
+  if(batch){searches=0;edits.length=0;selected=started=confirmed=inHistory=false;}
+  return page;
+ },newCDPSession:async()=>cdp,route:async()=>{},routeWebSocket:async()=>{}};
  const launch=t.mock.method(chromium,'launch',async(options:LaunchOptions)=>{
   assert.equal(options.chromiumSandbox,true);assert.equal(options.headless,!!input.unattended);assert.equal(options.channel,input.unattended?'chrome':'msedge');
   assert.deepEqual(options.args,expectedArgs);
   return {newContext:async(options:BrowserContextOptions)=>{
+   contexts++;
    assert.equal(options.acceptDownloads,true);
    assert.deepEqual(options.viewport,input.unattended?{width:1280,height:720}:null);
    assert.equal(options.ignoreHTTPSErrors,expectedArgs.length===0);
@@ -446,7 +455,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
  async function run(){
   if(input.unattended)writeFileSync(temp,zipSync({'synthetic.log':Buffer.from('synthetic-data')}));
   await collect(input);
-  assert.equal(launch.mock.callCount(),1);assert.ok(closed);
+  assert.equal(launch.mock.callCount(),1);assert.equal(contexts,1);assert.ok(closed);
   assert.doesNotMatch(JSON.stringify({updates,diagnostics}),/test-user|private-|management\.invalid|fixture\.zip/);
   return {pages,filled,started,searches,clicks,updates,file,loginSteps,visits,edits,diagnostics,states:updates.map(u=>u.state)};
  }
@@ -648,6 +657,24 @@ for(const mode of ['empty','selection','time','failure','concurrent','no-logs','
    assert.ok(!result.clicks.includes('a:visible,button:visible'));
   }
   if(mode==='authorization-timeout')assert.match(result.updates.at(-1)!.message,/超时/);
+ });
+}
+for(const mode of ['two-services','session-expired'] as const){
+ test('同批两个服务只提交一次登录，按实际会话状态记录诊断 · '+mode,async t=>{
+  const {run,input}=fixture(t,mode);
+  input.unattended=true;
+  const result=await run(),reused=mode==='two-services';
+  assert.equal(result.pages,2);
+  assert.deepEqual(result.loginSteps,['#username:visible','#value:visible','wait:500','div.loginformbutton:visible']);
+  assert.deepEqual(result.diagnostics.filter(d=>d.stage==='登录管理面').map(d=>d.index),[0]);
+  assert.deepEqual(result.diagnostics.filter(d=>d.stage==='检查管理面会话'&&d.code==='start').map(d=>d.index),[0,1]);
+  assert.deepEqual(result.diagnostics.filter(d=>d.code==='session_reused').map(d=>d.index),reused?[1]:[]);
+  assert.equal(result.clicks.filter(s=>s==='start').length,reused?2:1);
+  assert.deepEqual(result.updates.filter(u=>u.state==='downloaded').map(u=>u.index),reused?[0,1]:[0]);
+  assert.ok(existsSync(input.path(0)));
+  assert.equal(existsSync(input.path(1)),reused);
+  if(reused)assert.ok(result.updates.some(u=>u.index===1&&u.message.includes('已复用')));
+  else assert.match(result.updates.at(-1)!.message,/会话已失效.*未重复登录/);
  });
 }
 for(const mode of ['login','certificate','foreign'] as const){

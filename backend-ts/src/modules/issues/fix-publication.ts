@@ -1,3 +1,4 @@
+import {codeDirectory} from './fix-workspace.js';
 import {realpath} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 import type {TaskStore} from '../../platform/store.js';
@@ -53,8 +54,8 @@ export async function websiteOutputs(dir:string,run:Execute){
 export async function checkPublication(r:Run,root:string,origin:string,run:Execute,saved?:Checkpoint):Promise<Publication>{
  if(!issueId.safeParse(r.id).success||!/^[a-f0-9]{12}$/.test(r.seq)||!repo.safeParse(r.repo).success||
     !branchName.safeParse(r.branch).success||!r.source.startsWith(r.branch+'_')||
-    r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||r.sha&&!hash.test(r.sha)||!r.sha&&!saved||
-    await realpath(resolve(r.dir,'.git'))!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo,'.git'))throw changed();
+    r.dir!==resolve(codeDirectory(root,r),r.repo)||r.sha&&!hash.test(r.sha)||!r.sha&&!saved||
+    await realpath(resolve(r.dir,'.git'))!==resolve(codeDirectory(await realpath(root),r),r.repo,'.git'))throw changed();
  const git=(...args:string[])=>run(['git',...args],'Git '+args[0]);
  if(await git('remote','get-url','--all','origin')!==origin||await git('remote','get-url','--push','--all','origin')!==origin||
     await git('branch','--show-current')!==r.source||await git('rev-parse','HEAD')!==(r.sha||saved?.base))

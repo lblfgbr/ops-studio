@@ -13,10 +13,11 @@ const job={id:'acdb155a-4f71-4c71-bc46-91767295957c',environmentId:21,environmen
   {service:'other',state:'failed',message:'<b>查询超时</b>'}
  ]};
 
-async function setup(t,{environments=[environment],items=[job],onSubmit=()=>Response.json(job),
+async function setup(t,{environments=[environment],items=[job],osmuJob,onSubmit=()=>Response.json(job),
  onDelete=()=>new Response(null,{status:204}),onPoll}={}){
  const posts=[],deletes=[];
  const app=await createStudio({route:'container/logs',beforeParse(w){
+  if(osmuJob)w.history.replaceState(null,'','/?osmuJob='+encodeURIComponent(osmuJob)+'#/container/logs');
   const fallback=w.fetch;
   w.fetch=async(url,opts)=>{
    if(url==='/api/osmu/environments')return Response.json({items:environments});
@@ -61,6 +62,16 @@ test('日志采集可从侧栏进入，缺失环境禁用提交，历史按服�
  find('[data-os-toggle]').click();
  assert.equal(d.querySelectorAll('.os-service').length,0);
  assert.deepEqual(posts,[]);assert.deepEqual(errors,[]);
+});
+
+test('解决任务的原包链接定位到指定历史记录，记录失效时不展开其他任务',async t=>{
+ const {find,d,posts}=await setup(t,{osmuJob:job.id,items:[{...job,id:'newer'},job]});
+ assert.equal(d.querySelectorAll('.os-service a').length,1);
+ assert.equal(find('.os-service a').getAttribute('href'),api+'/'+job.id+'/files/1');
+ assert.deepEqual(posts,[]);
+ const missing=await setup(t,{osmuJob:'expired'});
+ assert.equal(missing.d.querySelector('.os-service a'),null);
+ assert.match(missing.find('[data-os-read-error]').textContent,/已删除或不可用/);
 });
 
 test('删除历史需确认本地日志包范围，取消不请求，完成和中断记录可分别删除',async t=>{

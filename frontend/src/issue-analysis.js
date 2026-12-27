@@ -339,11 +339,17 @@ export function createAnalysis({root,context,esc,request,icon}){
  function choice(section){
   const state=controls.get(section.querySelector('[data-material]'));
   const selected=state?.body.materials;
-  if(!state?.upload)return selected;
+  if(!state?.upload&&!state?.osmu?.background)return selected;
   if(state.mode==='upload')return {services:selected.services,...(state.uploadId?{logId:state.uploadId}:{})};
   if(selected.logId)return selected;
-  // No summary to attach. Pass only a job reference or the reason we skipped it.
+  // The server derives service names from the submitted repository scope.
   return {...selected,...(state.osmu?.result()||{logSkip:'unavailable'})};
+ }
+ function submitted(form){
+  for(const node of form.querySelectorAll('[data-material]')){
+   const state=controls.get(node);
+   if(state?.mode==='osmu'&&state.osmu?.background)state.osmu.submitted();
+  }
  }
  async function prepare(form,targets){
   const items=[...form.querySelectorAll('.fxitem')];
@@ -382,7 +388,7 @@ export function createAnalysis({root,context,esc,request,icon}){
    // uploads. Local files always have their own receipt.
    const ordered=automatic.length?[...nodes.filter(inProgress),...automatic.filter(node=>!inProgress(node))]:[];
    const notify=()=>{
-    if(!open()||!onCollect)return;
+    if(!results.length||!open()||!onCollect)return;
     const count=state=>form.querySelectorAll('[data-osmu-state="'+state+'"]').length;
     onCollect('osmu',{running:count('running'),queued:count('queued')});
    };
@@ -392,7 +398,14 @@ export function createAnalysis({root,context,esc,request,icon}){
     for(const node of ordered){
      if(!open())return false;
      const state=controls.get(node);
+     if(state?.osmu?.background&&state.mode==='upload')continue;
      const {work,started}=state?.gateway?{work:state.gateway}:state?.osmu?.collect()??{};
+     // A background run only needs the validated ID from a manual start.
+     // Older servers still require all observers to finish before submission.
+     if(state?.osmu?.background&&!state.gateway){
+      if(started)await started.catch(()=>{});
+      continue;
+     }
      if(!inProgress(node))continue;
      if(!results.length)node.scrollIntoView?.({block:'nearest'});
      results.push(work);
@@ -457,5 +470,5 @@ export function createAnalysis({root,context,esc,request,icon}){
    btn.disabled=action==='save'&&capabilities.every(([key])=>panel.querySelector('[data-provider='+key+']').checked===settings.options[key]);
   }
  });
- return {page,show,active,prepare,collectForPlan,refresh,choice,snapshot};
+ return {page,show,active,prepare,collectForPlan,refresh,choice,submitted,snapshot};
 }

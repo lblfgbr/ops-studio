@@ -1,3 +1,6 @@
+import type {Job,RunOwner} from '../osmu/jobs.js';
+import {confirmedMerge,leftDevelopment} from './fix-completion.js';
+import {codeDirectory,createRunDirectory,issueWorkspace,prepareRunRemoval,stageRunRemoval,restoreRunRemoval,removeRunDirectory} from './fix-workspace.js';
 import {discussionHistory,discussionInbox,publicPlan,publicAnalysis} from './fix-discussion.js';
 import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
 import {agentMessage} from '../../infrastructure/agent-display.js';
@@ -21,7 +24,7 @@ import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
 import {remoteBases,reviewReads,type ReviewScope} from './fix-remote.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
-import {analysisRoutes,materialChoice,type LogCollection,type Materials} from './analysis.js';
+import {analysisRoutes,runMaterials,type LogCollection,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
 import {CorrectionBlocked,describeCorrection} from './fix-correction.js';
 import {applyReview,checkedEditPath,continueReview,discussCode,liveReview,reviewCode,reviewRepositories,verify,type Execute} from './fix-code.js';
@@ -40,7 +43,7 @@ const target=z.object({
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
 const moduleTarget=target.omit({repo:true}).extend({repositories:z.array(repo).min(1)});
-const selection=z.union([target.extend({materials:materialChoice.optional()}),moduleTarget.extend({materials:materialChoice.optional()})]);
+const selection=z.union([target.extend({materials:runMaterials.optional()}),moduleTarget.extend({materials:runMaterials.optional()})]);
 const start=z.object({items:z.array(selection).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const mrControl=z.object({action:z.enum(['retry','apply-settings'])}).strict();
@@ -64,8 +67,14 @@ type Plan=Analysis['summary']&{version:number;baseSha:string;hasDesign?:true;rep
 type Build=ReturnType<typeof serviceCommandSnapshot>;
 type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;held:boolean}|{type:'discuss';message:string}|{type:'approve';build:Build}|{type:'publish';publication:Publication;build:Build}|
  {type:'mr';origin:string|undefined;operation:Resume};
+function owner(r:Pick<Run,'id'|'seq'>):RunOwner{
+ return {id:r.id,seq:r.seq,workspaceVersion:2};
+}
+function logProgress(job:Job){
+ return {jobId:job.id,environment:job.environment,...job.status==='queued'?{queued:true}:{},items:job.items.map(({service,state})=>({service,state}))};
+}
 export type Run=z.infer<typeof target>&{
- discussionTurn?:number;compilation?:string;
+ workspaceVersion?:2;osmu?:ReturnType<typeof logProgress>;discussionTurn?:number;compilation?:string;
  suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;
  repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
@@ -99,6 +108,7 @@ const analysisInput=z.object({
 });
 export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
 type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;collection?:LogCollection|undefined;
+ acquisition?:ReturnType<ReturnType<typeof analysisRoutes>['acquisition']>;
  selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
 type Round={
  run:Run;controller:AbortController;restore:string;intent?:'stopped';done?:Promise<void>;reply?:string;
@@ -123,9 +133,9 @@ function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[],scope?:Revi
   ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[]),
   ...(scope?[scope]:[])])).digest('hex');
 }
-export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store)){
+export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store),changed:()=>void=()=>{},waitForRefresh?:(signal:AbortSignal)=>Promise<void>){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
- const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal);
+ const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal,{waitForRefresh});
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
  function transaction(write:()=>void){
   store.db.exec('BEGIN IMMEDIATE');
@@ -133,16 +143,22 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   catch(error){store.db.exec('ROLLBACK');throw error;}
  }
  const events=fixEvents(store),history=discussionHistory(store,events.latest),designs=designSnapshots(store);
+ const collecting=new Map<string,NonNullable<WorkInput['acquisition']>>();
  const live=new Map<string,Round>();
  function controls(r:Run){
   const current=live.get(r.seq);
-  const enabled=!!r.review&&!r.superseded&&!controller.signal.aborted;
+  const enabled=!!r.review&&!r.superseded&&!controller.signal.aborted&&!collecting.has(r.seq);
   const canStop=enabled&&!!current&&!current.intent&&active(r);
   const canSend=enabled&&(canStop||!current&&(pending(r)||r.state==='等待补充'));
   return {turn:r.discussionTurn??0,canSend,canStop};
  }
  const all=()=>store.records<Run>(domain);
- const save=(r:Run)=>store.putRecord(domain,r.seq,r,r.created);
+ const hasJob=store.db.prepare("SELECT 1 FROM domain_records WHERE domain='osmu-job' AND id=?");
+ const save=(r:Run)=>{
+  // A user can delete the original packages independently during analysis.
+  if(r.osmu&&!hasJob.get(r.osmu.jobId))delete r.osmu;
+  store.putRecord(domain,r.seq,r,r.created);
+ };
  const saveInput=(r:Run,info:WorkInput)=>store.putRecord(inputDomain,r.seq,{
   ...analysisInput.parse({...info,note:r.note}),materials:info.materials,agent:info.agent,collection:info.collection
  },r.created);
@@ -150,6 +166,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const configuredUser=()=>employee.safeParse(execution()?.username).data??'';
  for(const r of all()){
   if(active(r)){
+   if(r.workspaceVersion===2&&!r.osmu){
+    const job=materials.osmu?.findRun?.(owner(r));
+    if(job)r.osmu=logProgress(job);
+   }
    const prior=r.discussionTurn?history.read(r.seq):undefined;
    const last=prior?.turns.at(-1);
    if(last?.status==='running'&&last.id===r.discussionTurn&&r.review&&r.plan&&r.step<2&&
@@ -201,13 +221,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   }catch{app.log.error('问题单 MR 自动核对调度失败');}
  },60_000);
  heartbeat.unref();
- app.addHook('onClose',async()=>{clearInterval(heartbeat);controller.abort();await Promise.allSettled(running);});
+ app.addHook('onClose',async()=>{clearInterval(heartbeat);clearInterval(sweep);controller.abort();await Promise.allSettled(running);});
  async function defaults(r:Run,files:string[]){
   try{
    const root=workspace();
    if(!target.shape.id.safeParse(r.id).success||!runId.safeParse(r.seq).success||repo.safeParse(r.repo).data!==r.repo||
-      r.dir!==resolve(root,r.id,'run-'+r.seq,r.repo)||
-      await realpath(r.dir)!==resolve(await realpath(root),r.id,'run-'+r.seq,r.repo))return [];
+      r.dir!==resolve(codeDirectory(root,r),r.repo)||
+      await realpath(r.dir)!==resolve(codeDirectory(await realpath(root),r),r.repo))return [];
    return await compileDefaults(r.dir,r.repo,store,files);
   }catch{
    // An unavailable checkout must not hide other tasks or suggest a guessed command.
@@ -231,7 +251,17 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const current=!r.superseded&&!seen.has(r.id);
    if(current)seen.add(r.id);
    const build=current&&pending(r)&&r.repo?serviceCommandSnapshot(store,r.repo):undefined;
-   return {...run,...discussionTurn||r.review&&pending(r)?{discussion:controls(r)}:{},
+   const acquisition=collecting.get(r.seq);
+   let progress=r.osmu;
+   if(acquisition){
+    try{
+     const job=acquisition.progress();
+     if(job)progress=logProgress(job);
+    }catch{/* The collection may have been removed independently. */}
+   }
+   const osmu=progress?{...progress,pending:!!acquisition}:acquisition?
+    {items:acquisition.services.map(service=>({service,state:'queued'})),pending:true}:undefined;
+   return {...run,osmu,...discussionTurn||r.review&&pending(r)?{discussion:controls(r)}:{},
     ...current&&canPublish(r,store)?{publishRetry:true}:{},
     ...build?{compileCommand:build.command,compileFromUt:build.fromUt,compileDefaults:await defaults(r,r.plan?.files??r.files)}:{}};
   }));
@@ -300,7 +330,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   return {...page,ended:!page.more&&!active(run)};
  });
  function workspace(){
-  return resolve(process.env.OPS_ISSUE_WORKSPACE||execution()?.workspaceRoot||'data/platform','issues');
+  return issueWorkspace(store);
  }
  function repairBranch(item:Pick<z.infer<typeof target>,'id'|'branch'>,username=configuredUser()){
   if(!username)throw fail('请在配置中心的公共参数中填写完整工号（字母前缀和数字）');
@@ -341,6 +371,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const promise=work(r,sources,info,action,slot).finally(()=>{
    running.delete(promise);
    if(slot)live.delete(r.seq);
+   if(deferred.delete(r.seq)&&!controller.signal.aborted){
+    const ticket=store.getRecord<Node>('issue-data',r.id);
+    if(ticket&&leftDevelopment({status:'开发人员实施修改'},ticket))moved(r);
+   }
   });
   if(slot)slot.done=promise;
   running.add(promise);
@@ -418,6 +452,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const root=workspace();
   const jobs=items.map(item=>{
    if(busy.has(item.id))throw fail(item.id+' 已有任务在处理或等待核对');
+   if(store.getRecord<{handled?:boolean}>('issue-data',item.id)?.handled)throw fail(item.id+' 已归档，请刷新问题单列表');
    busy.add(item.id);
    const info:WorkInput=read(item.id),seq=randomUUID().replaceAll('-','').slice(0,12);
    const review=requestReview||isLocalIssue(item.id);
@@ -426,16 +461,18 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    const selected=sources.length===1?sources[0]!.name:'';
    const {materials:choice,...scope}=item;
    if(info.moduleName!==undefined){
-    info.selection=materials.prepare(info,{id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),
-     repositoryScope:'repositories' in item?'all':'single',materials:choice});
+    const request={id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),
+     repositoryScope:'repositories' in item?'all' as const:'single' as const,materials:choice};
+    info.selection=materials.prepare(info,request);
     info.collection=materials.collection(info.selection,choice);
-   }
+    info.acquisition=materials.acquisition(request,info.selection,owner({id:item.id,seq}),info.collection);
+   }else if(choice?.osmu)throw fail('请先核对模块关联仓库');
    const r:Run={...scope,repo:selected,
     ...(info.suggestedBranch?{suggestedBranch:info.suggestedBranch}:{}),
     ...(info.activeVersion===undefined?{}:{activeVersion:info.activeVersion}),
     ...(info.recognitionStamp===undefined?{}:{recognitionStamp:info.recognitionStamp}),
     ...('repositories' in item?{repositories:sources.map(s=>s.name)}:{}),...(review?{review:true}:{}),title:info.title,seq,state:'排队中',step:0,note,source:repairBranch(item),
-    dir:resolve(root,item.id,'run-'+seq,selected),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
+    workspaceVersion:2,dir:resolve(codeDirectory(root,{id:item.id,seq,workspaceVersion:2}),selected),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:info.acquisition?'等待采集服务日志':'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
    return {r,sources,info,choice};
   });
   store.db.exec('BEGIN IMMEDIATE');
@@ -656,30 +693,117 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   r.state='排队中';r.message=action==='heartbeat'?'等待自动核对原 MR':'等待完善 MR 信息';save(r);
   enqueue(r,[],undefined,{type:'mr',origin:snapshot?.origin,operation});
  }
+ // Keep removal of task records, archive ownership and optional local inbox
+ // changes atomic. A rollback restores the original directory names too.
+ const cleanupDomain='issue-fix-cleanup',deferred=new Set<string>();
+ async function removeRuns(selected:Set<string>,finish=false){
+  const latest=new Map<string,string>(),jobs=new Set<string>();
+  const plans=[...selected].map(seq=>{
+   const r=store.getRecord<Run>(domain,seq);
+   if(!r)throw Object.assign(Error('解决任务记录不存在，请刷新后重试'),{statusCode:404});
+   if(!removable.has(r.state)||collecting.has(seq))throw fail(r.id+' · '+r.state+' 的任务不可删除');
+   if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
+   return {r,plan:prepareRunRemoval(store,r)};
+  });
+  const current=plans[0]!.r;
+  try{
+   transaction(()=>{
+    if(finish){
+     const siblings=all().filter(r=>r.id===current.id&&!r.superseded);
+     if(current.superseded||siblings[0]?.seq!==current.seq||siblings.some(r=>!removable.has(r.state)))
+      throw fail('仅可归档当前问题单最近一次已停止的任务');
+     const ticket=store.getRecord<Record<string,unknown>>('issue-data',current.id);
+     if(!ticket||ticket.id!==current.id)throw fail('原问题单不存在，无法移至已处理');
+     if(ticket.handled)throw fail('问题单已归档，请刷新后重试');
+     store.putRecord('issue-data',current.id,{...ticket,handled:true,ignored:false});
+    }
+    for(const {r,plan} of plans){
+     const {seq}=r;
+     if(plan){
+      const owned=materials.osmu?.forgetRun?.(owner(r))??[];
+      stageRunRemoval(store,plan,owned);
+      for(const job of owned)jobs.add(job);
+     }
+     for(const key of [domain,draftDomain,inputDomain,mrDomain,publicationDomain,cleanupDomain])store.deleteRecord(key,seq);
+     history.remove(seq);
+     forgetExperiencePlan(store,seq);
+    }
+    // A later DTS transition must never fall back to an older stopped attempt.
+    for(const r of all()){
+     if(!r.superseded&&r.created<=(latest.get(r.id)??'')&&(removable.has(r.state)||canPublish(r,store))){
+      delete r.mrRecovery;save({...r,superseded:true});
+     }
+    }
+   });
+  }catch(error){
+   for(const {plan} of plans.reverse()){
+    try{restoreRunRemoval(plan);}catch{app.log.error('无法还原解决任务目录，请人工核对工作区');}
+   }
+   throw error;
+  }
+  for(const seq of selected){previews.delete(seq);deferred.delete(seq);}
+  changed();
+  const results=await Promise.allSettled([...plans.map(({plan})=>removeRunDirectory(plan)),
+   ...[...jobs].map(async id=>logs.removeOsmuJob?.(id))]);
+  if(results.some(result=>result.status==='rejected'))
+   throw fail('本地任务记录已删除，部分文件未能清理，请人工核对任务目录和日志目录');
+  return {removed:[...selected],...finish?{id:current.id}:{}};
+ }
  app.post(base+'/remove',async(req,reply)=>{
   const input=removal.safeParse(req.body);
   if(!input.success)return reply.code(400).send({message:'请选择有效的解决任务记录'});
-  const selected=new Set(input.data.seqs);
-  const latest=new Map<string,string>();
-  store.db.exec('BEGIN IMMEDIATE');
-  try{
-   for(const seq of selected){
-    const r=store.getRecord<Run>(domain,seq);
-    if(!r)throw Object.assign(Error('解决任务记录不存在，请刷新后重试'),{statusCode:404});
-    if(!removable.has(r.state))throw fail(r.id+' · '+r.state+' 的任务不可删除');
-    if(r.created>(latest.get(r.id)??''))latest.set(r.id,r.created);
-   }
-   for(const seq of selected){store.deleteRecord(domain,seq);store.deleteRecord(draftDomain,seq);store.deleteRecord(inputDomain,seq);history.remove(seq);store.deleteRecord(mrDomain,seq);store.deleteRecord(publicationDomain,seq);previews.delete(seq);forgetExperiencePlan(store,seq);}
-   // Removing a newer attempt must not reactivate an older failure.
-   for(const r of all()){
-    if((r.state==='UT 失败'||setupFailed(r)||canPublish(r,store))&&!r.superseded&&r.created<=(latest.get(r.id)??'')){
-     delete r.mrRecovery;save({...r,superseded:true});
-    }
-   }
-   store.db.exec('COMMIT');
-  }catch(error){store.db.exec('ROLLBACK');throw error;}
-  return {removed:[...selected]};
+  return removeRuns(new Set(input.data.seqs));
  });
+ app.post(base+'/:seq/finish',async(req,reply)=>{
+  const params=z.object({seq:runId}).safeParse(req.params);
+  if(!params.success||!z.object({}).strict().safeParse(req.body??{}).success)
+   return reply.code(400).send({message:'请核对解决任务编号'});
+  return removeRuns(new Set([params.data.seq]),true);
+ });
+ // Automatic checks may retry a read, never a failed deletion. Do not act on
+ // legacy checkouts that predate ownership records, or an uncertain upload.
+ async function cleanup(r:Run){
+  if(controller.signal.aborted||store.getRecord(cleanupDomain,r.seq))return;
+  try{
+   store.putRecord(cleanupDomain,r.seq,{manual:true});
+   await removeRuns(new Set([r.seq]));
+  }catch{app.log.error('已完成的解决任务未能清理，请人工核对本地任务和目录');}
+ }
+ function moved(r:Run){
+  if(r.workspaceVersion!==2||r.step>=4||r.iid||r.url||isLocalIssue(r.id)||
+    store.getRecord(mrDomain,r.seq)||store.getRecord<Checkpoint>(publicationDomain,r.seq)?.pushed)return;
+  if(active(r)){deferred.add(r.seq);return;}
+  if(!removable.has(r.state))return;
+  const task=cleanup(r).finally(()=>running.delete(task));
+  running.add(task);
+ }
+ type Node={status?:string;statusCode?:string;handled?:boolean};
+ function transition(id:string,before:Node,after:Node){
+  if(after.handled||!leftDevelopment(before,after))return;
+  // One transition applies only to the current attempt. Older attempts can
+  // hold independent work even when the latest task is already published.
+  const current=all().find(r=>r.id===id&&!r.superseded);
+  if(current)moved(current);
+ }
+ async function checkMerges(){
+  for(const r of all()){
+   if(controller.signal.aborted)return;
+   if(r.workspaceVersion!==2||!removable.has(r.state)||!r.iid||!r.url||store.getRecord(cleanupDomain,r.seq))continue;
+   if(!(r.state==='已合入'&&r.step===5)&&!await confirmedMerge(r,execute,controller.signal))continue;
+   // Another action may have claimed the run during the read.
+   const current=store.getRecord<Run>(domain,r.seq);
+   if(current&&JSON.stringify(current)===JSON.stringify(r))await cleanup(current);
+  }
+ }
+ let checking=false;
+ const sweep=setInterval(()=>{
+  if(checking||controller.signal.aborted)return;
+  checking=true;
+  const task=checkMerges().catch(()=>app.log.error('无法核对解决任务的合入状态'))
+   .finally(()=>{checking=false;running.delete(task);});
+  running.add(task);
+ },5*60_000);
+ sweep.unref();
  app.post(base+'/:seq/retry',async req=>{
   const {seq}=z.object({seq:runId}).parse(req.params);
   const r=store.getRecord<Run>(domain,seq);
@@ -691,7 +815,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const previous=action.type==='start'?action.previous:undefined;
   const initialTurn=r.discussionTurn;
   let recovery:ReturnType<typeof history.read>['recovery'];
-  let resumed=false,compiling=false;
+  let resumed=false,compiling=false,acquiring=false;
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
   let incomplete:string|undefined,planned=false;
@@ -710,6 +834,28 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   log('queued',{repo:r.repo,branch:r.branch,previousSeq:previous?.seq});
   let release:(()=>void)|undefined,reason:string|undefined;
   try{
+   if(info?.acquisition&&info.selection){
+    acquiring=true;
+    collecting.set(r.seq,info.acquisition);
+    stage('等待采集服务日志','采集完成后会自动分析，可关闭详情查看其他任务。');
+    try{
+     const {job,collection,logId}=await info.acquisition.run(signal);
+     r.osmu=logProgress(job);
+     info.collection=collection;
+     r.message='等待分析';
+     transaction(()=>{
+      if(r.review&&info.selection){
+       const data=history.read(r.seq);
+       data.scope={services:info.selection.services,...logId?{logId}:{},fingerprint:fingerprint(info.selection)};
+       history.write(r.seq,data);
+      }
+      save(r);
+      saveInput(r,info);
+     });
+     stage('日志采集结束',collection?.included?'已获取脱敏摘要，继续分析。':'没有可用的日志摘要，将使用其他资料分析。');
+    }finally{collecting.delete(r.seq);}
+    acquiring=false;
+   }
    release=await queue.acquire(signal);
    signal.throwIfAborted();
    r.state=r.review&&action.type!=='approve'&&action.type!=='mr'&&action.type!=='publish'?'分析中':'执行中';save(r);
@@ -852,13 +998,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     checkSource(r);
     if(await git('ls-remote','--heads','origin','refs/heads/'+r.source))throw new FixError('远端已存在同名修复分支，请核对已有分支和 MR，不会覆盖或重复上传');
    };
-   const root=workspace(),parent=resolve(root,r.id,'run-'+r.seq);
+   const root=workspace(),parent=codeDirectory(root,r);
    if(r.dir!==resolve(parent,r.repo))throw new FixError('工作目录已变化，请重新发起分析');
    const pin=first&&slot?history.read(r.seq):undefined;
    if(checkout){
     if(pin&&pin.binding!==bind(r,sources,info,[]))throw new FixError('分析输入或仓库已变化，请重新发起分析');
-    await mkdir(dirname(parent),{recursive:true});
-    if(await realpath(dirname(parent))!==resolve(await realpath(root),r.id))throw new FixError('问题单目录不可为链接');
+    if(r.workspaceVersion===2)createRunDirectory(store,r);
+    else{
+     await mkdir(dirname(parent),{recursive:true});
+     if(await realpath(dirname(parent))!==resolve(await realpath(root),r.id))throw new FixError('问题单目录不可为链接');
+    }
     signal.throwIfAborted();
     await mkdir(parent);
     incomplete=parent;
@@ -866,7 +1015,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      await run(['git','clone','--single-branch','--branch',r.branch,'--',url,name],'拉取分支 · '+name,parent);
     }
    }
-   if(await realpath(parent)!==resolve(await realpath(root),r.id,'run-'+r.seq))throw new FixError('工作目录已变化，请重新发起分析');
+   if(await realpath(parent)!==codeDirectory(await realpath(root),r))throw new FixError('工作目录已变化，请重新发起分析');
    const bases=await inspectSources(parent,sources,r.branch,run);
    signal.throwIfAborted();
    incomplete=undefined;
@@ -1097,6 +1246,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    r.state=signal.aborted&&r.step<4?'已中断':r.step===4&&!attached(r)?'待核对':r.step===2&&!compiling&&action.type!=='publish'?'UT 失败':'失败';
    const diagnostic=diagnosis(r,reason,analyzing,failedCommand,reports,error instanceof AnalysisError?error.candidates:undefined,
     error instanceof CorrectionBlocked?error.correction:undefined);
+   if(acquiring)diagnostic.stage='采集服务日志';
    r.message=diagnostic.hint?reason+' · '+diagnostic.hint:reason;
    if(automatic&&r.mrRecovery){
     // Keep the original failure and a separate safe explanation of the last check.
@@ -1124,6 +1274,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }finally{release?.();}
   }
  }
+ return {transition};
 }
 
 const checkedSha=(value:string)=>/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)?value:undefined;

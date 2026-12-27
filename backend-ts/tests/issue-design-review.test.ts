@@ -128,7 +128,7 @@ test('SDD 按方案版本读取合并后的真实差异，切换仓库保留旧�
  }
  assert.doesNotMatch(JSON.stringify(logs),hidden);
  const parent=join(root,'issues',item.id,'run-'+seq);
- for(const name of repositories)assert.equal(await readFile(join(parent,name,path),'utf8'),original(name)+'\n');
+ for(const name of repositories)assert.equal(await readFile(join(parent,'code',name,path),'utf8'),original(name)+'\n');
  // History must survive checkout cleanup and must never read the current workspace.
  await rm(parent,{recursive:true});
  assert.deepEqual(await snapshot(1,'Service'),first);

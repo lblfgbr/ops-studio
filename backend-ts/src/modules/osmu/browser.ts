@@ -7,7 +7,7 @@ import {creationWindow,fillCollectionTime,initialClock,timeMatches,usesUtcClock,
  type ClockCode,type InitialClock,type TimeEditCode} from './time.js';
 
 export const maxArchiveBytes=512*1024*1024;
-export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
+export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'检查管理面会话'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
  '搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
  '等待采集完成'|'定位下载链接'|'点击下载'|'等待下载授权'|'核对下载文件'|'保存日志包';
 const failureHints={
@@ -29,7 +29,7 @@ export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'su
  'history_opened'|'history_utc'|'history_poll'|'history_refresh'|'history_unmatched'|'history_progress'|
  'history_snapshot'|'history_no_snapshot'|'history_delta'|ClockCode|
  'download_origin'|'download_blob'|'download_renamed'|'download_generic'|'download_multiple'|'download_size'|'download_invalid_zip'|
- 'headless'|'download_prompt'|'download_disabled'|'download_confirmed'|'unknown_prompt'|TimeEditCode;
+ 'headless'|'session_reused'|'download_prompt'|'download_disabled'|'download_confirmed'|'unknown_prompt'|TimeEditCode;
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
@@ -308,7 +308,8 @@ async function openLogPage(page:Page,origin:string,signal:AbortSignal){
   .then(()=>true,()=>false);
 }
 
-async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},probe=false){
+async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},purpose:'probe'|Step){
+ const probe=purpose==='probe';
  if(probe)await openLoginForm(page,origin,input);
  else if(!await openLogPage(page,origin,input.signal)){
   // Some installations expose the log route only after a portal login.
@@ -326,6 +327,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
   // A new page can briefly render the sign-in form while checking its session.
   await tab.waitFor({timeout:10000}).catch(()=>{throw new AccessError('OSMU 会话已失效，本批已停止，未重复登录。');});
  }else if(needsLogin){
+  if(!probe)purpose('登录管理面');
   session.submitted=true;
   let submitted=false;
   try{
@@ -1190,9 +1192,14 @@ async function collectService(page:Page,input:Input,index:number,service:string,
  const cdp=await restrict(page,origin);
  page.setDefaultTimeout(15000);
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
- input.update(index,'running','正在打开管理面并搜索采集对象。');
- step('登录管理面');
- const first=await signIn(page,origin,input,session);
+ const reuse=session.submitted;
+ input.update(index,'running',reuse?'正在检查本批 OSMU 管理面会话。':'正在打开管理面并搜索采集对象。');
+ step('检查管理面会话');
+ const first=await signIn(page,origin,input,session,step);
+ if(reuse){
+  step('检查管理面会话','session_reused');
+  input.update(index,'running','已复用本批管理面会话，正在搜索采集对象。');
+ }
  const initial=await runLogTab(page,input.signal,step,input.unattended?first:undefined);
  const selection=await configure(page,service,input,index,step);
  signal.throwIfAborted();
@@ -1246,7 +1253,7 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
   page.setDefaultTimeout(15000);
   page.on('popup',popup=>{void popup.close().catch(()=>{});});
   stage='web_login';
-  await signIn(page,origin,input,{submitted:false},true);
+  await signIn(page,origin,input,{submitted:false},'probe');
   return true;
  }catch(error){
   report?.(error instanceof AccessError?error.reason:stage);
