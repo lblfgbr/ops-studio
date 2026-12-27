@@ -228,8 +228,11 @@ export function createAnalysis({root,context,esc,request,icon}){
    }
    finally{if(current(i))node.removeAttribute('aria-busy');}
   }
-  state.reset=()=>{
+  state.reset=({environmentChanged=false}={})=>{
+   // A different environment invalidates the log receipt, but the knowledge filter still applies.
+   const services=environmentChanged&&state.body.materials?.services;
    clearTimeout(timer);version++;reset();
+   if(services)state.body.materials={services};
    node.setAttribute('aria-busy','true');
    node.textContent='分析范围已更新';
    timer=setTimeout(()=>{if(current(version))void reload();},300);
@@ -332,7 +335,7 @@ export function createAnalysis({root,context,esc,request,icon}){
   reset();
   return reload();
  }
- function refresh(section){controls.get(section.querySelector('[data-material]'))?.reset();}
+ function refresh(section,options){controls.get(section.querySelector('[data-material]'))?.reset(options);}
  function choice(section){
   const state=controls.get(section.querySelector('[data-material]'));
   const selected=state?.body.materials;

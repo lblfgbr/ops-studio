@@ -2498,7 +2498,72 @@ async function moduleTickets(t){
  return {...ctx,items,runs,submitted,refresh,submit};
 }
 
-async function planLogCase(t,{batch=false}={}){
+function switchIssueTab(d,key){
+ const drawer=d.querySelector('#ixdialog[open]');
+ drawer.querySelector('.iv-tabs [data-ix='+key+']').click();
+ assert.equal(drawer.open,true);
+ assert.equal(drawer.querySelector('.iv-tabs [aria-pressed=true]')?.dataset.ix,key);
+}
+
+test('处理问题可往返其余三个标签，轮询和切换保留单仓、分支与补充要求，仅显式生成时提交',async t=>{
+ const {w,d,ticket,items,refresh,submit,submitted}=await moduleTickets(t);
+ const other={...ticket,id:'DTS12345',title:'另一单'};
+ items.push(other);
+ const original=w.fetch;
+ w.fetch=(url,options)=>url==='/api/issues/analysis/preview'?Response.json({services:[],available:[]}):original(url,options);
+ await refresh();
+ d.querySelector('[data-row="'+ticket.id+'"] .iv-ticket-title').click();
+ const drawer=d.querySelector('#ixdialog[open]'),tab=key=>switchIssueTab(d,key);
+ tab('work');
+ assert.deepEqual([...drawer.querySelectorAll('.iv-tabs button')].map(b=>b.textContent),['问题详情','识别结果','解决记录','处理问题']);
+ drawer.querySelector('[data-fx=single-repo]').click();
+ input(w,drawer.querySelector('[name=repo]'),'ProbeWebsite');
+ input(w,drawer.querySelector('[name=branch]'),'release/27A');
+ input(w,drawer.querySelector('[name=note]'),'保留兼容性');
+ other.title='另一单已刷新';
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.equal(d.querySelector('[data-row="'+other.id+'"] .iv-ticket-title').textContent,other.title);
+ assert.equal(drawer.querySelector('.iv-tabs [aria-pressed=true]').dataset.ix,'work');
+ for(const [key,content] of [['view','.ir-target'],['result','.ixtrace'],['records','[data-ix=retrospective]']]){
+  tab(key);
+  assert.ok(drawer.querySelector(content));
+  tab('work');
+  const fields=drawer.querySelector('#fixForm').elements;
+  assert.equal(fields.repo.value,'ProbeWebsite');
+  assert.equal(fields.branch.value,'release/27A');
+  assert.equal(fields.note.value,'保留兼容性');
+ }
+ assert.deepEqual(submitted,[]);
+ await submit();
+ assert.deepEqual(submitted,[{items:[{id:ticket.id,repo:'ProbeWebsite',branch:'release/27A'}],note:'保留兼容性',review:true}]);
+});
+
+test('处理草稿不带入相邻单据，关闭抽屉后再打开使用本单默认值',async t=>{
+ const {w,d,ticket,items,refresh,submitted}=await moduleTickets(t);
+ const other={...ticket,id:'DTS12345',title:'另一单',targetBranch:'release/27B'};
+ items.push(other);
+ await refresh();
+ const tab=key=>switchIssueTab(d,key),form=()=>d.querySelector('#ixdialog[open] #fixForm');
+ const open=row=>d.querySelector('[data-row="'+row.id+'"] .iv-ticket-title').click();
+ open(ticket);tab('work');
+ input(w,form().elements.note,'仅第一单');
+ tab('view');
+ d.querySelector('[data-neighbor="'+other.id+'"]').click();await pause();
+ tab('work');
+ assert.equal(form().querySelector('.fxitem').dataset.id,other.id);
+ assert.equal(form().elements.note.value,'');
+ assert.equal(form().elements.branch.value,other.targetBranch);
+ input(w,form().elements.note,'仅第二单');
+ tab('records');
+ d.querySelector('#ixdialog [data-ix=close]').click();
+ assert.equal(d.querySelector('#ixdialog[open]'),null);
+ open(other);tab('work');await pause();
+ assert.equal(form().elements.note.value,'');
+ assert.equal(form().elements.branch.value,other.targetBranch);
+ assert.deepEqual(submitted,[]);
+});
+
+async function planLogCase(t,{batch=false,fromTicket=false}={}){
  const {w,d,ticket,items,submitted,submit,refresh}=await moduleTickets(t);
  const env={id:7,name:'容器 02'},services=['网元查询','探测服务'];
  const environmentLink={...env,state:'matched',type:'CONTAINER'};
@@ -2530,14 +2595,99 @@ async function planLogCase(t,{batch=false}={}){
   return original(url,options);
  };
  await refresh();
- if(batch)d.querySelector('#ixcheckall').click();
- d.querySelector((batch?'#ixbatch':'#ixrows')+' [data-fx=start]').click();await pause();
+ if(fromTicket){
+  d.querySelector('.iv-ticket-title').click();switchIssueTab(d,'work');
+ }else{
+  if(batch)d.querySelector('#ixcheckall').click();
+  d.querySelector((batch?'#ixbatch':'#ixrows')+' [data-fx=start]').click();
+ }
+ await pause();
  const form=d.querySelector('#fixForm'),generate=form.querySelector('.ixactions .primary');
  assert.ok(form.querySelector('[data-osmu-collect]'));
  assert.deepEqual(calls,[]);
  assert.deepEqual(submitted,[]);
  return {w,form,generate,submit,submitted,collect,logId,services,selection,target,calls,result,summary};
 }
+
+test('从处理问题查看识别结果后保留本地日志选择，不提前上传或采集',async t=>{
+ const {w,form,calls,submitted}=await planLogCase(t,{fromTicket:true});
+ const d=w.document,original=w.fetch,uploads=[];
+ w.fetch=(url,options)=>{
+  if(url==='/api/issues/analysis/upload')uploads.push(options.body);
+  return original(url,options);
+ };
+ form.querySelector('[data-log-mode=upload]').click();
+ const files=form.querySelector('[data-log-files=directory]');
+ Object.defineProperty(files,'files',{value:[new w.File(['ERROR timeout'],'private.log')]});
+ files.dispatchEvent(new w.Event('change',{bubbles:true}));
+ switchIssueTab(d,'result');switchIssueTab(d,'work');await pause();
+ assert.ok(d.querySelector('#fixForm [data-log-mode=upload][aria-pressed=true]'));
+ assert.equal(d.querySelectorAll('#fixForm [data-remove-log]').length,1);
+ assert.deepEqual(uploads,[]);assert.deepEqual(calls,[]);assert.deepEqual(submitted,[]);
+});
+
+test('识别结果改关联环境后沿用知识服务和补充要求，生成方案只提交新环境日志',async t=>{
+ const {w,d,ticket,refresh,submit,submitted}=await moduleTickets(t);
+ const envs=[{id:7,name:'容器 01',type:'CONTAINER'},{id:8,name:'容器 02',type:'CONTAINER'}];
+ const linked=env=>({...env,state:'matched',match:'手动关联'});
+ Object.assign(ticket,{occurredAt:'2026-12-15 10:00:00',environmentLink:linked(envs[0]),information:{发生环境:{状态:'已提供'}}});
+ const osmuServices=ticket.module.repositories.map(repo=>repo.name.toLowerCase());
+ const original=w.fetch,timeout=w.setTimeout.bind(w),jobs=[],collect='/api/issues/analysis/osmu';
+ w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===1000?0:ms,...args);
+ w.fetch=async(url,options)=>{
+  const body=options.body&&JSON.parse(options.body);
+  if(url==='/api/issues/environments'||url==='/api/osmu/environments')return Response.json({items:envs});
+  if(url==='/api/issues/'+ticket.id+'/environment'){
+   ticket.environmentLink=linked(envs.find(e=>e.id===body.environmentId));
+   return Response.json({environmentLink:ticket.environmentLink});
+  }
+  if(url==='/api/issues/analysis/preview')return Response.json({moduleName:'探测',version:'27B',
+   available:['网元查询','探测服务'],services:body.materials?.services??[],osmuServices,
+   canCollect:true,canUpload:true,repositoryEnabled:true,environmentLink:ticket.environmentLink});
+  if(url===collect){
+   const env=envs.find(e=>e.id===body.selection.environmentId);
+   const job={...body.selection,id:crypto.randomUUID(),environment:env.name,status:'running',
+    items:osmuServices.map(service=>({service,state:'running'}))};
+   jobs.push(job);
+   return Response.json({job},{status:202});
+  }
+  if(url.startsWith('/api/osmu/jobs/')){
+   const job=jobs.find(j=>url.endsWith(j.id));
+   return Response.json({...job,status:'finished',items:job.items.map(item=>({...item,state:'downloaded',summary:'超时 1 次'}))});
+  }
+  if(url===collect+'/summary'){
+   const {id,environment,start,end}=jobs.find(j=>j.id===body.jobId);
+   return Response.json({logId:id,log:{source:'osmu',environment,start,end,service:osmuServices.join('、'),summary:'超时 1 次'}});
+  }
+  return original(url,options);
+ };
+ await refresh();
+ const field=selector=>d.querySelector('#fixForm '+selector),note='仅修复探测超时';
+ d.querySelector('.iv-ticket-title').click();switchIssueTab(d,'work');await pause();
+ field('[data-service][value=探测服务]').click();input(w,field('[name=note]'),note);await pause();
+ field('[data-osmu-collect]').click();
+ await t.waitFor(()=>assert.match(field('[data-summary]').textContent,/容器 01/));
+ switchIssueTab(d,'result');await pause();
+ const select=d.querySelector('[data-link-select]');
+ select.value='8';select.dispatchEvent(new w.Event('change',{bubbles:true}));
+ switchIssueTab(d,'work');
+ assert.equal(field('[data-evidence=osmuEnv]').value,'7');
+ assert.match(field('[data-summary]').textContent,/容器 01/);
+ switchIssueTab(d,'result');await pause();
+ assert.equal(d.querySelector('[data-link-select]').value,'8');
+ d.querySelector('[data-ix=link-environment]').click();await pause();
+ switchIssueTab(d,'work');
+ await t.waitFor(()=>assert.equal(field('[data-evidence=osmuEnv]')?.value,'8'));
+ assert.equal(field('[data-summary]').textContent,'');
+ assert.equal(field('[name=note]').value,note);
+ assert.ok(field('[data-service][value=探测服务]').checked);
+ assert.equal(jobs.length,1);
+ await submit();
+ await t.waitFor(()=>assert.equal(submitted.length,1));
+ assert.deepEqual(jobs.map(j=>j.environmentId),[7,8]);
+ assert.deepEqual(submitted[0].items[0].materials,{services:['探测服务'],logId:jobs[1].id});
+ assert.equal(submitted[0].note,note);
+});
 
 test('批量生成先校验每单仓库与分支，后续单据无效时首单也不采集',async t=>{
  const {form,submit,submitted,calls}=await planLogCase(t,{batch:true});
@@ -2952,6 +3102,32 @@ test('排查信息按任务加载，切换任务后忽略迟到响应，轮询�
  assert.deepEqual(writes,[]);
 });
 
+test('自动化状态保留当前任务入口，完整度提示缺项并直达同一单的信息初判，轮询同步更新',async t=>{
+ const {w,d,ticket,runs,refresh}=await moduleTickets(t);
+ runs.push({id:ticket.id,seq:'abcdef123456',title:ticket.title,state:'分析中',repo:'ProbeWebsite',branch:'master',step:1});
+ const info=ticket.ai.category.result.信息初判={
+  发生环境:{状态:'已提供'},发生时间:{状态:'未提供'},问题描述:{状态:'清晰'},
+  复现条件:{状态:'已提供'},影响范围:{状态:'待核实'},详情文本:{状态:'部分清晰'},详情截图:{状态:'部分清晰'}
+ };
+ await refresh();
+ const cell=()=>d.querySelector('#ixrows .iv-status').closest('td');
+ const link=()=>cell().querySelector('button.iv-completeness[data-ix=result]');
+ const summary=()=>d.querySelector('#ixdialog[open] [data-initial] .iv-completeness-summary');
+ assert.equal(cell().querySelector('[data-ix=work]').textContent,'分析中');
+ assert.equal(link().dataset.completeness,'error');
+ assert.match(link().textContent,/43%/);
+ assert.match(link().title,/发生时间.*未提供.*影响范围.*待核实.*详情截图.*部分清晰/s);
+ link().click();
+ assert.equal(d.querySelector('[data-ticket-view=result]').dataset.id,ticket.id);
+ assert.match(summary().textContent,/43%.*3\/7/s);
+ info.发生时间.状态='已提供';
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.equal(link().dataset.completeness,'warm');
+ assert.match(link().textContent,/57%/);
+ assert.doesNotMatch(link().title,/发生时间/);
+ assert.match(summary().textContent,/57%.*4\/7/s);
+});
+
 test('识别结果依次展示信息初判、资料矛盾和补充建议，所有内容只作纯文本',async t=>{
  const {d,ticket,click}=await page(t,true);
  const unsafe='<img src=x onerror="alert(1)">';
@@ -3047,6 +3223,7 @@ test('重新推断期间隐藏上次的信息初判和补充建议',async t=>{
  ticket.information={建议补充:['旧建议']};
  ticket.ai={category:{result:{分类:'功能单',信息初判:ticket.information}}};
  click('fetch');d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ assert.equal(d.querySelector('#ixrows .iv-completeness'),null);
  click('result');
  const drawer=d.querySelector('#ixdialog[open]');
  assert.match(drawer.textContent,/后台推断/);

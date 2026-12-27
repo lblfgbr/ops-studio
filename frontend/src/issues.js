@@ -5,7 +5,7 @@ import {bindLocalPictures,localEditor,localEnvironmentOptions,localScreenshots,r
 import './knowledge-center.css';
 import './issues.css';
 import {agentDisplayText,agentModelName} from './agent-display.js';
-import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueVersionOptions,issueStage,issueBadge,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
+import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueVersionOptions,issueStage,issueBadge,issueCompletenessLink,issueInformation,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
 import {issueDiagnostics} from './issue-diagnostics.js';
 import {issueTarget} from './issue-target.js';
 import './issue-views.css';
@@ -283,13 +283,24 @@ function fixConfig(targets,previous){
  const available=targets.filter(t=>!fixBusy(t.id)||replace&&latestFor(t)?.seq===previous.seq);
  if(!available.length)return notice.textContent='所选单据已有任务，请先查看进度或审阅原方案';
  const d=document.querySelector('#ixdialog');
- d.innerHTML=`<form id="fixForm" novalidate ${replace?`data-previous="${esc(previous.seq)}" data-version="${previous.plan.version}"`:''}><h2 id="ixhead">${replace?'核对范围并重新分析':'开始分析 · '+available.length+' 单'}</h2>
+ const single=!previous&&targets.length===1&&!latestFor(available[0]);
+ if(single)showTicket(d,available[0],'work');
+ else d.innerHTML=fixForm(available,{previous,skipped:targets.length-available.length});
+ d.oncancel=e=>{if(busy)e.preventDefault();};
+ if(!d.open)d.showModal();
+ d.scrollTop=0;
+ if(!single)void analysis.prepare(d.querySelector('#fixForm'),available);
+}
+function fixForm(available,{previous,skipped=0,embedded=false}){
+ const replace=awaitingPlan(previous);
+ const heading=embedded?'<h3>代码仓与目标分支</h3>':`<h2 id="ixhead">${replace?'核对范围并重新分析':'开始分析 · '+available.length+' 单'}</h2>
  ${replace?`<p class="ixask">提交后，原方案 V${previous.plan.version} 将失效，记录保留。新方案需要重新审阅。</p>`:''}
- <p>每单使用独立目录，最多并行分析 2 单。请逐单核对分析范围与目标分支。${targets.length>available.length?'已跳过 '+(targets.length-available.length)+' 单运行中的任务。':''}</p>
+ <p>每单使用独立目录，最多并行分析 2 单。请逐单核对分析范围与目标分支。${skipped?'已跳过 '+skipped+' 单运行中的任务。':''}</p>`;
+ return `<form id="fixForm" novalidate ${replace?`data-previous="${esc(previous.seq)}" data-version="${previous.plan.version}"`:''}>${heading}
  <fieldset class="fxscope">${available.map(t=>{
   const v=t.version,list=moduleRepos(t);
   const choices=[...new Set([...list.map(r=>r.name),...(cfg.mrs?t.projects||[]:[]),...fixRepos])];
-  return `<section class="fxitem" data-id="${esc(t.id)}" data-single="${esc(previous?.repo)}"><b>${esc(t.id)} · ${esc(t.title)}</b>
+  return `<section class="fxitem" data-id="${esc(t.id)}" data-single="${esc(previous?.repo)}">${embedded?'':`<b>${esc(t.id)} · ${esc(t.title)}</b>`}
   <p>${t.manual?.category?'手动确认问题类型 · '+esc(t.manual.category):esc([t.ai?.category?.result?.理由||agentDisplayText(t.module.reason),t.ai?.category?.result?.方案].filter(Boolean).join(' '))}</p>
   ${repoList(t,list,true)||'<p>当前模块未关联代码仓，请手动指定。</p>'}
   <datalist id="repos-${esc(t.id)}">${choices.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>
@@ -303,10 +314,6 @@ function fixConfig(targets,previous){
  <p>Agent 按目标分支只读分析范围内的所有仓库。确认后可修改方案指定仓库内的文本文件，包括源码、文案和配置。按改动执行校验，通过后自动提交、推送并创建 MR。</p>
  </fieldset><div id="fxerr" role="alert"></div>
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
- d.oncancel=e=>{if(busy)e.preventDefault();};
- if(!d.open)d.showModal();
- d.scrollTop=0;
- void analysis.prepare(d.querySelector('#fixForm'),available);
 }
 function fixStatus(r){
  if(checkingMr(r))return r.state==='排队中'?'自动核对已排队':'自动核对中';
@@ -1400,7 +1407,7 @@ function list(){
    t.job?.stage==='interrupted'?'推断中断':t.job?.stage==='failed'?'推断失败':t.warnings?.length?'资料不完整':'';
   return `<tr data-row="${id}" class="${picked.has(t.id)?'ixselected':''}">${ticket}
    <td>${versionButton(t)}<div>${targetButton(t)}</div></td><td>${mod}</td><td>${category}</td>
-   <td><button class="iv-status" data-ix="${run?'work':'result'}" data-id="${id}">${issueBadge(stage,run)}</button>${reason?'<small>'+reason+'</small>':''}</td>
+   <td><button class="iv-status" data-ix="${run?'work':'result'}" data-id="${id}">${issueBadge(stage,run)}</button>${issueCompletenessLink(t)}${reason?'<small>'+reason+'</small>':''}</td>
    <td class="ixops"><div>${issueAction(t)}${issueMenu(t)}</div>
    </td></tr>`;
  }).join('');
@@ -1562,7 +1569,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.343 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.344 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1777,7 +1784,7 @@ root.addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy)return;
  if(e.target.id==='iv-target-form')return saveTarget(e.target);
- if(e.target.id==='fixForm')return launchFix(e.target);
+ if(e.target.id==='fixForm'&&!e.target.hidden)return launchFix(e.target);
 });
 function environmentField(t){
  const link=t.environmentLink;
@@ -1794,14 +1801,45 @@ function environmentField(t){
   ${matched?'':'<a class="kc-btn quiet" href="/index.html?addEnvironment=1#/environments/container" target="_blank" rel="noopener noreferrer">添加环境 ↗</a>'}</div>
   <div role="status"></div><div role="alert"></div></div>`;
 }
-function showTicket(dialog,t,tab){
- const last=dialog.querySelector('[data-ticket-view]'),selected=dialog.querySelector('[data-link-select]');
- const draft=last?.dataset.id===t.id&&selected?.dataset.edited?selected.value:undefined;
- taskDrawer.ticket(dialog,details(t,tab));
+// Keep a single live form per open ticket. Upload selections and in-flight
+// collection state belong to its controls and cannot be copied as strings.
+const workScopes=new WeakMap();
+function showTicket(dialog,t,tab='view'){
+ const last=dialog.querySelector('[data-ticket-view]');
+ const same=dialog.open&&last?.dataset.id===t.id;
+ const focusTab=same&&dialog.querySelector('.iv-tabs')?.contains(document.activeElement);
+ if(!same)taskDrawer.ticket(dialog,'<div class="iq-ticket-info"></div>');
+ const pane=dialog.querySelector('.iq-ticket');
+ let form=pane.querySelector('#fixForm');
+ if(form||tab==='work'){
+  const ready=!t.closed&&!latestFor(t)&&!blocked(t)&&!fixBusy(t.id);
+  const scope=JSON.stringify([t.module.name,moduleRepos(t),t.targetBranch||t.version.branch,t.version.code,
+   t.title,t.detail,t.occurredAt,categoryOf(t),recognitionStamp]);
+  const link=t.environmentLink;
+  const environment=JSON.stringify([link?.state,link?.type,link?.id,link?.name,link?.match]);
+  const previous=workScopes.get(form);
+  if(form&&(!ready||previous.scope!==scope)){
+   form.remove();form=null;
+  }
+  if(tab==='work'&&!ready)tab='result';
+  if(tab==='work'&&!form){
+   pane.insertAdjacentHTML('beforeend',fixForm([t],{embedded:true}));
+   form=pane.querySelector('#fixForm');
+   workScopes.set(form,{scope,environment});
+   void analysis.prepare(form,[t]);
+  }else if(form&&previous.environment!==environment){
+   previous.environment=environment;
+   analysis.refresh(form.querySelector('.fxitem'),{environmentChanged:true});
+  }
+  if(form)form.hidden=tab!=='work';
+ }
+ pane.querySelector('.iq-ticket-info').innerHTML=details(t,tab);
+ pane.scrollTop=0;
+ if(focusTab)pane.querySelector('.iv-tabs [aria-pressed=true]')?.focus({preventScroll:true});
  const box=dialog.querySelector('[data-environment-link]');
- if(box)void fillEnvironmentChoices(box,t,draft);
+ if(box)void fillEnvironmentChoices(box,t,pane);
 }
-async function fillEnvironmentChoices(box,t,draft){
+async function fillEnvironmentChoices(box,t,pane){
  const select=box.querySelector('select'),save=box.querySelector('[data-ix=link-environment]');
  try{
   const {items}=await request(base+'/environments');
@@ -1812,13 +1850,13 @@ async function fillEnvironmentChoices(box,t,draft){
    select.add(new Option([item.name,type,item.version,item.host].filter(Boolean).join(' · '),String(item.id)));
   }
   const link=t.environmentLink;
-  select.value=draft??(link.match==='手动关联'?String(link.id):'');
+  select.value=pane.dataset.linkDraft??(link.match==='手动关联'?String(link.id):'');
   if(select.selectedIndex<0){
    box.querySelector('[role=alert]').textContent='环境已变更，请重新匹配。';
-  }else if(draft!==undefined)select.dataset.edited='1';
+  }
   select.disabled=syncing;
   save.disabled=syncing||select.selectedIndex<0;
-  select.onchange=()=>{select.dataset.edited='1';save.disabled=syncing;};
+  select.onchange=()=>{pane.dataset.linkDraft=select.value;save.disabled=syncing;};
  }catch{
   select.replaceChildren(new Option('读取失败',''));
   box.querySelector('[role=alert]').textContent='无法读取环境配置，请重新匹配。';
@@ -1839,7 +1877,7 @@ async function linkEnvironment(dialog,t,save){
    // Linking an environment increments localRevision and changes the displayed assessment.
    if(isLocalIssue(t))await refresh();
   }else await refresh();
-  delete select.dataset.edited;
+  delete dialog.querySelector('.iq-ticket')?.dataset.linkDraft;
   repaint();
   const status=dialog.querySelector('[data-environment-link] [role=status]');
   if(status)status.textContent=save?'关联设置已保存。':'已按最新配置核对。';
@@ -1849,21 +1887,14 @@ async function linkEnvironment(dialog,t,save){
  }finally{busy=false;schedule();}
 }
 function initialInformation(t){
- const info=t.ai?.category?.result?.信息初判??t.information;
- if(working(t)||!info)return '';
- const fields=['发生环境','发生时间','问题描述','复现条件','影响范围','详情文本','详情截图'];
- const conflicts=Array.isArray(info.资料矛盾)?info.资料矛盾:[];
- const field=name=>{
-  const fact=info[name],env=name==='发生环境';
-  const found=env&&t.environmentLink?.state==='matched'&&fact?.状态==='未提供'&&t.environmentLink.match!=='手动关联';
-  const text=found?'':`<b>${esc(fact?.状态||'未评估')}</b>　${esc(fact?.说明)}`;
-  return `<dt>${esc(name)}</dt><dd>${text}${env?environmentField(t):''}</dd>`;
- };
- const linked=t.environmentLink?.state==='matched'&&info.发生环境?.状态!=='待核实';
- const questions=Array.isArray(info.建议补充)?info.建议补充.filter(q=>!linked||q!=='请确认问题发生时所用的环境。'):[];
- return `<section data-initial class="issue-inputs" aria-label="信息初判" style="--it-muted:var(--kc-muted)">
+ const assessed=issueInformation(t,environmentField(t));
+ if(!assessed)return '';
+ const {html,questions,conflicts,gaps}=assessed;
+ const warn=gaps.length&&!blocked(t)&&!latestFor(t)&&!t.closed&&!t.ignored;
+ return `${warn?`<p class="ixask iv-gaps"><b>资料待核对</b>　${esc(gaps.join('、'))}。可继续分析。</p>`:''}
+ <section data-initial class="issue-inputs" aria-label="信息初判" style="--it-muted:var(--kc-muted)">
   <div class="issue-input-head"><h3>${kcIcon('file')}信息初判</h3>${questions.length?'<small class="issue-privacy">建议补充 '+questions.length+' 项</small>':''}</div>
-  <dl>${fields.map(field).join('')}</dl>
+  ${html}
   ${conflicts.length?`<p class="ixask"><b>资料待核实</b><br>${conflicts.map(esc).join('<br>')}</p>`:''}
   ${questions.length?`<div class="issue-input-source"><b>建议向提单人确认</b>${questions.map((q,i)=>`<div>${i+1}. ${esc(q)}</div>`).join('')}</div>`:''}
  </section>`;
@@ -1887,9 +1918,10 @@ function analysisPanel(t){
 function issueTabs(t,active){
  if(!t)return '';
  const tabs=[['view','问题详情'],['result','识别结果'],['records','解决记录']];
- if(!t.closed)tabs.push(['work',latestFor(t)?'当前任务':'处理问题']);
+ const run=latestFor(t),reason=!run&&blocked(t);
+ if(!t.closed)tabs.push(['work',run?'当前任务':'处理问题']);
  return `<div class="iv-tabs" role="group" aria-label="问题单详情">${tabs.map(([key,label])=>
-  `<button type="button" data-ix="${key}" data-id="${esc(t.id)}" aria-pressed="${active===key}">${label}</button>`).join('')}</div>`;
+  `<button type="button" data-ix="${key}" data-id="${esc(t.id)}" aria-pressed="${active===key}"${key==='work'&&reason?' disabled title="'+esc(reason)+'"':''}>${label}</button>`).join('')}</div>`;
 }
 function records(t){
  const runs=fixRuns.filter(r=>r.id===t.id);
@@ -1929,6 +1961,7 @@ function details(t,tab='view'){
   <button class="kc-btn quiet icon" data-ix="close" aria-label="关闭详情">${kcIcon('close')}</button></div>
   <p>${isLocalIssue(t)?`${id} <span class="iv-by-id">本地</span>`:`<a class="ixticket" href="https://dts-szv.clouddragon.huawei.com/DTSPortal/ticket/${encodeURIComponent(t.id)}" target="_blank" rel="noopener noreferrer">${id}</a>`}　${esc([t.status,t.handler,t.severity].filter(Boolean).join(' · '))}</p>
   ${issueTabs(t,tab)}`;
+ if(tab==='work')return header;
  if(tab==='log')return header+operationLog(t);
  if(tab==='records')return header+experienceLink(t,true)+records(t)+operationLog(t);
  const common=`${recognitionChanged(run)&&awaitingPlan(run)?'<p class="ixask">识别配置已变更，请核对识别结果后在当前任务中重新分析。</p>':''}
@@ -2263,9 +2296,8 @@ root.addEventListener('click',e=>{
   if(key==='work'){
    const run=latestFor(ticket);
    if(run)return awaitingPlan(run)?openPlan(run):showFixDetail(run);
-   if(!blocked(ticket))return fixConfig([ticket]);
   }
-  showTicket(d,ticket,key==='work'?'result':key);
+  showTicket(d,ticket,key);
   if(reviewing)void loadFixes();
  }
  const actions=(id,text)=>`<div id="ixerr" role="alert"></div><div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary" data-ix="${id}" data-id="${esc(ticket?.id||'')}">${text}</button></div>`;

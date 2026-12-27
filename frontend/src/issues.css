@@ -180,7 +180,7 @@
 .ix #ixdialog .ir-nav button{display:grid;place-items:center;padding:0;width:30px;min-height:30px;font:20px/1 system-ui;border:1px solid #dfe8e2}
 .ix .ir-target{font-size:13px;margin-block:8px;display:flex;align-items:center;gap:4px;color:#63786e}
 @media(max-width:650px){
- .ix #ixdialog:has(#fixForm,.ixedit){padding:16px;border-radius:0}
+ .ix #ixdialog:has(> #fixForm,.ixedit){padding:16px;border-radius:0}
  .ix #ixdialog .ixactions{bottom:-16px}
  .ix .kc-content:has(.ir-panel){padding:19px 13px 40px}
 }
