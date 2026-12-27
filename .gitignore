@@ -13,6 +13,8 @@
 /data/auto-ut/
 /data/deployment-preparations/
 /data/logs/
+/scripts/logZip/
+/scripts/__pycache__/
 
 # macOS Finder metadata
 .DS_Store

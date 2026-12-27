@@ -1,8 +1,8 @@
-import {constants} from 'node:fs';
+import {constants,existsSync} from 'node:fs';
 import {copyFile,stat,unlink} from 'node:fs/promises';
 import timers from 'node:timers/promises';
 import {archiveResponse,archiveStatus,verifyDownload,type ArchiveResponse} from './download.js';
-import type {Browser,CDPSession,Download,Locator,Page,Response} from 'playwright-core';
+import type {Browser,CDPSession,Download,LaunchOptions,Locator,Page,Response} from 'playwright-core';
 import {creationWindow,fillCollectionTime,initialClock,timeMatches,usesUtcClock,wallStamp,wallTime,
  type ClockCode,type InitialClock,type TimeEditCode} from './time.js';
 
@@ -109,16 +109,22 @@ async function launch(signal:AbortSignal,purpose:BrowserPurpose):Promise<Browser
  if(pins.some(pin=>!/^[a-zA-Z0-9+/]{43}=$/.test(pin)||Buffer.from(pin,'base64').toString('base64')!==pin))
   throw new AccessError('OSMU 公钥指纹配置无效。','web_pin');
  const {chromium}=await import('playwright-core');
- for(const channel of headless?['chrome','msedge']:['msedge','chrome']){
+ const candidates:LaunchOptions[]=(headless?['chrome','msedge']:['msedge','chrome']).map(channel=>({channel}));
+ if(purpose==='unattended'){
+  candidates.push({}); // Playwright Chromium, if installed.
+  if(process.platform==='linux'&&existsSync('/usr/bin/chromium'))candidates.push({executablePath:'/usr/bin/chromium'});
+ }
+ for(const candidate of candidates){
   signal.throwIfAborted();
   try{
-   const browser=await chromium.launch({channel,chromiumSandbox:true,headless,timeout:15000,
+   const browser=await chromium.launch({...candidate,chromiumSandbox:true,headless,timeout:15000,
     args:pins.length?['--ignore-certificate-errors-spki-list='+pins.join(',')]:[]});
    // The explicit SPKI exceptions must never be overridden by the context.
    return {browser,headless,ignoreHTTPSErrors:pins.length===0,acceptDownloads:purpose!=='probe'};
   }catch{/* Do not surface browser diagnostics, URLs or launch arguments. */}
  }
- throw new CollectionError('无法启动 OSMU 浏览器，请检查本机 Edge 或 Chrome。');
+ throw new CollectionError(purpose==='unattended'?'无法启动 OSMU 浏览器，请检查本机 Chrome、Edge 或 Chromium。':
+  '无法启动 OSMU 浏览器，请检查本机 Edge 或 Chrome。');
 }
 
 // Chromium's request interception also sees every hop of a redirect chain,
@@ -363,11 +369,27 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
 }
 async function dismissReminder(page:Page,signal?:AbortSignal){
  const extra=signal?',[class*="dialog"]:visible':'';
- const reminder=page.locator(dialogSelector+',[class*="drawer"]:visible'+extra).filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission})
-  .getByRole('button',{name:/^(确定|OK)$/i});
+ const dialogs=page.locator(dialogSelector+',[class*="drawer"]:visible'+extra)
+  .filter({hasText:/稍后提醒|Remind me after/i,hasNotText:permission});
+ const ok=/^\s*(?:确定|OK)\s*$/i;
+ const reminder=dialogs.getByRole('button',{name:ok}).or(dialogs.locator('button:visible').filter({hasText:ok}));
  if(await reminder.count()===1){
+  signal?.throwIfAborted();
   await reminder.click();
   if(signal)await pause(1000,signal);
+ }
+ if(!signal)return;
+ // A fixed exception notice can cover the last row's download link. Check
+ // the outer notice, not a nested title/body that omits its other controls.
+ const notice=page.locator('[class*="exception-notice"]:not([class*="exception-notice"] *):visible')
+  .filter({hasText:/异常通知|exception/i,hasNotText:permission,
+   hasNot:page.locator('input,select,textarea,[role=checkbox],.eui_checkbox,.ah-download-confirm-dialog-checkbox,.warn-information-download-dialog-check-box')});
+ if(await notice.count()!==1)return;
+ const dismiss=notice.locator('button:visible').filter({hasText:ok});
+ if(await dismiss.count()===1&&await dismiss.isEnabled()){
+  signal.throwIfAborted();
+  await dismiss.click();
+  await pause(1000,signal);
  }
 }
 async function runLogTab(page:Page,signal:AbortSignal,step:Step,first?:number){
@@ -538,8 +560,8 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  const utc=!input.unattended&&await usesUtcClock(page);
  await setTime(page,input,index,step);
  step('核对采集参数');
- await dismissReminder(page,input.unattended?input.signal:undefined);
  const snapshot=await previousRows(page,input);
+ await dismissReminder(page,input.unattended?input.signal:undefined);
  if(input.unattended){
   for(const row of await readHistory(page)??[]){
    if(!snapshot.prior.has(row.key)){
@@ -989,13 +1011,13 @@ async function confirmDownload(page:Page,origin:string,signal:AbortSignal,receiv
  // EUI may use both a role=dialog wrapper and a message dialog inside it.
  const prompt=prompts.filter({hasNot:prompts});
  const yes=prompt.locator(primary).filter({hasText:/^\s*(?:是|确定|确认|下载|Yes|OK|Confirm|Download)\s*$/i});
- let unknown=0;
+ // Some EUI versions mount the empty dialog before loading its contents.
+ // Allow the full v3 wait for a unique prompt or a direct download.
  for(let pass=0;pass<60;pass++){
   if(received())return false;
   signal.throwIfAborted();
   if(!onOrigin(page.url(),origin))throw mismatch();
   if(await prompt.count()===1&&await yes.count()===1)break;
-  if(await dialogs.count()&&++unknown>=8)throw unexpected();
   await pause(250,signal);
  }
  if(received())return false;
@@ -1042,7 +1064,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  // The history table can reorder or be replaced between polling and clicking.
  // Check for concurrent matches again and keep the locator bound to every field.
  if(!input.unattended)await page.bringToFront();
- await dismissReminder(page);
+ await dismissReminder(page,input.unattended?input.signal:undefined);
  // Auto-refresh can mark the history table busy between seeing 100% and
  // checking the link. Only wait for that explicit loading state.
  let historyRows=await readHistory(page);
