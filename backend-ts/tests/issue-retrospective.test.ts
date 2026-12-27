@@ -7,7 +7,7 @@ import {analysisRoutes} from '../src/modules/issues/analysis.js';
 import {confirmedLessons,rankLessons} from '../src/modules/issues/experience-recall.js';
 import {retrospectiveRoutes} from '../src/modules/issues/retrospective.js';
 import type {Finding,RetroContext} from '../src/modules/issues/retrospective-model.js';
-import type {Review} from '../src/modules/issues/retrospective-record.js';
+import {libraryDomain,retrospectiveDomain,type LibraryEntry,type Review} from '../src/modules/issues/retrospective-record.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
 
 const id='LOCAL000001',seq='123456789abc',api='/api/issues/'+id+'/retrospective',branch='master';
@@ -149,6 +149,57 @@ test('远端修订变化不收录，原单编辑、删除任务或输入过期�
  assert.equal(next.json().record.plan,undefined);
  assert.equal(next.json().stale,false);
  assert.equal(lessons().length,0);
+});
+
+test('旧版已归档且失去原任务的已确认经验只恢复一次，后续原单变化及普通删除仍生效',async t=>{
+ const old=fixture(t);
+ const review:Review=(await old.post(payload)).json().record;
+ assert.equal((await old.finish(review.revision)).statusCode,200);
+ const published=old.store.getRecord<LibraryEntry>(libraryDomain,id)!;
+ const store=new TaskStore(':memory:');
+ t.after(()=>store.close());
+ const ticket={...old.original,handled:true};
+ store.putRecord('issue-data',id,ticket);
+ store.putRecord(libraryDomain,id,published);
+ store.putRecord(retrospectiveDomain,id,old.store.getRecord(retrospectiveDomain,id));
+ const ordinary='DTS10001',ignored='DTS10002',existing='DTS10003',later='DTS10004';
+ for(const key of [ordinary,ignored,existing,later]){
+  store.putRecord('issue-data',key,{...ticket,id:key,handled:key!==ordinary,ignored:key===ignored});
+  store.putRecord(libraryDomain,key,{...published,id:key,seq:key===existing?'123456789aaa':seq});
+ }
+ store.putRecord('issue-fix','123456789aaa',{id:existing,seq:'123456789aaa',branch});
+ // An ordinary removal after the first upgrade must never qualify on restart.
+ store.deleteRecord(libraryDomain,later);
+ const start=()=>{
+  const app=Fastify();
+  retrospectiveRoutes(app,store,{describe:()=>issue});
+  return app;
+ };
+ const api='/api/issues/experience/retrospectives';
+ const first=start();
+ try{
+  const response=await first.inject(api);
+  assert.doesNotMatch(response.body,/archivedPlan|原诊断认为等待不足|私密代码/);
+  const items=response.json<{items:{id:string;revision:string;stale:boolean}[]}>().items;
+  assert.deepEqual(items.filter(item=>!item.stale).map(item=>item.id),[id]);
+  const entry=items.find(item=>item.id===id)!;
+  assert.notEqual(entry.revision,published.revision);
+  assert.deepEqual(confirmedLessons(store,scope).map(l=>l.id),['RETRO-'+id]);
+  const edit=(text:string)=>first.inject({method:'PATCH',url:api+'/'+id,payload:{
+   revision:entry.revision,index:0,text,stage:'问题解决',scope:'',allModules:false}});
+  assert.equal((await edit('原诊断认为等待不足')).statusCode,400);
+  assert.equal((await edit('先区分不同轮次的请求标识')).statusCode,200);
+  assert.equal((await first.inject('/api/issues/'+id+'/retrospective')).json().stale,true);
+ }finally{await first.close();}
+ store.putRecord('issue-data',id,{...ticket,detail:'原单已更新'});
+ store.putRecord(libraryDomain,later,{...published,id:later});
+ const restart=start();
+ try{
+  assert.deepEqual(confirmedLessons(store,scope),[]);
+  const items=(await restart.inject(api)).json<{items:{stale:boolean}[]}>().items;
+  assert.equal(items.length,5);
+  assert.ok(items.every(row=>row.stale));
+ }finally{await restart.close();}
 });
 
 test('并发生成不会重复访问 CodeHub，中途修改问题单不会覆盖已有草稿',async t=>{

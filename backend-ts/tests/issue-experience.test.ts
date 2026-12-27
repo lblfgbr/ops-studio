@@ -6,7 +6,7 @@ import {Models} from '../src/modules/models/models.js';
 import {predict} from '../src/modules/issues/ai.js';
 import {compile} from '../src/modules/issues/rules.js';
 import {TaskStore} from '../src/platform/store.js';
-import {experienceRoutes,type Description} from '../src/modules/issues/experience.js';
+import {experienceRoutes,preserveTrackedExperience,type Description} from '../src/modules/issues/experience.js';
 import {confirmedLessons,experienceDomain} from '../src/modules/issues/experience-recall.js';
 import type {ExperienceInput,ExperienceMr,ExperienceNote} from '../src/modules/issues/experience-types.js';
 
@@ -20,14 +20,14 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
  const ticket:Description={id,title:'网元查询',ticket:'缓存未刷新',module:'故障助手',type:'功能单',version:'27B',branch:'master',
   status:initial,code:'',solution:'',corrections:[],working:false};
  const source={ticket,online:true,codehub:true,mrs:[change()],refuse:false,calls:0,inputs:new Array<ExperienceInput>(),
-  pause:Promise.resolve(),mrPause:Promise.resolve(),beforeMr:()=>{}};
+  pause:Promise.resolve(),mrPause:Promise.resolve(),beforeMr:()=>{},known:new Array<string>()};
  if(legacy)store.putRecord(experienceDomain,id,{...ticket,summary:{notes:[{...positive,text:'旧版过早确认'}]},decision:'confirmed',
   checked:Date.now(),label:'已确认',group:'confirmed',attempt:'',cycle:1,revision:crypto.randomUUID(),rev:1,
   history:[],mrs:[change()],seen:[],excluded:[],key:'legacy',previous:[],developed:true,advanced:true});
  const tracker=experienceRoutes(app,store,{
   connect:async()=>async()=>({}),details:async()=>source.online?new Map([[id,{}]]):new Map(),
   describe:()=>({...ticket}),changed:()=>{},
-  mrs:async()=>{source.calls++;source.beforeMr();await source.mrPause;if(!source.codehub)throw Error();return source.mrs;},
+  mrs:async(_call,{known})=>{source.known=known;source.calls++;source.beforeMr();await source.mrPause;if(!source.codehub)throw Error();return source.mrs;},
   summarize:async(_store,input)=>{
    source.inputs.push(input);await source.pause;
    if(source.refuse)throw Error('internal-secret');
@@ -98,6 +98,63 @@ test('经验库仅展示有效的已确认记录，待确认、待合入、已�
  await visible(0);
  const current=await sync();await visible(1);
  assert.equal((await review(current,'edit')).statusCode,200);await visible(0);
+});
+
+async function approvedRun(t:TestContext){
+ const ctx=setup(t),{store,source,sync,review}=ctx;
+ const run={id,seq:'112233445566',branch:'master',url:'https://codehub.huawei.com/org/Net/merge_requests/1'};
+ source.mrs=[{...change(),url:run.url}];
+ store.putRecord('issue-fix',run.seq,run);
+ store.putRecord('issue-experience-plan',run.seq,{version:'27B',solution:'原始方案正文',revision:1});
+ assert.equal((await review(await sync('已关闭'))).statusCode,200);
+ const archive=()=>{
+  preserveTrackedExperience(store,run);
+  store.deleteRecord('issue-fix',run.seq);
+  store.deleteRecord('issue-experience-plan',run.seq);
+ };
+ return {...ctx,archive,run};
+}
+
+test('归档保留同一份 DTS 审批及回查线索，不延长有效期，回查失败或重开仍停止复用',async t=>{
+ const {store,source,run,archive,recall,sync,hidden}=await approvedRun(t);
+ const before=recall();
+ assert.equal(before.length,1);
+ store.putRecord(experienceDomain,id,{...store.getRecord<Row>(experienceDomain,id),checked:Date.now()-30*60_000});
+ archive();
+ assert.deepEqual(recall(),[]);
+ assert.doesNotMatch(JSON.stringify(store.getRecord(experienceDomain,id)),/原始方案正文/);
+ assert.equal((await sync()).group,'confirmed');
+ assert.deepEqual(source.known,[run.url]);
+ assert.deepEqual(recall(),before);
+ source.codehub=false;
+ assert.equal((await sync()).label,'待核实');assert.deepEqual(recall(),[]);
+ source.codehub=true;
+ assert.equal((await sync()).group,'confirmed');assert.deepEqual(recall(),before);
+ assert.equal(source.inputs.length,1);
+ await hidden('退回开发');
+ assert.deepEqual(recall(),[]);
+ assert.equal((await sync('已关闭')).label,'待合入');
+ assert.deepEqual(source.known,[]);
+});
+
+test('归档使正在回查的旧结果失效，后续真实合入变化须重新确认',async t=>{
+ const {source,archive,recall,sync}=await approvedRun(t);
+ const before=recall();
+ source.beforeMr=()=>{source.beforeMr=()=>{};archive();};
+ source.mrs.push(change(2));
+ assert.equal((await sync()).group,'confirmed');assert.deepEqual(recall(),before);
+ assert.equal((await sync()).group,'draft');assert.deepEqual(recall(),[]);
+ assert.equal((await sync()).rev,2);
+});
+
+test('归档不为变更过的方案续用审批，新任务尚无方案时也不回退到归档指纹',async t=>{
+ for(const modified of [true,false])await t.test(modified?'原方案发生变化':'新任务',async t=>{
+  const {store,run,archive,recall,sync}=await approvedRun(t);
+  if(modified)store.putRecord('issue-experience-plan',run.seq,{version:'27B',revision:2});
+  archive();
+  if(!modified)store.putRecord('issue-fix','next',{...run,seq:'next'});
+  assert.equal((await sync()).group,'draft');assert.deepEqual(recall(),[]);
+ });
 });
 
 test('删除已确认经验校验版本，立即停止召回并保留原单和任务，重新同步及重启都不重建',async t=>{

@@ -72,6 +72,48 @@ function plans(store:TaskStore,id:string):Plan[]{
  });
 }
 
+// Only a published lesson may outlive its run. Keep the sanitized comparison
+// text for edit validation, never the task input, raw edits or workspace.
+function bindToTicket(store:TaskStore,entry:LibraryEntry,plan:RetroContext['plan']){
+ const source=reviewSource(store,entry.id);
+ if(!source)return;
+ const archivedPlan=plan&&{seq:plan.seq,revision:plan.revision,cause:plan.cause,solution:plan.solution};
+ store.putRecord(libraryDomain,entry.id,{...entry,source,seq:undefined,archivedPlan});
+}
+
+export function preserveReviewedExperience(store:TaskStore,{id,seq}:Pick<Run,'id'|'seq'>){
+ const entry=store.getRecord<LibraryEntry>(libraryDomain,id);
+ if(!entry||entry.id!==id||entry.seq!==seq||!entry.source||entry.source!==reviewSource(store,id,seq))return;
+ bindToTicket(store,entry,plans(store,id).find(p=>p.seq===seq));
+}
+
+// Older archives removed the run without recording whether the lesson was
+// current. Restore these approvals once, never on normal reads or later deletes.
+function restoreArchivedReviews(store:TaskStore){
+ const migration='archived-review-v1';
+ if(store.getRecord('issue-migrations',migration))return;
+ store.db.exec('BEGIN IMMEDIATE');
+ try{
+  const rows=store.db.prepare(`SELECT e.id,e.payload FROM domain_records e
+   JOIN domain_records t ON t.domain='issue-data' AND t.id=e.id
+   LEFT JOIN domain_records r ON r.domain='issue-fix' AND r.id=json_extract(e.payload,'$.seq')
+   WHERE e.domain=? AND r.id IS NULL AND json_extract(e.payload,'$.seq') IS NOT NULL
+    AND json_extract(t.payload,'$.id')=e.id AND json_type(t.payload,'$.handled')='true'
+    AND NOT coalesce(json_extract(t.payload,'$.ignored'),0)`).all(libraryDomain);
+  for(const row of rows){
+   const entry:LibraryEntry=JSON.parse(String(row.payload));
+   if(entry.id!==row.id||!entry.seq||!runSeq.safeParse(entry.seq).success||!entry.source||!entry.notes?.length)continue;
+   const saved=store.getRecord<SavedReview>(domain,entry.id);
+   const plan=saved?.source===entry.source&&saved.record.plan?.seq===entry.seq?saved.record.plan:undefined;
+   // Give the recovered approval a new revision so an old open form or
+   // pending solution cannot act on a previously unverifiable reference.
+   bindToTicket(store,{...entry,revision:randomUUID()},plan);
+  }
+  store.putRecord('issue-migrations',migration,{completed:true});
+  store.db.exec('COMMIT');
+ }catch(error){store.db.exec('ROLLBACK');throw error;}
+}
+
 function context(store:TaskStore,info:Description,selected?:Plan):RetroContext{
  const {id,module,version,type}=info;
  const snapshot=selected?store.getRecord<Snapshot>('issue-fix-input',selected.seq):undefined;
@@ -101,6 +143,7 @@ function context(store:TaskStore,info:Description,selected?:Plan):RetroContext{
 
 export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dependencies){
  const path='/api/issues/:id/retrospective',busy=new Set<string>(),stop=new AbortController();
+ restoreArchivedReviews(store);
  store.db.exec(`CREATE TRIGGER IF NOT EXISTS issue_retrospective_skip_cleanup
   AFTER DELETE ON domain_records WHEN OLD.domain='issue-fix' BEGIN
    DELETE FROM domain_records WHERE domain='${skippedDomain}' AND id=json_extract(OLD.payload,'$.id')||':'||OLD.id;
@@ -285,7 +328,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   return {items:reviewDecisions(store)};
  });
  const library='/api/issues/experience/retrospectives';
- const listed=({source,seq,...entry}:LibraryEntry)=>({...entry,stale:!source||source!==reviewSource(store,entry.id,seq)});
+ const listed=({source,seq,archivedPlan,...entry}:LibraryEntry)=>({...entry,stale:!source||source!==reviewSource(store,entry.id,seq)});
  app.get(library,async(_req,reply)=>{
   reply.header('Cache-Control','no-store');
   return {items:store.records<LibraryEntry>(libraryDomain).map(listed)};
@@ -305,7 +348,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   const scope=scopeText(body.scope,allModules);
   // A subsequent draft is independent of this published entry. Validate the
   // user's edit against the approved task, never against a replacement draft.
-  const plan=entry.seq?plans(store,id).find(p=>p.seq===entry.seq):undefined;
+  const plan=entry.seq?plans(store,id).find(p=>p.seq===entry.seq):entry.archivedPlan;
   if(!checkLesson(text,scope,'','',undefined,plan))throw fail('请删除敏感信息和个案引用，填写通用经验',400);
   if(body.module)entry.module=body.module;
   entry.notes[body.index]={...target,text,stage,allModules,scope};

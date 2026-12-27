@@ -6,11 +6,12 @@ import type {client} from '../autout/dts.js';
 import {evidenceText} from './agent-input.js';
 import {isDtsCancelled,isDtsClosed} from './dts-status.js';
 import {dtsId as idSchema} from './issue-id.js';
-import {experienceText} from './experience-evidence.js';
+import {experiencePlan,experienceText} from './experience-evidence.js';
 import {experiencePlanKey,experienceProse,summarizeExperience} from './experience-model.js';
 import {experienceMrs} from './experience-source.js';
 import {experienceDomain as domain,freshness} from './experience-recall.js';
 import type {ExperienceInput,ExperienceMr,ExperienceNote,ExperienceSummary} from './experience-types.js';
+import type {Run} from './fixes.js';
 
 type Call=Awaited<ReturnType<typeof client>>;
 type Raw=Record<string,unknown>;
@@ -26,6 +27,7 @@ type Entry=Description&{
  closureSeen?:boolean;seen:string[];excluded:string[];mrs:ExperienceMr[];
  key:string;summary:ExperienceSummary|null;decision:State;attempt:'running'|'failed'|'';
  approval?:string;group:State|'tracking';label:string;reason:string;checked:number;
+ archivedPlan?:string;archivedUrls?:string[];
 };
 const note=z.object({kind:z.enum(['正向','负向']),stage:z.enum(['模块识别','类型判断','问题解决']),
  text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean(),allModules:z.boolean().optional()}).strict();
@@ -47,7 +49,7 @@ function tracking(e:Entry,label:string,reason:string){
 }
 function retire(e:Entry){
  if(e.summary)e.previous=e.summary.notes;
- delete e.approval;e.summary=null;e.key='';e.attempt='';e.decision='draft';
+ delete e.approval;delete e.archivedPlan;e.summary=null;e.key='';e.attempt='';e.decision='draft';
 }
 function observe(store:TaskStore,d:Description,old?:Entry):Entry{
  const e:Entry=old??{...d,cycle:1,rev:0,revision:'',history:[],previous:[],
@@ -59,10 +61,11 @@ function observe(store:TaskStore,d:Description,old?:Entry):Entry{
   e.excludedPlan=experiencePlanKey(store,e.id,e.branch,e.version);
   e.cycle++;
   e.excluded=[...new Set([...e.excluded,...e.seen])];
-  e.seen=[];e.mrs=[];retire(e);
+  e.seen=[];e.mrs=[];delete e.archivedUrls;retire(e);
   history(e,'单据已重新打开，上一轮经验停止复用');
  }
  e.closureSeen=closed(d)||wasClosed&&unknown;
+ if(e.version!==d.version||e.branch!==d.branch){delete e.archivedUrls;delete e.archivedPlan;}
  Object.assign(e,d);
  if(!closed(d)){
   tracking(e,isDtsCancelled(d.status)?'已停止':'待核实','尚未核实 DTS 关闭，暂停生成、确认和复用。');
@@ -91,9 +94,27 @@ function published(row:ReturnType<typeof output>){
  return {...row,previous:[],notes:row.notes.filter(n=>n.take)};
 }
 function evidence(store:TaskStore,e:Entry){
- const plan=experiencePlanKey(store,e.id,e.branch,e.version);
+ const plan=experiencePlanKey(store,e.id,e.branch,e.version,e.archivedPlan);
  return createHash('sha256').update(JSON.stringify([e.id,e.cycle,e.version,e.branch,e.title,e.ticket,e.solution,
   e.module,e.type,e.corrections,plan,e.mrs.map(m=>[identity(m),m.sha,m.url,m.diff]).sort()])).digest('hex');
+}
+
+// Called before the run and its proposal are removed in the same transaction.
+// Keep only its fingerprint and verified MR link. Every refresh still checks DTS and CodeHub.
+export function preserveTrackedExperience(store:TaskStore,run:Pick<Run,'id'|'seq'|'branch'|'url'>){
+ const e=store.getRecord<Entry>(domain,run.id);
+ if(!e||e.id!==run.id||e.branch!==run.branch||e.decision!=='confirmed'||!e.summary||!ready(e)||
+    !e.mrs.length||e.mrs.some(m=>m.branch!==e.branch||!m.merged||!m.sha||!m.diff.trim())||e.key!==evidence(store,e))return;
+ const plan=experiencePlan(store,e.id,e.branch,e.version);
+ const url=run.url?.replace(/^http:/,'https:').replace('/-/merge_requests/','/merge_requests/').replace(/\/$/,'');
+ const linked=url&&e.mrs.some(m=>m.url===url);
+ if(plan?.seq!==run.seq&&!linked)return;
+ if(plan?.seq===run.seq)e.archivedPlan=experiencePlanKey(store,e.id,e.branch,e.version);
+ if(linked)e.archivedUrls=[...new Set([...(e.archivedUrls??[]),url])];
+ // Invalidate any outstanding read without changing the approved lesson or its freshness.
+ e.approval??=e.revision;
+ e.revision=randomUUID();
+ store.putRecord(domain,e.id,e);
 }
 
 export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Dependencies){
@@ -148,6 +169,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   if(current(id)!==revision||signal.aborted)return;
   const d=deps.describe(id,row,previous);
   if(!d)throw Error();
+  if(current(id)!==revision)return;
   const e=observe(store,d,previous);
   if(!ready(e)){save(e);return;}
   if(!previous){
@@ -158,7 +180,8 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    WHERE domain='issue-fix' AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.branch')=?`)
    .all(id,e.branch).map(r=>String(r.url||'')).filter(Boolean);
   let list:ExperienceMr[];
-  try{list=await (deps.mrs??experienceMrs)(call,{id,branch:e.branch,known:urls},signal);}
+  const known=[...new Set([...urls,...e.archivedUrls??[]])];
+  try{list=await (deps.mrs??experienceMrs)(call,{id,branch:e.branch,known},signal);}
   catch{failure(id,revision,e);return;}
   if(signal.aborted||current(id)!==revision)return;
   e.mrs=list.filter(m=>m.branch===e.branch&&!e.excluded.includes(identity(m)));
@@ -167,11 +190,14 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    tracking(e,'待合入','等待当前版本的修复 MR 全部合入。提交或关闭 MR 不代表已合入。');save(e);return;
   }
   if(e.mrs.some(m=>!m.sha||!m.diff.trim())){failure(id,revision,e);return;}
-  const key=evidence(store,e);
+  let key=evidence(store,e);
   if(key===e.key&&e.summary){publish(e,checked);save(e);return;}
   if(e.key!==key){
    if(e.summary)history(e,'合入证据或单据内容变化，旧版经验暂停使用');
-   retire(e);e.key=key;
+   const archived=e.archivedPlan;
+   retire(e);
+   if(archived)key=evidence(store,e);
+   e.key=key;
   }
   if(confirm){save(e);enqueue([id]);return;}
   if(e.attempt&&!retry){

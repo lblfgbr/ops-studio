@@ -68,10 +68,12 @@ function latest(store:TaskStore,id:string,branch:string,version:string){
  const solution=experienceText(run.plan?.solution||run.summary||'',1000);
  if(solution)return {seq:run.seq,repo:run.repo,version:'',revision:run.plan?.version??0,
   cause:experienceText(run.plan?.cause??'',600),solution,items:[]};
+ // A new task without a proposal must still supersede an archived plan.
+ return null;
 }
-export function experiencePlanKey(store:TaskStore,id:string,branch:string,version=''){
+export function experiencePlanKey(store:TaskStore,id:string,branch:string,version='',archived=''){
  const plan=latest(store,id,branch,version);
- return plan?digest(plan):'';
+ return plan?digest(plan):plan===undefined?archived:'';
 }
 export function experiencePlan(store:TaskStore,id:string,branch:string,version:string,excluded?:string){
  const plan=latest(store,id,branch,version);
