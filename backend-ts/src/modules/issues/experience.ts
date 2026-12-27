@@ -3,10 +3,11 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
 import type {client} from '../autout/dts.js';
+import {evidenceText} from './agent-input.js';
 import {isDtsCancelled,isDtsClosed} from './dts-status.js';
 import {dtsId as idSchema} from './issue-id.js';
 import {experienceText} from './experience-evidence.js';
-import {experiencePlanKey,summarizeExperience} from './experience-model.js';
+import {experiencePlanKey,experienceProse,summarizeExperience} from './experience-model.js';
 import {experienceMrs} from './experience-source.js';
 import {experienceDomain as domain,freshness} from './experience-recall.js';
 import type {ExperienceInput,ExperienceMr,ExperienceNote,ExperienceSummary} from './experience-types.js';
@@ -27,9 +28,11 @@ type Entry=Description&{
  approval?:string;group:State|'tracking';label:string;reason:string;checked:number;
 };
 const note=z.object({kind:z.enum(['正向','负向']),stage:z.enum(['模块识别','类型判断','问题解决']),
- text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean()}).strict();
+ text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean(),allModules:z.boolean().optional()}).strict();
 const review=z.object({revision:z.uuid(),action:z.enum(['confirm','skip','edit']),notes:z.array(note).max(20).optional()}).strict();
 const removal=review.pick({revision:true}).extend({index:z.int().nonnegative().optional()});
+const update=note.pick({kind:true,stage:true}).extend({revision:z.uuid(),index:z.int().nonnegative(),
+ text:experienceProse(420).refine(value=>evidenceText(value)===value),allModules:z.boolean()});
 const removedDomain='issue-experience-deleted';
 const conflict=()=>Object.assign(Error('单据、合入证据或经验草稿已变化，请刷新后核对。'),{statusCode:409});
 const missing='DTS 状态或合入差异未核实，暂停生成、确认和复用。';
@@ -216,6 +219,10 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    try{await batch(ids,retry);}finally{for(const id of ids)running.delete(id);}
   }
  }
+ async function verify(id:string){
+  running.add(id);
+  try{await batch([id],new Set(),true);}finally{running.delete(id);pump();}
+ }
  function pump(){
   if(worker||signal.aborted||![...pending.keys()].some(id=>!running.has(id)))return;
   worker=Promise.resolve().then(drain).catch(()=>app.log.error('问题单经验回查失败')).finally(()=>{worker=undefined;pump();});
@@ -281,6 +288,26 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   const rows=items();
   return {items:query.confirmed?rows.filter(row=>row.group==='confirmed').map(published):rows};
  });
+ app.patch(path+'/:id',async req=>{
+  const params=z.object({id:idSchema}).safeParse(req.params),input=update.safeParse(req.body);
+  if(!params.success||!input.success)throw Object.assign(Error('请核对经验内容、阶段和适用业务，移除敏感信息。'),{statusCode:400});
+  const {id}=params.data,{revision,index,...fields}=input.data;
+  function currentNote(){
+   const entry=get(id);
+   if(!entry||entry.revision!==revision||busy(id)||entry.group!=='confirmed'||!closed(entry)||expired(entry))throw conflict();
+   const target=entry.summary?.notes.filter(n=>n.take)[index];
+   if(!target)throw conflict();
+   return {entry,target};
+  }
+  currentNote();
+  await verify(id);
+  const {entry,target}=currentNote();
+  Object.assign(target,fields);
+  entry.approval=randomUUID();
+  history(entry,'用户编辑了一条经验，适用业务：'+(fields.allModules?'全部业务':entry.module));
+  save(entry);
+  return {item:published(output(entry,false))};
+ });
  app.delete(path+'/:id',async req=>{
   const params=z.object({id:idSchema}).safeParse(req.params),input=removal.safeParse(req.body);
   if(!params.success||!input.success)throw Object.assign(Error('请核对问题单号和经验版本。'),{statusCode:400});
@@ -329,8 +356,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   if(action==='confirm'){
    if(!notes?.some(n=>n.take)||notes.some((n,i)=>n.take&&!n.text||n.source!==(initial.summary?.notes[i]?.source??'用户补充')||
     experienceText(n.text,420)!==n.text))throw Object.assign(Error('请检查经验内容、来源和勾选状态。'),{statusCode:400});
-   running.add(id);
-   try{await batch([id],new Set(),true);}finally{running.delete(id);pump();}
+   await verify(id);
   }
   const e=get(id);
   if(!e||!closed(e)||!e.summary||e.revision!==revision||e.group==='tracking'||action==='confirm'&&(expired(e)||busy(id)))throw conflict();

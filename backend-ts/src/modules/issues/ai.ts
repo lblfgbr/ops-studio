@@ -273,7 +273,7 @@ export async function predict(t:Input,cfg:Options,kb:Knowledge|undefined,provide
  const sources=['单据详情与方案设计',data.评论&&'评论',data.关联MR仓库?.length?'关联 MR':'',images?.length?'截图摘要':''].filter((x):x is string=>!!x);
  const trace=()=>({model:providers.text.active?providers.text.model:'Agent',at:new Date().toISOString(),signature:stamp,sources:[...sources],error:''});
  function references(info:Trace,stage:'模块识别'|'类型判断',modules:string[]){
-  if(!store||!modules.length)return {};
+  if(!store)return {};
   const pool=confirmedLessons(store,{id:t.id,modules,version:data.发送版本.code,stage});
   const hits=rankLessons(pool,t.title+' '+t.feature+' '+t.detail).slice(0,3);
   if(!hits.length)return {};

@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import Fastify from 'fastify';
 import {ZodError} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
-import {analysisRoutes,type AnalysisProviders} from '../src/modules/issues/analysis.js';
+import {libraryDomain,reviewSource} from '../src/modules/issues/retrospective-record.js';
+import {analysisRoutes,historicalMaterials,type AnalysisProviders} from '../src/modules/issues/analysis.js';
 import {configuredLogSource,fetchLogSummary} from '../src/modules/issues/analysis-logs.js';
 
 const api='/api/issues/analysis',item={id:'DTS123456',branch:'master',repositories:['Query','Reports']};
@@ -175,6 +176,42 @@ test('仅补查同模块版本、已确认的解决经验，限制轮次和片�
  assert.throws(()=>checkRevision(snapshot,item.repositories),/已撤回/);
  await put('',{repository:true,knowledge:false,logs:false});
  assert.equal(followUp(plan,snapshot,()=>{}),undefined);
+});
+
+test('跨模块复用按条筛选两种来源，编辑、撤回或原单更新会使旧引用失效',async t=>{
+ const {store,prepare,collect,checkRevision,followUp}=fixture(t);
+ const id='DTS88991',shared={kind:'正向',stage:'问题解决',take:true,allModules:true};
+ const base={id,title:'请求队列',version:'27B',module:'告警管理',revision:'v1'};
+ const dts={...base,group:'confirmed',status:'已关闭',checked:Date.now(),approval:'a1',summary:{notes:[
+  {...shared,text:'网元查询超时先检查排队时间'},
+  {...shared,text:'cacheQueue 检查缓存失效时间'},
+  {...shared,text:'网元查询排除未确认',take:false},
+  {...shared,text:'网元查询排除其他阶段',stage:'模块识别'},
+  {text:'网元查询排除旧条目',stage:'问题解决',kind:'正向',take:true}
+ ]}};
+ store.putRecord('issue-experience',id,dts);
+ for(const [key,overrides] of [[item.id,{}],['DTS88992',{version:'27A'}],['DTS88993',{checked:0}],
+  ['DTS88994',{group:'draft'}],['DTS88995',{status:'待验证'}]] as const)
+  store.putRecord('issue-experience',key,{...dts,id:key,...overrides});
+ store.putRecord('issue-data',id,{id,title:base.title});
+ store.putRecord(libraryDomain,id,{...base,source:reviewSource(store,id),notes:[
+  {kind:'人工补充',stage:'问题解决',scope:'批量查询时',allModules:true,text:'网元查询先核对任务号'},
+  {kind:'人工补充',stage:'问题解决',scope:'仅本模块',text:'网元查询只查告警队列'}
+ ]});
+ const plan=prepare(ticket,item),snapshot=await collect(plan);
+ assert.deepEqual(snapshot.knowledge.map(k=>k.documentId).sort(),[id,'RETRO-'+id]);
+ assert.ok(snapshot.knowledge.every(k=>k.service==='全部业务'));
+ assert.doesNotMatch(JSON.stringify(snapshot.knowledge),/排除|只查告警/);
+ const search=followUp(plan,snapshot,()=>{})!;
+ const next=await search('cacheQueue',new AbortController().signal);
+ assert.deepEqual(next.refs.map(k=>k.excerpt),['cacheQueue 检查缓存失效时间']);
+ checkRevision(snapshot,item.repositories);
+ store.putRecord('issue-experience',id,{...dts,approval:'a2'});
+ assert.throws(()=>checkRevision(snapshot,item.repositories),/撤回/);
+ assert.deepEqual(historicalMaterials(store,item.id,snapshot).knowledge.map(k=>k.documentId),['RETRO-'+id]);
+ store.putRecord('issue-data',id,{id,title:'原单已修改'});
+ assert.deepEqual(historicalMaterials(store,item.id,snapshot).knowledge,[]);
+ assert.deepEqual(plan.lessons(),[]);
 });
 
 test('人工关联的普通文档不能开通按线索补查，经验停用后未开始的检索不会返回内容',async t=>{
