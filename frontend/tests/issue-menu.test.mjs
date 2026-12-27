@@ -117,7 +117,8 @@ test('已处理的行菜单可忽略单据，问题单行和解决记录指向�
  assert.equal($('#ixrows .iv-experience').textContent,'确认经验');
  trigger.click();
  assert.equal(menu.querySelector('[data-ix=ignore]').dataset.id,'DTS12345');
- assert.equal(menu.querySelector('[data-ix=remove],[data-ix=edit],[data-ix=again],[data-ix=refetch]'),null);
+ assert.equal(menu.querySelector('[data-ix=remove]').dataset.id,'DTS12345');
+ assert.equal(menu.querySelector('[data-ix=edit],[data-ix=again],[data-ix=refetch]'),null);
  key('Escape');
  $('#ixrows [data-ix=records]').click();
  assert.equal($('#ixdialog .iv-experience').getAttribute('href'),url);

@@ -1,4 +1,5 @@
 export const ranges=['最近 30 分钟','最近 1 小时','最近 2 小时','自定义'];
+export const osmuQueueHint='容器运维和问题单同时最多执行 2 个采集任务，第 3 个起按提交顺序自动排队。同一任务内的服务逐个采集。';
 export const collectionNotice='仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。';
 const status={downloaded:'已采集',running:'采集中',authorization:'待确认',queued:'等待中',skipped:'已跳过',failed:'失败'};
 const active=job=>job.status==='queued'||job.status==='running';
@@ -29,17 +30,18 @@ export function collectionRange(range,start,end,now=Date.now()){
 function renderJob(job,open){
  const esc=window.escapeHtml;
  const count=state=>job.items.filter(item=>item.state===state).length;
- const state=active(job)?'进行中':job.status==='interrupted'?'已中断':'已结束';
+ const waiting=job.status==='queued';
+ const state=waiting?'排队中':job.status==='running'?'进行中':job.status==='interrupted'?'已中断':'已结束';
  const row=(item,index)=>{
   const file=item.state==='downloaded';
   const size=file&&item.size?' · '+Math.max(1,Math.round(item.size/1024)).toLocaleString()+' KB':'';
   return `<div class="os-service"><code>${esc(item.service)}</code>
-   <span class="os-tag ${esc(item.state)}">${status[item.state]}</span><small>${esc(item.message)}${size}</small>
+   <span class="os-tag ${esc(item.state)}">${status[item.state]}</span><small>${waiting?'任务排队中，轮到后自动开始':esc(item.message)}${size}</small>
    ${file?`<a class="os-button" href="${jobsUrl}/${encodeURIComponent(job.id)}/files/${index}">下载日志包</a>`:''}</div>`;
  };
  return `<section class="os-job"><div class="os-job-head"><div><strong>${esc(job.environment)} · ${job.items.length} 个服务</strong>
   <time>${esc(job.start)} — ${esc(job.end)}</time></div>
-  <div class="os-line"><span class="os-tag ${active(job)?'running':job.status==='interrupted'?'failed':''}">${state}</span>
+  <div class="os-line"><span class="os-tag ${waiting?'queued':job.status==='running'?'running':job.status==='interrupted'?'failed':''}">${state}</span>
    <small>已采集 ${count('downloaded')}　跳过 ${count('skipped')}　失败 ${count('failed')}</small>
    <button class="os-button" data-os-toggle="${esc(job.id)}" aria-expanded="${open}">${open?'收起明细':'查看明细'}</button>
    ${removable(job)?`<button class="os-button" data-os-delete="${esc(job.id)}" ${deleting?'disabled':''}>${deleting===job.id?'删除中…':'删除记录'}</button>`:''}</div></div>
@@ -57,9 +59,9 @@ function layout(){
     <small>请按 OSMU 管理面时间选择采集范围。最近时段按北京时间计算。</small></div>
   </div>
   <div class="os-error" role="alert"></div>
-  <div class="os-actions"><small>${collectionNotice}</small><button type="submit" class="button primary" disabled>开始采集</button></div>
+  <div class="os-actions"><small>${osmuQueueHint}<br>${collectionNotice}</small><button type="submit" class="button primary" disabled>开始采集</button></div>
  </form>
- <section class="panel"><div class="os-title"><h2>采集记录</h2><small>每个服务单独保存日志包</small></div>
+ <section class="panel"><div class="os-title"><h2>采集记录</h2><small data-os-count aria-live="polite"></small></div>
   <div class="os-error" data-os-read-error role="alert"></div>
   <div class="os-error" data-os-delete-error role="alert"></div>
   <div data-os-list aria-live="polite"><div class="os-empty">正在读取采集记录…</div></div>
@@ -84,53 +86,74 @@ export function mountOsmuLogs(){
  const error=form.querySelector('[role=alert]'),readError=root.querySelector('[data-os-read-error]');
  const deleteError=root.querySelector('[data-os-delete-error]');
  const list=root.querySelector('[data-os-list]'),open=new Set(),removed=new Set();
- let range=1,jobs=[],timer,ready=false,revision=0,lastHtml;
+ const summary=root.querySelector('[data-os-count]'),submitted=new Map();
+ const services=()=>[...new Set(form.elements.names.value.split(/[,，\s]+/).filter(Boolean))];
+ const formKey=()=>JSON.stringify([env.value,services().sort(),range,range===3?[form.elements.start.value,form.elements.end.value]:null]);
+ let range=1,jobs=[],timer,ready=false,revision=0,lastHtml,reading=false,soon=false;
  current={root,stop:()=>clearTimeout(timer),refresh};
+ function updateSubmit(){
+  const key=formKey();
+  const duplicate=jobs.some(job=>active(job)&&submitted.get(job.id)===key);
+  submit.disabled=posting||duplicate||env.disabled||!ready;
+  submit.textContent=posting?'正在提交…':duplicate?'已提交':jobs.filter(active).length>=2?'加入队列':'开始采集';
+ }
  function draw(){
-  const busy=jobs.some(active);
-  submit.disabled=posting||busy||env.disabled||!ready;
-  submit.textContent=posting?'正在提交…':busy?'采集中…':'开始采集';
+  updateSubmit();
+  const count=state=>jobs.filter(job=>job.status===state).length;
+  const text='进行中 '+count('running')+' / 2　排队中 '+count('queued');
+  if(summary.textContent!==text)summary.textContent=text;
   const html=jobs.map(job=>renderJob(job,open.has(job.id))).join('')||'<div class="os-empty">暂无采集记录</div>';
   if(lastHtml!==html){
    list.innerHTML=html;
    lastHtml=html;
   }
  }
- async function refresh(){
+ // A 202 initially reports queued, even if a slot is free. Bring the next
+ // read forward once, without deferring it with every subsequent submission.
+ function schedule(urgent=false){
+  if(!root.isConnected||!jobs.some(active))return;
+  if(urgent&&!soon){
+   soon=true;
+   clearTimeout(timer);
+   timer=undefined;
+  }
+  if(!reading&&timer===undefined)timer=setTimeout(()=>refresh(true),soon?120:readError.textContent?5000:1800);
+ }
+ async function refresh(poll=false){
   const requestId=++revision;
   clearTimeout(timer);
+  timer=undefined;
+  reading=true;
+  soon=false;
+  const pending=jobs.filter(active);
+  const single=poll&&pending.length===1&&pending[0].status==='running'?pending[0]:null;
+  const before=new Set(jobs.map(job=>job.id));
   try{
-   const {items}=await request(jobsUrl);
+   // A single list read keeps all running and queued jobs in sync.
+   const result=await request(single?jobsUrl+'/'+encodeURIComponent(single.id):jobsUrl);
    if(!root.isConnected||requestId!==revision)return;
-   // A concurrent history read may have started before a confirmed delete.
-   jobs=items.filter(job=>!removed.has(job.id));
+   if(single)Object.assign(single,result);
+   else{
+    const items=result.items.filter(job=>!removed.has(job.id));
+    // A POST may complete while this snapshot is in flight. Retain its
+    // new row unless the response already contains the same job.
+    const added=jobs.filter(job=>!before.has(job.id)&&!items.some(item=>item.id===job.id));
+    jobs=[...added,...items];
+   }
    if(!ready&&jobs.length)open.add(jobs[0].id);
    ready=true;
    readError.textContent='';
-   draw();
-   if(jobs.some(active))timer=setTimeout(poll,1800);
   }catch(e){
    if(!root.isConnected||requestId!==revision)return;
-   ready=false;
-   readError.textContent=e.message+'，请刷新页面核对采集记录';
-   draw();
+   if(!poll)ready=false;
+   readError.textContent=poll?'暂时无法读取进度，稍后将再次查询。':e.message+'，请刷新页面核对采集记录';
+  }finally{
+   if(root.isConnected&&requestId===revision){
+    reading=false;
+    draw();
+    schedule();
+   }
   }
- }
- async function poll(){
-  const requestId=revision,target=jobs.find(active);
-  if(!target||!root.isConnected)return;
-  try{
-   const job=await request(jobsUrl+'/'+encodeURIComponent(target.id));
-   if(!root.isConnected||requestId!==revision)return;
-   // Deleting an earlier row can change the active record's index during the GET.
-   Object.assign(target,job);
-   readError.textContent='';
-   draw();
-  }catch{
-   if(!root.isConnected||requestId!==revision)return;
-   readError.textContent='暂时无法读取进度，稍后将再次查询。';
-  }
-  if(jobs.some(active))timer=setTimeout(poll,readError.textContent?5000:1800);
  }
  async function remove(id){
   const job=jobs.find(item=>item.id===id);
@@ -170,16 +193,18 @@ export function mountOsmuLogs(){
    for(const b of form.querySelectorAll('[data-os-range]'))b.setAttribute('aria-pressed',String(b===button));
    form.querySelector('[data-os-custom]').hidden=range!==3;
    error.textContent='';
+   updateSubmit();
   }
  });
- form.addEventListener('input',()=>{error.textContent='';});
+ form.addEventListener('input',()=>{error.textContent='';updateSubmit();});
+ form.addEventListener('change',updateSubmit);
  form.addEventListener('submit',async e=>{
   e.preventDefault();
   if(submit.disabled||posting)return;
   error.textContent='';
-  const services=[...new Set(form.elements.names.value.split(/[,，\s]+/).filter(Boolean))];
-  if(!services.length||services.length>80)return error.textContent='请填写 1 至 80 个服务名称';
-  if(services.some(s=>!/^[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]{0,127}$/.test(s)))
+  const names=services(),key=formKey();
+  if(!names.length||names.length>80)return error.textContent='请填写 1 至 80 个服务名称';
+  if(names.some(s=>!/^[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]{0,127}$/.test(s)))
    return error.textContent='服务名最长 128 个字符，以中文、字母或数字开头，可包含点、下划线和短横线';
   let times;
   try{times=collectionRange(range,form.elements.start.value,form.elements.end.value);}
@@ -188,12 +213,12 @@ export function mountOsmuLogs(){
   draw();
   try{
    const job=await request(jobsUrl,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({environmentId:Number(env.value),services,...times})});
+    body:JSON.stringify({environmentId:Number(env.value),services:names,...times})});
    if(!root.isConnected)return;
-   jobs.unshift(job);
-   open.clear();
+   if(!jobs.some(item=>item.id===job.id))jobs.unshift(job);
+   if(active(job))submitted.set(job.id,key);
    open.add(job.id);
-   if(active(job))timer=setTimeout(poll,1000);
+   schedule(true);
   }catch(e){
    error.textContent=e.message;
    if(root.isConnected)await refresh();

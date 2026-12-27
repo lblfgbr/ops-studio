@@ -1,6 +1,6 @@
 import {incidentWindows} from './issue-time.js';
 import {isLocalIssue} from './issue-id.js';
-import {ranges,collectionRange,collectionNotice} from './osmu-logs.js';
+import {ranges,collectionRange,collectionNotice,osmuQueueHint} from './osmu-logs.js';
 
 const steps={queued:'等待采集',running:'采集中',authorization:'等待授权',skipped:'已跳过',failed:'采集失败',downloaded:'已采集'};
 const precise=value=>value.length===16?value+':00':value.slice(0,19);
@@ -53,7 +53,7 @@ export function createIssueOsmu({api,request,esc,select}){
    fields.osmuEnv??=linked?String(linked.id):'';
    if(!environments.some(e=>String(e.id)===fields.osmuEnv))fields.osmuEnv='';
    box.innerHTML=`${repositoryScope&&services.length?`<p data-log-services><b>采集服务</b>　${esc(services.join('、'))}<br>取自本次分析的模块关联仓库，仓库名自动转为小写。</p>`:''}
-   <p data-collect-note></p>
+   <p data-collect-note role="status"></p>
    <p>${linked?'关联环境 · '+esc(linked.name):'请选择本次采集使用的容器环境。'}</p>
    <div class="ia-line ia-log">
     ${field('osmuEnv','容器环境',[['','请选择环境'],...environments.map(e=>[String(e.id),e.name])])}
@@ -65,7 +65,7 @@ export function createIssueOsmu({api,request,esc,select}){
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
     <div class="ia-line ia-log ia-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo"></label></div>
    </div>
-   <p>已有摘要会直接使用。自定义时段按管理面时间，最近时段按北京时间。${collectionNotice}分析只使用脱敏摘要。</p>
+   <p>${osmuQueueHint}<br>已有摘要会直接使用。自定义时段按管理面时间，最近时段按北京时间。${collectionNotice}分析只使用脱敏摘要。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
    const collect=box.querySelector('[data-osmu-collect]'),alert=box.querySelector('[role=alert]');
    const input=name=>box.querySelector('[data-evidence='+name+']');
@@ -80,8 +80,14 @@ export function createIssueOsmu({api,request,esc,select}){
    }
    const note=box.querySelector('[data-collect-note]');
    let attempt,receipt,outcome,missing;
+   function jobState(value){
+    if(collect.dataset.osmuState===value)return;
+    collect.dataset.osmuState=value;
+    collect.dispatchEvent(new node.ownerDocument.defaultView.Event('osmustatechange',{bubbles:true}));
+   }
    update=()=>{
     attempt=receipt=outcome=undefined;
+    jobState('');
     collect.removeAttribute('aria-busy');
     if(gateway){
      box.hidden=fields.logSource!=='osmu';
@@ -125,19 +131,20 @@ export function createIssueOsmu({api,request,esc,select}){
    box.oninput=e=>{if(e.target.type==='datetime-local')change(e.target);};
    update();
 
-   const current=task=>box.isConnected&&(box.closest('dialog')?.open??true)&&tasks.get(ticket.id)===task;
+   const open=()=>box.isConnected&&(box.closest('dialog')?.open??true);
+   const current=task=>open()&&tasks.get(ticket.id)===task;
    async function observe(task){
     const {target,selection}=task;
     const done=()=>{
      delete node.dataset.logPending;
      collect.removeAttribute('aria-busy');
      collect.disabled=false;collect.textContent='重新采集';
-     note.textContent=body.materials.logId?'本次分析将使用下方可用的摘要。':'未获取摘要，生成方案时不会自动重采。';
+     note.textContent=body.materials.logId?'已完成采集，本次分析将使用下方可用的摘要。':'未获取摘要，生成方案时不会自动重采。';
     };
     outcome={logSkip:'unknown'};
     node.dataset.logPending='';collect.disabled=true;collect.setAttribute('aria-busy','true');
-    note.textContent='正在从 OSMU 采集日志。';
-    status.textContent='正在采集服务日志…';collect.textContent='采集中…';
+    note.textContent='正在提交采集任务。';
+    status.textContent='正在提交采集任务…';collect.textContent='正在提交…';
     try{
      const {job:started}=await task.started;
      let job=task.latest||started;
@@ -149,39 +156,50 @@ export function createIssueOsmu({api,request,esc,select}){
       task.latest=job;
       progress(job.items);
       // Only refer to a validated terminal job. The server derives each service's outcome.
-      if(job.status==='interrupted'||job.status==='finished')outcome={osmuJobId:job.id};
+      if(job.status==='interrupted'||job.status==='finished'){
+       outcome={osmuJobId:job.id};
+       jobState(job.status);
+      }
       if(job.status==='interrupted'){status.textContent='采集已中断，可继续分析';break;}
       if(job.status==='finished'){
        const ready=job.items.filter(item=>item.state==='downloaded'&&item.summary).length;
        if(!ready){status.textContent='没有可用摘要，可继续分析';break;}
-       status.textContent='正在获取脱敏摘要…';
-       task.summary??=request(api+'/osmu/summary','POST',{...target,jobId:job.id});
+       note.textContent='已完成采集，正在获取脱敏摘要。';
+       status.textContent=collect.textContent='正在获取摘要…';
+       if(!task.summary){
+        task.summaryAt=Date.now();
+        task.summary=request(api+'/osmu/summary','POST',{...target,jobId:job.id});
+       }
        const {logId,log}=await task.summary;
        if(!current(task))return;
        body.materials.logId=logId;
-       receipt={logId,jobId:job.id,target,at:Date.now()};
+       receipt={logId,jobId:job.id,target,at:task.summaryAt};
        node.querySelector('[data-summary]').innerHTML=logMarkup(log,false);
        status.textContent='已获取 '+ready+' / '+services.length+' 个服务摘要 · 15 分钟内有效';
        break;
       }
       if(!['queued','running'].includes(job.status))throw Error('无法确认采集进度，请核对采集记录。');
       const completed=job.items.filter(item=>['downloaded','failed','skipped'].includes(item.state)).length;
-      collect.textContent='采集中 '+completed+' / '+services.length;
+      const waiting=job.status==='queued';
+      note.textContent=waiting?'任务排队中，轮到后自动开始。':'正在从 OSMU 采集日志。';
+      status.textContent=waiting?'排队中':'正在采集服务日志…';
+      collect.textContent=waiting?'排队中':'采集中 '+completed+' / '+services.length;
+      jobState(job.status);
       await new Promise(resolve=>node.ownerDocument.defaultView.setTimeout(resolve,1000));
       if(!current(task))return;
       job=await request('/api/osmu/jobs/'+encodeURIComponent(job.id));
      }
     }catch(e){
      if(!current(task))return;
+     if(!outcome.osmuJobId)jobState('');
      alert.textContent=e.message;status.textContent='未获取摘要，可继续分析';
     }finally{
      if(current(task)){done();tasks.delete(ticket.id);}
     }
    }
    function start(automatic){
-    if(!box.isConnected||!(box.closest('dialog')?.open??true)||collect.disabled||box.hidden||tasks.has(ticket.id))return;
+    if(!open()||collect.disabled||box.hidden||tasks.has(ticket.id))return;
     if(!automatic)clear();
-    else box.scrollIntoView?.({block:'nearest'});
     const selection={environmentId:Number(fields.osmuEnv),...collectionRange(ranges.indexOf(fields.osmuTime),precise(fields.osmuFrom),precise(fields.osmuTo))};
     // The server derives service names again and verifies the current module.
     const target={...body,materials:{services:body.materials.services},...(repositoryScope?{repositoryScope}:{})};
@@ -203,12 +221,15 @@ export function createIssueOsmu({api,request,esc,select}){
    // finished local job, with the original ticket and repository scope.
    async function renew(){
     if(!receipt||body.materials.logId!==receipt.logId||Date.now()-receipt.at<14*60_000)return;
-    const {target,jobId}=receipt;
+    const prior=receipt,{target,jobId}=prior;
+    const valid=()=>open()&&receipt===prior&&body.materials.logId===prior.logId;
     try{
      const {logId}=await request(api+'/osmu/summary','POST',{...target,jobId});
+     if(!valid())return;
      body.materials.logId=logId;
      receipt={target,jobId,logId,at:Date.now()};
     }catch(e){
+     if(!valid())return;
      delete body.materials.logId;
      note.textContent='摘要已失效，生成方案时不会自动重采。';
      node.querySelector('[data-summary]').replaceChildren();
@@ -223,7 +244,11 @@ export function createIssueOsmu({api,request,esc,select}){
     collect.textContent='重新采集';
    }
    return {
-    collect:()=>attempt||(!outcome&&!body.materials.logId&&start(true)),renew,removed,repositoryScope,
+    collect(){
+     const work=attempt||(!outcome&&!body.materials.logId&&start(true));
+     return {work,started:tasks.get(ticket.id)?.started};
+    },
+    renew,removed,repositoryScope,
     result:()=>outcome||(missing&&missing!=='branch'?{logSkip:missing}:undefined)
    };
   }

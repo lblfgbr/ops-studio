@@ -3284,10 +3284,14 @@ body:has(#iq-flow) #prototype-mode-note{display:none!important}
 @media(prefers-reduced-motion:reduce){.ix .iq .iq-loader:after{animation:none}}
 
 .ix .iq .iq-triage{container-type:inline-size}
+.ix .iq .iq-triage .iq-closed-all{display:none}
 .ix .iq .iq-triage table tr>td:nth-child(2) button.iq-ticket-title{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .ix .iq .iq-triage .iq-dts-state .iq-prefix{display:none}
 @container (max-width:914px){
  .ix .iq .iq-triage table thead{display:none}
+ .ix .iq .iq-triage table thead:has(.iq-closed-all),.ix .iq .iq-triage table thead:has(.iq-closed-all) :is(tr,th:first-child){display:block;width:100%}
+ .ix .iq .iq-triage table thead:has(.iq-closed-all) :is(th:not(:first-child),.iq-closed-id){display:none}
+ .ix .iq .iq-triage table thead th .iq-closed-all{display:inline;cursor:pointer}
  .ix .iq .iq-triage :is(table,tbody){display:block;width:100%}
  .ix .iq .iq-triage table tbody tr{display:grid;align-items:center;gap:7px;padding:12px;border-top:1px solid var(--iq-stroke);
   grid-template-columns:166px minmax(0,1fr) minmax(0,1fr) 149px 94px;
@@ -18049,40 +18053,75 @@ const experienceFlow=(()=>{
         <button class="button" data-test-all ${testing || locked ? 'disabled' : ''}>测试全部 SSH</button></div></div>${batch}${environmentTable()}</section></div>${environmentEditor()}`;
     }
 
-function osmuDemoPage(){
- const ranges=['最近 30 分钟','最近 1 小时','最近 2 小时','自定义'];
- const view=osmuDemoPage.state??={env:'27B 容器环境 01',names:'fmemateservice, portal-js',range:1,nextId:3,jobs:[
+// The container form and issue analysis share two slots. A slot covers all services of one task.
+const osmuDemo={env:'27B 容器环境 01',names:'fmemateservice, portal-js',range:1,nextId:3,running:0,queue:[],jobs:[
   {id:2,env:'27B 容器环境 01',time:'今天 09:00:00 — 10:00:00',open:true,items:[{service:'fmemateservice',state:'downloaded'},{service:'portal-js',state:'skipped'}]},
   {id:1,env:'27B 容器环境 02',time:'昨天 14:00:00 — 15:00:00',open:false,interrupted:true,items:[{service:'swmfrontendservice',state:'failed',message:'采集中断，请人工重新发起'}]}
  ]};
- const esc=escapeHtml;
+const osmuQueueHint='容器运维和问题单同时最多执行 2 个采集任务，第 3 个起按提交顺序自动排队。同一任务内的服务逐个采集。';
+const osmuDelay=ms=>new Promise(done=>setTimeout(done,ms));
+async function enqueueOsmuDemo(job,run){
+ const view=osmuDemo;
+ Object.assign(job,{id:view.nextId++,status:'queued'});
+ view.jobs.unshift(job);
+ if(view.running===2){
+  await new Promise(resolve=>{view.queue.push(resolve);view.redraw?.()});
+ }else view.running++;
+ job.status='running';
+ try{await run()}
+ finally{
+  job.status='finished';
+  const next=view.queue.shift();
+  if(next)next();
+  else view.running--;
+  view.redraw?.();
+ }
+}
+function osmuDemoPage(){
+ const ranges=['最近 30 分钟','最近 1 小时','最近 2 小时','自定义'];
+ const view=osmuDemo,esc=escapeHtml;
  const status={downloaded:['已采集','已保存日志包 · 2.4 MB'],running:['采集中','正在等待 OSMU 完成采集'],authorization:['待确认','请在 OSMU 窗口确认下载授权'],queued:['等待中','等待前一个服务完成'],skipped:['已跳过','所选时段没有日志，已继续采集其他服务'],failed:['失败','OSMU 查询超时，未获取日志包']};
- const active=job=>job.items.some(it=>['running','queued','authorization'].includes(it.state));
+ const active=job=>job.status==='running'||job.status==='queued';
+ const summary=()=>'进行中 '+view.running+' / 2　排队中 '+view.queue.length;
+ const servicesFor=value=>[...new Set(value.split(/[,，\s]+/).filter(Boolean))];
+ const formKey=()=>JSON.stringify([view.env,servicesFor(view.names).sort(),view.range,view.range===3?[view.start,view.end]:null]);
+ const duplicate=()=>{
+  const key=formKey();
+  return view.jobs.some(job=>active(job)&&job.key===key);
+ };
+ const submitLabel=()=>duplicate()?'已提交':view.running===2?'加入队列':'开始采集';
  const list=()=>view.jobs.map(job=>{
-  const count=state=>job.items.filter(it=>it.state===state).length;
-  const running=active(job);
-  return `<section class="os-job"><div class="os-job-head"><div><strong>${esc(job.env)} · ${job.items.length} 个服务</strong><time>${esc(job.time)}</time></div>
-  <div class="os-line"><span class="os-tag ${running?'running':job.interrupted?'failed':''}">${running?'进行中':job.interrupted?'已中断':'已结束'}</span><small>已采集 ${count('downloaded')}　跳过 ${count('skipped')}　失败 ${count('failed')}</small><button class="os-button" data-os-toggle="${job.id}" aria-expanded="${job.open}">${job.open?'收起明细':'查看明细'}</button>
-  ${running?'':`<button class="os-button" data-os-delete="${job.id}">删除记录</button>`}</div></div>
-  ${job.open?'<div>'+job.items.map(it=>`<div class="os-service"><code>${esc(it.service)}</code><span class="os-tag ${it.state}">${status[it.state][0]}</span><small>${esc(it.message||status[it.state][1])}</small>${it.state==='downloaded'?'<button class="os-button" data-os-file>下载日志包</button>':''}</div>`).join('')+'</div>':''}</section>`;
+  const items=job.items||job.jobs.map(({service,state,note})=>({service,state:({ready:'downloaded',busy:'running',pending:'queued'})[state]||state,message:note}));
+  const count=state=>items.filter(it=>it.state===state).length;
+  const waiting=job.status==='queued',running=job.status==='running';
+  return `<section class="os-job"><div class="os-job-head"><div><strong>${esc(job.env)} · ${items.length} 个服务${job.issue?' · '+esc(job.issue):''}</strong><time>${esc(job.time)}</time></div>
+  <div class="os-line"><span class="os-tag ${waiting?'queued':running?'running':job.interrupted?'failed':''}">${waiting?'排队中':running?'进行中':job.interrupted?'已中断':'已结束'}</span><small>已采集 ${count('downloaded')}　跳过 ${count('skipped')}　失败 ${count('failed')}</small><button class="os-button" data-os-toggle="${job.id}" aria-expanded="${job.open}">${job.open?'收起明细':'查看明细'}</button>
+  ${active(job)?'':`<button class="os-button" data-os-delete="${job.id}">删除记录</button>`}</div></div>
+  ${job.open?'<div>'+items.map(it=>`<div class="os-service"><code>${esc(it.service)}</code><span class="os-tag ${it.state}">${status[it.state][0]}</span><small>${waiting?'任务排队中，轮到后自动开始':esc(it.message||status[it.state][1])}</small>${it.state==='downloaded'?'<button class="os-button" data-os-file>下载日志包</button>':''}</div>`).join('')+'</div>':''}</section>`;
  }).join('')||'<div class="os-empty">暂无采集记录</div>';
- const redraw=()=>{
+ const updateSubmit=()=>{
+  const submit=document.querySelector('#os-form [type=submit]');if(!submit)return;
+  submit.disabled=duplicate();submit.textContent=submitLabel();
+ };
+ const redraw=view.redraw=()=>{
   const root=document.querySelector('.os-logs');if(!root)return;
   root.querySelector('[data-os-list]').innerHTML=list();
-  const submit=root.querySelector('[type=submit]');submit.disabled=!!view.running;submit.textContent=view.running?'采集中…':'开始采集';
+  root.querySelector('[data-os-count]').textContent=summary();
+  updateSubmit();
  };
  if(!view.bound){
   view.bound=true;
   document.addEventListener('input',e=>{
    if(!e.target.closest?.('#os-form'))return;
    view[e.target.name]=e.target.value;
+   updateSubmit();
   });
   document.addEventListener('click',async e=>{
    const button=e.target.closest('.os-logs button');if(!button)return;
    if(button.dataset.osDelete){
     const job=view.jobs.find(job=>job.id===+button.dataset.osDelete);
     if(!job||active(job))return;
-    const message=`确定删除这条采集记录吗？\n${job.env} · ${job.items.length} 个服务\n${job.time}\n\nOps Studio 保存的本地日志包将一并删除，无法恢复。OSMU 管理面的历史任务不受影响。`;
+    const message=`确定删除这条采集记录吗？\n${job.env} · ${(job.items||job.jobs).length} 个服务\n${job.time}\n\nOps Studio 保存的本地日志包将一并删除，无法恢复。OSMU 管理面的历史任务不受影响。`;
     if(!await studioConfirm(message))return;
     view.jobs=view.jobs.filter(item=>item!==job);
     redraw();
@@ -18096,36 +18135,36 @@ function osmuDemoPage(){
     view.range=+button.dataset.osRange;
     for(const b of document.querySelectorAll('[data-os-range]'))b.setAttribute('aria-pressed',String(+b.dataset.osRange===view.range));
     document.querySelector('[data-os-custom]').hidden=view.range!==3;
+    updateSubmit();
    }
   });
   document.addEventListener('submit',async e=>{
    const f=e.target;if(f.id!=='os-form')return;e.preventDefault();
-   if(view.running)return;
+   if(duplicate())return;
    const error=f.querySelector('[role=alert]');error.textContent='';
-   const services=[...new Set(f.elements.names.value.split(/[,，\s]+/).filter(Boolean))];
+   const services=servicesFor(f.elements.names.value);
    if(!services.length||services.length>80)return error.textContent='请填写 1 至 80 个服务名称';
    const end=view.range===3?new Date(f.elements.end.value):new Date();
    const start=view.range===3?new Date(f.elements.start.value):new Date(+end-[30,60,120][view.range]*60000);
    if(!(end>start))return error.textContent='请核对采集时间，结束时间应晚于开始时间';
    const format=d=>d.toLocaleString('sv-SE');
-   const job={id:view.nextId++,open:true,time:format(start)+' — '+format(end),env:f.elements.env.value,items:services.map(service=>({service,state:'queued'}))};
-   view.running=true;view.jobs.forEach(j=>j.open=false);view.jobs.unshift(job);redraw();
-   const wait=ms=>new Promise(done=>setTimeout(done,ms));
-   for(const item of job.items){
-    item.state='running';redraw();await wait(850);
-    if(item.service==='portal-js')item.state='skipped';
-    else if(job.env.endsWith('02'))item.state='failed';
-    else{
-     item.message='OSMU 正在采集，进度 50%。';redraw();await wait(850);
-     item.message='正在自动确认下载授权。';redraw();await wait(900);
-     delete item.message;item.state='downloaded';
+   const job={key:formKey(),open:true,time:format(start)+' — '+format(end),env:f.elements.env.value,items:services.map(service=>({service,state:'queued'}))};
+   view.jobs.forEach(j=>{if(!active(j))j.open=false});
+   enqueueOsmuDemo(job,async()=>{
+    for(const item of job.items){
+     item.state='running';redraw();await osmuDelay(1800);
+     if(item.service==='portal-js')item.state='skipped';
+     else if(job.env.endsWith('02'))item.state='failed';
+     else{
+      item.message='OSMU 正在采集，进度 50%。';redraw();await osmuDelay(2000);
+      item.message='正在自动确认下载授权。';redraw();await osmuDelay(2000);
+      delete item.message;item.state='downloaded';
+     }
     }
-    redraw();
-   }
-   view.running=false;redraw();
+   });
   });
  }
- return pageTitle('日志采集','通过 OSMU 采集容器服务的运行日志。','<a class="button" href="?osmu=issue#/issues/list">试用问题定位 →</a>')+`<div class="os-logs">
+ return pageTitle('日志采集','通过 OSMU 采集容器服务的运行日志。','<a class="button" data-osmu-batch-demo href="?osmu=batch#/issues/list">试用问题单批量采集 →</a>')+`<div class="os-logs">
  <form class="panel" id="os-form"><div class="os-title"><h2>新建采集</h2><span class="os-tag">离线演示 · 模拟授权与下载</span></div>
  <div class="os-fields">
  <label>容器环境<select name="env">${['27B 容器环境 01','27B 容器环境 02'].map(name=>`<option ${view.env===name?'selected':''}>${name}</option>`).join('')}</select><small>使用环境中已配置的管理面账号</small></label>
@@ -18133,8 +18172,8 @@ function osmuDemoPage(){
  <div style="grid-column:1/-1;display:grid;gap:10px"><b>采集时间</b>
  <div class="os-chips">${ranges.map((name,i)=>`<button type="button" data-os-range="${i}" aria-pressed="${view.range===i}">${name}</button>`).join('')}</div>
  <div data-os-custom class="os-line" ${view.range===3?'':'hidden'}><label>开始时间<input type="datetime-local" name="start" step="1" value="${esc(view.start||'')}"></label><label>结束时间<input type="datetime-local" name="end" step="1" value="${esc(view.end||'')}"></label></div><small>请按 OSMU 管理面时间选择采集范围。</small></div></div>
- <div class="os-error" role="alert"></div><div class="os-actions"><small>仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。</small><button type="submit" class="button primary" ${view.running?'disabled':''}>${view.running?'采集中…':'开始采集'}</button></div></form>
- <section class="panel"><div class="os-title"><h2>采集记录</h2><small>每个服务单独保存日志包</small></div><div data-os-list aria-live="polite">${list()}</div></section></div>`;
+ <div class="os-error" role="alert"></div><div class="os-actions"><small>${osmuQueueHint}<br>仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。</small><button type="submit" class="button primary" ${duplicate()?'disabled':''}>${submitLabel()}</button></div></form>
+ <section class="panel"><div class="os-title"><h2>采集记录</h2><small data-os-count aria-live="polite">${summary()}</small></div><div data-os-list aria-live="polite">${list()}</div></section></div>`;
 }
 
     function commonPage(page) {
@@ -19233,6 +19272,8 @@ function createIssueFlow(){
  const matchedEnv=t=>t.linkedEnv&&demoEnvs().includes(t.linkedEnv)?t.linkedEnv:autoEnv(t);
  const displayStatus=t=>experienceDemo.dts(t.id)||t.dts;
  const closed=t=>['关闭','已关闭'].includes(displayStatus(t).trim());
+ // The demo shares issue data with historical task and knowledge views. Remove only the list record.
+ const deletedClosed=new Set();
  const ignored=new Set((history.state?.ignoredIssues??[]).filter(id=>!id.startsWith('LOCAL')));
  const developer=t=>t.local||['开发人员实施修改','开发人员修改'].includes(displayStatus(t).trim());
  const inTodo=t=>!ignored.has(t.id)&&developer(t)&&(t.mine||manuallyAdded.has(t.id));
@@ -20457,7 +20498,7 @@ function createIssueFlow(){
  const setupFailed=t=>mrSetup(t)&&t.stage==='failed';
  const analysisFailed=t=>t.stage==='failed'&&t.incident?.code==='ANALYSIS_FAILED';
 
- const ui={mode:'list',release:'all',filter:'all',scope:'mine',search:'',id:items[0].id,drawer:false,view:'work',
+ const ui={mode:'list',release:'all',filter:'all',scope:flowParams.get('closed')==='delete'?'closed':'mine',search:'',id:items[0].id,drawer:false,view:'work',
   analysisPage:['analysis','capabilities'].includes(flowParams.get('section'))?flowParams.get('section'):'',
   last:clock(),busy:false,refreshing:false,notice:'',picked:new Set(),batch:false,overlay:null,task:false};
  const icon=kcIcon;
@@ -20477,7 +20518,11 @@ function createIssueFlow(){
   return [...list.slice(i+1),...list.slice(0,i)].find(row=>row!==t&&row.stage==='plan'&&!row.recheck);
  }
 
- const scoped=key=>items.filter(t=>key==='ignored'?ignored.has(t.id):key==='closed'?closed(t)&&!ignored.has(t.id):key==='all'?ui.task||!ignored.has(t.id):inTodo(t));
+ const scoped=key=>items.filter(t=>{
+  if(key==='all'&&ui.task)return true;
+  if(deletedClosed.has(t.id))return false;
+  return key==='ignored'?ignored.has(t.id):key==='closed'?closed(t)&&!ignored.has(t.id):key==='all'?!ignored.has(t.id):inTodo(t);
+ });
  const scope=()=>scoped(ui.scope).filter(t=>ui.task?t.task&&(!ui.batchOnly||ui.batchIds?.has(t.seq)):!ui.affected||ui.affected.has(t.id));
  const fixtureRepos=t=>t.module==='近端探测'?[['ProbeWebsite','前端'],['IncidentRCA','后端'],['QueryCommon','共享']]:
   t.module==='故障助手'?[['AssistantWebsite','前端'],['FMEMateService','后端']]:
@@ -20972,7 +21017,8 @@ function createIssueFlow(){
   }
   function osmuMaterial(t,session,picked,selectable){
    const jobs=session.osmu?.jobs||[];
-   const busy=jobs.some(j=>j.state==='busy');
+   const waiting=session.osmu?.status==='queued';
+   const busy=waiting||session.osmu?.status==='running';
    const progress=jobs.filter(j=>j.state!=='busy'&&j.state!=='pending').length;
    const stage={ready:'已采集',skipped:'已跳过',failed:'采集失败',busy:'采集中',pending:'等待采集'};
    const rows=jobs;
@@ -20992,25 +21038,25 @@ function createIssueFlow(){
     custom&&!complete?(from&&to?'结束时间须晚于开始时间':'未设置完整采集时段'):'';
    return `<div class="rc-osmu">
     ${picked.length?`<p class="rc-log-note" data-log-services><b>采集服务</b>　${esc(picked.join('、'))}<br>取自本次分析的模块关联仓库，仓库名自动转为小写。</p>`:''}
-    <p class="rc-log-note">${busy?'正在从 OSMU 采集日志。':jobs.length?'已完成采集，本次分析将使用下方可用的摘要。':session.removed?'摘要已移除。如需使用日志，请先重新采集。':reason?esc(reason)+'，直接生成方案将跳过日志。':'点击「生成修复方案」时，从 OSMU 自动采集以上 <b>'+picked.length+' 个服务</b>的日志。也可提前采集。'}</p>
+    <p class="rc-log-note" role="status">${waiting?'任务排队中，轮到后自动开始。':busy?'正在从 OSMU 采集日志。':jobs.length?'已完成采集，本次分析将使用下方可用的摘要。':session.removed?'摘要已移除。如需使用日志，请先重新采集。':reason?esc(reason)+'，直接生成方案将跳过日志。':'点击「生成修复方案」时，从 OSMU 自动采集以上 <b>'+picked.length+' 个服务</b>的日志。也可提前采集。'}</p>
     <div class="rc-collect">
      ${selectable(['osmuEnv','容器环境'],[['','请选择环境'],...envs.map(v=>[v,v])],selected)}
      ${selectable(['osmuTime','时间段'],times.map(v=>[v,v]),mode)}
-     <button type="button" class="kc-btn" data-osmu-collect ${busy?'disabled aria-busy="true"':reason?'disabled title="'+esc(reason)+'"':''}>${busy?'采集中 '+progress+' / '+jobs.length:jobs.length?'重新采集':'立即采集'}</button>
+     <button type="button" class="kc-btn" data-osmu-collect data-osmu-state="${session.osmu?.status||''}" ${busy?'disabled aria-busy="true"':reason?'disabled title="'+esc(reason)+'"':''}>${waiting?'排队中':busy?'采集中 '+progress+' / '+jobs.length:jobs.length?'重新采集':'立即采集'}</button>
     </div>
     ${custom?`<p class="rc-help rc-incident" role="status">${esc(hint)}</p>
      ${candidates.length>1?`<div class="rc-collect rc-times">${selectable(['osmuCandidate','故障时间'],[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])],session.osmuCandidate)}</div>`:''}`:''}
     ${custom?`<div class="rc-collect rc-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom" value="${esc(from||'')}"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo" value="${esc(to||'')}"></label></div>`:''}
-    <p class="rc-help">仅限已获客户书面授权的采集。系统自动确认授权并下载日志包，AI 只接收统计摘要。自定义时段按管理面时间，最近时段按北京时间。</p>
+    <p class="rc-help">${osmuQueueHint}<br>仅限已获客户书面授权的采集。系统自动确认授权并下载日志包，AI 只接收统计摘要。自定义时段按管理面时间，最近时段按北京时间。</p>
     <div role="alert">${custom&&from&&to&&!complete?'结束时间须晚于开始时间。':''}</div>
     <div aria-live="polite">${rows.map(j=>{
      return `<div class="rc-step"><b>${esc(j.service)}</b><span class="${j.state}">${stage[j.state]}</span>${j.note?'<small>'+esc(j.note)+'</small>':''}</div>`;
     }).join('')}
     ${jobs.length&&!busy?`<div class="rc-section"><span>已获取 ${jobs.filter(j=>j.state==='ready').length} / ${jobs.length} 个服务摘要，可继续分析</span><button type="button" class="kc-btn quiet rec-link" data-osmu-reset>移除摘要</button></div>`:''}</div></div>`;
   }
-  function collectOsmu(button,done){
+  async function collectOsmu(button){
    const node=button.closest('[data-source-for]'),{t,name,session,links}=evidenceContext(node);
-   if(session.osmu?.jobs.some(j=>j.state==='busy'))return;
+   if(['running','queued'].includes(session.osmu?.status))return;
    const picked=logServices(name,links);
    if(!picked.length)return;
    for(const el of node.querySelectorAll('[data-evidence]'))session[el.dataset.evidence]=el.value;
@@ -21021,31 +21067,35 @@ function createIssueFlow(){
    }
    const time=exact?[osmuFrom,osmuTo].map(v=>v.replace('T',' ')).join(' 至 '):osmuTime;
    const jobs=picked.map(service=>({service,state:'pending'}));
-   const task=session.osmu={env,time,jobs};
-   function step(i){
+   const task=session.osmu={env,time,jobs,issue:t.id,open:false};
+   function refresh(){
     if(session.osmu!==task||t.draft.evidence!==session)return;
-    const job=jobs[i];
-    if(job)job.state='busy';
     const current=host()?.querySelector('dialog[open] [data-source-for="'+t.id+'"]');
-    if(current){
-     const fresh=document.createElement('template');
-     fresh.innerHTML=analysisMaterial(t,name,links,session);
-     current.querySelector('.rc-osmu')?.replaceWith(fresh.content.querySelector('.rc-osmu'));
-     const dialog=current.closest('dialog');
-     const action=dialog.querySelector('[data-iq=analyze],.iq-actions [data-iq=confirm]');
-     if(dialog.dataset.collecting)dialog.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
-     else if(action)action.disabled=!!dialog.querySelector('.rc-step .busy');
-    }
-    if(!job)return done?.();
-    setTimeout(()=>{
+    if(!current?.querySelector('.rc-osmu'))return;
+    const fresh=document.createElement('template');
+    fresh.innerHTML=analysisMaterial(t,name,links,session);
+    current.querySelector('.rc-osmu').replaceWith(fresh.content.querySelector('.rc-osmu'));
+    const dialog=current.closest('dialog');
+    const action=dialog.querySelector('[data-iq=analyze],.iq-actions [data-iq=confirm]');
+    if(dialog.dataset.collecting){
+     current.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
+     const count=state=>dialog.querySelectorAll('[data-osmu-state="'+state+'"]').length;
+     action.textContent='采集中 '+count('running')+' · 排队中 '+count('queued');
+    }else if(action)action.disabled=!!dialog.querySelector('[data-osmu-collect][aria-busy=true]');
+   }
+   const result=enqueueOsmuDemo(task,async()=>{
+    for(const [i,job] of jobs.entries()){
+     job.state='busy';refresh();osmuDemo.redraw?.();
+     await osmuDelay(1600);
      const repo=links.find(([r])=>r.toLowerCase()===job.service)?.[0];
      if(!document.documentElement.hasAttribute('data-log-result-preview')&&/Website$|View$/.test(repo))Object.assign(job,{state:'skipped',note:'该 JS 服务在所选时段没有运行日志，已跳过。'});
      else if(env.endsWith('02')&&i===0)Object.assign(job,{state:'failed',note:'采集超时，其他服务会继续采集。'});
      else Object.assign(job,{state:'ready',note:job.service==='incidentrca'?'脱敏摘要 · 共 318 行，ERROR 4 行，超时 2 行。':'脱敏摘要 · 所选时间段内未发现匹配的异常。'});
-     step(i+1);
-    },1600);
-   }
-   step(0);
+    }
+   });
+   if(task.status==='queued')refresh();
+   await result;
+   refresh();
   }
   function analysisMaterial(t,name,links,session,previewOnly=false){
    if(!name||name==='无法确定')return '<div class="rc-material"><h3>分析资料</h3><p>业务模块待复核，暂不检索知识或获取日志。</p></div>';
@@ -21114,7 +21164,7 @@ function createIssueFlow(){
    const next=parent.querySelector('[data-source-for="'+t.id+'"]');
    const dialog=next.closest('dialog');
    const analyze=dialog?.querySelector('[data-iq=analyze],.iq-actions [data-iq=confirm]');
-   if(analyze)analyze.disabled=!!dialog.querySelector('.rc-step .busy');
+   if(analyze)analyze.disabled=!!dialog.querySelector('[data-osmu-collect][aria-busy=true]');
    const focus=el.dataset.service?[...next.querySelectorAll('[data-service]')].find(i=>i.dataset.service===el.dataset.service):
     next.querySelector(el.dataset.evidence?'[data-evidence="'+el.dataset.evidence+'"]':'[data-log-request]');
    focus?.focus({preventScroll:true});
@@ -21154,9 +21204,9 @@ function createIssueFlow(){
    if(!session.selected&&materials.options.logs)session.selected=materials.collect(t,name,links,session).available.map(([service])=>service);
    return analysisMaterial(t,name,links,session);
   }
-  function collectForPlan(targets,dialog,proceed){
+  async function collectForPlan(targets,dialog,proceed){
    if(!dialog?.open||dialog.dataset.collecting)return;
-   const buttons=[];
+   const buttons=[],uploads=[];
    for(const t of targets){
     const source=dialog.querySelector('[data-source-for="'+t.id+'"]');
     if(source?.querySelector('.rc-log-files')){
@@ -21166,7 +21216,7 @@ function createIssueFlow(){
       alert.textContent='请选择日志文件或文件夹。';
       alert.scrollIntoView({block:'center'});return;
      }
-     buttons.push(source.querySelector('.rc-log-files'));continue;
+     uploads.push(source.querySelector('.rc-log-files'));continue;
     }
     const button=source?.querySelector('[data-osmu-collect]');
     if(!button)continue;
@@ -21174,28 +21224,20 @@ function createIssueFlow(){
     session.missing=button.title;
     if(!button.disabled&&!session.osmu&&!session.removed)buttons.push(button);
    }
-   if(!buttons.length)return proceed();
+   if(!buttons.length&&!uploads.length)return proceed();
    dialog.dataset.collecting='true';
    const submit=dialog.querySelector('[data-iq=analyze],.iq-actions [data-iq=confirm]');
-   submit.textContent='正在采集服务日志…';
-   function next(){
-    const button=buttons.shift();
-    if(!dialog.open||!button){
-     delete dialog.dataset.collecting;
-     if(dialog.open)proceed();
-     return;
-    }
-    button.scrollIntoView({block:'center'});
-    if(button.matches('.rc-log-files')){
-     submit.textContent='正在处理本地日志…';
-     dialog.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
-     button.querySelector('[role=status]').textContent='正在生成统计摘要…';
-     return setTimeout(next,900);
-    }
-    submit.textContent='正在采集服务日志…';
-    collectOsmu(button,next);
+   dialog.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
+   (buttons[0]||uploads[0]).scrollIntoView({block:'center'});
+   await Promise.all(buttons.map(button=>collectOsmu(button)));
+   for(const upload of uploads){
+    if(!dialog.open||!upload.isConnected)break;
+    submit.textContent='正在处理本地日志…';
+    upload.querySelector('[role=status]').textContent='正在生成统计摘要…';
+    await osmuDelay(900);
    }
-   next();
+   delete dialog.dataset.collecting;
+   if(dialog.open&&submit.isConnected)proceed();
   }
   function snapshotFor(t){
    initMaterials();
@@ -21633,7 +21675,7 @@ function createIssueFlow(){
   const waiting=t.stage==='identifying',check=t.stage==='check';
   const issue=({kind:'分类失败',images:'截图下载失败',off:'分类未开启',stale:'配置已变更',interrupted:'识别中断',missing:'缺少模块',module:'模块冲突'})[t.reason];
   const link=(k,label,style='')=>`<button type="button" class="${style}" data-iq="${k}" ${byId(t)}>${label}</button>`;
-  const selectable=!ignored.has(t.id)&&!closed(t);
+  const selectable=!ignored.has(t.id)&&(!closed(t)||ui.scope==='closed');
   const ticket=`<td><div class="iq-code">${selectable?pick(t):''}${link('info',esc(t.id),'ixticket')}
    <button type="button" class="iq-copy-id" data-iq="copyId" ${byId(t)} title="复制问题单编码" aria-label="复制问题单编码 ${esc(t.id)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div></td>
    <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}${t.local?'<small><span class="iq-by-id">本地</span></small>':selectable&&manuallyAdded.has(t.id)&&!t.mine?'<small><span class="iq-by-id">按号抓取</span></small>':''}</div></div></td>
@@ -21645,7 +21687,7 @@ function createIssueFlow(){
    <td>${destination(t)}</td><td class="ixops"><div>${link('restoreIssue','恢复','iq-primary-link')}</div></td></tr>`;
   if(closed(t)){
    const row=experienceDemo.get(t.id),state=row?experienceFlow.status(row):'待核实';
-   return `<tr data-row="${t.id}">
+   return `<tr class="${ui.picked.has(t.id)?'ixselected':''}" data-row="${t.id}">
     ${ticket}
     <td>${versionButton(t)}<small>${esc(t.branch)}</small></td>
     <td>${esc(t.module)}</td><td>${esc(t.kind)}</td>
@@ -21664,7 +21706,7 @@ function createIssueFlow(){
  function issueList(list){
   const all=list.length&&list.every(t=>ui.picked.has(t.id));
   return `<div class="iq-wide iq-triage"><table aria-label="问题单列表"><thead><tr>
-   <th>${['closed','ignored'].includes(ui.scope)?'':`<input type="checkbox" class="ixpick" id="iq-all" aria-label="全选当前筛选结果" ${all?'checked':''} ${list.length?'':'disabled'}>`}问题单编码</th><th>问题标题</th>${ui.scope==='closed'?'<th class="iq-dts-cell">DTS 状态</th>':''}
+   <th>${ui.scope==='ignored'?'':`<input type="checkbox" class="ixpick" id="iq-all" aria-label="全选当前筛选结果" ${all?'checked':''} ${list.length?'':'disabled'}>`}${ui.scope==='closed'?'<span class="iq-closed-id">问题单编码</span><label class="iq-closed-all" for="iq-all">全选当前筛选结果</label>':'问题单编码'}</th><th>问题标题</th>${ui.scope==='closed'?'<th class="iq-dts-cell">DTS 状态</th>':''}
    ${['版本 / 目标分支','业务模块','问题类型',ui.scope==='ignored'?'恢复后':ui.scope==='closed'?'经验状态':'自动化状态','下一步'].map(s=>'<th>'+s+'</th>').join('')}</tr></thead>
    <tbody>${list.map(listRow).join('')}</tbody></table>${list.length?'':empty()}</div>`;
  }
@@ -21877,6 +21919,8 @@ function createIssueFlow(){
    ${flash()}${issueList(list)}<div class="ixfoot">已忽略 ${list.length} 单</div></section>`;
   if(archived)return `<section class="kc-panel ixbox iq-collection">${head}
    <div class="ixline ixbar">${field}<span class="iq-muted">仅显示 DTS 已关闭的单据</span></div>
+   ${chosen.length?`<div class="ixline iq-selected"><strong role="status">已选 ${chosen.length} 单</strong>
+    ${btn('delete','删除本地记录','iq-red','data-bulk="1"'+(ui.busy?' disabled':''))}${btn('clear','取消选择','quiet')}</div>`:''}
    ${flash()}${issueList(list)}<div class="ixfoot">已闭环 ${list.length} 单</div></section>`;
   const tools=`<div class="ixline ixbar">${field}<div class="ixline iq-regular">${board?btn('batch','批量操作'):btn('recalcAll','重新推断当前列表','',list.length?'':'disabled')}
      <span>${cfg.text?'AI 推断':'仅规则扫描'}　·　在研 ${esc(activeDevelopmentVersion||'自动推断')}</span></div></div>`;
@@ -22505,7 +22549,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.341 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.342 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -22538,7 +22582,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.341 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.342 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -22571,7 +22615,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.341 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.342 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'||field.startsWith('local-')?panel.querySelector('#iq-'+field):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -22591,7 +22635,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.341 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.342 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -22634,7 +22678,7 @@ function createIssueFlow(){
  }
  function actions(t){
   if(t.correction&&waiting(t)&&ui.view==='work')return '<button type="button" class="kc-btn" data-cd="open">与 Agent 讨论</button>';
-  const main=(key,text)=>btn(key,text,'primary',key==='analyze'&&t.draft.evidence?.osmu?.jobs.some(j=>j.state==='busy')?'disabled':''),back=btn('work','返回处理');
+  const main=(key,text)=>btn(key,text,'primary',key==='analyze'&&['running','queued'].includes(t.draft.evidence?.osmu?.status)?'disabled':''),back=btn('work','返回处理');
   if(ui.view==='log')return back;
   if(ui.view==='ticket'){
    const edit=t.local&&canEdit(t)?btn('editLocal','编辑问题单'):'';
@@ -23415,7 +23459,7 @@ function createIssueFlow(){
    sections.push(ignored.has(t.id)?item('restoreIssue','恢复',icon('back')):item('ignoreIssue','移至已忽略',icon('layers')));
   }
   if(t.task&&!busy(t)&&!ignored.has(t.id))sections[0]+=item('compareDeveloper','用开发 MR 复盘',icon('spark'));
-  if(!busy(t)&&(ui.task||!t.task&&!closed(t)&&!ignored.has(t.id)))sections.push(item(ui.task?'deleteTask':'delete',ui.task?'删除本地任务':'删除本地记录',trash,true));
+  if(!busy(t)&&(ui.task||!ignored.has(t.id)&&(ui.scope==='closed'?!ui.busy&&closed(t):!t.task&&!closed(t))))sections.push(item(ui.task?'deleteTask':'delete',ui.task?'删除本地任务':'删除本地记录',trash,true));
   menu.id='iq-row-menu';menu.className='iq-row-menu';menu.popover='manual';
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','更多操作 · '+t.id);
   menu.innerHTML=sections.join('<div role="separator"></div>');
@@ -23981,10 +24025,14 @@ function createIssueFlow(){
   }else{
    if(!targets.length)return showToast('请先选择单据');
    const remove=key.startsWith('delete');
-   const locked=targets.filter(i=>key==='deleteTask'?busy(i):remove?i.task||busy(i):!canEdit(i));
+   const removeClosed=key==='delete'&&ui.scope==='closed';
+   const locked=targets.filter(i=>key==='deleteTask'?busy(i):removeClosed?busy(i)||!closed(i):remove?i.task||busy(i):!canEdit(i));
    title=({recalc:'重新识别',pull:'重新抓取',delete:'删除本地记录',deleteTask:'删除解决任务'})[key];
    if(locked.length){
     copy='<p>以下单据有关联任务、正在处理或需要核对。请取消勾选后再操作。</p><ul>'+locked.map(i=>'<li>'+i.id+' · '+names[i.stage][0]+'</li>').join('')+'</ul>';
+   }else if(removeClosed){
+    title='删除 '+targets.length+' 单的本地记录？';ok='确认删除';
+    copy='<p>将删除本地问题单、手动修正、手动复盘及手动录入的经验，并停止相关推断。DTS 原单和历史解决任务会保留。</p><ul class="ixchosen">'+namesList+'</ul>';
    }else if(key==='deleteTask'){
     title='删除 '+targets.length+' 条解决任务记录？';ok='确认删除';
     copy='<ul class="ixchosen">'+targets.map(i=>`<li><b>${i.id}</b>任务 #${esc(i.seq)} · ${esc(stageName(i))}<br>${esc(repoCaption(i))} · ${esc(i.branch)} · ${esc(i.title)}</li>`).join('')+'</ul><p>仅删除本地任务记录，删除后无法恢复。问题单、工作目录、代码分支和远端 MR 均保留。</p>';
@@ -23993,7 +24041,7 @@ function createIssueFlow(){
     copy=(skipped?'<p>有 '+skipped+' 单正在处理或已关联任务。本次仅对下列 '+targets.length+' 单重新推断。</p>':'')+'<p>'+(remove?'只删除本地记录，不影响 DTS 原单。':key==='pull'?'重新从 DTS 抓取资料和截图，再识别所选单据。保留手动修正。':'仅使用已保存资料和截图摘要，不会补抓截图。保留手动修正。')+'</p><ul>'+namesList+'</ul>';
    }
   }
-  ui.overlay={key,t,targets};
+  ui.overlay={key,t,targets,removeClosed:key==='delete'&&ui.scope==='closed'};
   d.innerHTML=`<div class="iq-line"><h2 id="iq-modal-title">${title}</h2>${btn('close',icon('close'),'quiet icon','aria-label="关闭"')}</div>
   <div class="iq-modal-body">${copy}</div><div class="iq-error" role="alert"></div>
   <div class="iq-actions">${btn('close',ok?'取消':'关闭') }${ok?btn('confirm',ok,key.startsWith('delete')?'iq-danger':'primary'):''}</div>`;
@@ -24198,7 +24246,7 @@ function createIssueFlow(){
    const added=ids.filter(id=>!get(id)).map((id,i)=>sample([1,3,2][i%3],id,'identifying'));
    for(const i of added)if(i.index===3)i.module='';
    items=[...added,...items];added.forEach(i=>identify(i,'pull'));
-   ids.forEach(id=>manuallyAdded.add(id));saveManual();
+   ids.forEach(id=>{deletedClosed.delete(id);manuallyAdded.add(id)});saveManual();
    const active=ids.map(get).filter(inTodo),done=ids.map(get).filter(t=>closed(t)&&!ignored.has(t.id)),hidden=ids.filter(id=>ignored.has(id));
    const other=ids.length-active.length-done.length-hidden.length;
    ui.affected=null;clearFilters();ui.scope=active.length?'mine':done.length?'closed':hidden.length?'ignored':'mine';
@@ -24222,8 +24270,18 @@ function createIssueFlow(){
    for(const i of targets){ui.batchIds?.delete(i.seq);delete i.incident;delete i.input;delete i.experienceDecision;i.task=false;refreshBranch(i);i.recheck=false;i.stage=i.module&&i.kind?'ready':'check';Object.assign(i,taskIds());i.v=1;i.edits=[];i.note='';i.draft={};note(i,'本地任务已删除')}
    notice('已删除 '+targets.length+' 条本地任务');
   }else if(key==='delete'){
+   if(ui.overlay.removeClosed){
+    if(ui.scope!=='closed'||ui.busy||targets.some(i=>!closed(i)||busy(i)||ignored.has(i.id)||deletedClosed.has(i.id))){
+     close();notice('问题单状态已变化，请重新选择要删除的记录。');draw();return;
+    }
+    for(const i of targets){
+     deletedClosed.add(i.id);
+     experienceDemo.addManual({id:i.id,notes:[]});
+     delete i.manual;delete i.kindManual;delete i.versionEdited;
+    }
+   }else items=items.filter(i=>!targets.includes(i));
    targets.forEach(i=>manuallyAdded.delete(i.id));saveManual();
-   items=items.filter(i=>!targets.includes(i));notice('已删除 '+targets.length+' 条本地记录');
+   notice('已删除 '+targets.length+' 条本地记录');
   }else{
    if(key==='pull')refreshDemo.requestSucceeded=true;
    targets.forEach(item=>identify(item,key));notice('已提交 '+targets.length+' 单识别');ui.view='result'
@@ -24546,6 +24604,24 @@ function createIssueFlow(){
   const item=items.find(t=>t.questions?.length);
   if(host()&&item){focus(item);ui.view='result';draw()}
  },{once:true});
+ function openLogBatchDemo(){
+  if(!host()||issuePage!=='list')return;
+  const targets=[1,0,4].map((index,i)=>{
+   const t=newExample(index,'ready');
+   t.linkedEnv='27B 容器环境 01';
+   t.occurredAt='2026-12-17 1'+i+':00:00';
+   return t;
+  });
+  ui.picked=new Set(targets.map(t=>t.id));
+  draw();modal('startMany',targets[0],targets);
+ }
+ if(flowParams.get('osmu')==='batch')window.addEventListener('load',openLogBatchDemo,{once:true});
+ document.addEventListener('click',event=>{
+  if(!event.target.closest('[data-osmu-batch-demo]')||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  event.preventDefault();
+  navigateApp('issues','list');
+  openLogBatchDemo();
+ });
  if(flowParams.get('osmu')==='issue')window.addEventListener('load',()=>{
   const t=items.find(t=>t.stage==='ready'&&t.module==='近端探测');
   if(!host()||!t||issuePage!=='list')return;
@@ -24620,7 +24696,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.341 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.342 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 仅使用模拟数据</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -25073,7 +25149,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.341</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.341</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.342</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.342</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -27579,7 +27655,7 @@ const experienceDemo=(()=>{
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.341 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.342 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">交互演示 · 示例内容</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='experience'?'仅展示在问题单任务中确认录入的经验。删除后停止复用，原问题单和任务保留。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}

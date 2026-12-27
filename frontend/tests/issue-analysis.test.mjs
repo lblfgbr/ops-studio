@@ -197,7 +197,7 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
  mock.environmentLink=link;
  mock.canCollect=true;mock.canFetch=gateway;
  if(osmuServices)Object.assign(mock,{canUpload:true,osmuServices,available});
- const polls=[];
+ const polls=[],jobs=new Map();
  root.ownerDocument.defaultView.setTimeout=fn=>polls.push(fn);
  const open=async(branch='master')=>{
   root.innerHTML='<dialog open id="ixdialog"><form id="fixForm"><section class="fxitem" data-id="DTS12345"><input name="branch"><div data-material></div></section></form></dialog>';
@@ -207,25 +207,32 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
  const requested=path=>calls.filter(c=>c.path===path);
  const start=async()=>{const btn=$('[data-osmu-collect]');btn.click();btn.click();await tick();};
  const poll=async()=>{assert.ok(polls.length);polls.shift()();await tick();};
+ const pollAll=async()=>{
+  assert.ok(polls.length);
+  for(const next of polls.splice(0))next();
+  await tick();
+ };
  const choice=()=>analysis.choice($('.fxitem'));
  mock.environments=[{id:1,name:'容器一',url:'https://example.invalid'},{id:2,name:'容器二'}];
  mock.job=async(path,body)=>{
   if(path==='/api/osmu/environments')return {items:mock.environments};
   if(path===collect){
-   mock.task={...body.selection,id:logId,environment:mock.environments.find(e=>e.id===body.selection.environmentId).name,status:'queued',
+   const id=body.id===rows[0].id?logId:crypto.randomUUID();
+   const task=mock.task={...body.selection,id,environment:mock.environments.find(e=>e.id===body.selection.environmentId).name,status:'queued',
     items:(body.repositoryScope?mock.osmuServices:body.materials.services).map(service=>({service,state:'queued',message:'等待采集'}))};
+   jobs.set(id,task);
    await mock.start;
-   return {job:structuredClone(mock.task)};
+   return {job:structuredClone(task)};
   }
-  if(path==='/api/osmu/jobs/'+logId){
+  if(path.startsWith('/api/osmu/jobs/')){
    if(mock.pollError)throw Error('读取进度失败');
-   return structuredClone(mock.task);
+   return structuredClone(jobs.get(path.split('/').at(-1)));
   }
   if(path===collect+'/summary'){
    await mock.summary;
    if(mock.summaryError)throw Error('摘要已失效');
-   const {environment,start,end}=mock.task;
-   return {logId,log:{source:'osmu',service:'网元查询',environment,start,end,summary:'脱敏摘要 <img src=x>'}};
+   const {id,environment,start,end}=jobs.get(body.jobId);
+   return {logId:id,log:{source:'osmu',service:'网元查询',environment,start,end,summary:'脱敏摘要 '+body.id+' <img src=x>'}};
   }
   throw Error('意外请求 '+path);
  };
@@ -235,7 +242,7 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
   await poll();
  };
  await open();
- return {...ctx,open,start,poll,finish,choice,requested};
+ return {...ctx,open,start,poll,pollAll,finish,choice,requested,jobs};
 }
 
 test('OSMU 按最新预览的容器 ID 预选，允许手选，重新预览后清除已失效的选择',async t=>{
@@ -563,50 +570,126 @@ test('生成修复方案时缺少环境、明确时间、服务或已选择日�
  assert.equal(requested(collect).length,0);
 });
 
-test('批量生成修复方案逐单采集，第一单全失败不阻塞第二单，同一范围不重试',async t=>{
- const ctx=await osmuCase(t),{analysis,$,rows,requested,finish}=ctx;
+async function batchOsmu(t,count=3){
+ const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
+ const {analysis,$,rows,pollAll,requested}=ctx;
  Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
+ if(count===3)rows.push({...rows[0],id:'DTS12347'});
  const form=$('#fixForm');
  form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
  await analysis.prepare(form,rows);
  assert.equal(requested(collect).length,0);
- const plan=analysis.collectForPlan(form);await tick();
- assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[0].id]);
- await finish(['failed','failed']);
+ const sections=[...form.querySelectorAll('.fxitem')];
+ const posts=()=>requested(collect).map(c=>c.body.id);
+ const complete=async(job,states)=>{
+  job.status='finished';
+  job.items.forEach((item,i)=>Object.assign(item,{state:states[i],summary:states[i]==='downloaded'?'统计摘要':undefined}));
+  await pollAll();
+ };
+ return {...ctx,form,sections,posts,complete};
+}
+
+test('批量生成按单据顺序提交，前两单采集时第三单排队，乱序完成后逐单使用有效摘要',async t=>{
+ const ctx=await batchOsmu(t),{analysis,$,rows,form,sections,jobs,requested,posts,pollAll,complete}=ctx;
+ const progress=[];
+ form.insertAdjacentHTML('afterend','<dialog><button data-osmu-state="running"></button></dialog>');
+ assert.match($('.ia-osmu').textContent,/最多执行 2 个采集任务.*提交顺序自动排队/);
+ let done=false;
+ const plan=analysis.collectForPlan(form,(mode,counts)=>progress.push({mode,...counts})).then(()=>{done=true;});
+ await tick();
+ assert.deepEqual(posts(),rows.map(r=>r.id));
+ assert.ok(requested(collect).every(c=>c.method==='POST'&&c.body.autoCollect));
+ const [first,second,third]=jobs.values();
+ first.status=second.status='running';
+ await pollAll();
+ assert.deepEqual(progress.at(-1),{mode:'osmu',running:2,queued:1});
+ const buttons=sections.map(section=>section.querySelector('[data-osmu-collect]'));
+ assert.ok(buttons.every(button=>button.disabled&&button.getAttribute('aria-busy')==='true'));
+ assert.match(buttons[0].textContent,/采集中/);
+ assert.match(buttons[1].textContent,/采集中/);
+ assert.match(buttons[2].textContent,/排队中/);
+ assert.match(sections[2].querySelector('[data-collect-note]').textContent,/轮到后自动开始/);
+ buttons[2].click();
  assert.equal(requested(collect+'/summary').length,0);
- assert.deepEqual(requested(collect).map(c=>c.body.id),rows.map(r=>r.id));
- await finish();await plan;
- const [first,second]=form.querySelectorAll('.fxitem');
- assert.deepEqual(analysis.choice(first),{services:serviceNames});
- assert.deepEqual(analysis.choice(second),{services:serviceNames,logId});
+ third.status='running';
+ await complete(second,['failed','downloaded']);
+ assert.match(buttons[2].textContent,/采集中/);
+ assert.match(sections[1].querySelector('[data-collect-note]').textContent,/已完成采集/);
+ assert.deepEqual(progress.at(-1),{mode:'osmu',running:2,queued:0});
+ assert.equal(analysis.choice(sections[1]).logId,second.id);
+ assert.equal(analysis.choice(sections[0]).logId,undefined);
+ await complete(third,['downloaded','skipped']);
+ assert.deepEqual(progress.at(-1),{mode:'osmu',running:1,queued:0});
+ assert.equal(done,false);
+ await complete(first,['failed','failed']);
+ await plan;
+ assert.deepEqual(progress.at(-1),{mode:'osmu',running:0,queued:0});
+ assert.deepEqual(requested(collect+'/summary').map(c=>[c.body.id,c.body.jobId]),[
+  [rows[1].id,second.id],[rows[2].id,third.id]
+ ]);
+ assert.deepEqual(sections.map(section=>analysis.choice(section)),[
+  {services:[],osmuJobId:first.id},{services:[],logId:second.id},{services:[],logId:third.id}
+ ]);
+ assert.equal(sections[0].querySelector('[data-summary]').textContent,'');
+ for(const i of [1,2])assert.ok(sections[i].querySelector('[data-summary]').textContent.includes(rows[i].id));
  assert.equal($('[data-log-pending]'),null);
+ await skipPlanCollection(ctx);
+ assert.deepEqual(posts(),rows.map(r=>r.id));
+});
+
+test('第一单提交失败时仍提交后续单据，不重发失败请求',async t=>{
+ const ctx=await batchOsmu(t,2),{analysis,rows,form,sections,mock,jobs,posts,complete}=ctx;
+ const job=mock.job;
+ mock.job=async(path,body)=>{
+  if(path===collect&&body.id===rows[0].id)throw Error('无法提交采集');
+  return job(path,body);
+ };
+ const plan=analysis.collectForPlan(form);await tick();
+ assert.deepEqual(posts(),rows.map(r=>r.id));
+ assert.match(sections[0].querySelector('.ia-osmu [role=alert]').textContent,/无法提交采集/);
+ const [second]=jobs.values();
+ await complete(second,['downloaded','skipped']);await plan;
+ assert.deepEqual(analysis.choice(sections[0]),{services:[],logSkip:'unknown'});
+ assert.deepEqual(analysis.choice(sections[1]),{services:[],logId:second.id});
  await skipPlanCollection(ctx);
 });
 
-test('批量生成时切换本地上传，等待已开始的手动采集再采集另一单，两单只带各自的摘要',async t=>{
- const {analysis,$,rows,requested,finish,mock}=await osmuCase(t);
+test('批量提交首单时关闭抽屉，不再提交余下单据或获取摘要',async t=>{
+ const {analysis,$,rows,form,mock,requested,posts}=await batchOsmu(t);
+ const accepted=Promise.withResolvers();
+ mock.start=accepted.promise;
+ const plan=analysis.collectForPlan(form);
+ await tick();
+ assert.deepEqual(posts(),[rows[0].id]);
+ $('#ixdialog').close();
+ accepted.resolve();
+ await plan;
+ assert.deepEqual(posts(),[rows[0].id]);
+ assert.equal(requested(collect+'/summary').length,0);
+});
+
+test('批量生成复用手动采集并提交另一单，切换本地上传后两单只带各自的摘要',async t=>{
+ const {analysis,rows,form,sections,jobs,requested,posts,complete,mock}=await batchOsmu(t,2);
  const uploadId='0ce41af2-c829-4d7f-b6c0-4b00ab8ad51e',job=mock.job;
- mock.canUpload=true;
  mock.job=(path,body)=>path===api+'/upload'?
   {logId:uploadId,log:{source:'upload',files:1,skipped:0,summary:'ERROR 1 行'}}:job(path,body);
- Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
- const form=$('#fixForm'),w=form.ownerDocument.defaultView;
- form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
- await analysis.prepare(form,rows);
- const [first,second]=form.querySelectorAll('.fxitem');
+ const [first,second]=sections,w=form.ownerDocument.defaultView;
  second.querySelector('[data-osmu-collect]').click();await tick();
  second.querySelector('[data-log-mode=upload]').click();
  const files=second.querySelector('[data-log-files=files]');
  Object.defineProperty(files,'files',{value:[new w.File(['ERROR'],'test.log')]});
  files.dispatchEvent(new w.Event('change',{bubbles:true}));
  const plan=analysis.collectForPlan(form);await tick();
- assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[1].id]);
- await finish();
- assert.deepEqual(requested(collect).map(c=>c.body.id),[rows[1].id,rows[0].id]);
- await finish();await plan;
+ assert.deepEqual(posts(),[rows[1].id,rows[0].id]);
+ const [manual,automatic]=jobs.values();
+ await complete(manual,['downloaded','skipped']);
+ assert.equal(requested(api+'/upload').length,0);
+ await complete(automatic,['downloaded','skipped']);
+ await plan;
  assert.equal(requested(api+'/upload').length,1);
- assert.deepEqual(analysis.choice(first),{services:serviceNames,logId});
- assert.deepEqual(analysis.choice(second),{services:serviceNames,logId:uploadId});
+ assert.deepEqual(posts(),[rows[1].id,rows[0].id]);
+ assert.deepEqual(analysis.choice(first),{services:[],logId:automatic.id});
+ assert.deepEqual(analysis.choice(second),{services:[],logId:uploadId});
 });
 
 test('已手动采集失败时生成修复方案不会重试，分析可不带摘要继续',async t=>{
@@ -652,6 +735,36 @@ test('批量等待超过摘要有效期仅重读原任务，记录已失效时�
  assert.equal(requested(collect).length,1);
  assert.deepEqual(choice(),{services:serviceNames});
  assert.equal($('[data-summary]').textContent,'');
+});
+
+test('摘要续期期间移除凭据或重新采集，迟到的续期结果不会复活旧摘要或清除新摘要',async t=>{
+ const {analysis,$,start,finish,requested,choice,mock,click}=await osmuCase(t);
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ await start();await finish();
+ const renew=async()=>{
+  now+=16*60_000;
+  const waiting=Promise.withResolvers();
+  mock.summary=waiting.promise;
+  const plan=analysis.collectForPlan($('#fixForm'));
+  await tick();
+  mock.summary=undefined;
+  return {waiting,plan};
+ };
+ const removed=await renew();
+ await click('clear');
+ removed.waiting.resolve();await removed.plan;
+ assert.equal(choice().logId,undefined);
+ assert.equal($('[data-summary]').textContent,'');
+ await start();await finish();
+ const replaced=await renew();
+ await start();await finish();
+ replaced.waiting.reject(Error('旧摘要已失效'));await replaced.plan;
+ assert.equal(choice().logId,logId);
+ assert.match($('[data-summary]').textContent,/脱敏摘要/);
+ assert.equal($('.ia-osmu [role=alert]').textContent,'');
+ assert.equal(requested(collect).length,3);
+ assert.equal(requested(collect+'/summary').length,5);
 });
 
 test('生成时等待手动网关请求，选择网关不会自动调用 OSMU',async t=>{

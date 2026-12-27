@@ -1129,8 +1129,9 @@ async function launchFix(form,retry){
   if(form){
    form.querySelector('#fxerr').replaceChildren();
    const submit=form.querySelector('.ixactions .primary');
-   const work=analysis.collectForPlan(form,mode=>{
-    submit.textContent=mode==='upload'?'正在处理本地日志…':'正在采集服务日志…';
+   const work=analysis.collectForPlan(form,(mode,counts)=>{
+    submit.textContent=mode==='upload'?'正在处理本地日志…':
+     counts&&(counts.queued||counts.running>1)?'采集中 '+counts.running+' · 排队中 '+counts.queued:'正在采集服务日志…';
    });
    if(work){
     try{if(await work===false)return;}finally{submit.textContent='生成修复方案';}
@@ -1237,19 +1238,23 @@ function checkState(){
  all.checked=count>0&&picked.size===count;
  all.indeterminate=picked.size>0&&picked.size<count;
  const selecting=picked.size>0||mode==='board'&&batch;
- document.querySelector('#ixregular').hidden=selecting;
  document.querySelector('#ixbatch').hidden=!selecting;
  for(const b of root.querySelectorAll('#ixbatch [data-ix]:not([data-ix=clear])'))b.disabled=syncing||!picked.size;
+ for(const input of document.querySelectorAll('#ixrows [data-pick]')){
+  input.checked=picked.has(input.dataset.pick);
+  input.closest('[data-row]').classList.toggle('ixselected',input.checked);
+ }
+ if(scope==='closed'){
+  document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单';
+  return;
+ }
+ document.querySelector('#ixregular').hidden=selecting;
  const selected=selectedRows(),countBlocked=selected.filter(blocked).length;
  root.querySelector('#ixbatch [data-ix=reload]').hidden=selected.some(isLocalIssue);
  const available=selected.filter(t=>!blocked(t)&&!latestFor(t)).length;
  root.querySelector('#ixbatch [data-ix=only-ready]').hidden=!available||available===selected.length;
  document.querySelector('#ixbatch [data-fx=start]').disabled=syncing||!!countBlocked||available!==selected.length||!picked.size;
  document.querySelector('#ixselected').textContent='已选 '+picked.size+' 单'+(countBlocked?' · '+countBlocked+' 单识别未完成或待复核':available<selected.length?' · 含已有任务':'');
- for(const input of document.querySelectorAll('#ixrows [data-pick]')){
-  input.checked=picked.has(input.dataset.pick);
-  input.closest('[data-row]').classList.toggle('ixselected',input.checked);
- }
 }
 function capture(d,targets){
  d.dataset.targets=targets.map(t=>t.id).join(',');
@@ -1270,7 +1275,7 @@ function issueMenu(t,drawer=false){
    ${item('again','重新识别','sync',syncing||working(t)||!canEdit,!canEdit)}
    ${isLocalIssue(t)?(canEditLocal(t)?item('editLocal','编辑问题单','wrench',syncing):''):item('refetch','重新抓取','download',syncing||working(t)||locked,locked)}
    `}${separator}${archive}
-   ${readOnly?'':(locked?'':separator)+item('remove','删除本地记录','trash',syncing||locked,locked)}
+   ${t.ignored||t.closed&&drawer?'':(locked?'':separator)+item('remove','删除本地记录','trash',syncing||locked,locked)}
   </div>`;
 }
 let rowMenu;
@@ -1371,7 +1376,7 @@ function list(){
  }
  return items.map(t=>{
   const {m,title}=result(t),id=esc(t.id),run=latestFor(t);
-  const pick=t.closed||t.ignored?'':`<input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>`;
+  const pick=t.ignored?'':`<input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>`;
   const ticket=`<td>${ticketCode(t.id,pick,isLocalIssue(t))}</td>
    <td><div class="iv-ticket-cell"><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
     ${isLocalIssue(t)?'<small><span class="iv-by-id">本地</span></small>':!t.closed&&!t.ignored&&t.manualTodoAt?'<small><span class="iv-by-id">按号抓取</span></small>':''}
@@ -1380,7 +1385,7 @@ function list(){
   if(t.closed||t.ignored){
    const cells=t.ignored?`<td>${restoreName(t.restoreScope)}</td>
     <td class="ixops"><div><button type="button" data-ix="restore" data-id="${id}" ${syncing?'disabled':''}>恢复</button></div></td>`:issueClosedCells(t,issueMenu(t));
-   return `<tr data-row="${id}">${ticket}
+   return `<tr data-row="${id}" class="${picked.has(t.id)?'ixselected':''}">${ticket}
     <td>${versionButton(t)}<small>${esc(targetFor(t).branch||'待确认')}</small></td>
     <td>${esc(m.name||'待确认')}</td><td>${esc(categoryOf(t)||'未识别')}</td>${cells}</tr>`;
   }
@@ -1416,25 +1421,26 @@ function collection(){
  const tools=archived?`<span class="iv-muted">${hint}</span>`:`<div class="ixline" id="ixregular">
  ${board?'<button class="kc-btn" data-ix="batch">批量操作</button>':`<button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button>`}
  <span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'模块匹配已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>`;
- const controls=archived?'':`<div id="ixstate" role="group" aria-label="按处理状态筛选">${stateButtons()}</div>
+ const filters=archived?'':`<div id="ixstate" role="group" aria-label="按处理状态筛选">${stateButtons()}</div>
  ${affectedIds?`<div class="ixline iv-affected">配置变更影响范围 · ${items.length} 单<button class="kc-btn quiet" data-ix="unaffected">退出筛选</button></div>`:''}
- <div id="ixbatch" hidden class="ixline">
+ `;
+ const controls=scope==='ignored'?'':`<div id="ixbatch" hidden class="ixline">
   ${board?all:''}<strong id="ixselected" role="status"></strong>
-  <button class="kc-btn primary" data-fx="start">开始分析</button>
+  ${archived?'':`<button class="kc-btn primary" data-fx="start">开始分析</button>
   <button class="kc-btn quiet" data-ix="only-ready" hidden>只选可分析的单据</button>
   <button class="kc-btn" data-ix="picked">重新推断</button>
   <button class="kc-btn" data-ix="reload">重新抓取</button>
-  <button class="kc-btn" data-ix="ignore" data-bulk="1">移至已忽略</button>
+  <button class="kc-btn" data-ix="ignore" data-bulk="1">移至已忽略</button>`}
   <button class="kc-btn" data-ix="discard">删除本地记录</button>
   <button data-ix="clear">取消选择</button>
  </div>`;
  return `<section class="kc-panel ixbox iv-collection${archived?' iv-closed':''}">${head}
  <div class="ixline ixbar">${fields}${tools}</div>
- ${controls}
+ ${filters}${controls}
  <div id="ixprogress" role="status">${progress()}</div>
  <div id="ix-refresh-status" role="status"></div>
  ${fetchProblems}
- ${board?'':`<div class="iv-wide iv-triage"><table aria-label="问题单列表"><thead><tr><th>${archived?'':all}问题单编码</th><th>问题标题</th>${scope==='closed'?'<th class="iv-dts-cell">DTS 状态</th>':''}${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
+ ${board?'':`<div class="iv-wide iv-triage"><table aria-label="问题单列表"><thead><tr><th>${scope==='ignored'?'':all}${scope==='closed'?'<span class="iv-closed-code">问题单编码</span><label class="iv-closed-all" for="ixcheckall">全选当前筛选结果</label>':'问题单编码'}</th><th>问题标题</th>${scope==='closed'?'<th class="iv-dts-cell">DTS 状态</th>':''}${labels.map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody id="ixrows">${list()}</tbody></table></div>`}
  <div class="ixfoot" role="status">${esc(summary())}</div></section>
  ${board?`<div id="ixrows" class="iv-board">${boardContent()}</div>`:''}`;
 }
@@ -1556,7 +1562,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.341 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.342 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -2148,6 +2154,14 @@ async function refetch(d){
 async function change(d,key,ticket){
  const error=d.querySelector('#ixerr');
  const checked=id=>d.querySelector('#'+id).checked;
+ const closedRemoval=d.querySelector('[data-closed-removal]');
+ if(closedRemoval){
+  const current=new Set(rows.filter(inClosed).map(t=>t.id));
+  if(d.dataset.targets.split(',').some(id=>!current.has(id)||fixBusy(id))){
+   error.textContent='问题单状态已变化，请重新选择要删除的记录。';
+   return;
+  }
+ }
  let path,method,payload,message;
  if(key==='drop'){
   payload={ids:d.dataset.targets.split(',')};
@@ -2169,7 +2183,7 @@ async function change(d,key,ticket){
  lock(d,true);
  try{
   if(key==='run')error.textContent='正在提交…';
-  const response=await request(base+path,method,payload);
+  const response=await request(base+path+(closedRemoval?'?scope=closed':''),method,payload);
   if(response.queued)message='已提交后台推断 '+payload.ids.length+' 单';
   msg=message;
   if(key==='drop'||key==='run'&&d.dataset.batch==='yes')for(const id of payload.ids)picked.delete(id);
@@ -2255,7 +2269,16 @@ root.addEventListener('click',e=>{
   if(reviewing)void loadFixes();
  }
  const actions=(id,text)=>`<div id="ixerr" role="alert"></div><div class="ixline ixactions"><button class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary" data-ix="${id}" data-id="${esc(ticket?.id||'')}">${text}</button></div>`;
- if(key==='discard'||key==='reload'||key==='refetch'){
+ if(scope==='closed'&&(key==='remove'||key==='discard')){
+  const chosen=key==='remove'?rows.filter(t=>t.id===button.dataset.id&&inClosed(t)):selectedRows();
+  if(!chosen.length)return;
+  const locked=chosen.filter(t=>fixBusy(t.id));
+  d.innerHTML=locked.length?`<h2 id="ixhead">删除本地记录</h2><p>以下单据有关联任务、正在处理或需要核对。请取消勾选后再操作。</p>
+   ${capture(d,locked)}<button class="kc-btn" data-ix="close">关闭</button>`:
+   `<h2 id="ixhead" data-closed-removal>删除 ${chosen.length} 单的本地记录？</h2>
+   <p>将删除本地问题单、手动修正、手动复盘及手动录入的经验，并停止相关推断。DTS 原单和历史解决任务会保留。</p>
+   ${capture(d,chosen)}${actions(key==='remove'?'delete':'drop','确认删除')}`;
+ }else if(key==='discard'||key==='reload'||key==='refetch'){
   const chosen=ticket?[ticket]:selectedRows(),remove=key==='discard';
   if(!remove&&chosen.some(isLocalIssue))return;
   const targets=chosen.filter(t=>!fixBusy(t.id)&&(remove||!working(t)));
@@ -2266,7 +2289,7 @@ root.addEventListener('click',e=>{
    <p>${remove?removal:'更新单据资料并重新推断，保留手动修正。'}${skipped?' 跳过 '+skipped+' 单（正在处理或有关联任务）。':''}</p>
    ${capture(d,targets)}${actions(remove?'drop':'pull',remove?'确认删除':'确认抓取')}`;
  }
- if(key==='remove')d.innerHTML=`<h2 id="ixhead">删除本地记录？</h2><p>${esc(ticket.id)} · ${esc(ticket.title)}</p><p>同时清除本地修正。${isLocalIssue(ticket)?'自建问题单删除后无法通过 DTS 同步找回。':'DTS 原单不受影响。仍在你名下的待处理单会在下次同步时重新出现。'}</p>${actions('delete','确认删除')}`;
+ else if(key==='remove')d.innerHTML=`<h2 id="ixhead">删除本地记录？</h2><p>${esc(ticket.id)} · ${esc(ticket.title)}</p><p>同时清除本地修正。${isLocalIssue(ticket)?'自建问题单删除后无法通过 DTS 同步找回。':'DTS 原单不受影响。仍在你名下的待处理单会在下次同步时重新出现。'}</p>${actions('delete','确认删除')}`;
  if(key==='edit'){
   const auto={...result(ticket.automatic||ticket),title:ticket.title};
   d.innerHTML=`<h2 id="ixhead">编辑识别结果</h2><p>${esc(ticket.id)} · ${esc(auto.title)}</p>

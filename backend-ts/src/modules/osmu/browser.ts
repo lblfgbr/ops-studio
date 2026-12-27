@@ -779,7 +779,7 @@ async function submit(page:Page,origin:string,input:Input,index:number,step:Step
  }finally{page.off('response',observe);}
 }
 type Target=Pick<Input,'username'|'start'|'end'>&Snapshot&{utc?:boolean;taskId:string;keyword:string;created:CreationWindow;unattended?:boolean;confirmed?:boolean};
-function serviceMatches(row:HistoryRow,target:Target){
+function serviceMatches(row:Pick<HistoryRow,'objects'>,target:Pick<Target,'keyword'>){
  const keyword=target.keyword.replace(/\./g,'\\.');
  return new RegExp('(?:^|[^a-z0-9_.])'+keyword+'(?=$|[^a-z0-9_.])','i').test(row.objects);
 }
@@ -1166,6 +1166,25 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  }
 }
 
+// Some OSMU versions omit both creator and task ID. Two searches such as
+// "api" and "api-gateway" could then both accept the first visible history row.
+// Take the second snapshot only after the conflicting service has finished.
+const collecting=new Set<{origin:string;start:string;end:string;keyword:string;done:Promise<void>}>();
+async function withHistoryScope(origin:string,input:Input,index:number,keyword:string,run:()=>Promise<void>){
+ const {start,end}=input;
+ const prior=[...collecting].filter(row=>row.origin===origin&&row.start===start&&row.end===end&&
+  (serviceMatches({objects:keyword},row)||serviceMatches({objects:row.keyword},{keyword})));
+ if(prior.length)input.update(index,'running','正在等待同一管理面相同时段的相似服务采集完成。');
+ const done=Promise.allSettled(prior.map(row=>row.done)).then(()=>{
+  input.signal.throwIfAborted();
+  return run();
+ });
+ const entry={origin,start,end,keyword,done};
+ collecting.add(entry);
+ try{await done;}
+ finally{collecting.delete(entry);}
+}
+
 async function collectService(page:Page,input:Input,index:number,service:string,origin:string,session:{submitted:boolean},step:Step){
  const {signal}=input;
  const cdp=await restrict(page,origin);
@@ -1281,7 +1300,7 @@ export const collect:Collector=async input=>{
    catch(error){report(error,true);return;}
    try{
     if(!serviceName.test(service))throw new CollectionError('请检查服务名或 Pod 关键字格式。');
-    await collectService(page,input,index,service,origin,login,step);
+    await withHistoryScope(origin,input,index,service,()=>collectService(page,input,index,service,origin,login,step));
    }catch(error){
     const stop=error instanceof AccessError;
     report(error,stop);

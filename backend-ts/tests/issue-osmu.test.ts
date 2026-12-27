@@ -20,8 +20,10 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
  t.after(async()=>{await app.close();store.close();await rm(directory,{recursive:true,force:true});});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
  const calls:{services:string[];unattended:boolean|undefined}[]=[];
+ let hold:Promise<void>|undefined;
  const osmu=osmuRoutes(app,store,environments,directory,async({services,update,path,unattended})=>{
   calls.push({services,unattended});
+  if(hold)await hold;
   for(const [index,name] of services.entries()){
    if(name==='portal-js')update(index,'skipped','没有匹配的日志');
    else if(name==='missing')update(index,'failed','查询失败');
@@ -156,6 +158,35 @@ test('问题单按服务列表无人值守采集 OSMU 日志，仅可绑定当�
   assert.deepEqual(prepare(ticket,{...item,materials:{services,logId:jobId}}).log,log);
  });
  const byRepo={...item,repositoryScope:'all' as const,materials:{services:[]}};
+ await t.test('排队后再核对自动采集的关联环境、仓库、分析范围和开关，不向已失效的范围发起请求',async c=>{
+  const original={...ticket},body={...byRepo,selection,autoCollect:true};
+  const settings=(logs:boolean)=>put('',{repository:true,knowledge:true,logs});
+  c.after(async()=>{Object.assign(ticket,original);await settings(true);});
+  for(const change of [
+   ()=>{ticket.environmentLink=link(env.id+1);},
+   ()=>{ticket.dependencies=[{name:'Probe'}];},
+   ()=>{ticket.occurredAt='2026-01-02 14:10:00';},
+   ()=>settings(false)
+  ]){
+   const before:number=calls.length;
+   let release!:()=>void;
+   hold=new Promise<void>(resolve=>{release=resolve;});
+   const slots=[1,2].map(()=>osmu.start({...selection,services:['portal-js']}));
+   let id:string;
+   try{
+    const queued=await post('/osmu',body);
+    assert.equal(queued.statusCode,202,queued.body);
+    id=queued.json().job.id;
+    assert.equal(osmu.read(id).status,'queued');
+    await change();
+   }finally{hold=undefined;release();}
+   await c.waitFor(()=>assert.ok([...slots,{id}].every(job=>osmu.read(job.id).status==='finished')));
+   assert.equal(calls.length,before+2);
+   assert.ok(osmu.read(id).items.every(item=>item.state==='failed'&&item.message.includes('已变化')));
+   Object.assign(ticket,original);
+   await settings(true);
+  }
+ });
  await t.test('自动采集按模块仓库转小写，知识中心选项不控制采集或摘要，提交顺序变化不丢报告',async()=>{
   const repositories=['Portal','Probe'];
   const preview=(await post('/preview',{...item,repositories,materials:{services:[]}})).json();

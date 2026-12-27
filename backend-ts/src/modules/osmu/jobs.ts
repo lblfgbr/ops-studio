@@ -25,6 +25,8 @@ export type Job={
   items:{service:string; state:'queued'|'running'|'authorization'|'skipped'|'failed'|'downloaded'; message:string; summary?:string; size?:number}[];
 };
 type Stored={job:Job; scope:string|undefined};
+type Pending={record:Stored; url:string; username:string; current:(()=>boolean)|undefined};
+const maxConcurrent=2;
 type ArchiveResult='archive_saved'|'archive_download_only'|'archive_empty'|'archive_failed';
 type DiagnosticStage=CollectionStage|'采集任务'|'准备目录'|'检查日志包';
 type DiagnosticCode=BrowserCode|ArchiveResult|'archive_too_large'|'archive_unavailable'|
@@ -113,7 +115,8 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   const save=(record:Stored)=>store.putRecord(domain,record.job.id,record,record.job.createdAt);
   const records=()=>store.records<Stored>(domain);
   const root=()=>join(realpathSync(dataDirectory),'osmu-logs');
-  let active:{controller:AbortController; execution:Promise<void>}|undefined;
+  const waiting:Pending[]=[],active=new Map<Promise<void>,AbortController>();
+  let closing=false,issuesRefreshing=false;
 
   // 只写固定阶段、诊断码和指定计数。服务按序号定位，不能透传状态文案、浏览器异常或问题单上下文。
   function diagnostic({job,scope}:Stored,stage:DiagnosticStage,code:DiagnosticCode,index?:number,counts?:SelectionCounts) {
@@ -216,22 +219,56 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     await checks;
   }
 
-  function start(input:unknown,scope?:string):Job {
+  // 排队期间只保留原管理面和账号用于核对，执行时再读取密码和问题单范围。
+  async function dispatch({record,url,username,current}:Pending,signal:AbortSignal) {
+    if(signal.aborted)return;
+    try{
+      const credentials=management(environments.get(record.job.environmentId));
+      if(credentials?.url===url&&credentials.username===username&&(!current||current()))
+        return run(record,credentials,signal);
+    }catch{/* 环境或问题单已不可用，不将原始异常写入任务。 */}
+    for(const item of record.job.items){
+      item.state='failed';
+      item.message='采集环境或问题单范围已变化，请核对后重新发起';
+    }
+    diagnostic(record,'采集任务','job_failed');
+  }
+  function complete(record:Stored){
+    try{finish(record,closing);}
+    catch{app.log.error('写入日志采集任务状态失败');}
+  }
+  function schedule(){
+    while(!closing&&active.size<maxConcurrent&&waiting.length){
+      // DTS 抓取期间不能核对问题单范围，也不能让后来的任务越过队首。
+      if(issuesRefreshing&&waiting[0]!.current)return;
+      const next=waiting.shift()!,controller=new AbortController();
+      const execution=dispatch(next,controller.signal)
+        .catch(()=>{if(!closing)diagnostic(next.record,'采集任务','job_failed');})
+        .finally(()=>{
+          complete(next.record);
+          active.delete(execution);
+          schedule();
+        });
+      active.set(execution,controller);
+    }
+  }
+  function setIssuesRefreshing(value:boolean){
+    issuesRefreshing=value;
+    if(!value&&waiting.length)queueMicrotask(schedule);
+  }
+  function start(input:unknown,scope?:string,current?:()=>boolean):Job {
     const parsed=inputSchema.safeParse(input);
     if(!parsed.success)throw error(400,'请选择容器环境，填写 1 至 80 个服务和有效的起止时间');
-    if(active)throw error(409,'已有日志采集任务正在运行，请稍后再试');
+    if(closing)throw error(503,'采集服务正在关闭，请稍后再试');
     const {environmentId,services,start,end}=parsed.data;
     const environment=environments.get(environmentId),credentials=management(environment);
     if(!credentials)throw error(400,'请配置容器环境的 HTTPS 管理面地址、账号和密码');
     const job:Job={id:randomUUID(),environmentId,environment:environment.name,start,end,createdAt:new Date().toISOString(),
       status:'queued',items:[...new Set(services)].map(service=>({service,state:'queued',message:'等待采集'}))};
-    const record={job,scope}, controller=new AbortController();
+    const record={job,scope};
     save(record);
-    const execution=Promise.resolve().then(()=>run(record,credentials,controller.signal))
-      .catch(()=>{if(!controller.signal.aborted)diagnostic(record,'采集任务','job_failed');})
-      .finally(()=>{active=undefined;finish(record,controller.signal.aborted);})
-      .catch(()=>{app.log.error('写入日志采集任务状态失败');});
-    active={controller,execution};
+    waiting.push({record,url:credentials.url,username:credentials.username,current});
+    queueMicrotask(schedule);
     return structuredClone(job);
   }
   function read(id:string,...scopes:string[]):Job {
@@ -240,7 +277,12 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       throw error(404,'采集任务不存在');
     return record.job;
   }
-  app.addHook('onClose',async()=>{active?.controller.abort();await active?.execution;});
+  app.addHook('onClose',async()=>{
+    closing=true;
+    for(const controller of active.values())controller.abort();
+    for(const {record} of waiting.splice(0))complete(record);
+    await Promise.all(active.keys());
+  });
 
   const available=()=>environments.list().flatMap(environment=>{
     const credentials=management(environment);
@@ -281,5 +323,5 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       }catch{await handle.close();throw unavailable();}
     }catch{throw unavailable();}
   });
-  return {start,read,available};
+  return {start,read,available,setIssuesRefreshing};
 }

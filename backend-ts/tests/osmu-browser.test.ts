@@ -18,6 +18,43 @@ const recent=['task2','someone-else',pod,start+' - '+end,'2026-04-26 07:21:00','
 const old=['task0','test-user',pod,start+' - '+end,'2026-04-26 07:19:00','old.zip','Success'];
 const created={from:Date.parse('2026-04-26T07:19:39'),to:Date.parse('2026-04-26T07:20:00')};
 const target={start,end,username:'test-user',taskId:'',keyword:service,created,prior:new Set(history([[headers,old]])!.map(r=>r.key))};
+test('无任务编号时相似服务按管理面和时间隔离，其他服务并行，前项失败后释放等待',async t=>{
+ let release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ let entered=false;
+ const failed:string[]=[],waiting:string[]=[];
+ t.mock.method(chromium,'launch',async()=>({
+  newContext:async()=>({
+   route:async()=>{},routeWebSocket:async()=>{},
+   newPage:async()=>({close:async()=>{},context:()=>({newCDPSession:async()=>{
+    if(!entered){entered=true;await gate;}
+    throw Error('模拟采集失败');
+   }})})
+  }),close:async()=>{}
+ }));
+ function run(name:string,keyword:string,from=start,url='https://osmu.test'){
+  return collect({url,start:from,end,services:[keyword],username:'fixture',password:'test',
+   path:()=>'',unattended:true,signal:new AbortController().signal,
+   update(_index,state,message){
+    if(message.includes('相似服务'))waiting.push(name);
+    if(state==='failed')failed.push(name);
+   }
+  });
+ }
+ const first=run('first','api-gateway');
+ try{
+  await t.waitFor(()=>assert.ok(entered));
+  const same=run('same','API'),exact=run('exact','api-gateway');
+  await t.waitFor(()=>assert.deepEqual([...waiting].sort(),['exact','same']));
+  await Promise.all([run('other','app'),run('clock','api','2026-04-26 07:08:19'),run('env','api',start,'https://other.test')]);
+  assert.deepEqual([...failed].sort(),['clock','env','other']);
+  release();
+  await Promise.all([first,same,exact]);
+  assert.equal(failed.at(-3),'first');
+  assert.deepEqual(failed.slice(-2).sort(),['exact','same']);
+ }finally{release();await first;}
+});
+
 const group='swmfrontendservice';
 const categories=['others','app','access','error'].map(kind=>group+'('+group+'-'+kind+'-log)');
 const euiHead=['采集对象','命名空间','时间范围','采集状态','进度','创建时间','耗时','文件名称','大小','备注','操作'];
