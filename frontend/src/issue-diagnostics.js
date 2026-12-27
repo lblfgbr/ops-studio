@@ -88,7 +88,12 @@ function testReports(reports){
   return [label+'　通过 '+passed+'/'+tests+'，失败 '+failures+'，错误 '+errors+'，跳过 '+skipped+(missing?'，缺少 '+missing+' 个测试文件的通过记录':'')];
  });
 }
-function taskAdvice(step,hint){
+function taskAdvice(step,hint,reason){
+ if(step===1&&reason.startsWith('Agent ')){
+  if(reason.startsWith('Agent 回复达到模型输出长度上限'))return '缩小本次修改范围，或提高模型的最大输出 Token 后重新分析。';
+  if(reason.startsWith('Agent 分段方案'))return '核对单仓修改范围和文件清单，必要时按文件拆分任务后重新分析。';
+  if(/未返回完整的 JSON|JSON 格式|修正格式后仍|重新生成后仍/.test(reason))return '检查 Agent 的结构化输出和结束原因，确认能返回完整 JSON 后重新分析。';
+ }
  if(step===4)return '先在 CodeHub 按修复分支或 MR 编号核对上传和关联状态。核对前请勿重复推送或创建 MR。';
  if(hint==='目标分支不存在')return '核对目标仓库和远端分支名称，更正后重新分析。';
  if(hint==='认证失败或权限不足')return '检查当前工具的登录状态和仓库权限。';
@@ -195,7 +200,7 @@ function runDiagnostic(r){
  const next=setup?setupAdvice(r,progress):
   retry?compile?'检查依赖与构建环境后，核对并重试。':'核对本地提交和远端结果后，再确认下一步。':
   outOfScope?'请核对目标仓库，使用仓库内的相对路径后重新分析。':
-  candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint);
+  candidates.length?'核对候选文件，补充复现步骤和预期结果后重新分析。':taskAdvice(step,hint,reason);
  const at=timestamp(d.at),created=timestamp(r.created);
  return {title,stage,code,cause,impact,progress,next,uncertain,evidence,context:r,
   time:at?'异常时间　'+at:created?'任务创建时间　'+created:'',

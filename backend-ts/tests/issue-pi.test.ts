@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
+import {z} from 'zod';
 import {TaskStore} from '../src/platform/store.js';
 import {fixEvents} from '../src/modules/issues/fix-events.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
@@ -114,7 +116,7 @@ test('分类只读取最后一条助手回复的模型和文本，截断信息�
 });
 
 test('分类不采用错误、工具及用户消息，后续重试、中断或未完成轮次不会残留前一轮回复',()=>{
- const {send,completion}=fixture();
+ const {send,completion,finish,diagnostic}=fixture();
  for(const stopReason of ['error','aborted','toolUse','pending']){
   send({type:'message_end',message:{...assistant,model:'test',stopReason}});
   assert.deepEqual(completion(),{model:'test',finishReason:stopReason});
@@ -122,13 +124,31 @@ test('分类不采用错误、工具及用户消息，后续重试、中断或�
  for(const next of [
   {type:'message_end',message:{role:'user',content:'private-ticket'}},
   {type:'agent_end',messages:[assistant,{role:'toolResult',content:'private-tool'}]},
-  {type:'agent_end',messages:[assistant],willRetry:true},{type:'auto_retry_start'},
+  {type:'agent_end',messages:[assistant],willRetry:true},{type:'auto_retry_start'},{type:'agent_end',messages:[assistant],aborted:true},
   {type:'agent_settled',aborted:true},{type:'agent_start'},{type:'turn_start'},
   {type:'message_start',message:assistant},{type:'tool_execution_start',toolName:'unknown'}
  ]){
   send({type:'message_end',message:{...assistant,model:'previous'}});
   send(next);
   assert.deepEqual(completion(),{},next.type);
+  assert.equal(finish(),'',next.type);
+  assert.deepEqual(diagnostic(),{finishReason:'unknown',finalAnswerChars:0},next.type);
+ }
+});
+
+test('日志仅统计最后一条回复的文本，停止原因必须在白名单内，截断的合法 JSON 也不采用',()=>{
+ const {send,finish,diagnostic}=fixture();
+ send({type:'message_end',message:{...assistant,model:'private-model'}});
+ assert.deepEqual(diagnostic(),{finishReason:'stop',finalAnswerChars:plan.length});
+ send({type:'message_end',message:{...assistant,stopReason:'length',content:[
+  {type:'thinking',thinking:'private-thought'},{type:'text',text:plan.slice(0,5)},{type:'text',text:plan.slice(5)}
+ ]}});
+ assert.deepEqual(diagnostic(),{finishReason:'length',finalAnswerChars:plan.length});
+ assert.equal(finish(),'');
+ for(const stopReason of ['error','aborted','toolUse','private-reason']){
+  send({type:'message_end',message:{...assistant,stopReason,errorMessage:'private-error'}});
+  assert.deepEqual(diagnostic(),{finishReason:stopReason==='private-reason'?'unknown':stopReason,finalAnswerChars:0});
+  assert.equal(finish(),'');
  }
 });
 
@@ -138,17 +158,68 @@ test('兼容纯文本 JSON，60 万字符上限只计最终文本，超限保留
  for(const line of pretty.split('\n'))plain.line(line);
  assert.equal(plain.finish(),pretty);
  assert.deepEqual(plain.completion(),{content:pretty});
+ assert.deepEqual(plain.diagnostic(),{finishReason:'unknown',finalAnswerChars:pretty.length});
  for(const length of [600000,600001,700000]){
   const text='字'.repeat(length);
-  const {send,finish,completion}=fixture();
+  const {send,finish,completion,diagnostic}=fixture();
   send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:text}});
   send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'字'},{type:'text',text:text.slice(1)}]}});
   assert.equal(finish().length,Math.min(600001,length));
   assert.equal(completion().content,finish());
+  assert.equal(diagnostic().finalAnswerChars,length);
   const legacy=fixture();
   legacy.line(text);
   assert.equal(legacy.finish(),finish());
+  assert.equal(legacy.diagnostic().finalAnswerChars,length);
  }
+});
+
+for(const supplement of [false,true])test(supplement?'收到补充要求时忽略旧轮次的长度截断，接续分析并答复':
+ '解决任务按最终回复记录格式和停止原因，原始流超限不误判，失败阶段保留只读分析',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'issue-plan-log-')),app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();await rm(root,{recursive:true,force:true});});
+ store.putRecord('auto-ut-report-config','main',{config:{workspaceRoot:root,username:'w00000001'}});
+ const events:Record<string,unknown>[]=[],bad='{"cause":"private-answer"',base='/api/issues/runs';
+ let remote='',calls=0;
+ fixRoutes(app,store,()=>({title:'private-ticket',context:'private-context'}),async(args,cwd,_timeout,_log,line,input)=>{
+  if(args[0]==='git'){
+   if(args[1]==='clone'){
+    remote=args.at(-2)!;
+    await mkdir(join(cwd,'Demo','.git'),{recursive:true});
+   }
+   return {exitCode:0,output:args[1]==='remote'?remote:args[1]==='branch'?'main':args[1]==='rev-parse'?'a'.repeat(40):''};
+  }
+  assert.equal(args[0],'pi');
+  const first=++calls===1;
+  if(supplement&&first){
+   const {seq}=store.records<{seq:string}>('issue-fix')[0]!;
+   const sent=await app.inject({method:'POST',url:base+'/'+seq+'/discussion',payload:{version:0,turn:1,message:'只解释原因'}});
+   assert.equal(sent.statusCode,200);
+  }
+  if(supplement&&!first)assert.ok(input?.includes('"本轮消息":"只解释原因"'));
+  const limited=supplement?first:!first;
+  const content=limited?plan:supplement?'{"answer":"计数初始值错误"}':bad;
+  line?.('private-stderr',true);
+  line?.(JSON.stringify({type:'message_end',message:{...assistant,model:'private-model',stopReason:limited?'length':'stop',content}}),false);
+  return {exitCode:0,output:'private-raw',outputChars:10801494,outputTruncated:true};
+ },{task:(_category,_id,event)=>events.push(z.record(z.string(),z.unknown()).parse(event))});
+ const response=await app.inject({method:'POST',url:base,payload:{items:[{id:'DTS10001',branch:'main',repo:'Demo'}],review:true}});
+ assert.equal(response.statusCode,200);
+ for(let i=0;i<500&&events.at(-1)?.event!=='finished';i++)await delay(10);
+ const commands=events.filter(e=>e.event==='command_end'&&e.tool==='pi');
+ if(supplement){
+  assert.equal(calls,2);
+  assert.partialDeepStrictEqual(commands[1],{finishReason:'stop',label:'Agent 讨论修复方案'});
+  assert.equal(commands[1]?.jsonStatus,undefined);
+ }else{
+  assert.partialDeepStrictEqual(commands[0],{finishReason:'stop',finalAnswerChars:bad.length,outputChars:10801494,truncated:false,
+   jsonStatus:'incomplete',jsonErrorOffset:bad.length});
+  assert.match(String(events.at(-1)?.reason),/模型输出长度上限/);
+ }
+ assert.partialDeepStrictEqual(commands[supplement?0:1],{finishReason:'length',finalAnswerChars:plan.length,truncated:false});
+ assert.ok(events.filter(e=>e.tool==='git').every(e=>!('finalAnswerChars' in e||'finishReason' in e)));
+ assert.partialDeepStrictEqual(events.at(-1),{event:'finished',state:supplement?'等待补充':'失败',stage:'只读分析'});
+ assert.doesNotMatch(JSON.stringify(events),/private-|w00000001|空记录|保留默认值|只解释原因|计数初始值错误/);
 });
 
 test('事件按任务独立限量保存，重启中断时可从游标恢复且不会重跑 Pi',async t=>{
