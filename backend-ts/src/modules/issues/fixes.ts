@@ -35,6 +35,8 @@ import {designSnapshots} from './fix-design.js';
 import {fixEvents} from './fix-events.js';
 import {piStream} from './fix-pi.js';
 import {forgetExperiencePlan,rememberExperiencePlan} from './experience-model.js';
+import {preserveTrackedExperience} from './experience.js';
+import {preserveReviewedExperience} from './retrospective.js';
 import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
 import {isLocalIssue,issueId} from './issue-id.js';
 
@@ -697,7 +699,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  // Keep removal of task records, archive ownership and optional local inbox
  // changes atomic. A rollback restores the original directory names too.
  const cleanupDomain='issue-fix-cleanup',deferred=new Set<string>();
- async function removeRuns(selected:Set<string>,finish=false){
+ async function removeRuns(selected:Set<string>,mode:'delete'|'archive'|'automatic'){
+  const finish=mode==='archive';
   const latest=new Map<string,string>(),jobs=new Set<string>();
   const plans=[...selected].map(seq=>{
    const r=store.getRecord<Run>(domain,seq);
@@ -720,6 +723,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
     for(const {r,plan} of plans){
      const {seq}=r;
+     if(mode!=='delete'){
+      preserveReviewedExperience(store,r);
+      preserveTrackedExperience(store,r);
+     }
      if(plan){
       const owned=materials.osmu?.forgetRun?.(owner(r))??[];
       stageRunRemoval(store,plan,owned);
@@ -753,13 +760,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  app.post(base+'/remove',async(req,reply)=>{
   const input=removal.safeParse(req.body);
   if(!input.success)return reply.code(400).send({message:'请选择有效的解决任务记录'});
-  return removeRuns(new Set(input.data.seqs));
+  return removeRuns(new Set(input.data.seqs),'delete');
  });
  app.post(base+'/:seq/finish',async(req,reply)=>{
   const params=z.object({seq:runId}).safeParse(req.params);
   if(!params.success||!z.object({}).strict().safeParse(req.body??{}).success)
    return reply.code(400).send({message:'请核对解决任务编号'});
-  return removeRuns(new Set([params.data.seq]),true);
+  return removeRuns(new Set([params.data.seq]),'archive');
  });
  // Automatic checks may retry a read, never a failed deletion. Do not act on
  // legacy checkouts that predate ownership records, or an uncertain upload.
@@ -767,7 +774,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   if(controller.signal.aborted||store.getRecord(cleanupDomain,r.seq))return;
   try{
    store.putRecord(cleanupDomain,r.seq,{manual:true});
-   await removeRuns(new Set([r.seq]));
+   await removeRuns(new Set([r.seq]),'automatic');
   }catch{app.log.error('已完成的解决任务未能清理，请人工核对本地任务和目录');}
  }
  function moved(r:Run){

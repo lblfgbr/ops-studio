@@ -9,6 +9,7 @@ import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import type {runProcess} from '../src/infrastructure/process.js';
+import {confirmedLessons,rankLessons} from '../src/modules/issues/experience-recall.js';
 import {fixRoutes,type Run} from '../src/modules/issues/fixes.js';
 import {createRunDirectory} from '../src/modules/issues/fix-workspace.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
@@ -136,6 +137,96 @@ test('归档后原单进入已处理，DTS 节点未关闭也能单删，历史�
  assert.deepEqual(result.json(),{id});
  assert.equal(store.getRecord('issue-data',id),undefined);
  await old.check(false);
+});
+
+async function confirmLesson({app,store,post}:Awaited<ReturnType<typeof fixture>>,seq:string){
+ const library='/api/issues/experience/retrospectives',module='故障诊断',version='27B',stage='问题解决';
+ const manual={stage,symptom:'诊断查询超时',method:'对照服务日志核实请求标识',scope:'多次查询时'};
+ store.putRecord('issue-fix-input',seq,{title:'故障诊断',detail:'诊断查询超时'});
+ store.putRecord('issue-experience-plan',seq,{revision:1,cause:'等待超时',solution:'调整超时设置'});
+ const result=await post('/api/issues/'+id+'/retrospective/finish',{
+  action:'confirm',seq,revision:null,approval:null,module,version,indexes:[],manual
+ });
+ assert.equal(result.statusCode,200,result.body);
+ assert.deepEqual(result.json().decision,{id,seq,decision:'confirmed'});
+ const read=async()=>{
+  const response=await app.inject(library);
+  assert.equal(response.statusCode,200,response.body);
+  return response.json().items[0];
+ };
+ const recall=()=>rankLessons(confirmedLessons(store,{id:'DTS10002',modules:[module],version,stage}),manual.symptom);
+ const text='诊断查询超时时先区分不同轮次的请求标识';
+ const edit=(revision:string,value=text)=>app.inject({method:'PATCH',url:library+'/'+id,payload:{
+  revision,index:0,text:value,stage,scope:manual.scope,allModules:false
+ }});
+ assert.equal((await read()).stale,false);
+ assert.equal(recall()[0]?.documentId,'RETRO-'+id);
+ return {read,recall,edit,text};
+}
+
+for(const automatic of [false,true])test((automatic?'自动清理已合入任务':'手动归档')+'后，已确认的任务复盘经验仍可查看、编辑和召回',async t=>{
+ if(automatic)t.mock.timers.enable({apis:['setInterval']});
+ const ctx=await fixture(t),current=await ctx.seed(automatic?'已合入':'待确认');
+ const {read,recall,edit,text}=await confirmLesson(ctx,current.seq);
+ const original=await read();
+ if(automatic){
+  t.mock.timers.tick(300_000);
+  await until(current.missing);
+ }else{
+  const result=await current.finish();
+  assert.equal(result.statusCode,200,result.body);
+ }
+ await current.check(true);
+ const entry=await read();
+ assert.deepEqual(entry,original);
+ assert.deepEqual((await ctx.app.inject('/api/issues/experience/decisions')).json().items,[{id,decision:'confirmed'}]);
+ assert.match(recall()[0]!.excerpt,/对照服务日志核实请求标识/);
+ assert.equal((await edit(entry.revision,'调整超时设置')).statusCode,400);
+ const updated=await edit(entry.revision);
+ assert.equal(updated.statusCode,200,updated.body);
+ assert.equal((await read()).notes[0].text,text);
+ assert.ok(recall()[0]?.excerpt.includes(text));
+ const ticket=ctx.store.getRecord<object>('issue-data',id);
+ ctx.store.putRecord('issue-data',id,{...ticket,detail:'现场有变化'});
+ assert.equal((await read()).stale,true);
+ assert.deepEqual(recall(),[]);
+ if(!automatic){
+  const removed=await ctx.app.inject({method:'DELETE',url:'/api/issues/'+id+'?scope=closed'});
+  assert.equal(removed.statusCode,200,removed.body);
+  assert.equal(await read(),undefined);
+  assert.deepEqual(recall(),[]);
+ }
+});
+
+test('归档失败回滚经验绑定，显式删除任务仍使原对照方案失效',async t=>{
+ const ctx=await fixture(t),current=await ctx.seed();
+ const {read,recall}=await confirmLesson(ctx,current.seq);
+ const original=await read();
+ ctx.store.db.exec(`CREATE TRIGGER reject_archive BEFORE DELETE ON domain_records
+  WHEN OLD.domain='issue-fix' BEGIN SELECT RAISE(ABORT,'模拟归档失败'); END;`);
+ assert.ok((await current.finish()).statusCode>=400);
+ assert.deepEqual(await read(),original);
+ assert.deepEqual((await ctx.app.inject('/api/issues/experience/decisions')).json().items,[{id,seq:current.seq,decision:'confirmed'}]);
+ await current.check(false);
+ ctx.store.db.exec('DROP TRIGGER reject_archive');
+ assert.equal((await ctx.remove(current.seq)).statusCode,200);
+ assert.equal((await read()).stale,true);
+ assert.deepEqual(recall(),[]);
+});
+
+test('归档前任务输入已变化，清理任务不能重新启用失效的复盘经验',async t=>{
+ const ctx=await fixture(t),current=await ctx.seed();
+ const {read,recall,edit}=await confirmLesson(ctx,current.seq);
+ ctx.store.putRecord('issue-fix-input',current.seq,{title:'故障诊断',detail:'原分析输入已变更'});
+ assert.equal((await read()).stale,true);
+ assert.deepEqual(recall(),[]);
+ const result=await current.finish();
+ assert.equal(result.statusCode,200,result.body);
+ await current.check(true);
+ const entry=await read();
+ assert.equal(entry.stale,true);
+ assert.deepEqual(recall(),[]);
+ assert.equal((await edit(entry.revision)).statusCode,409);
 });
 
 test('已处理批删兼容归档的本地单及 DTS 单，存在忽略或待核对任务时整批保留',async t=>{

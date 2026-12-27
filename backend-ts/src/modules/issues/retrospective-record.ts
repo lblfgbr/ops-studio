@@ -14,7 +14,7 @@ export const libraryDomain='issue-retrospective-experience';
 export type LibraryNote={kind:string;stage:Finding['stage'];text:string;scope:string;allModules?:boolean};
 export type LibraryEntry={
  id:string;title:string;module:string;version:string;source:string;seq:string|undefined;origin:string;
- revision:string;created:string;notes:LibraryNote[];
+ revision:string;created:string;notes:LibraryNote[];archivedPlan?:RetroContext['plan'];
 };
 export const lessonText=({draft,scope}:ReviewItem)=>draft+'（适用范围：'+scope+'）';
 
