@@ -1,8 +1,11 @@
 import {retrospectiveRoutes} from './retrospective.js';
+import {libraryDomain,reviewSource,type LibraryEntry} from './retrospective-record.js';
 import {experienceRoutes,type Description} from './experience.js';
+import {experienceDomain} from './experience-recall.js';
 import {experienceText} from './experience-evidence.js';
 import {read} from './issue-dts.js';
 import {issueEnvironments} from './issue-environment.js';
+import {priorRecognition,recognition,rememberRecognition,type RecognizedTicket} from './issue-recognition.js';
 import {isDtsCancelled,isDtsClosed,isDtsDeveloperFix} from './dts-status.js';
 import type {LogSink} from '../../infrastructure/file-logs.js';
 import {fixRoutes,hasActiveFix,lockedFixIds} from './fixes.js';
@@ -153,9 +156,9 @@ function ticketFromRow(id:string,t:Record<string,unknown>,previousTime?:string){
 }
 type Stage='queued'|'enriching'|'module'|'category'|'done'|'failed'|'interrupted';
 type Job={batch:string;stage:Stage;module:boolean;category:boolean};
-type Ticket=ReturnType<typeof ticketFromRow>&{source?:'local';localRevision?:number;screenshotIds?:string[];job?:Job;revision?:number;ai?:Prediction;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;handled?:boolean;ignored?:boolean;manualEnvironmentId?:number};
+type Ticket=ReturnType<typeof ticketFromRow>&RecognizedTicket&{source?:'local';localRevision?:number;screenshotIds?:string[];job?:Job;revision?:number;manual?:z.infer<typeof correction>;targetBranch?:string;syncKey?:string;manualTodoAt?:string;handled?:boolean;ignored?:boolean;manualEnvironmentId?:number};
 type TodoSnapshot={ids:string[];account:string;at:string;added:number;updated:number;partial:number};
-// The processed list includes local archives without changing the DTS workflow.
+// Both statuses make a ticket read-only. Only explicit task archives enter the handled list.
 const processed=(ticket:Ticket)=>ticket.handled===true||isDtsClosed(ticket.status||'',ticket.statusCode);
 const developerFix=(ticket:Ticket)=>ticket.source==='local'||isDtsDeveloperFix(ticket.status||'',ticket.statusCode);
 
@@ -220,16 +223,35 @@ type Context=ReturnType<typeof context>;
 type Work={ticket:Ticket;html?:unknown;call?:Call;localScreenshots?:{uploads:ScreenshotBlob[];retain:string[]}};
 const active=(job?:Job)=>!!job&&['queued','enriching','module','category'].includes(job.stage);
 
+// Old archives lost their task input on removal. Recover only structured
+// fields belonging to this ticket, without rewriting signed AI evidence.
+function recoverArchive(store:TaskStore,t:Ticket){
+ if(!t.handled)return false;
+ let labels=priorRecognition(t);
+ if(!labels?.module||!labels.category){
+  const tracked=store.getRecord<Pick<Description,'id'|'module'|'type'>>(experienceDomain,t.id);
+  if(tracked?.id===t.id)labels=recognition(labels,{module:tracked.module,category:tracked.type});
+ }
+ if(!labels?.module){
+  const review=store.getRecord<LibraryEntry>(libraryDomain,t.id);
+  if(review?.id===t.id&&review.source&&review.source===reviewSource(store,t.id,review.seq))
+   labels=recognition(labels,{module:review.module});
+ }
+ return rememberRecognition(t,labels);
+}
+
 function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,transition:(id:string,before:Ticket,after:Ticket)=>void,logs?:LogSink){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
  function changed(){revision=randomUUID();}
  for(const t of store.records<Ticket>('issue-data')){
+  let save=recoverArchive(store,t);
   if(t.job&&active(t.job)){
    t.job.stage='interrupted';
-   store.putRecord('issue-data',t.id,t);
+   save=true;
   }
+  if(save)store.putRecord('issue-data',t.id,t);
  }
  function cancel(id:string){
   waiting.delete(id);
@@ -266,9 +288,11 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
      if(before){
       // Local completion can occur while a multi-page sync is still in flight.
       if(before.handled){ticket.handled=true;ticket.ignored=!!before.ignored;}
+      rememberRecognition(ticket,priorRecognition(before));
       changes.push({before,after:ticket});
      }
-    }
+    }else rememberRecognition(ticket,priorRecognition(ticket));
+    if(mod&&!cfg.text&&!ticket.job)rememberRecognition(ticket,{module:ruleScan(ticket,cfg,kb).name});
     store.putRecord('issue-data',ticket.id,ticket);
     if(localScreenshots)screenshots.replace(ticket.id,localScreenshots.uploads,localScreenshots.retain);
     else if(html!==undefined)screenshots.replace(ticket.id,[]);
@@ -335,6 +359,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
       failed=!!ai.business?.error;
       t=patch(job.category?'category':'module',(row,j)=>{
        row.ai=ai;j.module=false;
+       rememberRecognition(row,{module:cfg.text?ai.business?.result?.业务:ruleScan(row,cfg,kb).name});
        if(selection.overwrite&&row.manual&&row.revision===revision&&!failed)row.manual.module='';
       });
       if(!t)return;
@@ -348,6 +373,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
       failed||=!!ai.category?.error;
       patch('category',(row,j)=>{
        row.ai=ai;j.category=false;
+       rememberRecognition(row,{category:ai.category?.result?.分类});
        if(selection.overwrite&&row.manual&&row.revision===revision&&ai.category?.result)delete row.manual.category;
       });
      }
@@ -466,11 +492,11 @@ function analyze(t:Ticket,{cfg,kb,stamp,categoryStamp,legacyStamp}:Context,envir
  // Derive a read-only fallback for older tickets without changing a signed analysis input.
  const information=pending||category?.result?.信息初判?undefined:initialInformation(t,cfg,images);
  const environmentLink=environments?.resolve(cfg.comments?t:{...t,comments:''},category?.result?.信息初判??information,images?.notes??[]);
- const {imageSourceKey:_,manualEnvironmentId:_manual,...ticket}=t;
+ const {imageSourceKey:_,manualEnvironmentId:_manual,recognition:_recognition,...ticket}=t;
  const status=t.status||t.statusCode||'',development=developerFix(t),archived=processed(t);
  // Restore a local preference only. An assignment may have changed while hidden.
  const restoreScope=t.ignored&&assigned?
-  archived?'closed':development&&(t.manualTodoAt||assigned.has(t.id))?'mine':'none':undefined;
+  t.handled?'closed':development&&(t.manualTodoAt||assigned.has(t.id))?'mine':'none':undefined;
  return {...ticket,status:status==='DTS009'&&development?'开发人员实施修改':status,developerFix:development,ignored:t.ignored===true,restoreScope,environmentLink,
   closed:archived,cancelled:isDtsCancelled(t.status||''),ai:{business,category,images},information,review,fixBlocked,manual,automatic,
   version:manual.raw?{...ticketVersion(t.id,manual.raw,'',cfg.active),source:'手动修正'}:automatic.version,
@@ -499,7 +525,8 @@ function displayTicket(t:Ticket,ctx:Context,environments?:ReturnType<typeof issu
   if(business?.model==='Pi CLI')view.ai.business={...business,model:'Agent'};
   if(category?.model==='Pi CLI')view.ai.category={...category,model:'Agent'};
  }
- return view;
+ const archivedRecognition=t.handled?recognition(t.manual,priorRecognition(t)):undefined;
+ return archivedRecognition?{...view,archivedRecognition}:view;
 }
 
 // 同步期间，队首的采集和已经采集完毕的任务都需要等同一份问题单快照发布。
@@ -646,6 +673,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   }:undefined);
   return {title:t.title,detail:t.detail,occurredAt:t.occurredAt,hasScreenshots:t.hasScreenshots,images:snapshotImages,dependencies,recognitionStamp,environmentLink:view.environmentLink,
    activeVersion:ctx.cfg.active,suggestedBranch:view.version.branch,moduleName:card?.name??view.module.name,versionCode:analyzed.code,
+   recognition:recognition({module:view.module.name,category:view.manual.category||view.ai.category?.result?.分类}),
    context:JSON.stringify(data),
    ...(prior&&!prior.hasMaterials?{legacyContext:JSON.stringify({...data,knowledge:ctx.kb?.fullText})}:{})};
  },undefined,logs,id=>{
@@ -791,6 +819,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   else delete ticket.occurredAt;
   if(fields.environmentId===null)delete ticket.manualEnvironmentId;
   else ticket.manualEnvironmentId=fields.environmentId;
+  rememberRecognition(ticket,priorRecognition(ticket));
   delete ticket.ai;
   queue.submit([{ticket,localScreenshots:{uploads,retain}}],ctx);
   return {item:displayTicket(ticket,ctx,environments,new Set(todoSnapshot()?.ids))};
@@ -857,7 +886,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   for(const id of ids){
    const ticket=existing(id);
    if(locked){
-    if(!processed(ticket)||ticket.ignored)throw fail('单据已不在已处理列表，请刷新后重新选择',409);
+    if(!ticket.handled||ticket.ignored)throw fail('单据已不在已处理列表，请刷新后重新选择',409);
     if(locked.has(id))throw fail('问题单有关联任务尚未结束，请先核对任务状态',409);
    }else ensureIdle(id);
   }
@@ -920,7 +949,11 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
    }
   }
   if(modelRun)queue.submit(tickets.map(ticket=>({ticket})),ctx,input);
-  else if(input.overwrite)for(const t of tickets){store.putRecord('issue-data',t.id,t);experiences.local(t.id);}
+  else for(const t of tickets){
+   const remembered=input.module&&rememberRecognition(t,{module:ruleScan(t,cfg,ctx.kb).name});
+   if(input.overwrite||remembered)store.putRecord('issue-data',t.id,t);
+   if(input.overwrite)experiences.local(t.id);
+  }
   queue.changed();
   return {queued:modelRun,items:tickets.map(t=>{
    const result=displayTicket(t,ctx);

@@ -175,10 +175,10 @@ function track(){
   for(const t of active)batches.add(t.job.batch);
  }
 }
-const developer=t=>!t.closed&&!t.cancelled&&!t.ignored&&t.developerFix===true;
+const developer=t=>t.handled!==true&&!t.closed&&!t.cancelled&&!t.ignored&&t.developerFix===true;
 const inTodo=t=>developer(t)&&todoIds.has(t.id);
-const inClosed=t=>t.closed&&!t.ignored;
-const restoreName=scope=>scope==='closed'?'已处理':scope==='mine'?'待处理':'暂不列入';
+const inClosed=t=>t.handled===true&&!t.ignored;
+const restoreName=t=>t.handled===true?'已处理':!t.closed&&t.restoreScope==='mine'?'待处理':'暂不列入';
 function inScope(){
  if(affectedIds)return rows.filter(t=>!t.closed&&!t.ignored&&affectedIds.has(t.id));
  return rows.filter(scope==='ignored'?t=>t.ignored:scope==='closed'?inClosed:inTodo);
@@ -219,13 +219,19 @@ function summary(){
  return ['当前显示 '+items.length+' 单',cfg.enabled||cfg.text&&cfg.category?items.filter(t=>t.review).length+' 单待复核':'仅解析版本',msg].filter(Boolean).join(' · ');
 }
 function result(t){return {v:t.version,m:t.module,title:t.title,status:t.status};}
+// Archived labels are display-only. Keep live recognition inputs and approval checks unchanged.
+function displayRecognition(t){
+ if(t.handled!==true)return {module:t.module?.name,category:categoryOf(t)};
+ return {module:t.manual?.module||t.archivedRecognition?.module||t.module?.name,
+  category:t.manual?.category||t.archivedRecognition?.category||t.ai?.category?.result?.分类};
+}
 function visible(includeAllStates=false){
  const text=query.trim().toLowerCase();
  return inScope().filter(t=>{
-  const {v,m,title}=result(t),run=latestFor(t);
+  const {v,title}=result(t),{module,category}=displayRecognition(t),run=latestFor(t);
   if(filter&&filter!==v.code)return false;
   if(!includeAllStates&&state&&!issueStateMatches(t,run,state,blocked(t)))return false;
-  return !text||[title,t.id,v.raw,v.code,m.name,categoryOf(t),targetFor(t).branch,run?.repo,
+  return !text||[title,t.id,v.raw,v.code,module,category,targetFor(t).branch,run?.repo,
    ...(run?.repositories||[]),...moduleRepos(t).map(r=>r.name)].join(' ').toLowerCase().includes(text);
  });
 }
@@ -1433,12 +1439,13 @@ function list(){
     ${isLocalIssue(t)?'<small><span class="iv-by-id">本地</span></small>':!t.closed&&!t.ignored&&t.manualTodoAt?'<small><span class="iv-by-id">按号抓取</span></small>':''}
    </div></td>
    ${scope==='closed'?`<td class="iv-dts-cell">${issueDtsBadge(t)}</td>`:''}`;
-  if(t.closed||t.ignored){
-   const cells=t.ignored?`<td>${restoreName(t.restoreScope)}</td>
+  if(inClosed(t)||t.ignored){
+   const {module,category}=displayRecognition(t);
+   const cells=t.ignored?`<td>${restoreName(t)}</td>
     <td class="ixops"><div><button type="button" data-ix="restore" data-id="${id}" ${syncing?'disabled':''}>恢复</button></div></td>`:issueClosedCells(t,issueMenu(t));
    return `<tr data-row="${id}" class="${picked.has(t.id)?'ixselected':''}">${ticket}
     <td>${versionButton(t)}<small>${esc(targetFor(t).branch||'待确认')}</small></td>
-    <td>${esc(m.name||'待确认')}</td><td>${esc(categoryOf(t)||'未识别')}</td>${cells}</tr>`;
+    <td>${esc(module||'待确认')}</td><td>${esc(category||'未识别')}</td>${cells}</tr>`;
   }
   const stage=issueStage(t,run,blocked(t)),biz=t.ai?.business,kind=t.ai?.category;
   const field=(label,caption)=>`<button type="button" class="iv-field" data-ix="result" data-id="${id}">${esc(label)}<small>${esc(caption)}</small></button>`;
@@ -1468,7 +1475,7 @@ function collection(){
  const fields=issueFilters({rows:items,query,filter});
  const labels=['版本 / 目标分支','业务模块','问题类型',scope==='ignored'?'恢复后':archived?'经验状态':'自动化状态','下一步'];
  const all='<input class="ixpick" type="checkbox" id="ixcheckall" aria-label="全选当前筛选结果" title="全选当前筛选结果">';
- const hint=scope==='ignored'?'同步后仍保留在这里，恢复后按当前 DTS 状态归类。':'显示 DTS 已关闭或在本地归档的单据';
+ const hint=scope==='ignored'?'同步后仍保留在这里，恢复后按当前 DTS 状态归类。':'仅显示已在「解决任务」中归档的问题单';
  const tools=archived?`<span class="iv-muted">${hint}</span>`:`<div class="ixline" id="ixregular">
  ${board?'<button class="kc-btn" data-ix="batch">批量操作</button>':`<button class="kc-btn" data-ix="all" ${syncing?'disabled':''}>重新推断当前列表</button>`}
  <span style="margin-left:auto">${cfg.enabled?'已启用 '+modules+' 个模块':'模块匹配已关闭'}　·　在研 ${esc(cfg.active||'自动推断')}</span></div>`;
@@ -1613,7 +1620,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.348 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.349 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1995,7 +2002,8 @@ function operationLog(t){
   `<div><time datetime="${esc(at)}">${esc(new Date(at).toLocaleString())}</time>${esc(label)}</div>`).join('')+'</div>':'<p>暂无操作记录。</p>');
 }
 function details(t,tab='view'){
- const v=t.version,m=t.module,reason=blocked(t),run=latestFor(t),id=esc(t.id);
+ const v=t.version,m=t.module,reason=t.handled===true?'':blocked(t),run=latestFor(t),id=esc(t.id);
+ const {module,category}=displayRecognition(t);
  const manual=[t.manual?.raw,t.manual?.module,t.manual?.category].filter(Boolean);
  const edit=`<button class="kc-btn" data-ix="edit" data-id="${id}" ${syncing||fixBusy(t.id)&&!canRecheck(t)?'disabled':''}>手动修正</button>`;
  const actions=t.ignored?'':t.closed?(tab==='result'?edit:''):`<div class="ixline ixactions">${edit}<button class="kc-btn" data-ix="trial" data-id="${id}">试识别</button>
@@ -2015,8 +2023,8 @@ function details(t,tab='view'){
  const repos=repoList(t,moduleRepos(t));
  if(tab==='result')return header+common+`
   ${initialInformation(t)}
-  <h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:m.name||agentDisplayText(m.reason))}</h3>
-  <p>问题类型　${esc(categoryOf(t)||'待确认')}</p>
+  <h3>业务模块 · ${esc(working(t)&&t.job.module&&!t.manual?.module?stages[t.job.stage]:module||agentDisplayText(m.reason))}</h3>
+  <p>问题类型　${esc(category||'待确认')}</p>
   ${repos}
   ${run?.repo?'<p>任务目标仓库　<b>'+esc(run.repo)+'</b></p>':''}
   ${analysisPanel(t)}
@@ -2093,7 +2101,7 @@ async function saveLocal(d){
  }finally{lock(d,false);select.disabled=false;}
 }
 function fetchDialog(){
- return `<h2 id="ixhead">抓取问题单</h2>${dtsConfigured?`<p>输入 DTS 单号，用换行、空格或逗号分隔，最多 20 个。仅开发人员修改节点进入待处理。已关闭的单据归入已处理，已忽略的单据不会自动恢复。</p>
+ return `<h2 id="ixhead">抓取问题单</h2>${dtsConfigured?`<p>输入 DTS 单号，用换行、空格或逗号分隔，最多 20 个。仅开发人员修改节点进入待处理。解决任务归档后，问题单才会进入已处理。已忽略的单据不会自动恢复。</p>
  <textarea id="ixids" aria-label="DTS 单号" rows="5" placeholder="DTS…"></textarea><div id="ixerr" role="alert"></div>`:`<p>请先在 <a href="/index.html#/home/settings">配置中心</a> 中配置 DTS Token。</p>`}
  <div class="ixline"><button class="kc-btn" data-ix="close">取消</button>${dtsConfigured?'<button class="kc-btn primary" data-ix="go">开始抓取</button>':''}</div>`;
 }
@@ -2121,7 +2129,7 @@ async function runFetch(dialog){
   }
   const added=rows.filter(t=>updated.has(t.id)),pending=added.filter(inTodo).length;
   const closed=added.filter(inClosed).length,ignored=added.filter(t=>t.ignored).length;
-  const cancelled=added.filter(t=>!t.ignored&&t.cancelled).length,other=added.length-pending-closed-ignored-cancelled;
+  const cancelled=added.filter(t=>!t.ignored&&!inClosed(t)&&t.cancelled).length,other=added.length-pending-closed-ignored-cancelled;
   affectedIds=null;priorList=null;switchScope(pending?'mine':closed?'closed':ignored?'ignored':'mine');clearFilters();picked.clear();batch=false;
   msg=['成功抓取 '+updated.size+' 单','待处理 '+pending+' 单',closed?'已处理 '+closed+' 单':'',
    ignored?'已忽略 '+ignored+' 单':'',cancelled?'撤销或作废 '+cancelled+' 单':'',other?'其他状态 '+other+' 单':'',
@@ -2139,11 +2147,11 @@ async function moveIssues(dialog,targets,ignored){
   await request(base+'/ignore','POST',{ids,ignored});
   // Keep the successful write visible if the follow-up read fails.
   for(const ticket of targets){
-   ticket.ignored=ignored;
    if(ignored){
-    ticket.restoreScope=ticket.closed?'closed':todoIds.has(ticket.id)?'mine':'none';
+    ticket.restoreScope=inClosed(ticket)?'closed':inTodo(ticket)?'mine':'none';
     todoIds.delete(ticket.id);
    }else if(ticket.restoreScope==='mine')todoIds.add(ticket.id);
+   ticket.ignored=ignored;
   }
   picked.clear();batch=false;fetchProblems='';revision='';
   if(dialog.open)dialog.close();

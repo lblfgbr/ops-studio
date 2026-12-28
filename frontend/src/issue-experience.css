@@ -63,6 +63,8 @@
 #kx .kx-meta{gap:4px 8px;min-width:0}
 #kx .kx-meta small{font-size:12px;color:#647b70}
 #kx .kx-entry label{margin:0;display:inline-flex;gap:5px;align-items:center;font-size:13px;cursor:pointer}
+#kx .kx-entry .kx-versions{margin-bottom:7px;font-size:12px;color:var(--kc-muted)}
+#kx .kx-version{font-size:12px;color:var(--kc-muted)}
 #kx .kx-entry input{accent-color:var(--kc-green);margin:0;width:15px;height:15px}
 #kx .kx-entry select{max-width:100%;background:white;color:#476156;padding:3px 5px;border:1px solid var(--kc-line);border-radius:5px;font-size:12px;cursor:pointer}
 #kx .kx-positive :is(b,select:first-child){color:#126747;background:#e5f4eb;border-color:#d3eade}
@@ -79,6 +81,7 @@
 #kx .kx-history ol{list-style:disc;padding-left:20px;color:#576e64}
 #kx .kx-review details{margin-top:14px}
 #kx .kx-review details p,#kx .kx-usage{font-size:13px;margin:6px 0}
+#kx .kx-review details [hidden]{display:none}
 #kx .kx-usage{padding:7px 10px;background:#f4f8f6;border-radius:6px}
 #kx .kx-wait,#kx .kx-empty{text-align:center;padding:44px 18px}
 #kx .kx-wait h3{display:flex;gap:7px;align-items:center;justify-content:center}
@@ -158,6 +161,7 @@
 #kx #kx-edit :is(textarea,select,input){display:block;resize:vertical;font-weight:400;font-size:14px;line-height:1.6;background:white;color:inherit;border:1px solid var(--kc-line);border-radius:7px;width:100%;padding:8px 10px;margin-top:5px}
 #kx #kx-edit :is(textarea,select,input):focus{outline:2px solid var(--kc-green);outline-offset:1px}
 #kx #kx-edit .kx-actions{margin-top:18px}
+#kx #kx-impact{border-radius:7px;background:var(--kc-pale);padding:10px 12px;margin-top:14px;color:var(--kc-green);font-size:13px;line-height:1.6}
 #kx #kx-edit [role=alert]{color:#9a4133;font-size:13px;margin-top:8px}
 #kx #kx-edit [hidden]{display:none}
 #kx #kx-preview-module{max-width:100%}

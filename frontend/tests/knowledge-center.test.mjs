@@ -960,3 +960,82 @@ test('DTS 草稿按条指定业务范围，未修改的条目沿用模块，撤�
  click('edit');await tick();
  assert.equal(d.querySelector('[data-part=allModules]').value,'all');
 });
+
+test('复盘经验仅在显式选择全部版本后跨版本，业务和版本分别筛选，可恢复为仅问题单版本',async t=>{
+ const row=manualEntry();
+ row.notes[0].scope='无额外条件';
+ row.notes[1].allModules=true;
+ const {d,w,calls,click}=await openExperience(t,'#experience',(url,body,method)=>{
+  if(method!=='PATCH')return {items:url===manualUrl?[row]:[]};
+  const {revision,index,...patch}=body;
+  Object.assign(row.notes[index],patch);
+  row.revision=revision+'x';
+  return {item:row};
+ });
+ const field=name=>d.querySelector('#kx-'+name);
+ const select=(name,value)=>{
+  const el=field(name);
+  el.value=value;el.dispatchEvent(new w.Event('change',{bubbles:true}));
+ };
+ const shown=()=>[...d.querySelectorAll('.kx-usage p:not([hidden])')].map(p=>p.textContent);
+ const save=async()=>{d.querySelector('[data-kx-save]').click();await tick();};
+ d.querySelector('[data-kx-usage] summary').click();
+ select('preview-version','other');
+ assert.deepEqual(shown(),[]);
+ click('editNote');
+ assert.equal(field('condition').value,'');
+ assert.deepEqual([...field('version').options].map(o=>o.textContent),['仅问题单版本（27B）','全部版本']);
+ assert.equal(field('version').value,'current');
+ select('version','all');
+ assert.match(field('impact').textContent,/日志采集的 全部版本 同类问题/);
+ await save();
+ assert.equal(calls.at(-1)[2].versionScope,'all');
+ assert.equal(row.version,'27B');
+ assert.deepEqual([...d.querySelectorAll('.kx-version')].map(el=>el.textContent),['全部版本','27B']);
+ assert.deepEqual(shown(),['可参考 · 核对时区']);
+ select('preview-module','other');
+ assert.deepEqual(shown(),[]);
+ select('preview-version','current');
+ assert.equal(shown().length,1);
+ assert.match(shown()[0],/观察采集服务/);
+ select('preview-module','module');
+ assert.equal(shown().length,2);
+ select('preview-version','other');
+ click('editNote');
+ assert.equal(field('version').value,'all');
+ select('version','current');
+ await save();
+ assert.equal(calls.at(-1)[2].versionScope,'current');
+ assert.deepEqual(shown(),[]);
+});
+
+test('DTS 草稿的版本限制逐条确认，撤回、再次录入和单条编辑保持范围',async t=>{
+ const row=experienceFixture();
+ const {d,w,calls,change,click}=await openExperience(t,'#experience?id='+row.id,(_url,body,method)=>{
+  if(!body)return {items:[row]};
+  if(method==='PATCH')row.notes[body.index].versionScope=body.versionScope;
+  else{
+   row.notes=body.notes??row.notes;
+   row.group=body.action==='confirm'?'confirmed':'draft';
+  }
+  row.revision+='x';
+  return {item:row};
+ });
+ change(0,'versionScope','all');
+ change(1,'allModules','all');
+ assert.match(d.querySelector('.kx-foot').textContent,/其中 1 条适用全部版本/);
+ click('confirm');await tick();
+ assert.deepEqual(calls.at(-1)[2].notes,[{...experienceFixture().notes[0],versionScope:'all'},{...experienceFixture().notes[1],allModules:true}]);
+ click('edit');await tick();
+ assert.deepEqual([...d.querySelectorAll('[data-part=versionScope]')].map(el=>el.value),['all','current']);
+ click('confirm');await tick();
+ click('editNote');
+ const field=d.querySelector('#kx-version');
+ assert.equal(field.value,'all');
+ field.value='current';field.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert.match(d.querySelector('#kx-impact').textContent,/故障助手的 27B 同类问题/);
+ d.querySelector('[data-kx-save]').click();await tick();
+ assert.equal(calls.at(-1)[0],'PATCH');
+ assert.equal(calls.at(-1)[2].versionScope,'current');
+ assert.deepEqual([...d.querySelectorAll('.kx-version')].map(el=>el.textContent),['27B','27B']);
+});

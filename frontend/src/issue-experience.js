@@ -10,7 +10,9 @@ export function createIssueExperience(root,esc,icon){
  const options=(values,value)=>values.map(v=>`<option ${v===value?'selected':''}>${esc(v)}</option>`).join('');
  const business=(row,n)=>n?.allModules?'全部业务':row.module?'仅限'+row.module:'指定模块';
  const businessOptions=(row,n)=>`<option value="module">${esc(business(row))}</option><option value="all" ${n.allModules?'selected':''}>全部业务</option>`;
- const condition=n=>['仅限当前模块和版本','仅限当前版本'].includes(n.scope)?'':n.scope||'';
+ const versionRange=(row,n)=>n.versionScope==='all'?'全部版本':row.version||'问题单版本';
+ const versionOptions=(row,n)=>`<option value="current">仅问题单版本${row.version?'（'+esc(row.version)+'）':''}</option><option value="all" ${n.versionScope==='all'?'selected':''}>全部版本</option>`;
+ const condition=n=>['仅限当前模块和版本','仅限当前版本','无额外条件'].includes(n.scope)?'':n.scope||'';
  const edits=new Map();
  let rows=[],active='',query='',rules=false,origin=false,task=false;
  const route=()=>new URLSearchParams(location.hash.split('?')[1]);
@@ -69,11 +71,12 @@ export function createIssueExperience(root,esc,icon){
   return `<div class="kx-entry ${n.kind==='负向'?'kx-negative':'kx-positive'} ${n.take?'':'kx-muted'}">
     <div class="kx-line"><div class="kx-meta">${editable?select(['正向','负向'],n.kind,'kind','方向')+select(stages,n.stage,'stage','适用阶段'):`<b>${esc(n.kind)} · ${esc(n.stage)}</b>`}
      ${editable?`<select ${field} data-part="allModules" aria-label="${name}的适用业务">${businessOptions(row,n)}</select>`:
-       `<span class="kx-business ${n.allModules?'all':''}">${esc(business(row,n))}</span>`}
+       `<span class="kx-business ${n.allModules?'all':''}">${esc(business(row,n))}</span><span class="kx-version">${esc(versionRange(row,n))}</span>`}
      ${n.source?'<small>'+esc(n.source)+'</small>':''}</div>
      ${editable?`<label><input type="checkbox" ${field} data-part="take" ${n.take?'checked':''}>收录</label>`:
        published?`<div class="kx-actions">${row.stale?'':link('editNote','编辑',`data-index="${i}" ${disabled(sending)}`)}
         ${link('deleteNote','删除此条',`data-index="${i}" ${disabled(sending)}`)}</div>`:''}</div>
+    ${editable?`<label class="kx-versions">适用版本<select ${field} data-part="versionScope" aria-label="${name}的适用版本">${versionOptions(row,n)}</select></label>`:''}
     ${editable?`<textarea rows="2" maxlength="420" aria-label="${name}内容" ${field} data-part="text" placeholder="写明适用条件、具体做法或要避免的错误">${esc(n.text)}</textarea>`:`<p>${esc(n.text)}</p>${scope?'<small>适用条件　'+esc(scope)+'</small>':''}`}
     </div>`;
  }
@@ -81,22 +84,28 @@ export function createIssueExperience(root,esc,icon){
   const list=kept(row),count=list.length,ok=canConfirm(row);
   const globalCount=list.filter(n=>n.allModules).length;
   const summary=globalCount&&globalCount<count?'其中 '+globalCount+' 条适用全部业务':business(row,list[0]);
-  return `<small>${sending?'正在核对状态…':ok?esc(summary)+' · '+esc(row.version)+' · 对应阶段':count?'请补全所选经验内容':'请勾选要收录的经验'}</small>
+  const cross=list.filter(n=>n.versionScope==='all').length;
+  const versions=cross&&cross<count?'其中 '+cross+' 条适用全部版本':cross?'全部版本':row.version;
+  return `<small>${sending?'正在核对状态…':ok?esc(summary)+' · '+esc(versions)+' · 对应阶段':count?'请补全所选经验内容':'请勾选要收录的经验'}</small>
    <div class="kx-actions">${link('skip','不收录本单')}${button('confirm','确认入库（'+count+' 条）','primary',disabled(!ok))}</div>`;
  }
  function usage(row){
   return `<details data-kx-usage><summary>查看后续问题单如何使用</summary>
-    <p>同一版本、同一阶段的相关问题，可以参考以下已确认经验。</p>
+    <p>选择业务和版本，查看各阶段可参考的经验。</p>
     <label>模拟业务　<select class="kc-select" id="kx-preview-module">
      <option value="module">${esc(row.module||'当前业务')}</option><option value="other">其他业务</option></select></label>
+    <label>模拟版本　<select class="kc-select" id="kx-preview-version">
+     <option value="current">${esc(row.version||'问题单版本')}</option><option value="other">其他版本</option></select></label>
     ${stages.map(stage=>{
      const related=kept(row).filter(n=>n.stage===stage);
-     return `<div class="kx-usage"><b>${stage}</b>${related.map(n=>`<p data-business="${n.allModules?'all':'module'}">${n.kind==='负向'?'需避免':'可参考'} · ${esc(n.text)}</p>`).join('')}<span ${related.length?'hidden':''}>　无相关经验</span></div>`;
-    }).join('')}<p>其他版本不引用本单经验。业务实现以目标分支的代码和仓内知识为准。</p></details>`;
+     return `<div class="kx-usage"><b>${stage}</b>${related.map(n=>`<p data-business="${n.allModules?'all':'module'}" data-version="${n.versionScope==='all'?'all':'current'}">${n.kind==='负向'?'需避免':'可参考'} · ${esc(n.text)}</p>`).join('')}<span ${related.length?'hidden':''}>　无相关经验</span></div>`;
+    }).join('')}<p>跨版本参考时，请核对目标版本的实际行为。业务实现以目标分支的代码和仓内知识为准。</p></details>`;
  }
- function previewBusiness(field){
+ function previewUsage(){
+  const other=panel().querySelector('#kx-preview-module').value==='other';
+  const cross=panel().querySelector('#kx-preview-version').value==='other';
   for(const group of panel().querySelectorAll('.kx-usage')){
-   for(const p of group.querySelectorAll('p'))p.hidden=field.value==='other'&&p.dataset.business!=='all';
+   for(const p of group.querySelectorAll('p'))p.hidden=other&&p.dataset.business!=='all'||cross&&p.dataset.version!=='all';
    group.querySelector('span').hidden=!!group.querySelector('p:not([hidden])');
   }
  }
@@ -119,7 +128,7 @@ export function createIssueExperience(root,esc,icon){
   return `<div class="kx-review"><div class="kx-line"><h3>${included?'已收录 '+list.length+' 条经验':'本单未收录'}</h3>
    <div class="kx-actions">${row.retrospective?'':button('edit',included?'撤回并编辑':'恢复草稿','',disabled(sending))}
     ${included?button('delete','删除本单经验','',disabled(sending)):''}</div></div>
-   <p class="kx-hint">${row.stale?'已暂停复用。':included?'仅供 '+esc(row.version)+' 的同类问题在对应阶段参考。编辑时原内容继续生效。':'本单经验不会进入分析或识别。'}</p>
+   <p class="kx-hint">${row.stale?'已暂停复用。':included?'每条经验按适用业务、版本和阶段复用。保存前原内容继续生效。':'本单经验不会进入分析或识别。'}</p>
    ${list.map((n,i)=>note(row,n,i,'confirmed')).join('')}${included&&!row.stale?usage(row):''}</div>`;
  }
  function details(row){
@@ -156,7 +165,7 @@ export function createIssueExperience(root,esc,icon){
  function page(){
   return `${rules?`<div class="kx-rules">
     <section><h3>确认后录入</h3><p>在解决任务中确认复盘建议或手动补充经验。DTS 跟踪仅在已关闭并核实合入后生成草稿，待你确认。</p></section>
-    <section><h3>按阶段复用</h3><p>默认仅限指定模块。选择全部业务后，同版本的其他模块也能在对应阶段参考这条经验。退回开发或补充合入会停用旧结论。</p></section>
+    <section><h3>按阶段复用</h3><p>默认仅限当前模块和问题单版本。每条经验可分别选择适用业务、版本和阶段。退回开发或补充合入会停用旧结论。</p></section>
     <section><h3>删除经验</h3><p>可删除一条或当前来源下的整单经验。删除后停止复用，刷新跟踪不会恢复，原问题单和解决任务保留。</p></section>
    </div>`:''}
    <div class="kx-tabs">
@@ -175,6 +184,7 @@ export function createIssueExperience(root,esc,icon){
   const open=same?[...host.querySelectorAll('details')].map(d=>d.open):[];
   const list=host.querySelector('.kx-list');
   const preview=host.querySelector('#kx-preview-module')?.value;
+  const previewVersion=host.querySelector('#kx-preview-version')?.value;
   const focus=document.activeElement;
   const search=focus?.id==='kx-query';
   const selection=same&&focus?.matches('#kx [data-note]')?{
@@ -189,7 +199,11 @@ export function createIssueExperience(root,esc,icon){
   if(same){
    host.querySelectorAll('details').forEach((d,i)=>d.open=!!open[i]);
    const field=host.querySelector('#kx-preview-module');
-   if(field&&preview){field.value=preview;previewBusiness(field);}
+   if(field&&preview){
+    field.value=preview;
+    host.querySelector('#kx-preview-version').value=previewVersion;
+    previewUsage();
+   }
    const next=host.querySelector('.kx-list');
    if(next&&list){next.scrollTop=list.scrollTop;next.scrollLeft=list.scrollLeft;}
    if(selection){
@@ -292,6 +306,7 @@ export function createIssueExperience(root,esc,icon){
      <label>适用阶段<select id="kx-stage">${options(stages,target.stage)}</select></label>
      <label>适用业务<select id="kx-business">${businessOptions(row,target)}</select></label>
     </div>
+    <label>适用版本<select id="kx-version">${versionOptions(row,target)}</select></label>
     ${row.module?'':'<label hidden>业务模块<input id="kx-module" maxlength="120" placeholder="填写适用模块"></label>'}
     ${row.retrospective?`<label>适用条件 <small>选填</small><textarea id="kx-condition" maxlength="240" rows="2" placeholder="限定环境、触发条件或例外情况">${esc(condition(target))}</textarea></label>`:''}
     <p class="kx-hint" id="kx-impact" aria-live="polite"></p>
@@ -308,9 +323,11 @@ export function createIssueExperience(root,esc,icon){
   function update(){
    message.textContent='';
    if(field('module'))field('module').parentElement.hidden=all();
-   field('impact').textContent='保存后，'+(all()?'全部业务':row.module||'指定模块')+'的 '+row.version+' 同类问题可在“'+field('stage').value+'”阶段参考这条经验。';
+   const businessName=all()?'全部业务':row.module||field('module')?.value.trim()||'指定模块';
+   const versions=field('version').value==='all'?'全部版本':row.version;
+   field('impact').textContent='保存后，'+businessName+'的 '+versions+' 同类问题可在“'+field('stage').value+'”阶段参考这条经验。';
   }
-  dialog.oninput=update;
+  dialog.oninput=dialog.onchange=update;
   update();
   dialog.oncancel=e=>{if(sending)e.preventDefault();};
   dialog.onclose=()=>{dialog.remove();schedule();};
@@ -324,7 +341,9 @@ export function createIssueExperience(root,esc,icon){
    if(scope&&(scope.length<2||scope.length>240))return invalid('适用条件应为 2 至 240 字，或留空。',field('condition'));
    if(module!==undefined&&(!/[\p{L}\d]/u.test(module)||module==='无法确定'||/[<>]/.test(module)))return invalid('请填写有效的业务模块。',field('module'));
    if(/(?:密码|令牌|token|password)\s*[:=：]/i.test([text,scope,module].join(' ')))return invalid('请移除密码、令牌等敏感信息。');
+   const versionScope=field('version').value;
    const body={revision:row.revision,index,text,stage:field('stage').value,allModules:all(),
+    ...(versionScope==='all'||target.versionScope?{versionScope}:{}),
     ...row.retrospective?{scope,module}:{kind:field('kind').value}};
    sending=true;dialog.querySelector('fieldset').disabled=true;save.textContent='正在保存…';
    try{
@@ -445,7 +464,7 @@ export function createIssueExperience(root,esc,icon){
  });
  root.addEventListener('change',e=>{
   if(e.target.matches('#kx select[data-note],#kx input[data-note]'))change(e.target);
-  if(e.target.id==='kx-preview-module')previewBusiness(e.target);
+  if(e.target.matches('#kx-preview-module,#kx-preview-version'))previewUsage();
  });
  root.addEventListener('click',e=>{
   const toggle=e.target.closest('#kx-rules');

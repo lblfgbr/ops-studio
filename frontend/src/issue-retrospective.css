@@ -225,8 +225,10 @@
 #iq-retrospective .pick p,#iq-retrospective .pick .tip{margin:5px 0 0 27px;font-size:13px;line-height:1.7}
 #iq-retrospective .pick .tip{font-size:12px}
 #iq-retrospective .pick:has(input:checked) b{color:var(--teal)}
-#iq-retrospective .pick .business{margin:9px 0 0 27px;font-size:12px;color:var(--sub);align-items:center;gap:8px}
-#iq-retrospective .pick .business select{width:auto;max-width:calc(100% - 64px);min-width:0;padding:4px 8px;border-radius:6px;border-color:#cedbd6;color:var(--ink)}
+#iq-retrospective .pick .business,#iq-retrospective .pick [data-vrow] label{margin:9px 0 0 27px;font-size:12px;color:var(--sub);align-items:center;gap:8px}
+#iq-retrospective .pick [data-vrow] label{margin-top:5px}
+#iq-retrospective .pick select{width:auto;max-width:calc(100% - 64px);min-width:0;padding:4px 8px;border-radius:6px;border-color:#cedbd6;color:var(--ink)}
+#iq-retrospective #versionScope{margin-top:5px}
 #iq-retrospective .manualScope{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 #iq-retrospective .custom{background:#f9fbfa;border-left:1px solid var(--line)}
 #iq-retrospective .custom label,#iq-retrospective .scopeFields label{display:block;font-size:13px;margin:13px 0 5px;font-weight:550}

@@ -9,6 +9,7 @@ import type {Description} from './experience.js';
 import {experienceText} from './experience-evidence.js';
 import {experienceProse} from './experience-model.js';
 import {retrospectiveMrs} from './experience-source.js';
+import {versionScope,type VersionScope} from './experience-versions.js';
 import type {FixInput,Run} from './fixes.js';
 import {issueId} from './issue-id.js';
 import {checkLesson,draftRetrospective,replayRetrospective,type RetroContext} from './retrospective-model.js';
@@ -37,23 +38,28 @@ const manualText=(limit:number)=>z.string().trim().max(limit)
 const indexesField=z.array(z.int().min(0).max(4)).max(5).refine(items=>new Set(items).size===items.length);
 const noteScope=z.union([z.string().trim().length(0),manualText(240)]);
 const noteStage=z.enum(['模块识别','类型判断','问题解决']);
-const scopeText=(scope:string,allModules=false)=>scope&&scope!=='仅限当前模块和版本'&&scope!=='仅限当前版本'?
- scope:allModules?'仅限当前版本':'仅限当前模块和版本';
+function scopeText(scope:string,allModules=false,versions:VersionScope='current'){
+ if(scope&&!['仅限当前模块和版本','仅限当前版本','无额外条件'].includes(scope))return scope;
+ if(versions==='all')return '无额外条件';
+ return allModules?'仅限当前版本':'仅限当前模块和版本';
+}
 const finish=z.discriminatedUnion('action',[
  selection.extend({action:z.literal('skip'),revision:z.uuid().nullable()}).strict(),
  selection.extend({action:z.literal('confirm'),revision:z.uuid().nullable(),approval:z.uuid().nullable(),
   approvalGuard:z.uuid().nullable().default(null),
   module:z.union([z.literal(''),scopeField(120)]),version:scopeField(160),
   indexes:indexesField,allModuleIndexes:indexesField.default([]),
+  versionScopes:z.record(z.string().regex(/^[0-4]$/),versionScope).default({}),
   manual:z.object({symptom:manualText(120),method:manualText(260),
-   scope:noteScope.default(''),stage:noteStage,allModules:z.boolean().optional()
+   scope:noteScope.default(''),stage:noteStage,allModules:z.boolean().optional(),versionScope:versionScope.optional()
   }).strict().optional()
  }).strict().refine(body=>body.allModuleIndexes.every(i=>body.indexes.includes(i)),{path:['allModuleIndexes']})
+  .refine(body=>Object.keys(body.versionScopes).every(key=>body.indexes.includes(Number(key))),{path:['versionScopes']})
   .refine(body=>!!body.module||body.indexes.length===body.allModuleIndexes.length&&(!body.manual||body.manual.allModules),{path:['module']})
 ]);
 const revision=z.object({revision:z.uuid()}).strict();
 const update=revision.extend({index:z.int().nonnegative(),text:manualText(420),stage:noteStage,
- allModules:z.boolean(),scope:noteScope,module:scopeField(120).optional()});
+ allModules:z.boolean(),scope:noteScope,module:scopeField(120).optional(),versionScope:versionScope.optional()});
 const edit=revision.extend({items:z.array(z.object({take:z.boolean(),
  draft:experienceProse(420).refine(value=>evidenceText(value)===value)}).strict()).min(1).max(5)});
 const fail=(message:string,statusCode=409)=>Object.assign(Error(message),{statusCode});
@@ -284,15 +290,17 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    const f=record?.findings[i];
    if(!f||!record||f.kind==='保留待核实项'||!checkLesson(f.draft,f.scope,record.solution,f.evidence,record.manual,record.plan))
     throw fail('仅可录入有依据的通用建议，请核对选项和草稿');
-   const allModules=allModuleIndexes.includes(i);
-   return {kind:f.kind,stage:f.stage,text:f.draft,scope:scopeText(f.scope,allModules),...(allModules?{allModules}:{})};
+   const allModules=allModuleIndexes.includes(i),versions=body.versionScopes[i];
+   return {kind:f.kind,stage:f.stage,text:f.draft,scope:scopeText(f.scope,allModules,versions),
+    ...(allModules?{allModules}:{}),...(versions?{versionScope:versions}:{})};
   });
   if(manual){
    const {stage,symptom,method}=manual;
    const text=symptom+(/[。？！]$/.test(symptom)?'':'。')+method;
-   const scope=scopeText(manual.scope,manual.allModules);
+   const scope=scopeText(manual.scope,manual.allModules,manual.versionScope);
    if(!checkLesson(text,scope,'',''))throw fail('请删除敏感信息和个案引用，填写通用经验',400);
-   notes.push({kind:'人工补充',stage,text,scope,...(manual.allModules?{allModules:true}:{})});
+   notes.push({kind:'人工补充',stage,text,scope,...(manual.allModules?{allModules:true}:{}),
+    ...(manual.versionScope?{versionScope:manual.versionScope}:{})});
   }
   if(!notes.length)throw fail('请勾选建议、手动补充经验，或选择暂不录入',400);
   if(indexes.length&&record?.mrs.length){
@@ -345,13 +353,14 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   const {text,stage,allModules}=body;
   if(body.module&&(entry.module||allModules)||!allModules&&!entry.module&&(!body.module||body.module==='无法确定'))
    throw fail('请核对经验的适用模块',400);
-  const scope=scopeText(body.scope,allModules);
+  const versions=body.versionScope??target.versionScope;
+  const scope=scopeText(body.scope,allModules,versions);
   // A subsequent draft is independent of this published entry. Validate the
   // user's edit against the approved task, never against a replacement draft.
   const plan=entry.seq?plans(store,id).find(p=>p.seq===entry.seq):entry.archivedPlan;
   if(!checkLesson(text,scope,'','',undefined,plan))throw fail('请删除敏感信息和个案引用，填写通用经验',400);
   if(body.module)entry.module=body.module;
-  entry.notes[body.index]={...target,text,stage,allModules,scope};
+  entry.notes[body.index]={...target,text,stage,allModules,scope,...(versions?{versionScope:versions}:{})};
   entry.revision=randomUUID();
   store.putRecord(libraryDomain,id,entry);
   return {item:listed(entry)};

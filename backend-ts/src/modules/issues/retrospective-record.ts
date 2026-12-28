@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {TaskStore} from '../../platform/store.js';
 import type {ExperienceMr} from './experience-types.js';
+import type {VersionScope} from './experience-versions.js';
 import type {Finding,RetroContext} from './retrospective-model.js';
 
 export const retrospectiveDomain='issue-retrospective';
@@ -11,7 +12,7 @@ export type Review={
 };
 export type SavedReview={source:string;record:Review};
 export const libraryDomain='issue-retrospective-experience';
-export type LibraryNote={kind:string;stage:Finding['stage'];text:string;scope:string;allModules?:boolean};
+export type LibraryNote={kind:string;stage:Finding['stage'];text:string;scope:string;allModules?:boolean;versionScope?:VersionScope};
 export type LibraryEntry={
  id:string;title:string;module:string;version:string;source:string;seq:string|undefined;origin:string;
  revision:string;created:string;notes:LibraryNote[];archivedPlan?:RetroContext['plan'];
