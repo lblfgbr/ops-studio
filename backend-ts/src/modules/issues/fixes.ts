@@ -1,5 +1,5 @@
 import type {Job,RunOwner} from '../osmu/jobs.js';
-import {confirmedMerge,leftDevelopment} from './fix-completion.js';
+import {confirmedMerge} from './fix-completion.js';
 import {codeDirectory,createRunDirectory,issueWorkspace,prepareRunRemoval,stageRunRemoval,restoreRunRemoval,removeRunDirectory} from './fix-workspace.js';
 import {discussionHistory,discussionInbox,publicPlan,publicAnalysis} from './fix-discussion.js';
 import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
@@ -375,10 +375,6 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const promise=work(r,sources,info,action,slot).finally(()=>{
    running.delete(promise);
    if(slot)live.delete(r.seq);
-   if(deferred.delete(r.seq)&&!controller.signal.aborted){
-    const ticket=store.getRecord<Node>('issue-data',r.id);
-    if(ticket&&leftDevelopment({status:'开发人员实施修改'},ticket))moved(r);
-   }
   });
   if(slot)slot.done=promise;
   running.add(promise);
@@ -700,8 +696,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  }
  // Keep removal of task records, archive ownership and optional local inbox
  // changes atomic. A rollback restores the original directory names too.
- const cleanupDomain='issue-fix-cleanup',deferred=new Set<string>();
- async function removeRuns(selected:Set<string>,mode:'delete'|'archive'|'automatic'){
+ const legacyCleanupDomain='issue-fix-cleanup';
+ async function removeRuns(selected:Set<string>,mode:'delete'|'archive'){
   const finish=mode==='archive';
   const latest=new Map<string,string>(),jobs=new Set<string>();
   const plans=[...selected].map(seq=>{
@@ -732,7 +728,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     }
     for(const {r,plan} of plans){
      const {seq}=r;
-     if(mode!=='delete'){
+     if(finish){
       preserveReviewedExperience(store,r);
       preserveTrackedExperience(store,r);
      }
@@ -741,11 +737,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
       stageRunRemoval(store,plan,owned);
       for(const job of owned)jobs.add(job);
      }
-     for(const key of [domain,draftDomain,inputDomain,mrDomain,publicationDomain,cleanupDomain])store.deleteRecord(key,seq);
+     for(const key of [domain,draftDomain,inputDomain,mrDomain,publicationDomain,legacyCleanupDomain])store.deleteRecord(key,seq);
      history.remove(seq);
      forgetExperiencePlan(store,seq);
     }
-    // A later DTS transition must never fall back to an older stopped attempt.
+    // Removing the current task must not reactivate an older stopped attempt.
     for(const r of all()){
      if(!r.superseded&&r.created<=(latest.get(r.id)??'')&&(removable.has(r.state)||canPublish(r,store))){
       delete r.mrRecovery;save({...r,superseded:true});
@@ -758,7 +754,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    throw error;
   }
-  for(const seq of selected){previews.delete(seq);deferred.delete(seq);}
+  for(const seq of selected)previews.delete(seq);
   changed();
   const results=await Promise.allSettled([...plans.map(({plan})=>removeRunDirectory(plan)),
    ...[...jobs].map(async id=>logs.removeOsmuJob?.(id))]);
@@ -777,39 +773,19 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    return reply.code(400).send({message:'请核对解决任务编号'});
   return removeRuns(new Set([params.data.seq]),'archive');
  });
- // Automatic checks may retry a read, never a failed deletion. Do not act on
- // legacy checkouts that predate ownership records, or an uncertain upload.
- async function cleanup(r:Run){
-  if(controller.signal.aborted||store.getRecord(cleanupDomain,r.seq))return;
-  try{
-   store.putRecord(cleanupDomain,r.seq,{manual:true});
-   await removeRuns(new Set([r.seq]),'automatic');
-  }catch{app.log.error('已完成的解决任务未能清理，请人工核对本地任务和目录');}
- }
- function moved(r:Run){
-  if(r.workspaceVersion!==2||r.step>=4||r.iid||r.url||isLocalIssue(r.id)||
-    store.getRecord(mrDomain,r.seq)||store.getRecord<Checkpoint>(publicationDomain,r.seq)?.pushed)return;
-  if(active(r)){deferred.add(r.seq);return;}
-  if(!removable.has(r.state))return;
-  const task=cleanup(r).finally(()=>running.delete(task));
-  running.add(task);
- }
- type Node={status?:string;statusCode?:string;handled?:boolean};
- function transition(id:string,before:Node,after:Node){
-  if(after.handled||!leftDevelopment(before,after))return;
-  // One transition applies only to the current attempt. Older attempts can
-  // hold independent work even when the latest task is already published.
-  const current=all().find(r=>r.id===id&&!r.superseded);
-  if(current)moved(current);
- }
+ // A merge changes the task status only. The task and its files stay
+ // available until the user explicitly archives or deletes the task.
  async function checkMerges(){
   for(const r of all()){
    if(controller.signal.aborted)return;
-   if(r.workspaceVersion!==2||!removable.has(r.state)||!r.iid||!r.url||store.getRecord(cleanupDomain,r.seq))continue;
-   if(!(r.state==='已合入'&&r.step===5)&&!await confirmedMerge(r,execute,controller.signal))continue;
-   // Another action may have claimed the run during the read.
+   if(r.workspaceVersion!==2||r.state!=='已创建 MR'||r.step!==5||r.superseded||!r.iid||!r.url)continue;
+   if(!await confirmedMerge(r,execute,controller.signal))continue;
+   if(controller.signal.aborted)return;
+   // An archive, deletion or new attempt can race the remote read.
    const current=store.getRecord<Run>(domain,r.seq);
-   if(current&&JSON.stringify(current)===JSON.stringify(r))await cleanup(current);
+   if(!current||JSON.stringify(current)!==JSON.stringify(r))continue;
+   store.putRecord(domain,r.seq,{...current,state:'已合入',message:'已核对同一提交的 MR 已合入。'},current.created);
+   changed();
   }
  }
  let checking=false;
@@ -1298,7 +1274,6 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }finally{release?.();}
   }
  }
- return {transition};
 }
 
 const checkedSha=(value:string)=>/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)?value:undefined;

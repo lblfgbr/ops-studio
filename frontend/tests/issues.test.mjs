@@ -611,6 +611,37 @@ test('待处理取开发修改节点与待办编号交集，已忽略优先于�
  assert.equal(d.querySelector('dialog[open],[data-fxpick]:checked'),null);
 });
 
+test('DTS 转出开发或 MR 合入后，全部记录仍可查看和归档任务，原单不自动进入已处理',async t=>{
+ const {w,d,ticket,assigned,click,writes}=await page(t,false);
+ const runs=['待验证','已解决','已关闭','开发人员实施修改'].map((status,i)=>{
+  const id='DTS1000'+i;
+  assigned.push({...ticket,id,status,statusCode:'',developerFix:i===3,closed:i===2});
+  return {id,title:'任务 '+id,seq:'11223344556'+i,repo:'Demo',branch:'master',files:[],
+   ...(i<2?{state:'失败',step:1}:{state:'已合入',step:5,iid:String(i),url:'https://example.com/merge_requests/'+i})};
+ });
+ const original=w.fetch;
+ w.fetch=async(url,options)=>{
+  if(url==='/api/issues/runs')return Response.json({runs,repositories:[]});
+  if(url==='/api/issues/experience/decisions')return Response.json({items:[]});
+  return original(url,options);
+ };
+ click('refresh');await pause();
+ assert.equal(d.querySelector('#iq-links-list [data-ix=closed] span').textContent,'0');
+ d.querySelector('[data-fx=runs]').click();await pause();
+ const range=d.querySelector('#ir-range');
+ assert.equal(range.value,'all');
+ const visible=()=>[...d.querySelectorAll('#fxrows [data-run]')].map(row=>row.dataset.run);
+ assert.deepEqual(visible(),runs.map(r=>r.seq));
+ for(const [i,row] of [...d.querySelectorAll('#fxrows [data-run]')].entries()){
+  assert.ok(row.cells[2].textContent.includes(assigned[i].status));
+  assert.ok(row.querySelector('[data-fx=archive]'));
+  if(i>=2)assert.match(row.cells[5].textContent,/已合入/);
+ }
+ range.value='mine';range.dispatchEvent(new w.Event('change',{bubbles:true}));
+ assert.deepEqual(visible(),[runs[3].seq]);
+ assert.deepEqual(writes,[]);
+});
+
 test('已处理行、搜索和识别详情按手动修正、归档识别、当前识别逐项展示，未归档不使用归档值',async t=>{
  const {w,d,click,ticket,assigned,writes}=await page(t,false);
  const archivedRecognition={module:'历史探测 <img src=x>',category:'功能单'};

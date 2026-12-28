@@ -240,7 +240,7 @@ function recoverArchive(store:TaskStore,t:Ticket){
  return rememberRecognition(t,labels);
 }
 
-function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,transition:(id:string,before:Ticket,after:Ticket)=>void,logs?:LogSink){
+function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyInstance['log'],observe:(id:string)=>void,logs?:LogSink){
  const waiting=new Map<string,(signal:AbortSignal)=>Promise<void>>();
  const running=new Map<string,AbortController>();
  let closed=false,revision=randomUUID();
@@ -274,7 +274,7 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
   // time. Existing summaries are reused, as for a DTS reclassification.
   const scan=(t:Ticket,html:unknown)=>cfg.text&&cfg.vision&&(html!==undefined||
    t.source==='local'&&!!t.screenshotIds?.length&&!t.ai?.images?.notes.length);
-  const batch=randomUUID(),changes:{before:Ticket;after:Ticket}[]=[];
+  const batch=randomUUID();
   store.db.exec('BEGIN IMMEDIATE');
   try{
    for(const {ticket,call,html,localScreenshots} of work){
@@ -289,7 +289,6 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
       // Local completion can occur while a multi-page sync is still in flight.
       if(before.handled){ticket.handled=true;ticket.ignored=!!before.ignored;}
       rememberRecognition(ticket,priorRecognition(before));
-      changes.push({before,after:ticket});
      }
     }else rememberRecognition(ticket,priorRecognition(ticket));
     if(mod&&!cfg.text&&!ticket.job)rememberRecognition(ticket,{module:ruleScan(ticket,cfg,kb).name});
@@ -301,7 +300,6 @@ function issueQueue(store:TaskStore,screenshots:ScreenshotStore,appLog:FastifyIn
    store.db.exec('COMMIT');
   }catch(error){store.db.exec('ROLLBACK');throw error;}
   changed();
-  for(const {before,after} of changes)transition(after.id,before,after);
   for(const {ticket,call,html} of work){
    const {id,job,revision}=ticket;
    cancel(id);
@@ -559,7 +557,7 @@ export function issueRefresh(osmu?:Pick<ReturnType<typeof osmuRoutes>,'setIssues
 export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=>client(new DtsSettings(store).token()),logs?:LogSink){
  if(!app.hasRequestDecorator('isMultipart'))app.register(multipart);
  const screenshots=new ScreenshotStore(store);
- const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),(id,before,after)=>fixes.transition(id,before,after),logs);
+ const models=new Models(store),queue=issueQueue(store,screenshots,app.log,id=>experiences.local(id),logs);
  app.addHook('onClose',async()=>queue.close());
  const config=()=>{
   const {text,vision}=models.current();
@@ -579,7 +577,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     version:code&&code!==archived.version?'':archived.version,branch:archived.branch,module:archived.module,type:archived.type};
   }
   if(row){
-   const before=JSON.stringify(t),fresh=ticketFromRow(id,row),node={status:t.status,statusCode:t.statusCode};
+   const before=JSON.stringify(t),fresh=ticketFromRow(id,row);
    const titleChanged=row.briefDesc!==undefined&&t.title!==fresh.title;
    const hadImages=t.hasScreenshots??!!(t.ai?.images?.items?.length||t.ai?.images?.notes.length);
    const textChanged=fresh.hasScreenshots!==undefined&&fresh.detail!==t.detail;
@@ -626,7 +624,6 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
     }else store.putRecord('issue-data',id,t);
     if(interrupt)queue.cancel(id);
     queue.changed();
-    fixes.transition(id,node,t);
    }
   }
   const view=analyze(t,context(store,config()));
@@ -645,7 +642,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);reviews.remove(id);
  }
  const refresh=issueRefresh(app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined);
- const fixes=fixRoutes(app,store,(id,prior,preview)=>{
+ fixRoutes(app,store,(id,prior,preview)=>{
   const t=existing(id),ctx=context(store,config()),view=analyze(t,ctx,issueEnvironments(store));
   if(!preview&&view.fixBlocked)throw fail(id+' · '+view.fixBlocked,409);
   const card=findCard(ctx.kb,view.module.name),dependencies=card?.dependencies??[];
