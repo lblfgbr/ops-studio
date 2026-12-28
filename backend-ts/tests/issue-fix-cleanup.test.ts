@@ -24,7 +24,7 @@ async function until(predicate:()=>boolean){
   if(predicate())return;
   await delay(10);
  }
- assert.fail('等待清理状态超时');
+ assert.fail('等待合入核对超时');
 }
 
 async function fixture(t:TestContext,execute?:typeof runProcess){
@@ -85,7 +85,7 @@ async function fixture(t:TestContext,execute?:typeof runProcess){
   await writeFile(join(dir,'source'),'code');
   await mkdir(logs,{recursive:true});
   await writeFile(join(logs,'0.zip'),'archive');
-  const missing=()=>!store.getRecord('issue-fix',seq);
+  const stored=()=>store.getRecord<Run>('issue-fix',seq);
   async function check(removed:boolean){
    for(const domain of [...related,'issue-fix','issue-fix-workspace'])assert.equal(store.getRecord(domain,seq)===undefined,removed,domain);
    for(const domain of ['osmu-job','issue-analysis-log'])assert.equal(store.getRecord(domain,jobId)===undefined,removed,domain);
@@ -98,7 +98,7 @@ async function fixture(t:TestContext,execute?:typeof runProcess){
     assert.equal(await readFile(join(logs,'0.zip'),'utf8'),'archive');
    }
   }
-  return {run,seq,folder,jobId,missing,check,finish:()=>post(base+'/'+seq+'/finish')};
+  return {run,seq,folder,jobId,stored,check,finish:()=>post(base+'/'+seq+'/finish')};
  }
  return {app,store,seed,ticket,sync,post,remove:(...seqs:string[])=>post(base+'/remove',{seqs})};
 }
@@ -203,22 +203,28 @@ async function confirmLesson({app,store,post}:Awaited<ReturnType<typeof fixture>
  return {read,recall,edit,text};
 }
 
-for(const automatic of [false,true])test((automatic?'自动清理已合入任务':'手动归档')+'后，已确认的任务复盘经验仍可查看、编辑和召回',async t=>{
- if(automatic)t.mock.timers.enable({apis:['setInterval']});
- const ctx=await fixture(t),current=await ctx.seed(automatic?'已合入':'待确认');
+for(const state of ['待确认','已合入'])test(state+'任务在手动归档前保留现场和复盘关联，归档后经验仍可查看、编辑和召回',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const ctx=await fixture(t),current=await ctx.seed(state);
  ctx.store.putRecord('issue-fix',current.seq,{...current.run,recognition:{module:'故障诊断',category:'性能单'}});
  const {read,recall,edit,text}=await confirmLesson(ctx,current.seq);
  const original=await read();
- if(automatic){
-  t.mock.timers.tick(300_000);
-  await until(current.missing);
- }else{
-  const result=await current.finish();
-  assert.equal(result.statusCode,200,result.body);
- }
+ t.mock.timers.tick(300_000);
+ await delay(0);
+ await current.check(false);
+ assert.equal(current.stored()?.state,state);
+ assert.deepEqual(await read(),original);
+ assert.deepEqual((await ctx.app.inject('/api/issues/experience/decisions')).json().items,[{id,seq:current.seq,decision:'confirmed'}]);
+ const before=(await ctx.app.inject('/api/issues')).json().items[0];
+ assert.ok(!before.handled);
+ assert.equal(before.archivedRecognition,undefined);
+ assert.equal((await ctx.app.inject('/api/issues/'+id+'/retrospective')).json().plans[0].seq,current.seq);
+ const result=await current.finish();
+ assert.equal(result.statusCode,200,result.body);
  await current.check(true);
  const item=(await ctx.app.inject('/api/issues')).json().items[0];
- assert.deepEqual(item.archivedRecognition,automatic?undefined:{module:'故障诊断',category:'性能单'});
+ assert.equal(item.handled,true);
+ assert.deepEqual(item.archivedRecognition,{module:'故障诊断',category:'性能单'});
  const entry=await read();
  assert.deepEqual(entry,original);
  assert.deepEqual((await ctx.app.inject('/api/issues/experience/decisions')).json().items,[{id,decision:'confirmed'}]);
@@ -232,12 +238,10 @@ for(const automatic of [false,true])test((automatic?'自动清理已合入任务
  ctx.store.putRecord('issue-data',id,{...ticket,detail:'现场有变化'});
  assert.equal((await read()).stale,true);
  assert.deepEqual(recall(),[]);
- if(!automatic){
-  const removed=await ctx.app.inject({method:'DELETE',url:'/api/issues/'+id+'?scope=closed'});
-  assert.equal(removed.statusCode,200,removed.body);
-  assert.equal(await read(),undefined);
-  assert.deepEqual(recall(),[]);
- }
+ const removed=await ctx.app.inject({method:'DELETE',url:'/api/issues/'+id+'?scope=closed'});
+ assert.equal(removed.statusCode,200,removed.body);
+ assert.equal(await read(),undefined);
+ assert.deepEqual(recall(),[]);
 });
 
 test('归档失败回滚经验绑定，显式删除任务仍使原对照方案失效',async t=>{
@@ -343,24 +347,38 @@ test('批量清理中途数据库写入失败，恢复已隔离的工作目录�
  await first.check(true);await second.check(true);
 });
 
-test('DTS 同步只清理明确流转后的当前未发布任务，保留同单历史，挂起、状态冲突均跳过',async t=>{
- const {ticket,sync,seed,store}=await fixture(t);
+test('DTS 转到验证、解决或关闭后保留任务、日志与复盘，只有手动归档才进入已处理',async t=>{
+ const ctx=await fixture(t),{app,ticket,sync,seed,store}=ctx;
  const superseded=await seed('已中断'),old=await seed('失败'),current=await seed('已暂缓');
  store.putRecord('issue-fix',superseded.seq,{...superseded.run,superseded:true},superseded.run.created);
- for(const [name,code] of [['挂起','DTS010'],['待验证','DTS009']] as const){
+ const {read,recall}=await confirmLesson(ctx,current.seq);
+ const original=await read();
+ const item=async()=>(await app.inject('/api/issues')).json().items[0];
+ for(const [name,code] of [['挂起','DTS010'],['待验证','DTS009'],['待验证','DTS011'],['已解决','DTS012'],['已关闭','DTS013']] as const){
   Object.assign(ticket,{dtsStatusName:name,dtsStatus:code});
   await sync();
+  const row=await item();
+  assert.equal(row.status,name);
+  assert.ok(!row.handled);
+  assert.equal(row.closed,name==='已关闭');
+  assert.deepEqual(current.stored(),current.run);
+  assert.equal((await app.inject(base)).json().runs[0].seq,current.seq);
   await current.check(false);
+  assert.deepEqual(await read(),original);
+  assert.equal(recall()[0]?.documentId,'RETRO-'+id);
+  assert.deepEqual((await app.inject('/api/issues/experience/decisions')).json().items,[{id,seq:current.seq,decision:'confirmed'}]);
+  if(row.closed)break;
   Object.assign(ticket,{dtsStatusName:'开发人员实施修改',dtsStatus:'DTS009'});
   await sync();
  }
- Object.assign(ticket,{dtsStatusName:'待验证',dtsStatus:'DTS011'});
- await sync();
- await until(current.missing);
+ assert.equal((await app.inject({method:'DELETE',url:'/api/issues/'+id+'?scope=closed'})).statusCode,409);
+ assert.equal((await current.finish()).statusCode,200);
  await current.check(true);
  await old.check(false);
  await superseded.check(false);
- assert.ok(store.getRecord('issue-data',id));
+ assert.equal((await item()).handled,true);
+ assert.deepEqual(await read(),original);
+ assert.deepEqual((await app.inject('/api/issues/experience/decisions')).json().items,[{id,decision:'confirmed'}]);
 });
 
 for(const state of ['已创建 MR','待核对']){
@@ -386,34 +404,64 @@ test('删除当前 MR 任务后，DTS 再流转至验证时保留同单旧失败
  await interrupted.check(false);
 });
 
-test('每五分钟只读检查 MR，未合入或提交冲突不清理，确认合入清理本次工作目录和记录',async t=>{
+test('每五分钟只读检查 MR，未合入或提交冲突时不改状态，确认合入后保留任务直至手动归档',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  const calls:(readonly string[])[]=[];
  const view={state:'opened',sha:'a'.repeat(40)};
- const {seed}=await fixture(t,async argv=>{
+ const {app,seed,store}=await fixture(t,async argv=>{
   calls.push(argv);
   return {exitCode:0,output:JSON.stringify({...view,iid:published.run.iid,web_url:published.run.url,
    source_branch:published.run.source,target_branch:published.run.branch})};
  });
+ store.putRecord('issue-data',id,{id});
  const published=await seed('已创建 MR');
  t.mock.timers.tick(299_999);
  assert.equal(calls.length,0);
  t.mock.timers.tick(1);
  await until(()=>calls.length===1);
  await published.check(false);
+ assert.deepEqual(published.stored(),published.run);
  Object.assign(view,{state:'merged',sha:'b'.repeat(40)});
  t.mock.timers.tick(300_000);
  await until(()=>calls.length===2);
  await published.check(false);
+ assert.deepEqual(published.stored(),published.run);
  view.sha=published.run.sha;
  t.mock.timers.tick(300_000);
- await until(published.missing);
- await published.check(true);
+ await until(()=>published.stored()?.state==='已合入');
+ const merged=published.stored();
+ assert.deepEqual(merged,{...published.run,state:'已合入',message:'已核对同一提交的 MR 已合入。'});
+ assert.equal((await app.inject(base)).json().runs[0].state,'已合入');
+ await published.check(false);
+ t.mock.timers.tick(300_000);
+ await delay(0);
+ assert.deepEqual(published.stored(),merged);
+ assert.deepEqual(store.getRecord('issue-data',id),{id});
+ assert.equal(store.getRecord('issue-fix-cleanup',published.seq),undefined);
  assert.equal(calls.length,3);
  for(const args of calls)assert.deepEqual(args.slice(0,4),['codehub-cli','mr','view',published.run.url]);
+ assert.equal((await published.finish()).statusCode,200);
+ await published.check(true);
+ assert.partialDeepStrictEqual(store.getRecord('issue-data',id),{id,handled:true,ignored:false});
 });
 
-test('合入核对期间任务被更新时，过期的成功结果不能触发删除',async t=>{
+test('定时合入核对跳过旧工作区、失效任务和未完成 MR 创建的任务',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ let calls=0;
+ const {store,seed}=await fixture(t,async()=>{calls++;return {exitCode:1,output:''};});
+ const cases=[{workspaceVersion:undefined},{superseded:true},{step:4},{state:'待核对'},{state:'失败'}];
+ for(const [i,fields] of cases.entries()){
+  const {seq,run}=await seed('已创建 MR','DTS'+(10100+i));
+  store.putRecord('issue-fix',seq,{...run,...fields},run.created);
+ }
+ const before=store.records('issue-fix');
+ t.mock.timers.tick(300_000);
+ await delay(0);
+ assert.equal(calls,0);
+ assert.deepEqual(store.records('issue-fix'),before);
+});
+
+test('合入核对期间任务被更新时，过期的成功结果不能修改状态或删除现场',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  let calls=0;
  const {seed,store}=await fixture(t,async()=>{
@@ -428,9 +476,33 @@ test('合入核对期间任务被更新时，过期的成功结果不能触发�
  await until(()=>calls===1);
  await delay(0);
  await published.check(false);
+ assert.deepEqual(published.stored(),{...published.run,sha:'b'.repeat(40)});
 });
 
-test('已合入任务清理异常时保留现场，不自动重试，允许人工处理后删除',async t=>{
+test('合入核对期间手动归档，迟到的合入结果不能重新创建任务',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ let release!:()=>void,calls=0;
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ const {store,seed}=await fixture(t,async()=>{
+  calls++;
+  const {run}=published;
+  await pending;
+  return {exitCode:0,output:JSON.stringify({state:'merged',iid:run.iid,web_url:run.url,
+   source_branch:run.source,target_branch:run.branch,sha:run.sha})};
+ });
+ store.putRecord('issue-data',id,{id});
+ const published=await seed('已创建 MR');
+ t.mock.timers.tick(300_000);
+ try{
+  await until(()=>calls===1);
+  assert.equal((await published.finish()).statusCode,200);
+ }finally{release();}
+ await delay(0);
+ await published.check(true);
+ assert.partialDeepStrictEqual(store.getRecord('issue-data',id),{id,handled:true,ignored:false});
+});
+
+test('已合入任务不再自动核对或清理，手动删除仍保护未知文件并清除旧版失败标记',async t=>{
  t.mock.timers.enable({apis:['setInterval']});
  let calls=0;
  const {seed,store,remove}=await fixture(t,async()=>{calls++;return {exitCode:1,output:''};});
@@ -438,17 +510,22 @@ test('已合入任务清理异常时保留现场，不自动重试，允许人�
  const unknown=join(blocked.folder,'other');
  await writeFile(unknown,'retain');
  t.mock.timers.tick(300_000);
- await until(()=>!!store.getRecord('issue-fix-cleanup',blocked.seq));
+ await delay(0);
+ assert.equal(store.getRecord('issue-fix-cleanup',blocked.seq),undefined);
+ assert.equal((await remove(blocked.seq)).statusCode,409);
+ assert.equal(await readFile(unknown,'utf8'),'retain');
  await blocked.check(false);
+ store.putRecord('issue-fix-cleanup',blocked.seq,{manual:true});
  await unlink(unknown);
  const other=await seed('已合入','DTS12345');
  t.mock.timers.tick(300_000);
- await until(other.missing);
- await other.check(true);
+ await delay(0);
+ await other.check(false);
  await blocked.check(false);
  assert.equal(calls,0);
  const result=await remove(blocked.seq);
  assert.equal(result.statusCode,200,result.body);
  await blocked.check(true);
  assert.equal(store.getRecord('issue-fix-cleanup',blocked.seq),undefined);
+ await other.check(false);
 });
