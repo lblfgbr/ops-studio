@@ -101,6 +101,99 @@ test('正式构建布局保留表单、业务仓与 SSE，视觉刷新不重试�
  }finally{app.close()}
 });
 
+test('单分支长短日志只追加一次，保持当前步骤、表单、搜索焦点和日志折叠状态',async()=>{
+ const app=await scene('container/build');
+ try{
+  const {find,d,click,input,wait,streams}=app;
+  await click('[data-create-build-task=single]');
+  const stream=streams.find(item=>item.url==='/api/build-tasks/'+buildId+'/events');
+  const step={sequence:1,type:'STEP',message:'单分支 · 构建 CBB-Web-Dev开始',occurredAt:now,progress:33,taskStatus:'RUNNING'};
+  stream.emit(step);await wait(180);
+  const status=find('.summary-stack>section.panel'),form=find('#single-build-form'),logs=find('.br-logs'),search=find('#build-log-search'),terminal=find('#build-log-terminal');
+  search.focus();await input('#build-log-search','INFO');
+  const long={...step,sequence:2,type:'LOG',message:'[INFO] '+'artifact.'.repeat(100)};
+  stream.emit(long);stream.emit(long);await wait(180);
+  assert.equal(find('.summary-stack>section.panel p').textContent,step.message);
+  assert.ok(d.activeElement===search);
+  assert.equal(terminal.textContent.match(/\[INFO\]/g)?.length,1);
+  assert.ok(terminal.textContent.includes(long.message));
+  logs.open=false;
+  stream.emit({...long,sequence:3,message:'[INFO] 完成'});await wait(180);
+  assert.equal(find('.br-status p').textContent,step.message);
+  assert.equal(find('.br-status .badge').textContent,'执行中 33%');
+  assert.match(terminal.textContent,/\[INFO\] 完成/);
+  assert.ok([status,form,logs,search,terminal].every(node=>node.isConnected));
+  assert.equal(logs.open,false);
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
+test('切换构建历史后重新订阅运行任务，忽略旧事件及迟到的终态详情',async()=>{
+ const app=await scene('container/build'),pending=Promise.withResolvers();
+ try{
+  const {find,w,click,wait,streams,task}=app;
+  await click('[data-create-build-task=single]');
+  const other={...task,id:'41111111-1111-4111-8111-111111111111',progress:40};
+  const originalFetch=w.fetch;
+  let details=0;
+  w.fetch=async(url,options)=>{
+   if(url==='/api/build-tasks'&&(options?.method||'GET')==='GET')return Response.json([task,other]);
+   if(url==='/api/build-tasks/'+other.id){
+    if(++details===1)return Response.json(other);
+    await pending.promise;
+    return Response.json({...other,status:'FAILED',error:'旧任务失败'});
+   }
+   return originalFetch(url,options);
+  };
+  const view=async id=>{await click('[data-build-tab=history]');await click('[data-view-build-task="'+id+'"]')};
+  const streamFor=id=>streams.findLast(s=>s.url==='/api/build-tasks/'+id+'/events');
+  const first=streamFor(buildId);
+  await view(other.id);assert.equal(first.closed,true);
+  const second=streamFor(other.id);assert.ok(second&&!second.closed);
+  const step={sequence:1,type:'STEP',message:'当前任务步骤',occurredAt:now,progress:50,taskStatus:'RUNNING'};
+  second.emit({...step,type:'TASK',taskStatus:'FAILED',message:'旧任务失败'});
+  await view(buildId);assert.equal(details,2);
+  const resumed=streamFor(buildId);assert.ok(resumed&&resumed!==first&&!resumed.closed);
+  resumed.emit(step);
+  first.emit({...step,sequence:2,progress:10,message:'已断开的旧订阅'});
+  second.emit({...step,sequence:3,progress:20,message:'其他任务的步骤'});
+  pending.resolve();await wait(180);
+  assert.equal(find('.br-logs summary .mono').textContent,buildId);
+  assert.equal(find('.br-status p').textContent,step.message);
+  assert.equal(find('.br-status .badge').textContent,'执行中 50%');
+  assert.equal(count(app,'/api/build-tasks','POST').length,1);
+  Object.assign(task,{status:'FAILED',progress:60,error:'构建失败'});
+  await view(buildId);
+  assert.equal(resumed.closed,true);
+  assert.equal(find('.br-status .badge').textContent,'失败 60%');
+  await app.route('container/dashboard');
+  assert.match(find('.home-task-list').textContent,/build-21111111.*失败/);
+  assert.deepEqual(app.errors,[]);
+ }finally{pending.resolve();app.close()}
+});
+
+test('恢复构建保留最近步骤，重放历史和断线重连不覆盖进度',async()=>{
+ const app=await scene('container/build');
+ try{
+  const {task,click,find,wait,streams}=app;
+  const step={sequence:20,type:'STEP',message:'构建 ArchDesign',progress:66,occurredAt:now,taskStatus:'RUNNING'};
+  const log={...step,type:'LOG',sequence:21,message:'编译输出'};
+  Object.assign(task,{progress:66,events:[step,log]});
+  await click('[data-build-tab=history]');await click('[data-view-build-task]');
+  const stream=streams.find(s=>s.url==='/api/build-tasks/'+buildId+'/events');
+  assert.equal(find('.br-status p').textContent,step.message);
+  stream.emit({...step,sequence:1,progress:0,message:'开始构建'});stream.emit(log);
+  stream.onerror();await wait(180);
+  assert.match(find('.br-status p').textContent,/正在重连/);
+  stream.onopen();await wait(180);
+  assert.equal(find('.br-status p').textContent,step.message);
+  assert.equal(find('.br-status .badge').textContent,'执行中 66%');
+  assert.equal(find('#build-log-terminal').textContent.match(/编译输出/g)?.length,1);
+  assert.equal(count(app,'/api/build-tasks','POST').length,0);
+  assert.deepEqual(app.errors,[]);
+ }finally{app.close()}
+});
+
 test('正式部署保留服务选择、Values 与审阅确认；错误和 SSE 重绘不重放部署',async()=>{
  const app=await scene('container/deploy');
  try{

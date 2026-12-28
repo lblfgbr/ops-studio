@@ -63,6 +63,17 @@ select[data-ux-select]:disabled{background-color:#f2f5f6!important;color:#87959c
 .studio-shell.ux-shell .cx-workspace .repo-row input{width:100%}
 .studio-shell.ux-shell .cx-workspace .terminal{background:#172c36;color:#dce8ec;font-size:12px;border-radius:6px;line-height:1.85}
 .studio-shell.ux-shell .cx-workspace .build-terminal{max-height:480px}
+.ux-build-workspace>div,.ux-build-workspace .summary-stack,.ux-build-workspace .summary-stack>.panel,.ux-build-workspace .br-status .panel-head>div{min-width:0}
+.ux-build-workspace .br-status .badge{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ux-build-workspace .br-status p{color:var(--muted);margin-top:3px;font-size:12px;overflow-wrap:anywhere}
+.ux-build-workspace .br-status.is-active p{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.ux-build-workspace .br-logs summary .mono{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ux-build-workspace .br-logs summary h2{flex:none}
+.ux-build-workspace .br-logs .build-log-toolbar input{min-width:0;flex:1}
+.ux-build-workspace .br-logs .build-log-toolbar span{white-space:nowrap;font-variant-numeric:tabular-nums}
+.ux-build-workspace .br-logs .build-terminal{height:clamp(220px,31vh,360px);overflow-wrap:anywhere;white-space:pre-wrap;scrollbar-gutter:stable}
+.ux-build-workspace .br-logs .build-terminal b{color:#96cabb;font-weight:500}
+@media (prefers-reduced-motion:no-preference){.ux-build-workspace .br-status .progress span{transition:width .2s ease-out}}
 .studio-shell.ux-shell .cx-workspace .br-table th{background:#f4f7f8;color:#68808d;font-size:11px}
 .studio-shell.ux-shell .cx-workspace .br-table td{padding:14px 18px;font-size:12px}
 

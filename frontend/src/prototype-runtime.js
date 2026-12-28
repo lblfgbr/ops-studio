@@ -482,7 +482,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     logs: [],
     logQuery: '',
     eventSource: null,
-    sequences: new Set(),
+    selection: 0,
+    reconnecting: false,
     starting: false,
     latestMessage: '尚未开始构建'
   }
@@ -491,7 +492,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
 
   const baseRender = render
   render = function (resetScroll = true) {
-    const previousTerminal = document.querySelector('#build-log-terminal')
+    const previousTask = document.querySelector('[data-build-execution]')?.dataset.buildExecution
+    const previousTerminal = previousTask === buildRuntime.task?.id && document.querySelector('#build-log-terminal')
     const previousDeploymentTerminal = document.querySelector('#deployment-log-terminal')
     const directoryDetailsOpen = document.querySelector('.build-directories')?.open || false
     const previousScrollTop = previousTerminal?.scrollTop || 0
@@ -630,12 +632,87 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       return '<div class="summary-stack"><section class="panel"><div class="panel-head"><div><h2>执行状态</h2><p style="color:var(--muted);margin-top:3px;font-size:12px">选择分支后开始构建</p></div><span class="badge">未开始</span></div><div class="panel-body"><div class="progress"><span style="width:0"></span></div></div></section><section class="panel"><div class="panel-head"><h2>实时日志</h2></div><div class="panel-body"><div class="terminal">构建开始后将在这里显示远端输出</div></div></section></div>'
     }
     const presentation = taskPresentation(task.status)
-    const visibleLogs = visibleBuildLogs()
-    const lines = visibleLogs.length
-      ? visibleLogs.slice(-500).map(item => '<div><b>' + escapeHtml(item.time) + '</b> ' + escapeHtml(item.message) + '</div>').join('')
-      : '<div>' + (buildRuntime.logQuery ? '没有匹配的日志' : '等待远端输出…') + '</div>'
-    const logCount = buildRuntime.logQuery ? visibleLogs.length + ' / ' + buildRuntime.logs.length : buildRuntime.logs.length
-    return buildResults.html(task) + '<div class="summary-stack"><section class="panel"><div class="panel-head"><div><h2>执行状态</h2><p style="color:var(--muted);margin-top:3px;font-size:12px">' + escapeHtml(buildRuntime.latestMessage) + '</p></div><span class="badge ' + presentation[1] + '">' + presentation[0] + ' ' + task.progress + '%</span></div><div class="panel-body"><div class="progress"><span style="width:' + task.progress + '%"></span></div></div></section><details class="panel br-logs" ' + (task.status === 'SUCCEEDED' ? '' : 'open') + '><summary class="panel-head"><h2>执行日志</h2><span class="mono" style="color:var(--muted);font-size:12px">' + escapeHtml(task.id) + '</span></summary><div class="panel-body"><div class="build-log-toolbar"><input id="build-log-search" value="' + escapeHtml(buildRuntime.logQuery) + '" placeholder="搜索日志关键字"><span>' + logCount + ' 条</span><button class="button small ghost" data-copy-build-logs>复制' + (buildRuntime.logQuery ? '搜索结果' : '全部日志') + '</button></div><div id="build-log-terminal" class="terminal build-terminal">' + lines + '</div></div></details>' + buildDirectoryActions(task) + '</div>'
+    const active = task.status === 'PENDING' || task.status === 'RUNNING'
+    const message = escapeHtml(buildStatusMessage())
+    const logs = visibleBuildLogs()
+    return buildResults.html(task)
+      + '<div class="summary-stack" data-build-execution="' + escapeHtml(task.id) + '">'
+      + '<section class="panel br-status' + (active ? ' is-active' : '') + '">'
+      + '<div class="panel-head"><div><h2>执行状态</h2><p aria-live="polite" title="' + message + '">' + message + '</p></div>'
+      + '<span class="badge ' + presentation[1] + '">' + presentation[0] + ' ' + task.progress + '%</span></div>'
+      + '<div class="panel-body"><div class="progress" role="progressbar" aria-label="构建进度" aria-valuenow="' + task.progress + '"><span style="width:' + task.progress + '%"></span></div></div></section>'
+      + '<details class="panel br-logs" data-qw-open="build-logs-' + escapeHtml(task.id) + '-' + (active ? 'active' : 'finished') + '" ' + (task.status === 'SUCCEEDED' ? '' : 'open') + '><summary class="panel-head"><h2>执行日志</h2>'
+      + '<span class="mono" style="color:var(--muted);font-size:12px" title="' + escapeHtml(task.id) + '">' + escapeHtml(task.id) + '</span></summary>'
+      + '<div class="panel-body"><div class="build-log-toolbar"><input id="build-log-search" value="' + escapeHtml(buildRuntime.logQuery) + '" placeholder="搜索日志关键字">'
+      + '<span>' + buildLogCount(logs) + '</span><button class="button small ghost" data-copy-build-logs>复制' + (buildRuntime.logQuery ? '搜索结果' : '全部日志') + '</button></div>'
+      + '<div id="build-log-terminal" class="terminal build-terminal">' + (logs.length ? logs.slice(-500).map(buildLogLine).join('') : emptyBuildLogs())
+      + '</div></div></details>' + buildDirectoryActions(task) + '</div>'
+  }
+
+  function buildStatusMessage() {
+    return buildRuntime.reconnecting ? '实时日志连接中断，正在重连' : buildRuntime.latestMessage
+  }
+
+  function buildLogCount(logs) {
+    return (buildRuntime.logQuery ? logs.length + ' / ' : '') + buildRuntime.logs.length + ' 条'
+  }
+
+  function buildLogLine(item) {
+    return '<div data-log-sequence="' + escapeHtml(item.sequence) + '"><b>' + escapeHtml(item.time) + '</b> ' + escapeHtml(item.message) + '</div>'
+  }
+
+  function emptyBuildLogs() {
+    return '<div>' + (buildRuntime.logQuery ? '没有匹配的日志' : '等待远端输出…') + '</div>'
+  }
+
+  function refreshBuildLogs(root, searchChanged = false) {
+    const logs = visibleBuildLogs()
+    const terminal = root.querySelector('#build-log-terminal')
+    const follow = searchChanged || terminal.scrollHeight - terminal.clientHeight - terminal.scrollTop < 36
+    const visible = logs.slice(-500)
+    const first = String(visible[0]?.sequence)
+    const count = root.querySelector('.build-log-toolbar span')
+    const nextCount = buildLogCount(logs)
+    if (count.textContent !== nextCount) count.textContent = nextCount
+    if (searchChanged) {
+      root.querySelector('[data-copy-build-logs]').textContent = buildRuntime.logQuery ? '复制搜索结果' : '复制全部日志'
+      terminal.replaceChildren()
+    }
+    if (!visible.length) {
+      if (searchChanged || terminal.firstElementChild?.hasAttribute('data-log-sequence')) terminal.innerHTML = emptyBuildLogs()
+      return
+    }
+    // Keep existing rows in place while the rolling window advances.
+    while (terminal.firstElementChild && terminal.firstElementChild.dataset.logSequence !== first) {
+      terminal.firstElementChild.remove()
+    }
+    const added = visible.slice(terminal.childElementCount)
+    if (added.length) terminal.insertAdjacentHTML('beforeend', added.map(buildLogLine).join(''))
+    if (follow) terminal.scrollTop = terminal.scrollHeight
+  }
+
+  function refreshBuildExecution() {
+    const task = buildRuntime.task
+    const root = document.querySelector('[data-build-execution]')
+    if (!root || root.dataset.buildExecution !== task?.id) return
+    const status = root.querySelector('.br-status')
+    const message = status.querySelector('p')
+    const next = buildStatusMessage()
+    if (message.textContent !== next) {
+      message.title = next
+      message.textContent = next
+    }
+    const progress = status.querySelector('.progress')
+    const [label, tone] = taskPresentation(task.status)
+    const badge = status.querySelector('.badge')
+    const text = label + ' ' + task.progress + '%'
+    if (badge.textContent !== text) {
+      badge.className = 'badge ' + tone
+      badge.textContent = text
+      progress.setAttribute('aria-valuenow', String(task.progress))
+      progress.firstElementChild.style.width = task.progress + '%'
+    }
+    refreshBuildLogs(root)
   }
 
   buildContent = function () {
@@ -664,7 +741,13 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
   async function loadBuildHistory() {
     try {
       buildRuntime.history = await request('/api/build-tasks')
-      render(false)
+      // Tasks left behind when switching subscriptions may have finished meanwhile.
+      for (const task of tasks) {
+        if (task.kind !== 'build' || task.status !== 'running' || task._apiId === buildRuntime.task?.id) continue
+        const saved = buildRuntime.history.find(item => item.id === task._apiId)
+        if (saved && (saved.status === 'SUCCEEDED' || saved.status === 'FAILED')) updateDashboardBuildTask(saved.id, saved.status)
+      }
+      if (state.platformDomain === 'container' && state.page === 'build' && state.buildTab === 'history') render(false)
     } catch (error) {
       buildRuntime.history = []
       showToast(error.message || '历史构建任务加载失败')
@@ -689,20 +772,22 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     }
   }
 
-  async function viewBuildTask(id) {
+  const activeBuildTaskKey = 'container-ops-kit.active-build-task'
+
+  async function viewBuildTask(id, restoring = false) {
+    const selection = ++buildRuntime.selection
     try {
       const task = await request('/api/build-tasks/' + id)
-      buildRuntime.task = task
-      buildRuntime.sequences = new Set((task.events || []).map(item => item.sequence))
-      buildRuntime.logs = (task.events || []).filter(item => item.type === 'LOG').map(item => ({
-        time: new Date(item.occurredAt).toLocaleTimeString('zh-CN', {hour12: false}), message: item.message
-      }))
-      buildRuntime.latestMessage = task.error || (task.status === 'SUCCEEDED' ? '构建任务执行成功' : '历史任务详情')
+      if (selection !== buildRuntime.selection) return
+      selectBuildTask(task)
+      if (restoring) state.page = 'build'
       state.buildTab = task.mode === 'COMPARE' ? 'compare' : 'single'
-      localStorage.setItem('container-ops-kit.active-build-task', task.id)
-      render()
+      localStorage.setItem(activeBuildTaskKey, task.id)
+      render(!restoring)
     } catch (error) {
-      showToast(error.message || '任务详情加载失败')
+      if (selection !== buildRuntime.selection) return
+      if (restoring) localStorage.removeItem(activeBuildTaskKey)
+      else showToast(error.message || '任务详情加载失败')
     }
   }
 
@@ -714,9 +799,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     try {
       await request('/api/build-tasks/' + id + '?deleteWorkspace=' + deleteWorkspace, {method: 'DELETE'})
       if (buildRuntime.task?.id === id) {
-        buildRuntime.task = null
-        buildRuntime.logs = []
-        localStorage.removeItem('container-ops-kit.active-build-task')
+        selectBuildTask(null)
+        localStorage.removeItem(activeBuildTaskKey)
       }
       await loadBuildHistory()
       await loadDeploymentArtifacts()
@@ -726,24 +810,9 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     }
   }
 
-  async function restoreActiveBuildTask() {
-    const id = localStorage.getItem('container-ops-kit.active-build-task')
-    if (!id) return
-    try {
-      const task = await request('/api/build-tasks/' + id)
-      buildRuntime.task = task
-      buildRuntime.sequences = new Set((task.events || []).map(item => item.sequence))
-      buildRuntime.logs = (task.events || []).filter(item => item.type === 'LOG').map(item => ({
-        time: new Date(item.occurredAt).toLocaleTimeString('zh-CN', {hour12: false}), message: item.message
-      }))
-      buildRuntime.latestMessage = task.error || (task.status === 'SUCCEEDED' ? '构建任务执行成功' : '正在恢复实时日志')
-      state.page = 'build'
-      state.buildTab = task.mode === 'COMPARE' ? 'compare' : 'single'
-      render(false)
-      if (task.status === 'RUNNING' || task.status === 'PENDING') subscribeBuildTask(task.id)
-    } catch {
-      localStorage.removeItem('container-ops-kit.active-build-task')
-    }
+  function restoreActiveBuildTask() {
+    const id = localStorage.getItem(activeBuildTaskKey)
+    if (id) return viewBuildTask(id, true)
   }
 
   function branchPayload(values, prefix) {
@@ -765,22 +834,20 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
     const body = mode === 'compare'
       ? {mode: 'COMPARE', environmentId: environment._apiId, module: values.module, baseline: branchPayload(values, 'baseline'), candidate: branchPayload(values, 'candidate')}
       : {mode: 'SINGLE', environmentId: environment._apiId, module: values.module, baseline: {cbbWebDevBranch: values.cbbWebDevBranch, archDesignBranch: values.archDesignBranch, businessRepositories: businessPayload('single')}, candidate: null}
+    const selection = ++buildRuntime.selection
     buildRuntime.starting = true
-    buildRuntime.logs = []
-    buildRuntime.sequences.clear()
-    buildRuntime.latestMessage = '正在创建构建任务'
-    buildRuntime.eventSource?.close()
     render(false)
     try {
-      buildRuntime.task = await request('/api/build-tasks', {method: 'POST', body: JSON.stringify(body)})
-      localStorage.setItem('container-ops-kit.active-build-task', buildRuntime.task.id)
-      tasks.unshift({_apiId: buildRuntime.task.id, id: 'build-' + buildRuntime.task.id.slice(0, 8), kind: 'build', input: mode === 'compare' ? '双分支对比构建' : '单分支构建', environment: environment.name, status: 'running', statusLabel: '执行中', updated: '刚刚'})
-      subscribeBuildTask(buildRuntime.task.id)
+      const task = await request('/api/build-tasks', {method: 'POST', body: JSON.stringify(body)})
+      tasks.unshift({_apiId: task.id, id: 'build-' + task.id.slice(0, 8), kind: 'build', input: mode === 'compare' ? '双分支对比构建' : '单分支构建', environment: environment.name, status: 'running', statusLabel: '执行中', updated: '刚刚'})
+      if (selection === buildRuntime.selection) {
+        selectBuildTask(task)
+        localStorage.setItem(activeBuildTaskKey, task.id)
+      }
       loadBuildHistory()
       showToast('构建任务已开始')
     } catch (error) {
-      buildRuntime.latestMessage = error.message || '构建任务创建失败'
-      showToast(buildRuntime.latestMessage)
+      showToast(error.message || '构建任务创建失败')
     } finally {
       buildRuntime.starting = false
       render(false)
@@ -788,45 +855,84 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
   }
 
   let buildLiveRenderTimer = null
-  function scheduleBuildLiveRender(immediate = false) {
-    if (immediate && buildLiveRenderTimer) clearTimeout(buildLiveRenderTimer)
-    if (buildLiveRenderTimer && !immediate) return
-    buildLiveRenderTimer = setTimeout(() => {
-      buildLiveRenderTimer = null
-      render(false)
-    }, immediate ? 0 : 120)
+  const buildLogTime = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false})
+
+  function buildLogEntry(item) {
+    return {sequence: item.sequence, time: buildLogTime.format(new Date(item.occurredAt)), message: item.message}
   }
 
-  function subscribeBuildTask(taskId) {
-    const source = new EventSource('/api/build-tasks/' + taskId + '/events')
+  function selectBuildTask(task) {
+    buildRuntime.eventSource?.close()
+    buildRuntime.eventSource = null
+    clearTimeout(buildLiveRenderTimer)
+    buildLiveRenderTimer = null
+    buildRuntime.reconnecting = false
+    buildRuntime.task = task
+    const active = task?.status === 'PENDING' || task?.status === 'RUNNING'
+    const events = task?.events || []
+    const logs = events.filter(item => item.type === 'LOG')
+    buildRuntime.logs = (active ? logs.slice(-1000) : logs).map(buildLogEntry)
+    if (!task) return
+    updateDashboardBuildTask(task.id, task.status)
+    if (!active) {
+      buildRuntime.latestMessage = task.error || (task.status === 'SUCCEEDED' ? '构建任务执行成功' : '构建失败')
+      return
+    }
+    const lastStep = events.findLast(item => item.type === 'TASK' || item.type === 'STEP')
+    buildRuntime.latestMessage = lastStep?.message || '构建任务已创建'
+    subscribeBuildTask(task, events.at(-1)?.sequence ?? 0)
+  }
+
+  function scheduleBuildLiveRender() {
+    if (buildLiveRenderTimer) return
+    buildLiveRenderTimer = setTimeout(() => {
+      buildLiveRenderTimer = null
+      refreshBuildExecution()
+    }, 120)
+  }
+
+  function subscribeBuildTask(task, lastSequence) {
+    const source = new EventSource('/api/build-tasks/' + task.id + '/events')
     buildRuntime.eventSource = source
-    source.onmessage = event => {
-      const item = JSON.parse(event.data)
-      if (buildRuntime.sequences.has(item.sequence)) return
-      buildRuntime.sequences.add(item.sequence)
-      if (buildRuntime.sequences.size > 2000) buildRuntime.sequences.delete(buildRuntime.sequences.values().next().value)
-      buildRuntime.latestMessage = item.message
-      buildRuntime.task.progress = item.progress
-      buildRuntime.task.status = item.taskStatus
-      if (item.type === 'LOG') {
-        buildRuntime.logs.push({time: new Date(item.occurredAt).toLocaleTimeString('zh-CN', {hour12: false}), message: item.message})
-        buildRuntime.logs = buildRuntime.logs.slice(-1000)
-      }
-      updateDashboardBuildTask(taskId, item.taskStatus)
+    const current = () => buildRuntime.eventSource === source && buildRuntime.task === task
+    source.onopen = () => {
+      if (!current() || !buildRuntime.reconnecting) return
+      buildRuntime.reconnecting = false
       scheduleBuildLiveRender()
-      if (item.taskStatus === 'SUCCEEDED' || item.taskStatus === 'FAILED') {
+    }
+    source.onmessage = event => {
+      if (!current()) return
+      const item = JSON.parse(event.data)
+      // A fresh subscription replays the ordered events already in the task snapshot.
+      if (item.sequence <= lastSequence) return
+      lastSequence = item.sequence
+      buildRuntime.reconnecting = false
+      if (item.type === 'LOG') {
+        buildRuntime.logs.push(buildLogEntry(item))
+        if (buildRuntime.logs.length > 1000) buildRuntime.logs.shift()
+      } else if (item.type === 'TASK' || item.type === 'STEP') {
+        buildRuntime.latestMessage = item.message
+        task.progress = item.progress
+        task.status = item.taskStatus
+        updateDashboardBuildTask(task.id, task.status)
+      }
+      scheduleBuildLiveRender()
+      if (task.status === 'SUCCEEDED' || task.status === 'FAILED') {
         source.close()
-        request('/api/build-tasks/' + taskId).then(task => {
-          buildRuntime.task = task
+        request('/api/build-tasks/' + task.id).then(detail => {
+          if (!current()) return
+          selectBuildTask(detail)
           loadBuildHistory()
-          scheduleBuildLiveRender(true)
-          showToast(task.status === 'SUCCEEDED' ? '构建成功' : task.error || '构建失败')
-        }).catch(() => {})
+          if (document.querySelector('[data-build-execution]') || state.platformDomain === 'container' && state.page === 'dashboard') render(false)
+          showToast(detail.status === 'SUCCEEDED' ? '构建成功' : detail.error || '构建失败')
+        }).catch(() => {
+          if (current() && document.querySelector('[data-build-execution]')) render(false)
+        })
       }
     }
     source.onerror = () => {
-      if (buildRuntime.task?.status === 'RUNNING' || buildRuntime.task?.status === 'PENDING') {
-        buildRuntime.latestMessage = '实时日志连接中断，正在重连'
+      if (current() && (task.status === 'RUNNING' || task.status === 'PENDING')) {
+        buildRuntime.reconnecting = true
         scheduleBuildLiveRender()
       }
     }
@@ -1251,12 +1357,8 @@ import {canConvertFailedQuickDeploymentToReview, canDeployReviewedTask, deployme
       return
     }
     if (event.target.id !== 'build-log-search') return
-    const cursor = event.target.selectionStart
     buildRuntime.logQuery = event.target.value
-    render(false)
-    const search = document.querySelector('#build-log-search')
-    search?.focus()
-    search?.setSelectionRange(cursor, cursor)
+    refreshBuildLogs(event.target.closest('[data-build-execution]'), true)
   })
 
   document.addEventListener('click', function (event) {
