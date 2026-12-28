@@ -1144,9 +1144,9 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(r.plan)next.previousPlan=r.plan;
      next.plan={...analysis.summary,baseSha:selected.sha,version,repo:selected.name,hasDesign:true};
      designs.write({...publicAnalysis(analysis.summary),...analysis.detail,seq:r.seq,repo:selected.name,baseSha:selected.sha,version});
-     // A resumed draft may depend on reads made in the earlier turn.
-     // Keep the strict remote-baseline check when that read set is incomplete.
-     const inputs=resumed?[]:reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
+     // Earlier reads or citations lost in an excerpt may be missing from the
+     // approval scope. Require an unchanged remote baseline in either case.
+     const inputs=resumed||analysis.excerpted?[]:reads.scope(bases,analysis.draft.proposal.basis,info.materials,scope);
      store.putRecord(draftDomain,r.seq,{...analysis.draft,scope:inputs,binding:bind(next,sources,info,bases,inputs)});
      stage('方案 V'+version+' 已生成','计划修改 '+next.plan.files.length+' 个文件，等待确认。');
      next.state='待确认';next.message='只读分析完成，等待确认方案';

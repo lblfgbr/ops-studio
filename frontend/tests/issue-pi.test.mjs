@@ -38,6 +38,19 @@ function fixture(t,enabled=true){
  return {w,pi,dialog,get,click,mount,sources,jobs,tick,drain};
 }
 
+test('执行详情按 Unicode 字符校验根因，完整显示 4000 字并拒绝超长事件',t=>{
+ const {get,mount,sources,drain}=fixture(t);
+ mount();
+ const [source]=sources,cause='因'.repeat(3999)+'𠮷';
+ source.open();
+ source.emit(1,'result',cause,{title:'定位结果'});
+ source.emit(2,'result',cause+'超',{title:'超长结果'});
+ drain();
+ const text=get('.iq-pi-thread').textContent;
+ assert.ok(text.includes(cause));
+ assert.doesNotMatch(text,/超/);
+});
+
 test('事件仅追加一次，按连续的工具记录折叠，同一任务刷新后保留展开状态和查看位置',t=>{
  const {w,click,get,mount,sources}=fixture(t);
  mount();

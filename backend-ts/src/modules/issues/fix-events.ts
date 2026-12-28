@@ -19,7 +19,7 @@ export function publicSummary(value:string){
  const text=redactDiagnostic(value);
  if(/\[REDACTED\]|["'](?:edits|before|after)["']\s*:|\b(?:password|access[_-]?token|api[_-]?key|secret|credential|cookie|authorization)\b\s*[:=：]|(?:密码|密钥|口令|令牌)\s*[:=：]|[a-z]:[\\/]|(?:^|\s)\/(?:Users|home|root|private|var|tmp|etc)\//i.test(text))
   return '详情已隐藏，请在方案中核对。';
- return text.slice(0,4000);
+ return text.length<=4000?text:Array.from(text).slice(0,4000).join('');
 }
 
 export function fixEvents(store:TaskStore){
