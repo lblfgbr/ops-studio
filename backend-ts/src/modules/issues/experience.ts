@@ -11,6 +11,7 @@ import {experiencePlanKey,experienceProse,summarizeExperience} from './experienc
 import {experienceMrs} from './experience-source.js';
 import {experienceDomain as domain,freshness} from './experience-recall.js';
 import type {ExperienceInput,ExperienceMr,ExperienceNote,ExperienceSummary} from './experience-types.js';
+import {versionScope} from './experience-versions.js';
 import type {Run} from './fixes.js';
 
 type Call=Awaited<ReturnType<typeof client>>;
@@ -30,10 +31,11 @@ type Entry=Description&{
  archivedPlan?:string;archivedUrls?:string[];
 };
 const note=z.object({kind:z.enum(['正向','负向']),stage:z.enum(['模块识别','类型判断','问题解决']),
- text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean(),allModules:z.boolean().optional()}).strict();
+ text:z.string().trim().max(420),source:z.string().trim().min(1).max(240),take:z.boolean(),
+ allModules:z.boolean().optional(),versionScope:versionScope.optional()}).strict();
 const review=z.object({revision:z.uuid(),action:z.enum(['confirm','skip','edit']),notes:z.array(note).max(20).optional()}).strict();
 const removal=review.pick({revision:true}).extend({index:z.int().nonnegative().optional()});
-const update=note.pick({kind:true,stage:true}).extend({revision:z.uuid(),index:z.int().nonnegative(),
+const update=note.pick({kind:true,stage:true,versionScope:true}).extend({revision:z.uuid(),index:z.int().nonnegative(),
  text:experienceProse(420).refine(value=>evidenceText(value)===value),allModules:z.boolean()});
 const removedDomain='issue-experience-deleted';
 const conflict=()=>Object.assign(Error('单据、合入证据或经验草稿已变化，请刷新后核对。'),{statusCode:409});
@@ -209,7 +211,10 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
    const summary=await (deps.summarize??summarizeExperience)(store,{id,title,ticket,module,type,version,branch,status,solution,corrections,mrs,excludedPlan:e.excludedPlan??''},signal);
    if(signal.aborted||get(id)?.revision!==e.revision)return;
    if(evidence(store,e)!==key){enqueue([id]);return;}
-   e.attempt='';e.summary=summary;e.rev++;publish(e,checked);history(e,'已按本轮合入差异生成草稿 V'+e.rev+'，等待用户确认');
+   // Only a reviewer can widen applicability. A fresh generation never
+   // inherits a previous approval or an applicability hint from the model.
+   e.summary={...summary,notes:summary.notes.map(({versionScope:_,allModules:__,...draft})=>draft)};
+   e.attempt='';e.rev++;publish(e,checked);history(e,'已按本轮合入差异生成草稿 V'+e.rev+'，等待用户确认');
   }catch{
    if(signal.aborted||get(id)?.revision!==e.revision)return;
    e.attempt='failed';tracking(e,'待核实','总结失败，请单独回查本单后重新生成。');history(e,'生成失败，等待人工处理');
@@ -316,7 +321,7 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
  });
  app.patch(path+'/:id',async req=>{
   const params=z.object({id:idSchema}).safeParse(req.params),input=update.safeParse(req.body);
-  if(!params.success||!input.success)throw Object.assign(Error('请核对经验内容、阶段和适用业务，移除敏感信息。'),{statusCode:400});
+  if(!params.success||!input.success)throw Object.assign(Error('请核对经验内容、阶段、适用业务和版本，移除敏感信息。'),{statusCode:400});
   const {id}=params.data,{revision,index,...fields}=input.data;
   function currentNote(){
    const entry=get(id);
@@ -375,7 +380,9 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
  });
  app.post(path+'/:id/review',async req=>{
   const {id}=z.object({id:idSchema}).parse(req.params);
-  const {action,notes,revision}=review.parse(req.body);
+  const input=review.safeParse(req.body);
+  if(!input.success)throw Object.assign(Error('请核对经验内容、适用业务和版本。'),{statusCode:400});
+  const {action,notes,revision}=input.data;
   const initial=get(id);
   if(!initial||!closed(initial)||initial.revision!==revision||busy(id)||!initial.summary||initial.group==='tracking'||
     (action==='edit')===(initial.group==='draft'))throw conflict();
@@ -386,7 +393,16 @@ export function experienceRoutes(app:FastifyInstance,store:TaskStore,deps:Depend
   }
   const e=get(id);
   if(!e||!closed(e)||!e.summary||e.revision!==revision||e.group==='tracking'||action==='confirm'&&(expired(e)||busy(id)))throw conflict();
-  if(action==='confirm'&&notes){e.summary.notes=notes;e.approval=randomUUID();}
+  if(action==='confirm'&&notes){
+   // Older clients send the complete list but omit versionScope. The
+   // revision and source checks above bind each index to the original note.
+   const previous=e.summary.notes;
+   e.summary.notes=notes.map((n,i)=>{
+    const prior=previous[i]?.versionScope;
+    return n.versionScope===undefined&&prior!==undefined?{...n,versionScope:prior}:n;
+   });
+   e.approval=randomUUID();
+  }
   else delete e.approval;
   e.decision=action==='confirm'?'confirmed':action==='skip'?'ignored':'draft';
   publish(e,e.checked);

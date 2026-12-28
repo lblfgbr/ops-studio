@@ -319,6 +319,83 @@ test('建议与人工经验可分别选择适用业务，按原下标提交，�
  assert.equal($('#business').value,'all');
 });
 
+test('逐条设置版本和业务，保存草稿后按原始下标提交，回执和返回核对保留各自范围',async t=>{
+ const data=response({approval:'old',count:1});
+ data.record.findings[0].take=true;
+ data.record.findings[2].take=true;
+ const {$,input,click,calls,card,mock}=await fixture(t,data,{lastStep:true});
+ const first='[data-vrow="0"] [data-vscope]',third='[data-vrow="2"] [data-vscope]',manual='[data-vrow=""] [data-vscope]';
+ assert.equal($('[data-vrow="1"]'),null);
+ assert.deepEqual([...$(third).options].map(o=>o.textContent),['仅问题单版本（27B）','全部版本']);
+ assert.equal($(third).value,'current');
+ input('[data-business="0"]','all');
+ input(third,'all');
+ input(manual,'all');
+ assert.match($('#selection').textContent,/2 条经验 · 其中 1 条适用全部业务 · 其中 1 条适用全部版本/);
+ await click('previous');card(2);await click('edit');
+ input('#draft','先关联采集资料');
+ data.record.findings[2].draft='先关联采集资料';data.record.revision='r2';
+ await click('save');await click('final');
+ assert.equal(calls[1].method,'PUT');
+ assert.deepEqual(calls[1].body.items[2],{draft:'先关联采集资料',take:true});
+ assert.equal($(first).value,'current');
+ assert.equal($(third).value,'all');
+ assert.equal($(manual).value,'all');
+ input('#symptom','查询失败');input('#method','核实系统时间');
+ assert.match($('#selection').textContent,/3 条经验 · 其中 1 条适用全部业务 · 其中 2 条适用全部版本/);
+ await click('finish');await click('no');
+ assert.equal(calls.length,2);
+ mock.error='提交失败';
+ await click('finish');await click('yes');
+ assert.equal($(third).value,'all');
+ mock.error='';data.count=3;
+ await click('finish');await click('yes');
+ assert.deepEqual(calls[3].body,{action:'confirm',revision:'r2',seq:plan.seq,approval:'old',approvalGuard:null,
+  module:'采集',version:'27B',indexes:[0,2],allModuleIndexes:[0],versionScopes:{2:'all'},
+  manual:{symptom:'查询失败',method:'核实系统时间',scope:'',stage:'问题解决',versionScope:'all'}});
+ assert.deepEqual([...$('.receipt').children].map(el=>el.querySelector('small').textContent),[
+  '问题解决 · 补充排查规则 · 全部业务 · 27B','问题解决 · 改善检索 · 仅限采集 · 全部版本','问题解决 · 人工补充 · 仅限采集 · 全部版本'
+ ]);
+ await click('again');
+ assert.equal($(third).value,'all');
+ assert.equal($(manual).value,'all');
+});
+
+test('仅修改版本也提示放弃，未选建议、未填写的人工经验和还原为本单版本的选择均不扩大范围',async t=>{
+ const data=response();
+ data.record.findings[2].take=true;
+ const {$,input,click,calls,action}=await fixture(t,data,{lastStep:true});
+ input('[data-vrow="0"] [data-vscope]','all');
+ await click('close');assert.ok(action('yes'));await click('no');
+ input('#versionScope','all');
+ input('[data-vrow="2"] [data-vscope]','all');
+ assert.match($('#selection').textContent,/1 条经验 · 仅限采集 · 全部版本/);
+ input('[data-vrow="2"] [data-vscope]','current');
+ assert.match($('#selection').textContent,/1 条经验 · 仅限采集 · 27B/);
+ await click('finish');
+ assert.deepEqual(calls[1].body,{action:'confirm',revision:'r1',approval:null,approvalGuard:null,seq:plan.seq,
+  indexes:[2],module:'采集',version:'27B'});
+});
+
+test('人工经验选择全部版本仍须补齐来源版本，跳过不提交范围，返回核对时保留输入',async t=>{
+ const {$,input,click,calls,action,expectInvalid}=await fixture(t,response({record:null,version:''}),{lastStep:true});
+ assert.equal($('#versionScope').options[0].textContent,'仅问题单版本');
+ input('#versionScope','all');
+ await click('close');assert.ok(action('yes'));await click('no');
+ input('#symptom','统计错误');input('#method','核对时区');
+ await expectInvalid('experienceVersion');
+ input('#experienceVersion','MAE V100R027C10');
+ assert.equal($('#versionScope').options[0].textContent,'仅问题单版本（27B）');
+ assert.equal($('#versionScope').value,'all');
+ await click('skip');
+ assert.deepEqual(calls[1].body,{action:'skip',revision:null,seq:''});
+ await click('again');
+ assert.equal($('#versionScope').value,'all');
+ await click('finish');
+ assert.equal(calls[2].body.version,'27B');
+ assert.deepEqual(calls[2].body.manual,{symptom:'统计错误',method:'核对时区',scope:'',stage:'问题解决',versionScope:'all'});
+});
+
 test('只有通用建议时忽略未选项和未使用的模块输入，改为混合录入后要求模块',async t=>{
  const {$,input,click,calls,expectInvalid}=await fixture(t,response({module:''}),{lastStep:true});
  assert.equal($('[data-business="2"]').selectedOptions[0].textContent,'指定模块');

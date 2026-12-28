@@ -39,6 +39,7 @@ import {preserveTrackedExperience} from './experience.js';
 import {preserveReviewedExperience} from './retrospective.js';
 import {screenshotItem,ScreenshotStore} from './screenshot-store.js';
 import {isLocalIssue,issueId} from './issue-id.js';
+import {priorRecognition,rememberRecognition,type Recognition,type RecognizedTicket} from './issue-recognition.js';
 
 const target=z.object({
  id:issueId,repo,branch:branchName
@@ -78,7 +79,7 @@ function logProgress(job:Job){
 }
 export type Run=z.infer<typeof target>&{
  workspaceVersion?:2;osmu?:ReturnType<typeof logProgress>;discussionTurn?:number;compilation?:string;
- suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;
+ suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;recognition?:Recognition;
  repositories?:string[];
  seq:string;state:string;step:number;title:string;note:string;source:string;dir:string;created:string;
  files:string[];sha:string;summary:string;tests:string;message:string;url:string;iid:string;attempt:number;superseded?:boolean;
@@ -109,7 +110,7 @@ const analysisInput=z.object({
  title:z.string(),detail:z.string().default(''),note,
  images:z.object({status:z.string(),notes:z.array(z.string()),items:z.array(screenshotItem).optional()}).optional()
 });
-export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;dependencies?:Dependency[]};
+export type FixInput=Omit<z.input<typeof analysisInput>,'note'>&{context:string;hasScreenshots?:boolean|undefined;occurredAt?:string|undefined;environmentLink?:EnvironmentLink|undefined;moduleName?:string;versionCode?:string;legacyContext?:string;suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;recognition?:Recognition|undefined;dependencies?:Dependency[]};
 type WorkInput=FixInput&{agent?:AgentPreview;materials?:Materials;collection?:LogCollection|undefined;
  acquisition?:ReturnType<ReturnType<typeof analysisRoutes>['acquisition']>;
  selection?:ReturnType<ReturnType<typeof analysisRoutes>['prepare']>};
@@ -250,7 +251,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   }
   const seen=new Set<string>();
   const visible=await Promise.all(runs.map(async r=>{
-   const {discussionTurn,...run}=r;
+   const {discussionTurn,recognition:_,...run}=r;
    const current=!r.superseded&&!seen.has(r.id);
    if(current)seen.add(r.id);
    const build=current&&pending(r)&&r.repo?serviceCommandSnapshot(store,r.repo):undefined;
@@ -474,6 +475,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     ...(info.suggestedBranch?{suggestedBranch:info.suggestedBranch}:{}),
     ...(info.activeVersion===undefined?{}:{activeVersion:info.activeVersion}),
     ...(info.recognitionStamp===undefined?{}:{recognitionStamp:info.recognitionStamp}),
+    ...(info.recognition?{recognition:info.recognition}:{}),
     ...('repositories' in item?{repositories:sources.map(s=>s.name)}:{}),...(review?{review:true}:{}),title:info.title,seq,state:'排队中',step:0,note,source:repairBranch(item),
     workspaceVersion:2,dir:resolve(codeDirectory(root,{id:item.id,seq,workspaceVersion:2}),selected),created:new Date().toISOString(),files:[],sha:'',summary:'',tests:'',message:info.acquisition?'等待采集服务日志':'',url:'',iid:'',attempt:(previous?.attempt??0)+1};
    return {r,sources,info,choice};
@@ -716,9 +718,16 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      const siblings=all().filter(r=>r.id===current.id&&!r.superseded);
      if(current.superseded||siblings[0]?.seq!==current.seq||siblings.some(r=>!removable.has(r.state)))
       throw fail('仅可归档当前问题单最近一次已停止的任务');
-     const ticket=store.getRecord<Record<string,unknown>>('issue-data',current.id);
+     const ticket=store.getRecord<RecognizedTicket&{id:string;handled?:boolean}>('issue-data',current.id);
      if(!ticket||ticket.id!==current.id)throw fail('原问题单不存在，无法移至已处理');
      if(ticket.handled)throw fail('问题单已归档，请刷新后重试');
+     // Keep only the labels before removing this run. Older task inputs
+     // stored the module in materials, without a separate classification.
+     rememberRecognition(ticket,ticket.recognition,current.recognition,priorRecognition(ticket));
+     if(!ticket.recognition?.module){
+      const input=store.getRecord<{materials?:Materials}>(inputDomain,current.seq);
+      rememberRecognition(ticket,{module:input?.materials?.moduleName});
+     }
      store.putRecord('issue-data',current.id,{...ticket,handled:true,ignored:false});
     }
     for(const {r,plan} of plans){

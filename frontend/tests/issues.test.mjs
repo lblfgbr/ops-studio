@@ -554,9 +554,9 @@ test('待处理取开发修改节点与待办编号交集，已忽略优先于�
  const closed={...other,status:'已关闭',closed:true};
  const items=[
   ticket,{...ticket,id:'DTS11111',status:'开发人员修改',statusCode:''},
-  {...other,id:'DTS22222'},{...closed,id:'DTS33333'},
+  {...other,id:'DTS22222'},{...closed,id:'DTS33333',handled:true},{...closed,id:'DTS33334'},
   {...ticket,id:'DTS44444',ignored:true,restoreScope:'mine'},
-  {...closed,id:'DTS55555',ignored:true,restoreScope:'closed'},
+  {...closed,id:'DTS55555',handled:true,ignored:true,restoreScope:'closed'},
   {...other,id:'DTS66666',ignored:true,restoreScope:'none',status:'撤销',cancelled:true},
   {...other,id:'DTS77777',status:'已撤销',cancelled:true},
   {...ticket,id:'DTS88888'}
@@ -611,7 +611,42 @@ test('待处理取开发修改节点与待办编号交集，已忽略优先于�
  assert.equal(d.querySelector('dialog[open],[data-fxpick]:checked'),null);
 });
 
-test('手工待办按 DTS 节点归类，MR 合入不影响归属，验证通过移出待处理，关闭后只读，重新进入开发节点恢复',async t=>{
+test('已处理行、搜索和识别详情按手动修正、归档识别、当前识别逐项展示，未归档不使用归档值',async t=>{
+ const {w,d,click,ticket,assigned,writes}=await page(t,false);
+ const archivedRecognition={module:'历史探测 <img src=x>',category:'功能单'};
+ const done={...ticket,handled:true,closed:true,status:'待验证',statusCode:'',developerFix:false,archivedRecognition};
+ const current={module:{name:'重新匹配'},ai:{category:{result:{分类:'建议单'}}}};
+ assigned.push({...ticket,archivedRecognition},
+  {...done,id:'DTS11111',fixBlocked:'请先识别或手动确认业务模块'},
+  {...done,id:'DTS22222',...current,manual:{module:'人工核对',category:'性能单'}},
+  {...done,id:'DTS33333',...current,archivedRecognition:{module:'部分识别'}},
+  {...done,id:'DTS44444',...current,archivedRecognition:undefined});
+ click('refresh');await pause();
+ const ids=()=>[...d.querySelectorAll('#ixrows [data-row]')].map(row=>row.dataset.row);
+ const search=term=>input(w,d.querySelector('#ixquery'),term);
+ assert.deepEqual(ids(),[ticket.id]);
+ search('历史探测');assert.deepEqual(ids(),[]);
+ search('');click('closed');
+ assert.ok(d.querySelector('#ixcheckall')&&d.querySelector('[data-pick]')&&d.querySelector('#ixbatch[hidden]'));
+ assert.deepEqual([...d.querySelectorAll('#ixrows [data-row]')].map(row=>[row.cells[4].textContent,row.cells[5].textContent]),[
+  [archivedRecognition.module,'功能单'],['人工核对','性能单'],['部分识别','建议单'],['重新匹配','建议单']
+ ]);
+ assert.equal(d.querySelector('#ixrows img'),null);
+ search('人工核对');assert.deepEqual(ids(),['DTS22222']);
+ search('建议单');assert.deepEqual(ids(),['DTS33333','DTS44444']);
+ search('历史探测');assert.deepEqual(ids(),['DTS11111']);
+ search('功能单');assert.deepEqual(ids(),['DTS11111']);
+ d.querySelector('#ixrows .iv-ticket-title').click();
+ d.querySelector('#ixdialog [data-ix=result]').click();
+ const detail=d.querySelector('#ixdialog');
+ assert.match(detail.textContent,/业务模块 · 历史探测 <img src=x>/);
+ assert.match(detail.textContent,/问题类型\s+功能单/);
+ assert.doesNotMatch(detail.textContent,/请先识别或手动确认业务模块/);
+ assert.equal(detail.querySelector('img,[data-ix=work]'),null);
+ assert.deepEqual(writes,[]);
+});
+
+test('手工待办按 DTS 节点归类，MR 合入不影响归属，验证通过移出待处理，关闭后未归档不进已处理，重新进入开发节点恢复',async t=>{
  const {w,d,click,ticket,writes}=await page(t,false);
  Object.assign(ticket,{manualTodoAt:'2026-12-15T11:00:00Z',closed:false});
  const other={...ticket,id:'DTS88888',status:'撤销',statusCode:'',developerFix:false,cancelled:true,title:'撤销单'};
@@ -638,16 +673,14 @@ test('手工待办按 DTS 节点归类，MR 合入不影响归属，验证通过
  Object.assign(ticket,{status:'关闭',closed:true,experience:'待合入'});
  await refresh();
  assert.deepEqual(ids(),[]);
- assert.equal(d.querySelector('#iq-links-list [data-ix=closed] span').textContent,'1');
+ assert.equal(d.querySelector('#iq-links-list [data-ix=closed] span').textContent,'0');
  click('closed');
- assert.deepEqual(ids(),[ticket.id]);
+ assert.deepEqual(ids(),[]);
  assert.equal(w.location.hash,'#/list?scope=closed');
  assert.match(d.querySelector('thead').textContent,/经验状态/);
- assert.equal(d.querySelector('#ixrows .iv-experience').textContent,'核对 MR');
- assert.ok(d.querySelector('#ixcheckall')&&d.querySelector('[data-pick]')&&d.querySelector('#ixbatch[hidden]'));
+ assert.equal(d.querySelector('#ixrows .iv-experience,#ixrows [data-pick]'),null);
+ assert.match(d.querySelector('.ixbar').textContent,/仅显示已在「解决任务」中归档的问题单/);
  assert.equal(d.querySelector('[data-ix=all],[data-ix=target],[data-fx=start],[data-mode=board],#ixbatch [data-ix=reload],#ixbatch [data-ix=ignore]'),null);
- input(w,d.querySelector('#ixquery'),'撤销单');assert.deepEqual(ids(),[]);
- input(w,d.querySelector('#ixquery'),'OTDR');assert.deepEqual(ids(),[ticket.id]);
  Object.assign(ticket,{status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,closed:false,experience:undefined});
  await refresh();
  assert.deepEqual(ids(),[]);
@@ -681,7 +714,7 @@ test('可见的空闲列表仅检查本地版本，回查关闭和重新打开�
  assert.equal(d.querySelector('#ixrows [data-row]'),null);
  assert.equal(select.options.length,1);
  click('closed');
- assert.equal(d.querySelector('#ixrows .iv-experience').textContent,'确认经验');
+ assert.equal(d.querySelector('#ixrows [data-row]'),null);
  Object.assign(ticket,{status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,closed:false,experience:undefined});
  await poll();
  assert.equal(d.querySelector('#ixrows [data-row]'),null);
@@ -690,9 +723,16 @@ test('可见的空闲列表仅检查本地版本，回查关闭和重新打开�
  assert.equal(syncs(),1);
 });
 
-test('直接抓取已关闭单进入已处理，成功结果与失败单号提示同时可见',async t=>{
+test('直接抓取仅归档单进入已处理，未归档的关闭单计入其他状态，成功结果与失败单号提示同时可见',async t=>{
  const {d,click,ticket}=await page(t,true);
  Object.assign(ticket,{status:'已关闭',statusCode:'',developerFix:false,closed:true,experience:'待确认'});
+ click('fetch');
+ assert.match(d.querySelector('#ixdialog').textContent,/解决任务归档后，问题单才会进入已处理。已忽略的单据不会自动恢复。/);
+ d.querySelector('#ixids').value=ticket.id;click('go');await pause();
+ assert.equal(d.querySelector('#iq-links-list [aria-pressed=true]').dataset.ix,'mine');
+ assert.match(d.querySelector('.ixfoot').textContent,/其他状态 1 单/);
+ assert.equal(d.querySelector('#iq-links-list [data-ix=closed] span').textContent,'0');
+ ticket.handled=true;
  click('fetch');d.querySelector('#ixids').value=ticket.id+' DTS99999';click('go');await pause();
  assert.equal(d.querySelector('#iq-links-list [aria-pressed=true]').dataset.ix,'closed');
  assert.equal(d.querySelector('#ixrows [data-row]').dataset.row,ticket.id);
@@ -719,10 +759,11 @@ test('按号抓取区分其他状态与已忽略，重复抓取不会自动恢�
  click('mine');assert.equal(d.querySelector('#ixrows [data-row]'),null);
 });
 
-test('混合抓取成功后列表读取失败，按响应区分开发、已关闭与已忽略，其他节点和撤销单不进待处理且不重发抓取',async t=>{
+test('混合抓取成功后列表读取失败，按响应区分开发、归档、已关闭与已忽略，其他节点和撤销单不进待处理且不重发抓取',async t=>{
  const {w,d,click,ticket}=await page(t,true,undefined,pausedSso,failedSync);
  const other={...ticket,statusCode:'',developerFix:false};
  const items=[ticket,{...other,id:'DTS22222',status:'关闭',closed:true},{...other,id:'DTS33333',status:'撤销',cancelled:true},
+  {...other,id:'DTS66666',status:'撤销',cancelled:true,closed:true,handled:true},
   {...other,id:'DTS44444',status:'待验证'},{...ticket,id:'DTS55555',ignored:true,restoreScope:'mine'}];
  const fetch=w.fetch;
  let posts=0;
@@ -741,8 +782,10 @@ test('混合抓取成功后列表读取失败，按响应区分开发、已关�
  assert.equal(ssoNotice(d),null);
  assert.match(d.querySelector('.ixfoot').textContent,/待处理 1 单/);
  assert.match(d.querySelector('.ixfoot').textContent,/已忽略 1 单/);
- assert.match(d.querySelector('.ixfoot').textContent,/其他状态/);
- click('closed');assert.deepEqual(ids(),['DTS22222']);
+ assert.match(d.querySelector('.ixfoot').textContent,/已处理 1 单/);
+ assert.match(d.querySelector('.ixfoot').textContent,/撤销或作废 1 单/);
+ assert.match(d.querySelector('.ixfoot').textContent,/其他状态 2 单/);
+ click('closed');assert.deepEqual(ids(),['DTS66666']);
  click('ignored');assert.deepEqual(ids(),['DTS55555']);
  assert.equal(posts,1);
 });
@@ -838,7 +881,7 @@ test('本地刷新保留 DTS 错误，记录与任务均无变更时明确提示
 
 test('按当前选择批量忽略，已处理单支持单独忽略，每次只提交一次并刷新，逐单恢复按最新状态归类',async t=>{
  const {d,w,click,ticket,assigned,writes}=await page(t,false);
- const closed={...ticket,id:'DTS33333',status:'已关闭',statusCode:'',closed:true,developerFix:false};
+ const closed={...ticket,id:'DTS33333',status:'已关闭',statusCode:'',closed:true,handled:true,developerFix:false};
  assigned.push({...ticket,id:'DTS11111'},{...ticket,id:'DTS22222'},closed,{...ticket,id:'DTS44444'});
  click('refresh');await pause();
  const original=w.fetch,requests=[];
@@ -848,7 +891,7 @@ test('按当前选择批量忽略，已处理单支持单独忽略，每次只�
    requests.push([url,options.method,body]);
    for(const item of assigned.filter(t=>body.ids.includes(t.id))){
     item.ignored=body.ignored;
-    item.restoreScope=body.ignored?(item.closed?'closed':'mine'):undefined;
+    item.restoreScope=body.ignored?(item.handled?'closed':'mine'):undefined;
    }
    return {ok:true,json:async()=>body};
   }
@@ -877,15 +920,16 @@ test('按当前选择批量忽略，已处理单支持单独忽略，每次只�
  click('ignored');assert.deepEqual(ids(),['DTS22222']);
  Object.assign(assigned[1],{status:'已关闭',statusCode:'',developerFix:false,closed:true});
  await change('[data-row=DTS22222] [data-ix=restore]',['DTS22222'],false);
- click('closed');assert.deepEqual(ids(),['DTS22222','DTS33333']);
+ assert.match(d.querySelector('.ixfoot').textContent,/已恢复 DTS22222 · 暂不列入/);
+ click('closed');assert.deepEqual(ids(),['DTS33333']);
  assert.deepEqual(writes,[]);
 });
 
 async function closedIssues(t){
  const ctx=await page(t,false),{w,d,ticket,assigned,click}=ctx;
  const items=['DTS11111','DTS22222','DTS33333'].map((id,i)=>({...ticket,id,
-  status:'已关闭',closed:true,developerFix:false,statusCode:'',title:i<2?'筛选 <img src=x> '+i:'保留'}));
- assigned.push(...items,{...ticket,id:'DTS44444'},{...items[0],id:'DTS55555',ignored:true});
+  status:'已关闭',closed:true,handled:true,developerFix:false,statusCode:'',title:i<2?'筛选 <img src=x> '+i:'保留'}));
+ assigned.push(...items,{...ticket,id:'DTS44444'},{...items[0],id:'DTS55555',ignored:true},{...items[0],id:'DTS66666',handled:false});
  const requests=[],fetch=w.fetch;
  const ids=()=>[...d.querySelectorAll('#ixrows [data-row]')].map(row=>row.dataset.row);
  const mock={};

@@ -139,6 +139,45 @@ test('归档后原单进入已处理，DTS 节点未关闭也能单删，历史�
  await old.check(false);
 });
 
+test('归档仅保存当前任务的识别摘要，重新同步仍保留，人工修正逐项优先',async t=>{
+ const {app,store,seed,ticket,sync}=await fixture(t);
+ const old=await seed('失败'),current=await seed();
+ const labels={module:'故障助手',category:'功能单'};
+ store.putRecord('issue-fix',old.seq,{...old.run,recognition:{module:'其他模块',category:'同步单'}});
+ store.putRecord('issue-fix',current.seq,{...current.run,recognition:labels});
+ const list=async()=>(await app.inject('/api/issues')).json().items[0];
+ assert.equal((await list()).archivedRecognition,undefined);
+ assert.equal((await app.inject(base)).json().runs[0].recognition,undefined);
+ assert.equal((await current.finish()).statusCode,200);
+ await current.check(true);
+ assert.deepEqual((await list()).archivedRecognition,labels);
+ ticket.briefDesc='同步后标题';
+ await sync();
+ const refreshed=await list();
+ assert.equal(refreshed.title,'同步后标题');
+ assert.deepEqual(refreshed.archivedRecognition,labels);
+ assert.equal(refreshed.recognition,undefined);
+ assert.equal(refreshed.module.name,'');
+ assert.equal(refreshed.ai.category,undefined);
+ assert.ok(refreshed.fixBlocked);
+ const correction=(module:string,category:string)=>app.inject({method:'PUT',url:'/api/issues/'+id+'/correction',payload:{raw:'',module,category}});
+ assert.equal((await correction('告警模块','')).statusCode,200);
+ assert.deepEqual((await list()).archivedRecognition,{...labels,module:'告警模块'});
+ assert.equal((await correction('告警模块','性能单')).statusCode,200);
+ assert.deepEqual((await list()).archivedRecognition,{module:'告警模块',category:'性能单'});
+});
+
+test('旧任务归档从资料快照补全模块，保留已有问题类型，不将分析资料带回问题单',async t=>{
+ const {app,store,seed}=await fixture(t);
+ const {seq,finish}=await seed();
+ store.putRecord('issue-data',id,{...store.getRecord<object>('issue-data',id),recognition:{category:'易用性'}});
+ store.putRecord('issue-fix-input',seq,{materials:{moduleName:'光路检测',knowledge:[{excerpt:'未公开资料'}]}});
+ assert.equal((await finish()).statusCode,200);
+ const response=await app.inject('/api/issues');
+ assert.deepEqual(response.json().items[0].archivedRecognition,{module:'光路检测',category:'易用性'});
+ assert.doesNotMatch(response.body,/未公开资料/);
+});
+
 async function confirmLesson({app,store,post}:Awaited<ReturnType<typeof fixture>>,seq:string){
  const library='/api/issues/experience/retrospectives',module='故障诊断',version='27B',stage='问题解决';
  const manual={stage,symptom:'诊断查询超时',method:'对照服务日志核实请求标识',scope:'多次查询时'};
@@ -167,6 +206,7 @@ async function confirmLesson({app,store,post}:Awaited<ReturnType<typeof fixture>
 for(const automatic of [false,true])test((automatic?'自动清理已合入任务':'手动归档')+'后，已确认的任务复盘经验仍可查看、编辑和召回',async t=>{
  if(automatic)t.mock.timers.enable({apis:['setInterval']});
  const ctx=await fixture(t),current=await ctx.seed(automatic?'已合入':'待确认');
+ ctx.store.putRecord('issue-fix',current.seq,{...current.run,recognition:{module:'故障诊断',category:'性能单'}});
  const {read,recall,edit,text}=await confirmLesson(ctx,current.seq);
  const original=await read();
  if(automatic){
@@ -177,6 +217,8 @@ for(const automatic of [false,true])test((automatic?'自动清理已合入任务
   assert.equal(result.statusCode,200,result.body);
  }
  await current.check(true);
+ const item=(await ctx.app.inject('/api/issues')).json().items[0];
+ assert.deepEqual(item.archivedRecognition,automatic?undefined:{module:'故障诊断',category:'性能单'});
  const entry=await read();
  assert.deepEqual(entry,original);
  assert.deepEqual((await ctx.app.inject('/api/issues/experience/decisions')).json().items,[{id,decision:'confirmed'}]);

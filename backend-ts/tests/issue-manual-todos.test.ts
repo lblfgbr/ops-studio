@@ -13,9 +13,17 @@ const manual='DTS10001',assigned='DTS10002',missing='DTS10003',api='/api/issues'
 const response=(result:unknown)=>({content:[{text:JSON.stringify({status:'success',result})}]});
 const ticket=(id:string,status='开发人员实施修改',code='')=>({dtsBizNo:id,...status?{dtsStatusName:status}:{},...code?{dtsStatus:code}:{},briefDesc:'故障诊断',updateAt:'same'});
 const todo=z.object({ids:z.array(z.string()),at:z.string(),account:z.string(),synced:z.boolean().optional()});
-const items=z.array(z.object({id:z.string(),status:z.string(),closed:z.boolean(),cancelled:z.boolean(),developerFix:z.boolean(),ignored:z.boolean(),restoreScope:z.enum(['mine','closed','none']).optional(),manualTodoAt:z.string().optional()}));
+const items=z.array(z.object({id:z.string(),status:z.string(),closed:z.boolean(),cancelled:z.boolean(),developerFix:z.boolean(),handled:z.boolean().optional(),ignored:z.boolean(),restoreScope:z.enum(['mine','closed','none']).optional(),manualTodoAt:z.string().optional()}));
 const list=z.object({todos:todo.nullable(),items});
 const fetched=z.object({items,errors:z.array(z.object({id:z.string()}))});
+
+function markArchived(store:TaskStore,...ids:string[]){
+ for(const id of ids){
+  const ticket=store.getRecord<object>('issue-data',id);
+  assert.ok(ticket);
+  store.putRecord('issue-data',id,{...ticket,handled:true});
+ }
+}
 
 async function fixture(t:TestContext,inMemory=false){
  const directory=inMemory?undefined:await mkdtemp(join(tmpdir(),'ops-issue-todos-'));
@@ -118,6 +126,8 @@ test('已处理单删仅清除本地单据、校正和手动复盘经验，保�
  store.putRecord('issue-retrospective',manual,{id:manual});
  store.putRecord('issue-retrospective-experience',manual,{id:manual});
  const remove=()=>app.inject({method:'DELETE',url:api+'/'+manual+'?scope=closed'});
+ assert.equal((await remove()).statusCode,409,'仅 DTS 关闭不属于已处理');
+ markArchived(store,manual);
  const result=await remove();
  assert.equal(result.statusCode,200,result.body);
  assert.deepEqual(result.json(),{id:manual});
@@ -139,10 +149,12 @@ test('已处理批删仅移除勾选单及其跟踪记录，重复单号去重�
  source.tickets.set(assigned,ticket(assigned,'已关闭'));
  source.tickets.set(other,ticket(other,'已关闭'));
  await service.fetch([manual,assigned,other]);
+ markArchived(service.store,manual,assigned);
  const before=await service.read(),connections=source.connections;
  assert.equal(before.items.length,3);
  assert.ok(before.items.every(item=>item.closed));
  const remove=(ids:string[])=>service.post('/remove?scope=closed',{ids});
+ assert.equal((await remove([manual,other,assigned])).statusCode,409);
  assert.equal((await remove([manual,missing,assigned])).statusCode,404);
  assert.deepEqual(await service.read(),before);
  const result=await remove([assigned,manual,assigned]);
@@ -154,7 +166,7 @@ test('已处理批删仅移除勾选单及其跟踪记录，重复单号去重�
  assert.equal(source.connections,connections);
 });
 
-test('已处理单据在确认期间重新打开、被忽略或有未结束的解决任务时，单删和批删均返回 409，整批不变',async t=>{
+test('单据未归档、被忽略或有未结束的解决任务时，单删和批删均返回 409，整批不变',async t=>{
  const {service,source,ignore}=await fixture(t,true);
  for(const id of [manual,assigned])source.tickets.set(id,ticket(id,'已关闭'));
  await service.fetch([manual,assigned]);
@@ -167,12 +179,11 @@ test('已处理单据在确认期间重新打开、被忽略或有未结束的�
   assert.deepEqual(await service.read(),before,reason);
   assert.equal(source.connections,connections);
  };
- source.tickets.set(assigned,ticket(assigned));
- await service.fetch([assigned],true);
- await protect('重新打开');
- source.tickets.set(assigned,ticket(assigned,'已关闭'));
- await service.fetch([assigned],true);
+ markArchived(service.store,manual);
+ await protect('DTS 已关闭但未归档');
+ markArchived(service.store,assigned);
  await ignore([assigned],true);
+ assert.equal((await service.read()).items.find(t=>t.id===assigned)?.restoreScope,'closed');
  await protect('已忽略');
  await ignore([assigned],false);
  const run={seq:'aaaaaaaaaaaa',id:assigned,repo:'Demo',branch:'main',created:new Date().toISOString()};
@@ -214,7 +225,7 @@ test('待处理仅保留开发人员修改节点，其他状态不改变原有�
  }
 });
 
-test('按号抓取已关闭单直接归档；不在个人待办时，后台回查也能更新待处理归属',async t=>{
+test('按号抓取已关闭单保留只读状态但不归档，后台回查仍能更新待处理归属',async t=>{
  const {source,service}=await fixture(t);
  source.tickets.set(manual,ticket(manual,'已关闭'));
  assert.equal((await service.fetch([manual])).items[0]?.closed,true);
@@ -225,6 +236,7 @@ test('按号抓取已关闭单直接归档；不在个人待办时，后台回�
   await tick();
   const view=await service.read();
   assert.equal(view.items[0]?.closed,status==='已关闭');
+  assert.ok(!view.items[0]?.handled);
   assert.deepEqual(view.todos?.ids,status==='开发人员实施修改'?[manual]:[]);
  }
 });
@@ -292,7 +304,7 @@ test('批量忽略仅影响本地待处理，重启、同步及按号重抓保�
  f.source.tickets.set(manual,ticket(manual,'已关闭'));
  const closed=(await f.service.fetch([manual],true)).items[0]!;
  assert.ok(closed.closed&&closed.ignored&&!closed.developerFix);
- assert.equal(closed.restoreScope,'closed');
+ assert.equal(closed.restoreScope,'none');
  await f.ignore(ids,false);
  const restored=await f.service.read();
  assert.deepEqual(restored.todos?.ids,[assigned]);

@@ -1603,6 +1603,26 @@ test('只读分析初次未命中时 Pi 可按新线索连续检索，调整复�
  assert.ok(!publicData.includes(token)&&!JSON.stringify(saved).includes(token));
 });
 
+test('跨版本经验进入问题解决提示，范围撤回后禁止再调整或审批原方案',async t=>{
+ const {begin,store,post,documents,prompts,state}=await knowledgeFixture(t,async()=>{});
+ const id=documents[0]!;
+ const publish=(versionScope:'current'|'all')=>store.putRecord('issue-experience',id,{
+  id,title:'修正默认值',status:'已关闭',module:'故障助手',version:'26A',revision:'v1',group:'confirmed',checked:Date.now(),
+  summary:{notes:[{stage:'问题解决',kind:'正向',take:true,text:'默认值要核对初始化时机',versionScope}]}
+ });
+ publish('all');
+ const first=await begin(),path='/'+first.seq;
+ assert.match(prompts[0]!,/注明来源版本.*核对版本差异.*不得直接套用/);
+ assert.match(prompts[0]!,/来源版本 26A.*默认值要核对初始化时机/);
+ publish('current');
+ for(const [action,payload] of [['revise',{note:'继续核对'}],['approve',{}]] as const){
+  const response=await post(path+'/'+action,{version:1,...payload});
+  assert.equal(response.statusCode,409,response.body);
+  assert.match(response.body,/撤回/);
+ }
+ assert.deepEqual([state.analyses,state.tests,state.uploads],[1,0,0]);
+});
+
 test('知识中心停用或经验均已撤回时 Pi 不提供检索工具',async t=>{
  const {app,begin,post,store,documents,state}=await knowledgeFixture(t,async()=>assert.fail('不应提供检索工具'));
  const enable=(knowledge:boolean)=>app.inject({method:'PUT',url:'/api/issues/analysis',payload:{repository:true,knowledge,logs:false}});

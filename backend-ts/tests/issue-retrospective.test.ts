@@ -27,7 +27,7 @@ const edit=(record:Review,take=true,draft='报告超时时，先排除多轮查�
  revision:record.revision,items:[{take,draft},{take:false,draft:pending.draft}]
 });
 
-function fixture(t:TestContext){
+function fixture(t:TestContext,findings=[finding,pending]){
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
@@ -44,7 +44,7 @@ function fixture(t:TestContext){
  retrospectiveRoutes(app,store,{
   describe:key=>key===id&&store.getRecord('issue-data',id)?current:undefined,
   mrs:async()=>{calls.remote++;calls.started?.();await calls.wait;return [remote];},
-  draft:async(_store,input,_mrs,_signal,manual='')=>{calls.input=input;calls.manual=manual;return {solution,findings:[finding,pending]};},
+  draft:async(_store,input,_mrs,_signal,manual='')=>{calls.input=input;calls.manual=manual;return {solution,findings};},
   replay:async(_store,input,lessons)=>{calls.blinded=input;calls.lessons=lessons;return '独立回答';}
  });
  const get=(selected?:string)=>app.inject(api+(selected===undefined?'':'?seq='+selected));
@@ -269,6 +269,57 @@ test('全业务补录可省略未知模块，改为指定模块时再补齐，�
  assert.equal(general.json().item.notes[0].scope,'仅限当前版本');
  assert.equal(general.json().item.module,moduleName);
  assert.deepEqual(store.getRecord('issue-data',id),original);
+});
+
+test('复盘按原建议序号分别选择问题单版本或全部版本，人工补充单独设置，编辑保留范围并可重置',async t=>{
+ const {post,finish,list,patch,get,store,original}=fixture(t,[pending,finding,{...finding,scope:'仅限当前版本'}]);
+ const record:Review=(await post(payload)).json().record;
+ const result=await finish(record.revision,{indexes:[2,1],allModuleIndexes:[1],versionScopes:{1:'current',2:'all'},
+  manual:{...manual,versionScope:'all',scope:''}});
+ assert.equal(result.statusCode,200,result.body);
+ const entry:LibraryEntry=(await list()).json().items[0];
+ assert.equal(entry.version,version);
+ assert.deepEqual(entry.notes.map(n=>n.versionScope),['all','current','all']);
+ assert.deepEqual(entry.notes.map(n=>n.scope),['无额外条件',finding.scope,'无额外条件']);
+ assert.deepEqual(entry.notes.map(n=>!!n.allModules),[false,true,false]);
+ assert.deepEqual((await get()).json().record,record);
+ const edited=await patch(entry.revision,{allModules:true,scope:'仅限当前模块和版本'});
+ assert.equal(edited.statusCode,200,edited.body);
+ const {item}=edited.json<{item:LibraryEntry}>();
+ assert.equal(item.notes[0]?.versionScope,'all');
+ assert.equal(item.notes[0]?.scope,'无额外条件');
+ assert.deepEqual(item.notes.slice(1),entry.notes.slice(1));
+ const reset=await patch(item.revision,{index:2,versionScope:'current',scope:'无额外条件'});
+ assert.equal(reset.statusCode,200,reset.body);
+ assert.equal(reset.json().item.notes[2].versionScope,'current');
+ assert.equal(reset.json().item.notes[2].scope,'仅限当前模块和版本');
+ const changed=await patch(reset.json().item.revision,{index:1,versionScope:'all',scope:'同一环境'});
+ assert.equal(changed.statusCode,200,changed.body);
+ assert.equal(changed.json().item.notes[1].versionScope,'all');
+ assert.equal(changed.json().item.notes[1].scope,'同一环境');
+ assert.deepEqual(changed.json().item,(await list()).json().items[0]);
+ assert.deepEqual(store.getRecord('issue-data',id),original);
+});
+
+test('复盘拒绝为未采纳建议设置版本范围，确认、补充和编辑均拒绝版本数组',async t=>{
+ const {post,finish,list,patch,calls}=fixture(t);
+ const record:Review=(await post(payload)).json().record;
+ for(const versionScopes of [null,[],['all'],{1:'all'},{5:'current'},{'-1':'all'},{'00':'all'},{'0.0':'all'},{bad:'all'}])
+  assert.equal((await finish(record.revision,{versionScopes})).statusCode,400);
+ const invalid=[null,{},true,'27B','ALL','',[],['27B'],['27A','27B'],['all']];
+ for(const versionScope of invalid){
+  assert.equal((await finish(record.revision,{versionScopes:{0:versionScope}})).statusCode,400);
+  assert.equal((await finish(record.revision,{indexes:[],manual:{...manual,versionScope}})).statusCode,400);
+ }
+ assert.equal(calls.remote,1);
+ assert.deepEqual((await list()).json().items,[]);
+ const response=await finish(record.revision,{indexes:[],manual:{...manual,versionScope:'all'}});
+ assert.equal(response.statusCode,200,response.body);
+ const entry:LibraryEntry=(await list()).json().items[0];
+ assert.equal(entry.notes[0]?.versionScope,'all');
+ assert.equal(entry.notes[0]?.scope,manual.scope);
+ for(const versionScope of invalid)assert.equal((await patch(entry.revision,{versionScope})).statusCode,400);
+ assert.deepEqual((await list()).json().items,[entry]);
 });
 
 test('逐条核对全业务下标，编辑只更新所选经验且独立于新的复盘草稿',async t=>{

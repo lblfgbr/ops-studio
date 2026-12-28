@@ -20,7 +20,7 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
  const ticket:Description={id,title:'网元查询',ticket:'缓存未刷新',module:'故障助手',type:'功能单',version:'27B',branch:'master',
   status:initial,code:'',solution:'',corrections:[],working:false};
  const source={ticket,online:true,codehub:true,mrs:[change()],refuse:false,calls:0,inputs:new Array<ExperienceInput>(),
-  pause:Promise.resolve(),mrPause:Promise.resolve(),beforeMr:()=>{},known:new Array<string>()};
+  pause:Promise.resolve(),mrPause:Promise.resolve(),beforeMr:()=>{},known:new Array<string>(),notes:[positive,negative]};
  if(legacy)store.putRecord(experienceDomain,id,{...ticket,summary:{notes:[{...positive,text:'旧版过早确认'}]},decision:'confirmed',
   checked:Date.now(),label:'已确认',group:'confirmed',attempt:'',cycle:1,revision:crypto.randomUUID(),rev:1,
   history:[],mrs:[change()],seen:[],excluded:[],key:'legacy',previous:[],developed:true,advanced:true});
@@ -31,7 +31,7 @@ function setup(t:TestContext,initial='开发人员实施修改',legacy=false){
   summarize:async(_store,input)=>{
    source.inputs.push(input);await source.pause;
    if(source.refuse)throw Error('internal-secret');
-   return {solution:'校验缓存',adoption:'部分采纳',compare:[],notes:[positive,negative]};
+   return {solution:'校验缓存',adoption:'部分采纳',compare:[],notes:source.notes};
   }
  });
  t.after(async()=>{await app.close();store.close();});
@@ -257,6 +257,56 @@ test('编辑单条 DTS 经验仅按已收录序号更新，保留来源和同单
  const saved=store.getRecord<Row>(experienceDomain,id)!;
  store.putRecord(experienceDomain,id,{...saved,checked:Date.now()-30*60_000});
  assert.equal((await patch(saved)).statusCode,409);
+});
+
+test('DTS 逐条确认适用版本，老客户端编辑保留范围，重新生成草稿只适用问题单版本',async t=>{
+ const {app,source,sync,review,idle,patch}=setup(t);
+ source.notes=[{...positive,versionScope:'all',allModules:true},negative];
+ const draft=await sync('已关闭');
+ assert.deepEqual(draft.notes,[positive,negative]);
+ const extra={...positive,source:'用户补充'};
+ const selected:ExperienceNote[]=[{...positive,versionScope:'all'},negative,{...extra,versionScope:'all'}];
+ const confirmed=await review(draft,'confirm',selected);
+ assert.equal(confirmed.statusCode,200,confirmed.body);
+ const approved=await idle();
+ assert.deepEqual(approved.notes,selected);
+ assert.deepEqual((await app.inject(api+'?confirmed=1')).json().items[0].notes,selected);
+ assert.equal((await review(approved,'edit')).statusCode,200);
+ assert.equal((await review(await idle(),'confirm',[positive,negative,extra])).statusCode,200);
+ const restored=await sync();
+ assert.deepEqual(restored.notes,selected);
+ const edited=await patch(restored);
+ assert.equal(edited.statusCode,200,edited.body);
+ const {item}=edited.json<{item:Row}>();
+ assert.equal(item.notes[0]?.versionScope,'all');
+ assert.equal(item.notes[0]?.allModules,true);
+ const reset=await patch(item,{versionScope:'current'});
+ assert.equal(reset.statusCode,200,reset.body);
+ assert.equal(reset.json().item.notes[0].versionScope,'current');
+ assert.equal(reset.json().item.notes[2].versionScope,'all');
+ source.mrs=[change(2)];
+ const next=await sync();
+ assert.equal(next.group,'draft');
+ assert.equal(next.previous[2]?.versionScope,'all');
+ assert.deepEqual(next.notes,[positive,negative]);
+});
+
+test('DTS 确认和编辑仅接受问题单版本或全部版本，拒绝版本数组且不回查 MR',async t=>{
+ const {source,sync,review,post,patch,idle}=setup(t);
+ const draft=await sync('已关闭');
+ const invalid=[null,{},true,'27B','ALL','',[],['27B'],['27A','27B'],['all']];
+ const before=source.calls;
+ for(const versionScope of invalid){
+  const response=await post('/'+id+'/review',{action:'confirm',revision:draft.revision,notes:[{...positive,versionScope}]});
+  assert.equal(response.statusCode,400,response.body);
+ }
+ assert.equal(source.calls,before);
+ assert.equal((await review(draft,'confirm',[{...positive,versionScope:'current'}])).statusCode,200);
+ const row=await idle();
+ assert.equal(row.notes[0]?.versionScope,'current');
+ for(const versionScope of invalid)assert.equal((await patch(row,{versionScope})).statusCode,400);
+ assert.equal(source.calls,before+1);
+ assert.equal((await idle()).revision,row.revision);
 });
 
 test('编辑 DTS 条目会重新核验合入证据，并发修改、删除和合入变化不会被迟到的结果覆盖',async t=>{

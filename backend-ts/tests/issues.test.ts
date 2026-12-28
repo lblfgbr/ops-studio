@@ -11,6 +11,7 @@ import {FileLogs} from '../src/infrastructure/file-logs.js';
 import {Models} from '../src/modules/models/models.js';
 import {TaskStore} from '../src/platform/store.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
+import {libraryDomain,reviewSource} from '../src/modules/issues/retrospective-record.js';
 import {compile,identify,version} from '../src/modules/issues/rules.js';
 
 function gate(){
@@ -96,6 +97,8 @@ test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',as
   assert.equal(res.json().items[0].job.stage,'queued');
   const [finished]=await settled(app);
   assert.equal(finished.module.name,'故障助手');
+  assert.partialDeepStrictEqual(store.getRecord('issue-data',id),{recognition:{module:'故障助手'}});
+  assert.equal(finished.archivedRecognition,undefined);
   assert.equal(finished.information.详情截图.状态,'未评估');
   assert.match(finished.information.详情截图.说明,/含有截图/);
   assert.equal(res.json().errors.length,1);
@@ -254,6 +257,10 @@ test('唯一强词也调用模型，仅使用规则与单据证据，分类独�
   assert.match(result.json().items[0].fixBlocked,/等待/);
   const [ready]=await settled(app);
   assert.equal(ready.module.name,'光路检测');
+  const recognition={module:'光路检测',category:'功能单'};
+  assert.partialDeepStrictEqual(store.getRecord('issue-data',id),{recognition});
+  assert.equal(ready.recognition,undefined);
+  assert.equal(ready.archivedRecognition,undefined);
   assert.equal(ready.fixBlocked,'');
   assert.equal(requests.length,4);
   assert.doesNotMatch(requests[2]!,/知识末尾|ssh:|example.org|signed/);
@@ -276,6 +283,7 @@ test('唯一强词也调用模型，仅使用规则与单据证据，分类独�
   const changed=(await app.inject('/api/issues')).json();
   assert.notEqual(changed.recognitionStamp,unchanged.recognitionStamp);
   assert.equal(changed.items[0].ai.business,undefined);
+  assert.equal(changed.items[0].archivedRecognition,undefined);
   assert.deepEqual(changed.items[0].ai.category,ready.ai.category);
   assert.ok(changed.items[0].review);
   reviseDocument(sample);
@@ -284,10 +292,20 @@ test('唯一强词也调用模型，仅使用规则与单据证据，分类独�
   const [item]=await settled(app);
   assert.equal(requests.length,6);
   assert.match(item.ai.category.error,/格式/);
+  assert.partialDeepStrictEqual(store.getRecord('issue-data',id),{recognition});
   assert.equal(item.review,true);
   const run=await post('runs',{items:[{id,repo:'Demo',branch:'main'}]});
   assert.equal(run.statusCode,409);
   assert.match(run.body,/分类/);
+  store.putRecord('issue-data',id,{...store.getRecord<object>('issue-data',id),handled:true});
+  await app.inject({method:'PUT',url:'/api/issues/settings',payload:{enabled:false,text:false,mrs:false}});
+  const refetched=await post('fetch',{ids:[id]});
+  const archived=refetched.json().items[0];
+  assert.deepEqual(archived.archivedRecognition,recognition);
+  assert.equal(archived.module.name,'');
+  assert.equal(archived.ai.category,undefined);
+  assert.ok(archived.fixBlocked);
+  assert.deepEqual((await app.inject('/api/issues')).json().items[0].archivedRecognition,recognition);
   assert.equal(store.records('issue-fix').length,0);
   assert.equal(item.module.name,'光路检测');
  }finally{globalThis.fetch=original;await app.close();store.close();}
@@ -641,6 +659,41 @@ test('内嵌截图只交给视觉模型，按单号读取原图并保留识别�
   assert.deepEqual(noImage.ai.images.items,[]);
   assert.equal(vision.length,3);
  }finally{await app.close();store.close();}
+});
+
+test('旧归档仅从本单识别记录和已有结构化依据恢复标签，保留复盘签名且不复用失效模型',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:');
+ t.after(async()=>{await app.close();store.close();});
+ const fixture={b:'',c:'',title:'故障诊断',detail:'',feature:'',comments:'',projects:[],updated:'',status:'已关闭',statusCode:''};
+ const ai={business:{signature:'旧配置',result:{业务:'故障助手'}},category:{signature:'旧配置',result:{分类:'性能单'}}};
+ const seed=(id:string,fields:object={})=>store.putRecord('issue-data',id,{...fixture,id,handled:true,...fields});
+ seed('DTS11111',{ai});
+ seed('DTS22222',{ai,handled:false});
+ seed('DTS33333',{ai:{business:{result:{业务:'无法确定'}},category:{result:{分类:'未知类型'}}}});
+ seed('DTS44444');
+ seed('DTS55555');
+ const source=reviewSource(store,'DTS11111');
+ store.putRecord(libraryDomain,'DTS11111',{id:'DTS11111',source,module:'另一个模块',notes:[]});
+ store.putRecord('issue-experience','DTS33333',{id:'DTS33333',status:'已关闭',code:'',module:'光路检测',type:'同步单'});
+ store.putRecord(libraryDomain,'DTS44444',{id:'DTS44444',source:reviewSource(store,'DTS44444'),module:'告警服务',notes:[]});
+ store.putRecord(libraryDomain,'DTS55555',{id:'DTS55555',source:'已失效',module:'失效模块',notes:[]});
+ issueRoutes(app,store,async()=>assert.fail('恢复历史标签不访问 DTS'));
+ const rows=(await app.inject('/api/issues')).json().items;
+ const item=(id:string)=>rows.find((row:{id:string})=>row.id===id);
+ assert.deepEqual(item('DTS11111').archivedRecognition,{module:'故障助手',category:'性能单'});
+ assert.equal(item('DTS22222').archivedRecognition,undefined);
+ assert.deepEqual(item('DTS33333').archivedRecognition,{module:'光路检测',category:'同步单'});
+ assert.deepEqual(item('DTS44444').archivedRecognition,{module:'告警服务'});
+ assert.equal(item('DTS55555').archivedRecognition,undefined);
+ for(const row of rows){
+  assert.equal(row.module.name,'');
+  assert.equal(row.ai.category,undefined);
+  assert.equal(row.recognition,undefined);
+  assert.ok(row.fixBlocked);
+ }
+ assert.equal(reviewSource(store,'DTS11111'),source);
+ assert.partialDeepStrictEqual(store.getRecord('issue-data','DTS11111'),{ai,recognition:{module:'故障助手',category:'性能单'}});
+ assert.deepEqual(store.getRecord('issue-data','DTS22222'),{...fixture,id:'DTS22222',handled:false,ai});
 });
 
 test('Agent 默认模型兼容旧识别记录，保留问题单内容和签名输入',async t=>{

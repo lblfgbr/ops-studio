@@ -27,7 +27,7 @@ async function setup(t,closed=false){
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  const items=['DTS12345','DTS12346'].map(id=>({id,title:'智能诊断超时',status:'开发人员实施修改',statusCode:'DTS009',developerFix:true,ignored:false,updated:'2026-12-12T12:10:22Z',
   ai:{business:{at:'2026-12-12T12:11:36Z'}},version:{code:'27B',branch:'master'},module:{name:'故障助手'},warnings:[],projects:[]}));
- if(closed)Object.assign(items[0],{status:'已关闭',statusCode:'',developerFix:false,closed:true,experience:'待确认'});
+ if(closed)Object.assign(items[0],{status:'已关闭',statusCode:'',developerFix:false,closed:true,handled:true,experience:'待确认'});
  const runs=[{id:items[1].id,state:'分析中',seq:'new',created:'2026-12-12T12:30:30Z'},
   {id:items[0].id,state:'失败',seq:'prior',created:'2026-12-12T12:23:00Z',
    diagnostic:{at:'2026-12-12T12:23:32Z',stage:'只读分析',reason:'失败 <img src=x>'}}];
@@ -114,7 +114,7 @@ test('已处理的行菜单可忽略单据，问题单行和解决记录指向�
  const url='/knowledge.html#experience?id=DTS12345';
  assert.equal($('#iq-links-list [aria-pressed=true]').dataset.ix,'closed');
  assert.equal($('#ixrows .iv-experience').getAttribute('href'),url);
- assert.equal($('#ixrows .iv-experience').textContent,'确认经验');
+ assert.equal($('#ixrows .iv-experience').textContent,'查看经验');
  trigger.click();
  assert.equal(menu.querySelector('[data-ix=ignore]').dataset.id,'DTS12345');
  assert.equal(menu.querySelector('[data-ix=remove]').dataset.id,'DTS12345');

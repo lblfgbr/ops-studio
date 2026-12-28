@@ -50,7 +50,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  const get=key=>dialog.querySelector('#'+key);
  const control=key=>dialog.querySelector('[data-act="'+key+'"]');
  const api='/api/issues/'+encodeURIComponent(ticket.id)+'/retrospective';
- const manual={symptom:'',method:'',boundary:'',stage:'问题解决',business:'module'};
+ const manual={symptom:'',method:'',boundary:'',stage:'问题解决',business:'module',versionScope:'current'};
  let state,record,task=seq,rows=[],index=0,proof=false,mode='',timer,busy=false,sourceForm,initial;
  const available=()=>state?.stale?[]:rows.filter(f=>!f.pending);
  const selected=()=>available().filter(f=>f.take);
@@ -64,18 +64,25 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  const businessName=(business,module)=>business==='all'?'全部业务':module?'仅限'+module:'指定模块';
  const businessOptions=note=>`<option value="module">${safe(businessName('module',knownModule()))}</option>
     <option value="all" ${note.business==='all'?'selected':''}>全部业务</option>`;
- function businessScope(){
+ const versionField=(note,i)=>`<div data-vrow="${note===manual?'':rows.indexOf(note)}"><label>适用版本
+    <select data-vscope ${note===manual?'id="versionScope"':'aria-label="第 '+(i+1)+' 条建议的适用版本"'}>
+     <option value="current">仅问题单版本</option><option value="all" ${note.versionScope==='all'?'selected':''}>全部版本</option>
+    </select></label></div>`;
+ function experienceScope(){
   const chosen=selected();
   // The manual form is required only when no suggestions are selected.
   if(customStarted()||!chosen.length)chosen.push(manual);
   const count=chosen.filter(n=>n.business==='all').length,all=count===chosen.length;
   const module=knownModule()||(all?state.savedScope?.module||'':scopeForm.experienceModule.trim());
   const label=count&&!all?'其中 '+count+' 条适用全部业务':businessName(all?'all':'module',module);
-  return {all,module,label};
+  const versions=chosen.filter(n=>n.versionScope==='all').length;
+  const versionLabel=versions===chosen.length?'全部版本':versions?'其中 '+versions+' 条适用全部版本':'';
+  return {all,module,label,versionLabel};
  }
  const scopeForm={experienceModule:'',experienceVersion:''};
  const scopeChanged=()=>state&&(
   manual.business==='all'||rows.some(f=>f.take&&f.business==='all')||
+  manual.versionScope==='all'||rows.some(f=>f.versionScope==='all')||
   !knownModule()&&scopeForm.experienceModule!==(state.savedScope?.module||'')||
   !state.version&&scopeForm.experienceVersion!==(state.savedScope?.version||''));
  const versionCode=()=>state.version||localVersion(scopeForm.experienceVersion).code;
@@ -353,14 +360,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
       <select id="stage"><option>问题解决</option><option>模块识别</option><option>类型判断</option></select></div>
      <div><label for="business">适用业务</label>
       <select id="business">${businessOptions(manual)}</select></div>
-    </div>`;
+    </div>${versionField(manual)}`;
   const scopeFields=`<div class="scopeFields">
      <h3>录入信息</h3>
      ${needsScope?'<p class="tip">补充的信息仅用于本次录入，不修改原问题单。</p>':''}
      <label for="experienceModule">业务模块</label>
      <input id="experienceModule" maxlength="120" ${knownModule()?'readonly':'required'} placeholder="仅指定模块时填写" aria-describedby="experienceModuleError">
      <div class="invalid" role="alert" id="experienceModuleError"></div>
-     <label for="experienceVersion">适用版本</label>
+     <label for="experienceVersion">问题单版本</label>
      <input id="experienceVersion" maxlength="160" ${state.version?'readonly':'required'} placeholder="例如 27B 或 MAE V100R027C10" aria-describedby="experienceVersionError">
      <div class="invalid" role="alert" id="experienceVersionError"></div>
      <div class="tip" id="versionHint"></div>
@@ -379,7 +386,8 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
      ${choices.map((f,i)=>`<div class="pick">
        <label><input type="checkbox" data-choose="${rows.indexOf(f)}" ${f.take?'checked':''}><span><b>${safe(f.headline)}</b><small>${safe(f.kind)} · ${safe(f.stage)}</small></span></label>
        <p>${safe(f.draft)}</p><div class="tip">${safe(f.scope)}</div>
-       <label class="business">适用业务<select data-business="${rows.indexOf(f)}" aria-label="第 ${i+1} 条建议的适用业务">${businessOptions(f)}</select></label></div>`).join('')}
+       <label class="business">适用业务<select data-business="${rows.indexOf(f)}" aria-label="第 ${i+1} 条建议的适用业务">${businessOptions(f)}</select></label>
+       ${versionField(f,i)}</div>`).join('')}
      <div class="between extras">${button('previous',record?'返回复盘，编辑建议':'提供修复材料，进行 AI 复盘','spark','link')}
       ${direct||needsScope?'':'<span class="tip">'+safe(moduleName())+' · '+safe(versionName())+'</span>'}</div>
     </div>
@@ -403,7 +411,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
     <span class="tip" id="selection" aria-live="polite"></span>
     <div class="actions">${button('skip','暂不录入','','quiet')}${button('finish','确认录入','check','btn primary')}</div>
    </div>
-  </section><p class="hint">经验默认仅限指定模块。选择全部业务后，同版本的其他模块也可在对应阶段参考这条经验。暂不录入后仍可从解决记录进入。</p>`;
+  </section><p class="hint">经验默认仅限指定模块和问题单版本。每条经验可分别选择全部业务或全部版本，不改变原问题单。暂不录入后仍可从解决记录进入。</p>`;
   for(const key of Object.keys(manual))get(key).value=manual[key];
   if(direct||needsScope){
    get('experienceModule').value=knownModule()||scopeForm.experienceModule;
@@ -411,7 +419,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   }
   refreshCount();
  }
- function inputProblem(code,scope=businessScope()){
+ function inputProblem(code,scope=experienceScope()){
   if(!knownModule()&&!scope.all){
    const name=scope.module;
    if(!name||name==='无法确定')return ['experienceModule','请填写业务模块。'];
@@ -440,7 +448,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   return false;
  }
  function refreshCount(){
-  const n=selected().length,has=customStarted(),code=versionCode(),scope=businessScope(),invalid=inputProblem(code,scope);
+  const n=selected().length,has=customStarted(),code=versionCode(),scope=experienceScope(),invalid=inputProblem(code,scope);
   const count=n+Number(has&&!invalid);
   const moduleField=get('experienceModule');
   if(moduleField&&!knownModule()){
@@ -452,19 +460,23 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    el.removeAttribute('aria-invalid');get(el.id+'Error').textContent='';
   }
   if(get('versionHint'))get('versionHint').textContent=!state.version&&code?'将按 '+code+' 录入':'';
+  const current='仅问题单版本'+(code?'（'+code+'）':'');
+  for(const option of dialog.querySelectorAll('[data-vscope] option[value=current]')){
+   if(option.textContent!==current)option.textContent=current;
+  }
   const useTitle=control('useTitle');
   if(useTitle)useTitle.hidden=!!manual.symptom.trim();
   const none=!has&&!n&&available().length>0;
   get('selection').textContent=none?'请勾选建议或手动填写经验。':invalid?invalid[1]:
-   '将录入 '+count+' 条经验 · '+scope.label+' · '+code;
+   '将录入 '+count+' 条经验 · '+scope.label+' · '+(scope.versionLabel||code);
   control('finish').disabled=none;
   control('finish').innerHTML=icon('check')+'确认录入'+(count&&!invalid?'（'+count+' 条）':'');
  }
- function receipt({module,indexes,manual:extra}){
+ function receipt({module,version,indexes,manual:extra}){
   const notes=indexes.map(i=>rows[i]);
   if(extra)notes.push({...manual,kind:'人工补充',draft:extra.symptom+' · '+extra.method,scope:extra.scope});
   return `<div class="receipt">${notes.map(n=>`<div>
-    <small>${safe(n.stage)} · ${safe(n.kind)} · ${safe(businessName(n.business,module))}</small>
+    <small>${safe(n.stage)} · ${safe(n.kind)} · ${safe(businessName(n.business,module))} · ${n.versionScope==='all'?'全部版本':safe(version)}</small>
     <div>${safe(n.draft)}</div>
     ${n.scope?`<small>适用条件　${safe(n.scope)}</small>`:''}
    </div>`).join('')}</div>`;
@@ -475,12 +487,15 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    if(control('finish').disabled)return;
    const indexes=selected().map(f=>rows.indexOf(f));
    const allModuleIndexes=indexes.filter(i=>rows[i].business==='all');
+   const allVersionIndexes=indexes.filter(i=>rows[i].versionScope==='all');
    Object.assign(payload,{approval:state.approval??null,approvalGuard:state.approvalGuard??null,
-    module:businessScope().module,version:versionCode(),indexes});
+    module:experienceScope().module,version:versionCode(),indexes});
    if(allModuleIndexes.length)payload.allModuleIndexes=allModuleIndexes;
+   if(allVersionIndexes.length)payload.versionScopes=Object.fromEntries(allVersionIndexes.map(i=>[i,'all']));
    if(customStarted()){
     payload.manual={symptom:compact(manual.symptom),method:compact(manual.method),scope:compact(manual.boundary),stage:manual.stage};
     if(manual.business==='all')payload.manual.allModules=true;
+    if(manual.versionScope==='all')payload.manual.versionScope='all';
    }
   }
   const data=await request('/finish','POST',payload,skip?'正在保存选择…':'正在核实并录入经验…');
@@ -488,7 +503,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   state=data;screen('complete');
   get('content').innerHTML=`<section class="panel complete"><span class="bigcheck">${icon('check')}</span>
    <h2>${skip?'本次暂不录入':'已确认录入 '+safe(data.count)+' 条经验'}</h2>
-   <p>${skip?(data.approval?'原有经验保持不变。':'本次任务已结束，未向知识中心写入任何内容。'):'同类问题可在 '+safe(payload.version)+' 的对应阶段参考以下经验。可在问题单经验中查看、编辑或删除。'}</p>
+   <p>${skip?(data.approval?'原有经验保持不变。':'本次任务已结束，未向知识中心写入任何内容。'):'同类问题可按以下业务、版本和阶段参考经验。可在问题单经验中查看、编辑或删除。'}</p>
    ${skip?'':receipt(payload)}
    <div class="actions">${button('again','返回核对')}${onLibrary?button('library','查看问题单经验','book','btn primary'):''}</div>
   </section>`;
@@ -502,6 +517,12 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   }
   if(el.dataset.business!==undefined){
    rows[Number(el.dataset.business)].business=el.value;
+   refreshCount();return;
+  }
+  if(el.dataset.vscope!==undefined){
+   const row=el.closest('[data-vrow]').dataset.vrow;
+   const note=row===''?manual:rows[Number(row)];
+   note.versionScope=el.value;
    refreshCount();return;
   }
   if(Object.hasOwn(scopeForm,el.id)){scopeForm[el.id]=el.value;refreshCount();return;}
