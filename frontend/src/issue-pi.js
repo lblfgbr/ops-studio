@@ -15,7 +15,8 @@ function readEvent(data){
  let row;
  try{row=typeof data==='string'?JSON.parse(data):data}catch{return}
  if(!Number.isSafeInteger(row?.sequence)||row.sequence<1||!['stage','tool','text','result','error'].includes(row.kind)||
-  typeof row.title!=='string'||row.title.length>120||typeof row.body!=='string'||row.body.length>4000||
+  typeof row.title!=='string'||row.title.length>120||typeof row.body!=='string'||row.body.length>8000||
+  row.body.length>4000&&Array.from(row.body).length>4000||
   typeof row.time!=='string'||!Number.isFinite(Date.parse(row.time))||
   row.tool!==undefined&&(typeof row.tool!=='string'||row.tool.length>32)||
   row.version!==undefined&&(!Number.isSafeInteger(row.version)||row.version<1))return;

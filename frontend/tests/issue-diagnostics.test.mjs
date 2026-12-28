@@ -36,8 +36,11 @@ test('诊断卡使用真实测试统计、阶段、时间和应用版本，预�
  assert.equal(doc.querySelector('details').open,false);
 });
 
-test('只读方案按格式、模型长度和分段原因给出建议，兼容旧任务的 JSON 错误',t=>{
+test('只读方案区分字段超限、格式、模型长度和分段原因，兼容旧任务',t=>{
  for(const [reason,advice] of [
+  ['Agent 修正格式后仍字段 cause 超过 600 字上限。','cause 只写根因和触发条件'],
+  ['Agent 修正格式后仍字段 cause 超过 4000 字上限，字段 solution 超过 4000 字上限。','精简超长字段'],
+  ['Agent 修正格式后仍字段 solution 超过 4000 字上限，字段 risks 超过 600 字上限。','修复方案放入 solution'],
   ['Agent 重新生成后仍未返回完整的 JSON 对象，请检查模型的结构化输出和输出长度限制','检查 Agent 的结构化输出和结束原因'],
   ['Agent 修正格式后仍未返回完整的 JSON 对象，内容在结束前中断。','检查 Agent 的结构化输出和结束原因'],
   ['Agent 回复达到模型输出长度上限，未采用不完整的方案。','提高模型的最大输出 Token'],

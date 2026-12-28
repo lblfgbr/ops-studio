@@ -18,9 +18,10 @@ import {planOutput,strictJson} from './fix-plan-output.js';
 
 export type Execute=(args:string[],label:string,cwd?:string,input?:string,knowledge?:PiKnowledgeEnv)=>Promise<string>;
 type ReviewContext=string|(()=>string);
-const solutionLimit=4000;
+const explanationLimit=4000;
+const explanation=z.string().trim().min(1).max(explanationLimit);
 const patch=z.object({
- cause:z.string().trim().min(1).max(600),solution:z.string().trim().min(1).max(solutionLimit),
+ cause:explanation,solution:explanation,
  evidence:z.array(z.string().trim().min(1).max(400)).max(12).optional(),
  basis:z.array(z.string().min(1).max(384)).max(120).optional(),
  risks:z.string().trim().min(1).max(600).optional(),validation:z.string().trim().min(1).max(600).optional(),
@@ -63,10 +64,10 @@ async function emptyPlan(dir:string,plan:z.infer<typeof candidate>,repositories?
   'Agent 未定位到可应用的修改（edits 为空），未提供具体原因';
  return new AnalysisError(message,candidates);
 }
-function solutionExcerpt(text:string){
- const suffix='…（方案说明过长，已节选，请核对后再确认）';
+function explanationExcerpt(field:'cause'|'solution',text:string){
+ const suffix='…（'+(field==='cause'?'根因':'方案')+'说明过长，已节选，请核对后再确认）';
  // Match the schema's Unicode code point limit, including the marker.
- return Array.from(text.trim()).slice(0,solutionLimit-Array.from(suffix).length).join('').trimEnd()+suffix;
+ return Array.from(text.trim()).slice(0,explanationLimit-Array.from(suffix).length).join('').trimEnd()+suffix;
 }
 async function parsePlan(dir:string,output:ReturnType<typeof planOutput>,repositories?:string[],allowExcerpt=false){
  if(output.format==='ambiguous')throw new FixError('Agent 返回的 JSON 格式存在歧义，请检查重复字段或未完成的助手消息');
@@ -80,10 +81,11 @@ async function parsePlan(dir:string,output:ReturnType<typeof planOutput>,reposit
  const repo=repositories&&plan?selectRepository(plan,repositories):'';
  let parsed=patch.safeParse(plan);
  let excerpted=false;
- if(allowExcerpt&&!parsed.success&&parsed.error.issues.length===1&&typeof plan?.solution==='string'){
+ if(allowExcerpt&&plan&&!parsed.success&&parsed.error.issues.length===1){
   const [issue]=parsed.error.issues;
-  if(issue?.code==='too_big'&&issue.path.length===1&&issue.path[0]==='solution'){
-   parsed=patch.safeParse({...plan,solution:solutionExcerpt(plan.solution)});
+  const field=issue?.path[0];
+  if(issue?.code==='too_big'&&issue.path.length===1&&(field==='cause'||field==='solution')&&typeof plan[field]==='string'){
+   parsed=patch.safeParse({...plan,[field]:explanationExcerpt(field,plan[field])});
    excerpted=true;
   }
  }
@@ -148,7 +150,7 @@ function piRequest(source:ReviewContext,mode:'edit'|'review'|'discuss',repositor
   searchHints(context),
   context,
   ...(discuss?['回复只能二选一。讨论、澄清或无法给出可验证的单仓修改时严格返回 {"answer":"中文答复"}，仅此一个字段，1 至 4000 字。禁止输出源码、原始日志、补丁、内部推理和敏感信息。生成完整方案时不得包含 answer。']:[]),
-  '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。'+(discuss?'完整方案中，':'')+'cause 为 1 至 600 字。solution 为 1 至 '+solutionLimit+' 字，建议在 600 字内简明说明修改方案。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。'+(discuss?'':'无法定位时返回空 edits。'),
+  '最终只返回一个合法 JSON 对象，禁止输出凭据、Markdown 或 diff。'+(discuss?'完整方案中，':'')+'cause 为 1 至 '+explanationLimit+' 字。solution 为 1 至 '+explanationLimit+' 字。cause 只写直接根因和触发条件，solution 概括修改及目的，两项建议各在 600 字内。edits 最多 40 项，代码中的换行与双引号按 JSON 转义。'+(discuss?'':'无法定位时返回空 edits。'),
   ...(review?['先给开发人员审阅可验证的方案。evidence 为最多 12 条可核对的依据，每条不超过 400 字，不含源码。risks 写明影响范围、假设和风险；validation 说明验证计划，两项各不超过 600 字。不编造日志、行号、测量值或已执行的测试。'+(discuss?'':'证据不足时不要猜测，返回空 edits。')]:[]),
   ...(review?designInstructions:[]),
   ...(mode==='review'?[segmentHint]:[]),
@@ -256,7 +258,7 @@ async function requestPlan(dir:string,run:Execute,source:ReviewContext,review=fa
   '保留 cause、solution、edits（path、before、after）、repository 及可选说明。仅修正转义、标点和包裹文字。缺失实质内容时只返回 {"formatError":"incomplete"}。',
   JSON.stringify({待修正的回复:output.text}),
   '只返回一个合法的 JSON 对象。'
- ].join('\n'):prompt()+'\n上次输出'+first+'。请核对上述问题，solution 只概括修改和目的，尽量控制在 600 字内，代码放入 edits 并保留完整替换内容。逐项检查字段后仅返回完整 JSON。';
+ ].join('\n'):prompt()+'\n上次输出'+first+'。请核对上述问题，精简超长字段。cause 只写直接根因和触发条件，定位依据放入 evidence，solution 只概括修改和目的，代码放入 edits 并保留完整替换内容。逐项检查字段后仅返回完整 JSON。';
  const retry=await run(formatOnly?[...piBase,'--no-tools']:args,'Agent 修正返回格式 · '+first,dir,correction,formatOnly?undefined:knowledge);
  if(inbox?.received())return {discussion:retry};
  const fixed=planOutput(retry);
@@ -519,7 +521,7 @@ async function preview(dir:string,run:Execute,plan:Pick<PlanReply,'proposal'|'de
   (prompt,attempt,index)=>run(piRequest('','review').args,'Agent 自动纠正第 '+index+' 处修改 · 第 '+attempt+' 次',dir,prompt),inbox?.pending);
  const {change,locations,signature,files,proposal,escaped}=result;
  return {
-  attempts,escaped,
+  attempts,escaped,excerpted:!!excerpted,
   automatic:!manual&&!attempts&&!escaped&&!excerpted&&proposal.edits.every(e=>e.after.length>0)&&legacyAutomatic(files,change.suites),
   summary:{
    cause:proposal.cause,solution:proposal.solution,files:change.paths,

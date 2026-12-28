@@ -92,6 +92,7 @@ function taskAdvice(step,hint,reason){
  if(step===1&&reason.startsWith('Agent ')){
   if(reason.startsWith('Agent 回复达到模型输出长度上限'))return '缩小本次修改范围，或提高模型的最大输出 Token 后重新分析。';
   if(reason.startsWith('Agent 分段方案'))return '核对单仓修改范围和文件清单，必要时按文件拆分任务后重新分析。';
+  if(/字段 (?:cause|solution) 超过 \d+ 字上限/.test(reason))return '在补充要求中请 Agent 按提示的上限精简超长字段。cause 只写根因和触发条件，定位依据放入 evidence，修复方案放入 solution，然后重新分析。';
   if(/未返回完整的 JSON|JSON 格式|修正格式后仍|重新生成后仍/.test(reason))return '检查 Agent 的结构化输出和结束原因，确认能返回完整 JSON 后重新分析。';
  }
  if(step===4)return '先在 CodeHub 按修复分支或 MR 编号核对上传和关联状态。核对前请勿重复推送或创建 MR。';
