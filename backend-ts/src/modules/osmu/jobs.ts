@@ -10,6 +10,8 @@ import type {EnvironmentService} from '../environment/environment.js';
 import {checkedRunDirectory, createRunDirectory} from '../issues/fix-workspace.js';
 import {issueId} from '../issues/issue-id.js';
 import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode, type SelectionCounts} from './browser.js';
+import {bundleLogs} from './bundle.js';
+import {productName,productList} from './product-name.js';
 import {inspectArchive} from './summary.js';
 
 const domain='osmu-job';
@@ -23,12 +25,19 @@ export const osmuInputSchema=z.object({
 
 export type Job={
   id:string; environmentId:number; environment:string; start:string; end:string; createdAt:string;
+  product?:string;products?:string[];productError?:string;
   status:'queued'|'running'|'finished'|'interrupted';
-  items:{service:string; state:'queued'|'running'|'authorization'|'skipped'|'failed'|'downloaded'; message:string; summary?:string; size?:number}[];
+  items:{service:string; state:'queued'|'running'|'authorization'|'skipped'|'failed'|'downloaded'; message:string; summary?:string; size?:number; downloadable?:boolean}[];
 };
 const runOwner=z.object({id:issueId,seq:z.string().regex(/^[a-f0-9]{12}$/),workspaceVersion:z.literal(2)});
+const selection=z.object({seq:runOwner.shape.seq,product:productName}).strict();
 export type RunOwner=z.infer<typeof runOwner>;
-type Stored={job:Job; scope:string|undefined;owner?:RunOwner};
+type Stored={job:Job; scope:string|undefined;owner?:RunOwner;
+  // 原包仍按数字序号保存。按产品、服务排列，客户端仍按服务序号下载。
+  products?:string[];filenames?:Record<number,string>;startedAt?:string;finishedAt?:string;
+  steps?:Record<number,string[]>;
+};
+type ProductWaiter={owner:RunOwner;accept:(job:Job)=>void;cancel:()=>void};
 type Pending={record:Stored;url:string;username:string;current:(()=>boolean)|undefined;resolve:()=>void};
 const maxConcurrent=2;
 type ArchiveResult='archive_saved'|'archive_download_only'|'archive_empty'|'archive_failed';
@@ -60,6 +69,65 @@ function archive(directory:string,job:Job,index:number) {
   const path=filePath(directory,job,index), info=archiveInfo(path);
   if(!info.size)throw unavailable();
   return {path,info};
+}
+
+function serviceFiles({job,products}:Stored,index:number) {
+  const count=job.items.length/(products?.length||1);
+  if(!Number.isInteger(count)||index<0||!Number.isInteger(index)||index>=count)throw unavailable();
+  return (products?.length?products:[undefined]).map((product,n)=>{
+    const slot=n*count+index;
+    return {product,slot,item:job.items[slot]!};
+  });
+}
+
+// 选定产品的服务索引和下载索引必须映射到同一批原包，不能从其它产品补齐缺失服务。
+function selectedOffset({job,products}:Stored){
+  if(!products?.length||!job.product||!job.products?.includes(job.product)||job.productError)throw unavailable();
+  const index=products.indexOf(job.product),count=job.items.length/products.length;
+  if(index<0||!Number.isInteger(count))throw unavailable();
+  return index*count;
+}
+
+// 不合并不同产品的摘要。问题单在选定产品之前只展示按服务汇总的进度。
+function publicJob(record:Stored):Job {
+  const {job,products,scope}=record;
+  if(!products?.length)return job;
+  if(scope!==undefined&&job.product){
+    const offset=selectedOffset(record);
+    return {...job,items:job.items.slice(offset,offset+job.items.length/products.length)};
+  }
+  const items=job.items.slice(0,job.items.length/products.length).map((first,index)=>{
+    const files=serviceFiles(record,index),service=first.service;
+    const pending=files.find(f=>['running','authorization'].includes(f.item.state))??files.find(f=>f.item.state==='queued');
+    if(pending)return {service,state:pending.item.state,message:pending.product+' · '+pending.item.message};
+    const downloaded=files.filter(f=>f.item.state==='downloaded');
+    const failed=files.filter(f=>f.item.state==='failed');
+    if(!downloaded.length){
+      const result=failed[0]??files[0]!;
+      return {service,state:result.item.state,message:result.product+' · '+result.item.message};
+    }
+    const hint=scope===undefined&&downloaded.length>1?'，下载后按产品分目录查看':'';
+    const message=downloaded.map(f=>f.product).join('、')+' · '+downloaded.length+' 个原包'+hint+
+      (failed.length?'；采集失败 '+failed.map(f=>f.product).join('、'):'');
+    return {service,state:'downloaded' as const,message,size:downloaded.reduce((n,f)=>n+f.item.size!,0),
+      ...(scope!==undefined?{downloadable:false}:{}),
+      ...(scope===undefined&&files.length===1&&first.summary?{summary:first.summary}:{})};
+  });
+  return {...job,items};
+}
+
+function downloadFile(directory:string,job:Job,slot:number){
+  const {path,info}=archive(directory,job,slot);
+  if(info.size!==job.items[slot]?.size||info.size>maxArchiveBytes)throw unavailable();
+  return async()=>{
+    if(filePath(directory,job,slot)!==path)throw unavailable();
+    const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try{
+      const current=await handle.stat();
+      if(current.dev!==info.dev||current.ino!==info.ino||current.nlink!==1||current.size!==info.size||current.ctimeMs!==info.ctimeMs)throw unavailable();
+      return handle.createReadStream();
+    }catch{await handle.close();throw unavailable();}
+  };
 }
 
 function archives(base:string,job:Job) {
@@ -147,6 +215,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   const save=(record:Stored)=>store.putRecord(domain,record.job.id,record,record.job.createdAt);
   const records=()=>store.records<Stored>(domain);
   const waiting:Pending[]=[],active=new Map<Promise<void>,AbortController>();
+  const choosing=new Map<string,ProductWaiter>();
   const completions=new Map<string,Promise<void>>();
   let closing=false,issuesRefreshing=false;
   const moving=new Map<string,{owner:RunOwner;execution:Promise<void>}>();
@@ -190,12 +259,21 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   }
 
   function finish(record:Stored,interrupted:boolean) {
+    if(record.startedAt)record.finishedAt=new Date().toISOString();
     record.job.status=interrupted?'interrupted':'finished';
     for(const item of record.job.items){
       if(['queued','running','authorization'].includes(item.state)){
         item.state='failed';
         item.message=interrupted?'采集中断，请人工重新发起':'未完成采集，请检查管理面和浏览器';
       }
+    }
+    const {products,job}=record;
+    if(record.scope!==undefined&&products?.length&&!interrupted&&!job.productError){
+      // 全批检查完成后，按实际下载结果取并集。无摘要但可核对的原包也是候选。
+      const count=job.items.length/products.length;
+      const saved=products.filter((_,n)=>job.items.slice(n*count,(n+1)*count).some(item=>item.state==='downloaded'));
+      if(saved.length)job.products=saved;
+      if(saved.length===1)job.product=saved[0]!;
     }
     save(record);
     diagnostic(record,'采集任务',interrupted?'job_interrupted':'job_finished');
@@ -221,13 +299,46 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       }
       return;
     }
-    const path=(index:number)=>filePath(directory,job,index);
+    const startedAt=new Date().toISOString(),services=job.items.map(item=>item.service);
+    const steps:Record<number,string[]>={};
+    const path=(index:number,filename?:string)=>{
+      const target=filePath(directory,job,index);
+      if(filename&&/^log_\d{14}(?:\.\d{1,6})?\.zip$/i.test(filename))(record.filenames??={})[index]=filename;
+      return target;
+    };
+    function rejectProduct(message:string){
+      job.productError=message;
+      for(const item of job.items){item.state='failed';item.message=message;}
+      save(record);
+      return [];
+    }
     signal.throwIfAborted();
     let checks=Promise.resolve();
     // The issue scope binds its summary to the analysis, independently of how the browser runs.
-    const options:Parameters<Collector>[0]={...credentials,unattended:true,signal,path,start:job.start,end:job.end,services:job.items.map(item=>item.service),
+    const options:Parameters<Collector>[0]={...credentials,unattended:true,signal,path,start:job.start,end:job.end,services,
+      products(names){
+        if(!productList.safeParse(names).success||names.some(name=>name===credentials.password||name===credentials.username))
+          return rejectProduct('无法安全核对产品，请检查管理面产品列表');
+        record.products=names;
+        record.startedAt=startedAt;
+        // Keep a separate slot even for services absent from the current product.
+        for(let n=1;n<names.length;n++){
+          for(const service of services)job.items.push({service,state:'queued',message:'等待采集'});
+        }
+        save(record);
+        return names.length?names:[undefined];
+      },
       diagnose(index,stage,code,counts){
-        if(!signal.aborted)diagnostic(record,stage,code,index,counts);
+        if(!signal.aborted){
+          if(code==='product_mismatch'||stage==='核对产品'&&code!=='start'&&code!=='success')
+            job.productError='无法核对 OSMU 产品，请检查管理面后重新采集';
+          // 仅下载固定步骤和诊断码，不包含调用参数、管理面文本或原始日志。
+          if(record.scope===undefined&&job.items[index]&&code!=='history_poll'&&code!=='history_progress'){
+            const lines=steps[index]??=[];
+            if(lines.length<64)lines.push(new Date().toISOString()+' '+stage+' '+code);
+          }
+          diagnostic(record,stage,code,index,counts);
+        }
       },
       update(index,state,message){
         const item=job.items[index];
@@ -261,6 +372,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     try{await collector(options);}
     catch{if(!signal.aborted)diagnostic(record,'采集任务','collector_failed');}
     await checks;
+    if(record.products&&record.scope===undefined)record.steps=steps;
   }
 
   // 排队期间只保留原管理面和账号用于核对，执行时再读取密码和问题单范围。
@@ -327,12 +439,34 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
       throw error(404,'采集任务不存在');
     return record;
   }
-  const read=(id:string,...scopes:string[])=>stored(id,...scopes).job;
+  const read=(id:string,...scopes:string[])=>publicJob(stored(id,...scopes));
   async function wait(id:string,signal:AbortSignal){
     signal.throwIfAborted();
     const completion=completions.get(id);
     if(completion)await waitFor(completion,signal);
     return read(id);
+  }
+  // 只有已经归档到解决任务的采集才能进入等待。此时浏览器名额已释放。
+  async function waitForProduct(id:string,owner:RunOwner,signal:AbortSignal):Promise<Job>{
+    signal.throwIfAborted();
+    if(closing)throw error(503,'采集服务正在关闭');
+    const record=stored(id),{job,owner:bound}=record;
+    if(!bound||!sameOwner(bound,owner)||record.scope===undefined||job.status!=='finished')
+      throw error(409,'采集结果与解决任务不匹配');
+    if(job.product||!job.products||job.products.length<2||job.productError)return publicJob(record);
+    ensureFinished(job);
+    return new Promise<Job>((resolve,reject)=>{
+      function clear(){
+        choosing.delete(id);
+        signal.removeEventListener('abort',cancel);
+      }
+      function cancel(){
+        clear();
+        reject(signal.reason??error(503,'采集服务正在关闭'));
+      }
+      choosing.set(id,{owner:bound,accept(job){clear();resolve(job);},cancel});
+      signal.addEventListener('abort',cancel,{once:true});
+    });
   }
   const byRun=store.db.prepare(`SELECT id FROM domain_records WHERE domain=?
     AND json_extract(payload,'$.owner.id')=? AND json_extract(payload,'$.owner.seq')=?
@@ -343,6 +477,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   }
   function ensureFinished(job:Job){
     if(moving.has(job.id))throw error(409,'正在归档采集任务');
+    if(choosing.has(job.id))throw error(409,'正在等待选择日志产品');
     if(job.status!=='finished'&&job.status!=='interrupted')throw error(409,'采集任务尚未结束，无法删除');
   }
   // A failed cross-device move may have left the source in place. Never
@@ -414,12 +549,12 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   async function bindRun(id:string,target:RunOwner,...scopes:string[]){
     const owner=runOwner.parse(target),record=forRun(id,owner,...scopes),{job}=record;
     ensureFinished(job);
-    if(record.owner)return job;
+    if(record.owner)return publicJob(record);
     const execution=transfer(record,owner);
     moving.set(id,{owner,execution});
     try{
       await execution;
-      return job;
+      return publicJob(record);
     }catch{
       if(stored(id,...scopes).owner)checkSource(job);
       throw error(409,'无法归档采集记录，请检查工作目录和文件权限');
@@ -429,6 +564,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     closing=true;
     for(const controller of active.values())controller.abort();
     for(const pending of waiting.splice(0))complete(pending);
+    for(const waiter of choosing.values())waiter.cancel();
     await Promise.all(active.keys());
     await Promise.allSettled([...moving.values()].map(task=>task.execution));
   });
@@ -439,8 +575,27 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
   });
   app.get('/api/osmu/environments',async()=>({items:available()}));
   app.post('/api/osmu/jobs',async(req,reply)=>reply.code(202).send(start(req.body)));
-  app.get('/api/osmu/jobs',async()=>({items:records().map(record=>record.job)}));
-  app.get<{Params:{id:string}}>('/api/osmu/jobs/:id',async req=>read(req.params.id));
+  // 等待状态只属于当前解决任务。取消或重启后，不再提示选择，用户也可清理历史记录。
+  function jobView(record:Stored){
+    const job=publicJob(record);
+    return choosing.has(job.id)?{...job,awaitingProduct:true}:job;
+  }
+  app.get('/api/osmu/jobs',async()=>({items:records().map(jobView)}));
+  app.get<{Params:{id:string}}>('/api/osmu/jobs/:id',async req=>jobView(stored(req.params.id)));
+  app.post<{Params:{id:string}}>('/api/osmu/jobs/:id/product',async(req,reply)=>{
+    const parsed=selection.safeParse(req.body);
+    if(!parsed.success)throw error(400,'请核对解决任务和日志产品');
+    const {id}=req.params,{seq,product}=parsed.data,waiter=choosing.get(id);
+    if(!waiter||waiter.owner.seq!==seq)throw error(409,'任务未在等待选择日志产品，请刷新后核对');
+    const record=stored(id),{job,owner}=record;
+    if(!owner||!sameOwner(owner,waiter.owner)||job.status!=='finished'||job.product||job.productError||
+      !job.products?.includes(product))throw error(409,'日志产品与本次采集不匹配，请刷新后核对');
+    job.product=product;
+    const result=publicJob(record);
+    save(record);
+    waiter.accept(result);
+    return reply.header('Cache-Control','no-store').send(result);
+  });
   app.delete<{Params:{id:string}}>('/api/osmu/jobs/:id',async(req,reply)=>{
     const {job,owner}=stored(req.params.id);
     ensureFinished(job);
@@ -465,20 +620,33 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     return reply.code(204).send();
   });
   app.get<{Params:{id:string;index:string}}>('/api/osmu/jobs/:id/files/:index',async(req,reply)=>{
-    const {job,owner}=stored(req.params.id), index=Number(req.params.index), item=job.items[index];
-    if(String(index)!==req.params.index||item?.state!=='downloaded')throw unavailable();
+    const record=stored(req.params.id),{job,owner,products,filenames}=record;
+    const index=Number(req.params.index),item=publicJob(record).items[index];
+    if(String(index)!==req.params.index||item?.state!=='downloaded'||item.downloadable===false)throw unavailable();
     try{
-      const {path,info}=archive(join(root(owner),job.id),job,index);
-      const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-      try{
-        const current=await handle.stat();
-        if(current.dev!==info.dev||current.ino!==info.ino||current.nlink!==1||current.size!==item.size)throw unavailable();
-        const filename='osmu-'+item.service+'-'+job.start.replace(/\D/g,'')+'.zip';
-        return reply.type('application/zip').header('Content-Disposition',"attachment; filename=\"osmu-logs.zip\"; filename*=UTF-8''"+encodeURIComponent(filename))
-          .header('Content-Length',current.size).header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').send(handle.createReadStream());
-      }catch{await handle.close();throw unavailable();}
+      const directory=join(root(owner),job.id);
+      const filename='osmu-'+item.service+'-'+job.start.replace(/\D/g,'')+'.zip';
+      const disposition="attachment; filename=\"osmu-logs.zip\"; filename*=UTF-8''"+encodeURIComponent(filename);
+      reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff');
+      if(products&&record.scope===undefined){
+        const files=serviceFiles(record,index);
+        const saved=files.filter(f=>f.item.state==='downloaded');
+        const report=['OSMU · '+job.id,'开始 '+record.startedAt,'状态 '+job.status+(record.finishedAt?' · '+record.finishedAt:''),
+          ...files.flatMap(({slot,item})=>['#'+(slot+1)+' '+item.state+(item.size?' '+item.size+' bytes':''),
+            ...record.steps?.[slot]??[]])].join('\r\n')+'\r\n';
+        const stream=bundleLogs(record.startedAt??job.createdAt,report,saved.map(({product,slot,item})=>({
+          ...(product&&saved.length>1?{product}:{}),filename:filenames?.[slot]??'logs.zip',size:item.size!,
+          open:downloadFile(directory,job,slot)
+        })));
+        return reply.type('application/zip').header('Content-Disposition',disposition).send(stream);
+      }
+      // Historical jobs and issue runs retain their original direct ZIP endpoint.
+      const slot=products?.length?selectedOffset(record)+index:index;
+      const stream=await downloadFile(directory,job,slot)();
+      return reply.type('application/zip').header('Content-Disposition',disposition)
+        .header('Content-Length',item.size).send(stream);
     }catch{throw unavailable();}
   });
-  const checkRun=(id:string,owner:RunOwner,...scopes:string[])=>forRun(id,owner,...scopes).job;
-  return {start,read,available,setIssuesRefreshing,wait,checkRun,bindRun,findRun,forgetRun};
+  const checkRun=(id:string,owner:RunOwner,...scopes:string[])=>publicJob(forRun(id,owner,...scopes));
+  return {start,read,available,setIssuesRefreshing,wait,waitForProduct,checkRun,bindRun,findRun,forgetRun};
 }

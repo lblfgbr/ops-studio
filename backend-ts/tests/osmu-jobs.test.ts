@@ -7,7 +7,7 @@ import {dirname, join} from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
-import {zipSync} from 'fflate';
+import {unzipSync,zipSync} from 'fflate';
 import {FileLogs,type LogSink} from '../src/infrastructure/file-logs.js';
 import {SshOperations} from '../src/infrastructure/ssh.js';
 import {environmentInput, EnvironmentService} from '../src/modules/environment/environment.js';
@@ -614,4 +614,203 @@ test('关闭中止浏览器，重启仅标记未完成任务，保留已下载�
   }
   assert.deepEqual((await reopened.app.inject(jobsUrl)).json(),{items:[]});
   assert.equal(calls,1);
+});
+
+test('容器日志按服务下载，两个产品同名原包独立保存，单命中不建产品目录，重启后仍可清理',async t=>{
+  const filename='log_20261228171501.123.zip';
+  const content=(slot:number)=>zipSync({'server.log':Buffer.from('ERROR internal-'+slot+'\n')},{mtime:new Date(2026,0,1)});
+  const {app,jobs,restart,directory}=await fixture(t,async({products,services,path,update})=>{
+    const names=products?.(['MAE-1','MAE-2']);
+    if(!names)return;
+    for(let i=0;i<names.length*services.length;i++){
+      if(i===1){update(i,'skipped','无匹配对象');continue;}
+      await writeFile(path(i,filename),content(i));
+      update(i,'downloaded','已下载');
+    }
+  });
+  const payload={...input,services:['example1','example2']};
+  const invalid=await app.inject({url:jobsUrl,method:'POST',payload:{...payload,product:'MAE-1'}});
+  assert.equal(invalid.statusCode,400);
+  const {id}=jobs.start(payload);
+  await finished(jobs,id);
+  const {app:again}=await restart();
+  const url=jobsUrl+'/'+id;
+  const job=(await again.inject(url)).json<Job>();
+  assert.deepEqual(job.items.map(i=>i.service),payload.services);
+  assert.deepEqual(job.items.map(i=>i.state),['downloaded','downloaded']);
+  assert.match(job.items[0]!.message,/MAE-1、MAE-2/);
+  assert.deepEqual((await again.inject(jobsUrl)).json().items,[job]);
+  for(const index of [0,1]){
+    const response=await again.inject(url+'/files/'+index);
+    assert.equal(response.statusCode,200,response.body.slice(0,100));
+    const files=unzipSync(response.rawPayload);
+    const root=Object.keys(files)[0]!.split('/')[0]+'/';
+    assert.match(root,/^probe_\d{8}_\d{6}_\d{6}\/$/);
+    assert.doesNotMatch(Buffer.from(files[root+'diagnostic.txt']!).toString(),/secret|internal|example/);
+    if(index===0){
+      assert.deepEqual(Object.keys(files),[root+'diagnostic.txt',root+'MAE-1/'+filename,root+'MAE-2/'+filename]);
+      for(const [folder,slot] of [['MAE-1',0],['MAE-2',2]] as const)
+        assert.deepEqual(files[root+folder+'/'+filename],content(slot));
+    }else{
+      assert.deepEqual(Object.keys(files),[root+'diagnostic.txt',root+filename]);
+      assert.deepEqual(files[root+filename],content(3));
+    }
+  }
+  assert.equal((await again.inject(url+'/files/2')).statusCode,404);
+  const folder=join(directory,'osmu-logs',id);
+  await truncate(join(folder,'2.zip'),1);
+  assert.equal((await again.inject(url+'/files/0')).statusCode,404);
+  assert.equal((await again.inject({method:'DELETE',url})).statusCode,204);
+  await assert.rejects(stat(folder),{code:'ENOENT'});
+});
+
+const owner={id:'DTS123456',seq:'012345abcdef',workspaceVersion:2} as const;
+const scope='private-scope';
+const signal=new AbortController().signal;
+async function issueFixture(t:TestContext,collector:Collector){
+  const result=await fixture(t,collector);
+  const previous=process.env.OPS_ISSUE_WORKSPACE;
+  process.env.OPS_ISSUE_WORKSPACE=join(result.directory,'work');
+  t.after(()=>{
+    if(previous===undefined)delete process.env.OPS_ISSUE_WORKSPACE;
+    else process.env.OPS_ISSUE_WORKSPACE=previous;
+  });
+  return result;
+}
+
+test('问题单采完所有产品才给出候选，提前采集归档后单次选择，仅读取该产品的服务、摘要和原包',async t=>{
+  const first=zipSync({'a.log':Buffer.from('ERROR first')});
+  const second=zipSync({'b.log':Buffer.from('TIMEOUT second')});
+  const names=['MAE-1','MAE-2','MAE-3','MAE-4'];
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const {app,jobs,restart}=await issueFixture(t,async({products,path,update})=>{
+    assert.deepEqual(products!(names),names);
+    // 第一个产品两个服务都命中，第二个只命中首个，第三个无日志，第四个只有不可解析的原包。
+    for(const [slot,bytes] of [first,first,second,undefined,undefined,undefined,Buffer.from('binary'),undefined].entries()){
+      if(!bytes){update(slot,'skipped','没有日志');continue;}
+      await writeFile(path(slot),bytes);
+      update(slot,'downloaded','已下载');
+    }
+    await gate;
+  });
+  const services=['one','two'];
+  const {id}=jobs.start({...input,services},scope);
+  const url=jobsUrl+'/'+id;
+  const choose=(product:string,seq:string=owner.seq)=>app.inject({method:'POST',url:url+'/product',payload:{product,seq}});
+  try{
+    await t.waitFor(()=>assert.equal(jobs.read(id).items[0]?.state,'downloaded'));
+    const running=jobs.read(id);
+    assert.equal(running.products,undefined);
+    assert.equal(running.product,undefined);
+    assert.equal(running.items[0]?.downloadable,false);
+    assert.ok(running.items.every(item=>!item.summary));
+    assert.equal((await app.inject(url+'/files/0')).statusCode,404);
+    assert.equal((await choose('MAE-2')).statusCode,409);
+  }finally{release();}
+  const done=await jobs.wait(id,signal);
+  assert.deepEqual(done.products,['MAE-1','MAE-2','MAE-4']);
+  assert.equal(done.product,undefined);
+  assert.deepEqual(done.items.map(item=>item.service),services);
+  assert.ok(done.items.every(item=>item.downloadable===false));
+  assert.ok(done.items.every(item=>!item.summary));
+  assert.deepEqual((await app.inject(url)).json(),done);
+  assert.deepEqual((await app.inject(jobsUrl)).json(),{items:[done]});
+  assert.deepEqual(jobs.checkRun(id,owner,scope),done);
+  await assert.rejects(jobs.waitForProduct(id,owner,signal),{statusCode:409});
+  assert.deepEqual(await jobs.bindRun(id,owner,scope),done);
+  assert.deepEqual(jobs.findRun(owner),done);
+  assert.equal((await choose('MAE-2')).statusCode,409);
+  await assert.rejects(jobs.waitForProduct(id,{...owner,id:'DTS999999'},signal),{statusCode:409});
+  const pending=jobs.waitForProduct(id,owner,signal);
+  assert.equal((await app.inject(url)).json().awaitingProduct,true);
+  assert.equal((await app.inject(jobsUrl)).json().items[0].awaitingProduct,true);
+  await assert.rejects(jobs.waitForProduct(id,owner,signal),{statusCode:409});
+  assert.equal((await app.inject({method:'DELETE',url})).statusCode,409);
+  assert.throws(()=>jobs.forgetRun(owner),{statusCode:409});
+  assert.equal((await app.inject(url+'/files/0')).statusCode,404);
+  assert.equal((await choose('MAE-2','000000000000')).statusCode,409);
+  assert.equal((await choose('../')).statusCode,400);
+  for(const invalid of ['MAE-3','mae-1','unmatched'])assert.equal((await choose(invalid)).statusCode,409);
+  const response=await choose('MAE-2');
+  assert.equal(response.statusCode,200,response.body);
+  const selected=await pending;
+  assert.deepEqual(response.json(),selected);
+  assert.equal(selected.product,'MAE-2');
+  assert.equal((await app.inject(url)).json().awaitingProduct,undefined);
+  assert.notEqual(selected.items[0]?.downloadable,false);
+  assert.deepEqual(selected.items.map(i=>i.state),['downloaded','skipped']);
+  assert.match(selected.items[0]!.summary!,/超时 1 行/);
+  assert.doesNotMatch(JSON.stringify(selected),/ERROR 1 行/);
+  assert.deepEqual(jobs.read(id,scope),selected);
+  assert.deepEqual(await jobs.waitForProduct(id,owner,signal),selected);
+  assert.deepEqual(await jobs.bindRun(id,owner,scope),selected);
+  assert.equal((await choose('MAE-1')).statusCode,409);
+  assert.equal((await choose('MAE-2')).statusCode,409);
+  const next=await restart();
+  assert.deepEqual(next.jobs.findRun(owner),selected);
+  assert.deepEqual((await next.app.inject(url+'/files/0')).rawPayload,Buffer.from(second));
+  for(const index of [1,2,3,4,5,6,7])assert.equal((await next.app.inject(url+'/files/'+index)).statusCode,404);
+  assert.equal((await next.app.inject({method:'DELETE',url})).statusCode,204);
+});
+
+test('问题单只自动使用唯一有原包的产品，空包或无日志时不要求选择，产品核对失败不能使用已有摘要',async t=>{
+  const log=zipSync({'a.log':Buffer.from('ERROR second')});
+  let visible=['MAE-1','MAE-2'],empty=false,mismatch=false;
+  const {jobs,app}=await issueFixture(t,async({products,update,path,diagnose})=>{
+    if(!products!(visible).length)return;
+    update(0,'skipped','没有日志');
+    await writeFile(path(1),empty?zipSync({}):log);
+    update(1,'downloaded','已下载');
+    if(mismatch)diagnose?.(1,'核对产品','product_mismatch');
+  });
+  const run=async()=>jobs.wait(jobs.start(input,scope,undefined,owner).id,signal);
+  for(const product of ['MAE-2','../','CON'])assert.throws(()=>jobs.start({...input,product},scope),{statusCode:400});
+  const job=await run();
+  assert.deepEqual(job.products,['MAE-2']);
+  assert.equal(job.product,'MAE-2');
+  assert.match(job.items[0]?.summary??'',/ERROR 1 行/);
+  assert.deepEqual(await jobs.waitForProduct(job.id,owner,signal),job);
+  assert.deepEqual((await app.inject(jobsUrl+'/'+job.id+'/files/0')).rawPayload,Buffer.from(log));
+  empty=true;
+  const skipped=await run();
+  assert.equal(skipped.products,undefined);
+  assert.equal(skipped.product,undefined);
+  assert.deepEqual(await jobs.waitForProduct(skipped.id,owner,signal),skipped);
+  empty=false;
+  mismatch=true;
+  const bad=await run();
+  assert.ok(bad.productError);
+  assert.equal(bad.product,undefined);
+  assert.equal(bad.items[0]?.summary,undefined);
+  assert.equal((await app.inject(jobsUrl+'/'+bad.id+'/files/0')).statusCode,404);
+  visible=['MAE-3','mae-3'];
+  assert.ok((await run()).productError);
+});
+
+test('问题单取消或重启立即结束等待，迟到的产品选择失效，重启不自动分析或重采',async t=>{
+  let calls=0;
+  const {app,jobs,restart}=await issueFixture(t,async({products,path,update})=>{
+    calls++;
+    for(const [i] of products!(['MAE-1','MAE-2']).entries()){
+      await writeFile(path(i),'binary');
+      update(i,'downloaded','已下载');
+    }
+  });
+  const run=async()=>jobs.wait(jobs.start(input,scope,undefined,owner).id,signal);
+  const first=await run(),controller=new AbortController();
+  const waiting=jobs.waitForProduct(first.id,owner,controller.signal);
+  controller.abort();
+  await assert.rejects(waiting,{name:'AbortError'});
+  const late=(id:string)=>({method:'POST' as const,url:jobsUrl+'/'+id+'/product',payload:{seq:owner.seq,product:'MAE-2'}});
+  assert.equal((await app.inject(late(first.id))).statusCode,409);
+  assert.equal((await app.inject({method:'DELETE',url:jobsUrl+'/'+first.id})).statusCode,204);
+  const next=await run();
+  const closed=assert.rejects(jobs.waitForProduct(next.id,owner,signal),{statusCode:503});
+  const after=await restart();
+  await closed;
+  assert.equal((await after.app.inject(late(next.id))).statusCode,409);
+  assert.equal(after.jobs.read(next.id).product,undefined);
+  assert.equal((await after.app.inject(jobsUrl+'/'+next.id)).json().awaitingProduct,undefined);
+  assert.equal(calls,2);
 });

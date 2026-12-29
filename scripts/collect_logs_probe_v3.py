@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """独立的 OSMU 采集验证脚本。使用 Python Playwright，与平台运行时分开。
 
-仅对已获客户书面授权的服务与时段运行。每次运行最多创建一次真实任务，
+仅对已获客户书面授权的产品、服务与时段运行。每个命中的产品最多创建一次真实任务，
 在可识别的下载提示中自动确认。默认兼容自签名证书，仅在可信管理网使用。
 运行时加 --help 查看参数。不会修改 Ops Studio。
 """
@@ -22,7 +22,7 @@ from email.message import Message
 from email.utils import parsedate_to_datetime
 from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 try:
     from playwright.sync_api import sync_playwright, Error as BrowserError, TimeoutError as BrowserTimeout
@@ -36,6 +36,9 @@ ICONS = ".eui-datepicker-icon-calendar:visible"
 PANEL = ".eui-date-picker-panel:visible"
 DIALOG = ".eui-message-dialog-pro:visible,.eui-dialog:visible,[role=dialog]:visible,[class*='message-dialog']:visible,[class*='modal']:visible"
 PRIMARY = ".eui-message-dialog-pro-button-area button.eui-btn-primary:visible"
+# 分页也使用 eui_selectCom，不能把页大小当作产品。
+PRODUCT = ".eui_selectCom:visible:not(.eui_paging .eui_selectCom)"
+OPTION = ".eui_popup_option:visible"
 HISTORY = r"历史任务列表|历史任务|Historical Tasks|Histor(?:ical|y) Task List"
 PERMISSION = re.compile(r"授权|书面|同意|许可|下载|authori[sz]|consent|permission|approval|download|agree", re.I)
 DATA_PAGE = "/adminhomeui/index.html#/data-collection"
@@ -76,6 +79,10 @@ def same_origin(url, site):
 
 def exact(words):
     return re.compile(r"^\s*(?:" + words + r")\s*$", re.I)
+
+
+def whole(keyword):
+    return re.compile(r"(?:^|[^a-z0-9_.])" + re.escape(keyword) + r"(?=$|[^a-z0-9_.])", re.I)
 
 
 def button(where, words):
@@ -135,15 +142,91 @@ def close_reminder(page):
         page.wait_for_timeout(1000)
 
 
+def form_url(args):
+    return args.url + DATA_PAGE + ("?product=" + quote(args.product, safe="") if args.product else "")
+
+
+def valid_product(name):
+    # 产品名既用于页面精确匹配，也可能成为 Windows 上的目录名，不能替换字符后合并两个产品。
+    return (bool(re.fullmatch(r"[A-Za-z0-9\u3400-\u9fff_-][A-Za-z0-9\u3400-\u9fff_.-]{0,63}", name))
+            and not name.endswith(".")
+            and not re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|diagnostic\.txt)(?:\.|$)", name, re.I))
+
+
+def current_product(page):
+    select = page.locator(PRODUCT)
+    count = select.count()
+    if not count:
+        return None  # 旧版单产品表单没有下拉框
+    if count != 1:
+        raise Stop("产品下拉框不唯一，未提交。")
+    name = select.inner_text().strip()
+    if not valid_product(name):
+        raise Stop("当前产品名无法确认，未提交。")
+    return name
+
+
+def verify_product(page, name):
+    if current_product(page) != name:
+        raise Stop("页面实际产品与目标不一致，未提交。")
+
+
+def product_names(page):
+    """只读展开，兼容选项中包含或省略当前项。名称按原样匹配，禁止大小写重名。"""
+    current = current_product(page)
+    if current is None:
+        return [None]
+    options = page.locator(OPTION)
+    if options.count():
+        raise Stop("存在其它已展开的下拉框，无法确认产品。")
+    if not page.locator(PRODUCT).is_enabled():
+        return [current]
+    page.locator(PRODUCT).click()
+    try:
+        options.first.wait_for(timeout=5000)
+        page.wait_for_timeout(500)
+        names = [value.strip() for value in options.all_inner_texts()]
+    finally:
+        page.keyboard.press("Escape")
+    options.first.wait_for(state="hidden")
+    verify_product(page, current)
+    if current not in names and names:
+        names.insert(0, current)
+    if (not names or len(names) > 64 or not all(map(valid_product, names))
+            or len(set(name.casefold() for name in names)) != len(names)):
+        raise Stop("产品名称不安全、重名或数量异常，未提交。")
+    return [current] + [name for name in names if name != current]
+
+
+def choose_product(page, name):
+    # URL 参数大小写不符时，平台可能静默回到默认产品。必须以页面显示为准。
+    if current_product(page) == name:
+        return
+    if not name or page.locator(PRODUCT).count() != 1 or page.locator(OPTION).count():
+        raise Stop("无法核对目标产品，未提交。")
+    page.locator(PRODUCT).click()
+    option = page.locator(OPTION).filter(has_text=re.compile(r"^\s*" + re.escape(name) + r"\s*$"))
+    option.first.wait_for(timeout=5000)
+    if option.count() != 1 or not option.is_enabled():
+        raise Stop("目标产品不唯一或不可选，未提交。")
+    option.click()
+    page.wait_for_timeout(3000)
+    if page.locator(OPTION).count():
+        raise Stop("产品选项仍在显示，未提交。")
+    verify_product(page, name)
+
+
 def open_form(page, args, password):
-    stage("登录管理面并打开运行日志")
-    page.goto(args.url + DATA_PAGE, timeout=30000)
+    stage("登录管理面并打开运行日志" if password else "复用管理面会话并打开运行日志")
+    page.goto(form_url(args), timeout=30000)
     page.wait_for_timeout(3000)
     page.locator("#username:visible,#run-log-tab:visible").first.wait_for(timeout=30000)
     if not same_origin(page.url, args.site):
         raise Stop("登录页面来源变化，已停止。")
     first = time.time()
     if page.locator("#username:visible").count():
+        if not password:
+            raise Stop("管理面会话已失效，未重复登录。")
         page.locator("#username:visible").fill(args.user)
         page.locator("#value:visible").fill(password)
         page.wait_for_timeout(500)
@@ -250,16 +333,37 @@ def counts(page, phase, *, before=None, expected=None):
         page.wait_for_timeout(300)
 
 
-def select_service(page, keyword):
-    stage("搜索服务并全选过滤后的对象")
+def service_matches(page, keyword):
+    # 管理面执行子串搜索。若列表可读，至少要有一个完整命中才能与历史记录核对。
+    control = page.locator(".eui_doubleSelect:visible").first
+    if not control.count():
+        return True
+    listed = control.evaluate(r"""root => {
+        const panel = root.querySelector('.eui_doubleSelect_left') || root;
+        const items = [...panel.querySelectorAll('li,[role=option]')]
+            .filter(el => !el.closest('.eui_paging') && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
+            .map(el => el.innerText.trim()).filter(Boolean);
+        if (items.length) return items;
+        return panel.innerText.split(/\r?\n/).slice(2).map(line => line.trim())
+            .filter(line => line && !/^(?:总计|已选|total\b|selected\b|[<>]+|[\d/\s]+$)/i.test(line));
+    }""")
+    return not listed or any(whole(keyword).search(name) for name in listed)
+
+
+def search_service(page, keyword):
+    """空产品或过滤后没有匹配项时继续检查下一个产品，不点击全选。"""
     close_reminder(page)
-    search = page.locator("input.eui_searchInput:visible").first
+    before, picked = counts(page, "搜索前")
+    if picked:
+        raise Stop("搜索前列表已有选中对象，未提交。")
+    if not before:
+        return 0
+    search = page.locator(".eui_doubleSelect_left input.eui_searchInput:visible").first
+    if not search.count():
+        search = page.locator("input.eui_searchInput:visible").first
     if not search.count():
         search = page.locator('input:is([placeholder*="name" i],[placeholder*="pod" i],[placeholder*="名称"],[type=search]):visible').first
     search.wait_for()
-    before, picked = counts(page, "搜索前")
-    if picked or not before:
-        raise Stop("搜索前列表为空或已有选中对象，未提交。")
     for attempt in range(2):
         if attempt:
             note("搜索结果总数未变化，重新搜索一次。")
@@ -270,8 +374,44 @@ def select_service(page, keyword):
         total, picked = counts(page, "搜索后", before=before)
         if total != before:
             break
-    if not total or total >= before or picked:
-        raise Stop("列表为空、已有选项或未确认搜索生效，未全选。")
+    if total >= before or picked:
+        raise Stop("已有选项或未确认搜索生效，未全选。")
+    if total and not service_matches(page, keyword):
+        note("过滤结果均不含完整关键字，跳过该产品。")
+        return 0
+    return total
+
+
+def matching_products(page, args):
+    stage("逐个产品搜索服务")
+    names = product_names(page)
+    if args.product:
+        if args.product not in names:
+            raise Stop("--product 与产品选项不一致，未提交。")
+        names = [args.product]
+    hits = []
+    for index, name in enumerate(names, 1):
+        note(f"核对产品 {index}/{len(names)}")
+        choose_product(page, name)
+        total = search_service(page, args.pod)
+        verify_product(page, name)
+        if total:
+            hits.append((name, total))
+    note(f"已检查产品数={len(names)} 命中产品数={len(hits)}")
+    if not hits:
+        raise Stop("没有搜索到匹配的服务对象，未提交。")
+    return hits, names
+
+
+def select_service(page, args, total, searched):
+    stage("核对产品并全选过滤后的对象")
+    if not searched:
+        choose_product(page, args.product)
+        if search_service(page, args.pod) != total:
+            raise Stop("目标产品下的搜索结果数量已变化，未全选。")
+    verify_product(page, args.product)
+    if counts(page, "全选前") != (total, 0):
+        raise Stop("全选前列表已变化，未全选。")
     move = page.locator(".eui_doubleSelect_button_all2R:visible")
     if not move.count():
         move = button(page, ">>")
@@ -281,8 +421,8 @@ def select_service(page, keyword):
     page.wait_for_timeout(2000)
     if counts(page, "全选后", expected=total)[1] != total:
         raise Stop("已选数量与搜索结果不一致，未提交。")
+    verify_product(page, args.product)
     note(f"搜索结果及已选数量一致，数量={total}")
-    return total
 
 
 def set_period(page, period):
@@ -341,19 +481,21 @@ class Row:
     user: str = ""
     task_id: str = ""
     namespace: str = ""
+    product: str = ""
 
     @property
     def key(self):
         # 进度和包名在采集过程中会变化，不能用来判断任务是否已存在。
-        return (self.task_id, self.user, self.namespace, self.service, norm(self.span), norm(self.stamp))
+        return (self.task_id, self.user, self.product, self.namespace, self.service, norm(self.span), norm(self.stamp))
 
     def covers(self, period):
         return bool(re.fullmatch(re.escape(period[0]) + r"\s*(?:to|至|到|[-~～–—])\s*" +
                                  re.escape(period[1]), norm(self.span), re.I))
 
     def belongs(self, args):
-        return (not self.user or self.user == args.user) and bool(re.search(
-            r"(?:^|[^a-z0-9_.])" + re.escape(args.pod) + r"(?=$|[^a-z0-9_.])", self.service, re.I))
+        if self.product and self.product != args.product:
+            return False
+        return (not self.user or self.user == args.user) and bool(whole(args.pod).search(self.service))
 
     @property
     def ready(self):
@@ -369,7 +511,9 @@ def read_history(page):
     rows = []
     found = False
     for i, table in enumerate(tables):
-        for h, head in enumerate(table["rows"]):
+        for h, labels in enumerate(table["rows"]):
+            products = [i for i, label in enumerate(labels) if exact(r"产品(?:名称|名)?|product(?: name)?").match(label)]
+            head = [v for i, v in enumerate(labels) if i not in products]
             def col(words):
                 return next((k for k, v in enumerate(head) if re.search(words, v, re.I)), -1)
             service = col(r"采集范围|对象|服务名|scope|objects?|service name|pod name")
@@ -379,7 +523,7 @@ def read_history(page):
             if min(service, span, stamp, file) < 0:
                 continue
             found = True
-            if table["busy"]:
+            if table["busy"] or len(products) > 1:
                 return None
             data = table["rows"][h+1:]
             if not data and i+1 < len(tables):
@@ -394,18 +538,30 @@ def read_history(page):
             for cells in data:
                 if len(cells) <= 1:
                     continue
+                product = ""
+                if products:
+                    index = products[0]
+                    if len(cells) != len(labels) and index > 2:
+                        # 状态、进度等列可能没有表头，只能从尾部反推固定的末尾列。
+                        if index < len(labels) - 4:
+                            return None
+                        index += len(cells) - len(labels)
+                    if not 0 <= index < len(cells) or not cells[index]:
+                        return None
+                    product = cells[index]
+                    cells = cells[:index] + cells[index+1:]
                 def at(n):
                     return cells[n] if 0 <= n < len(cells) else ""
                 # EUI 可能省略状态、进度、耗时三个表头，但数据行仍然有 11 格。
                 if (service, ns, span) == (0, 1, 2) and len(cells) == 11 and len(head) in (8, 9, 10, 11) and user < 0 and task_id < 0:
-                    rows.append(Row(at(0), at(2), at(5), at(7), at(3), at(4), namespace=at(1)))
+                    rows.append(Row(at(0), at(2), at(5), at(7), at(3), at(4), namespace=at(1), product=product))
                 elif len(cells) == len(head) and (user < 0 or at(user)):
                     state = at(status)
                     if len(cells) == 8 and (service, ns, span, stamp, file) == (0, 1, 2, 3, 4) and status < 0:
                         if at(6) in ("", "-", "--", "—") and exact(r"(?:下载|Download)\s*(?:删除|Delete)?").match(at(7)):
                             state = "完成"
                     rows.append(Row(at(service), at(span), at(stamp), at(file), state, at(progress),
-                                    at(user), at(task_id), at(ns)))
+                                    at(user), at(task_id), at(ns), product))
             break
     return rows if found else None
 
@@ -418,21 +574,23 @@ def previous_rows(page, args):
     other = page.context.new_page()
     try:
         other.set_default_timeout(4500)
-        other.goto(args.url + DATA_PAGE, wait_until="domcontentloaded", timeout=9000)
+        other.goto(form_url(args), wait_until="domcontentloaded", timeout=9000)
         other.locator("#run-log-tab:visible,#username:visible").first.wait_for()
-        if other.locator("#username:visible").count():
+        if not same_origin(other.url, args.site) or other.locator("#username:visible").count():
             return [], False  # 不再次登录
         close_reminder(other)
         if not button(other, HISTORY).count():
             other.locator("#run-log-tab:visible").click()
             other.locator("#log-type_radio_1:visible").click()
+        if args.product:
+            choose_product(other, args.product)
         button(other, HISTORY).click()
         for _ in range(12):
             other.wait_for_timeout(250)
             rows = read_history(other)
             if rows:
                 return rows, stable_snapshot(other, rows)
-    except BrowserError:
+    except (BrowserError, Stop):
         pass
     finally:
         other.close()
@@ -458,6 +616,7 @@ def create(page, args):
                 pass
 
     verify_period(page, args.period)
+    verify_product(page, args.product)
     page.on("response", observe)
     before = time.time()
     try:
@@ -477,6 +636,7 @@ def create(page, args):
                     or popup.locator("input,[role=checkbox]").count()):
                     raise Stop("无法识别二次确认内容，不自动继续。")
                 verify_period(page, args.period)
+                verify_product(page, args.product)
                 confirmed = True
                 confirm.click()
                 continue
@@ -831,6 +991,9 @@ def save_zip(page, args, clock, prior, row):
     if not fresh or fresh.key != row.key or fresh.filename != row.filename or not fresh.ready:
         raise Stop("下载前任务行或文件已改变，未下载。")
     selected = page.locator("table:visible tr:visible")
+    if fresh.product:
+        product = re.compile(r"^\s*" + re.escape(fresh.product) + r"\s*$")
+        selected = selected.filter(has=page.locator("td:visible,th:visible").filter(has_text=product))
     for value in (fresh.filename, fresh.stamp, fresh.span, fresh.service, fresh.namespace, fresh.user, fresh.task_id):
         if value:
             words = r"\s+".join(map(re.escape, value.split()))
@@ -881,11 +1044,77 @@ def save_zip(page, args, clock, prior, row):
             raise Stop("日志压缩包不含文件。")
     # 使用本次运行独占目录和本地文件名，不把服务器文件名作为路径。
     filename = fresh.filename if re.fullmatch(r"log_\d{14}(?:\.\d{1,6})?\.zip", fresh.filename, re.I) else "logs.zip"
+    if args.folder.resolve() != args.folder:
+        raise Stop("日志目录已变化，未保存。")
     dest = args.folder / filename
     with path.open("rb") as src, dest.open("xb") as out:
         shutil.copyfileobj(src, out)
     note(f"成功，ZIP 已保存，字节数={size}")
     print("本地文件", dest)
+
+
+def collect_product(page, args, initial, selected):
+    initial321 = [wall(a or b or c) for a, b, c in fields(page)], time.time()
+    set_period(page, args.period)
+    stage("只读核对提交前的历史记录")
+    prior = Snapshot(*previous_rows(page, args))
+    close_reminder(page)
+    for row in read_history(page) or []:
+        if row.key not in prior:
+            prior.stable = False
+            prior.add(row.key)
+    note(f"已记录旧任务数={len(prior)} 稳定快照={int(prior.stable)}")
+    if counts(page, "提交前", expected=selected)[1] != selected:
+        raise Stop("提交前已选数量与搜索结果不一致，未提交。")
+    if not same_origin(page.url, args.site):
+        raise Stop("页面来源已改变，未提交。")
+    receipt = create(page, args)
+    clock = clock_for(initial, initial321, receipt)
+    row = await_task(page, args, clock, prior)
+    save_zip(page, args, clock, prior, row)
+
+
+def collect_products(context, args, password):
+    """首个与后续命中项共用同一个循环，产品、搜索数量、保存目录始终成对传递。"""
+    def new_page():
+        page = context.new_page()
+        page.set_default_timeout(15000)
+        page.on("popup", lambda popup: popup.close())
+        return page
+
+    page = new_page()
+    initial = open_form(page, args, password)
+    hits, names = matching_products(page, args)
+    failures = 0
+    for index, (name, total) in enumerate(hits):
+        stage(f"处理命中产品 {index+1}/{len(hits)}")
+        item = argparse.Namespace(**vars(args))
+        item.product = name
+        if index:
+            # 每次用新的空表单，避免复用上一个产品的已选对象或历史任务。
+            page.close()
+            page = new_page()
+            initial = open_form(page, item, None)
+            if set(product_names(page)) != set(names):
+                raise Stop("产品列表已变化，停止本批采集。")
+        try:
+            select_service(page, item, total, searched=index == 0 and name == names[-1])
+            if args.check_only:
+                note("服务选择检查通过，未提交任务。")
+                continue
+            if len(hits) > 1:
+                if args.folder.resolve() != args.folder:
+                    raise Stop("运行目录已变化，未提交。")
+                item.folder = args.folder / name
+                item.folder.mkdir(mode=0o700, exist_ok=False)
+            collect_product(page, item, initial, total)
+        except Stop as exc:
+            if len(hits) == 1:
+                raise
+            failures += 1
+            note("当前产品停止：" + str(exc))
+    if failures:
+        raise Stop(f"未完成产品数={failures}，未重复提交。")
 
 
 def run(args, password):
@@ -911,43 +1140,20 @@ def run(args, password):
                 else:
                     route.abort("blockedbyclient")
             context.route("**/*", same_site)
-            page = context.new_page()
-            page.set_default_timeout(15000)
-            page.on("popup", lambda popup: popup.close())
-            initial = open_form(page, args, password)
-            selected = select_service(page, args.pod)
-            if args.check_only:
-                note("服务选择检查通过，未提交任务。")
-                return
-            initial321 = [wall(a or b or c) for a, b, c in fields(page)], time.time()
-            set_period(page, args.period)
-            stage("只读核对提交前的历史记录")
-            prior = Snapshot(*previous_rows(page, args))
-            close_reminder(page)
-            for row in read_history(page) or []:
-                if row.key not in prior:
-                    prior.stable = False
-                    prior.add(row.key)
-            note(f"已记录旧任务数={len(prior)} 稳定快照={int(prior.stable)}")
-            if counts(page, "提交前", expected=selected)[1] != selected:
-                raise Stop("提交前已选数量与搜索结果不一致，未提交。")
-            if not same_origin(page.url, args.site):
-                raise Stop("页面来源已改变，未提交。")
-            receipt = create(page, args)
-            clock = clock_for(initial, initial321, receipt)
-            row = await_task(page, args, clock, prior)
-            save_zip(page, args, clock, prior, row)
+            collect_products(context, args, password)
         finally:
             browser.close()
 
 
 def main():
     global REPORT
+    started = datetime.now()
     parser = argparse.ArgumentParser(description="OSMU 无头采集验证。只用于已获客户书面授权的日志，自动确认下载。")
     parser.add_argument("--url", help="HTTPS 管理面地址，省略则在启动前输入")
     parser.add_argument("--user", default="admin", help="登录账号，默认 admin")
     parser.add_argument("--password", help=argparse.SUPPRESS)  # 兼容旧用法，建议省略以免写入命令历史
     parser.add_argument("--pod", required=True, help="单个服务或 Pod 关键字")
+    parser.add_argument("--product", help="只采集指定产品（区分大小写），省略则逐一采集所有命中产品")
     parser.add_argument("--start", required=True, help="管理面开始时间 YYYY-MM-DD HH:MM:SS")
     parser.add_argument("--end", required=True, help="管理面结束时间 YYYY-MM-DD HH:MM:SS")
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent / "logZip", help="默认脚本旁的 logZip")
@@ -961,12 +1167,14 @@ def main():
         raise Stop("请检查起止时间，格式为 YYYY-MM-DD HH:MM:SS，开始必须早于结束。")
     if not re.fullmatch(r"[a-zA-Z0-9\u3400-\u9fff][a-zA-Z0-9\u3400-\u9fff._-]{0,127}", args.pod):
         raise Stop("请提供单个有效的服务或 Pod 关键字。")
+    if args.product is not None and not valid_product(args.product):
+        raise Stop("请提供有效的产品名称，最多 64 个字符。")
     if not 1 <= args.poll <= 60 or not 1 <= args.timeout <= 3600:
         raise Stop("轮询间隔需为 1~60 秒，超时需为 1~3600 秒。")
     if args.check_only:
         print("仅检查搜索和选择，不创建任务、不下载。")
     else:
-        print("仅用于已获客户书面授权的采集。将创建一次真实任务并自动确认下载。")
+        print("仅用于已获客户书面授权的产品、服务与时段。每个命中产品将创建一次真实任务并自动确认下载。")
     args.url = (args.url or input("OSMU 地址（https://主机:端口）: ")).strip().rstrip("/")
     args.site = origin(args.url)
     parts = urlsplit(args.url)
@@ -977,14 +1185,14 @@ def main():
     del args.password, env_password
     if not password or not args.user:
         raise Stop("账号和密码不能为空。")
-    args.folder = args.output.resolve() / datetime.now().strftime("probe_%Y%m%d_%H%M%S_%f")
+    args.folder = args.output.resolve() / started.strftime("probe_%Y%m%d_%H%M%S_%f")
     args.folder.mkdir(mode=0o700, parents=True, exist_ok=False)
     diagnostic = args.folder / "diagnostic.txt"
     print("脱敏诊断文件", diagnostic)
     with diagnostic.open("x", encoding="utf-8-sig") as output:
         REPORT = output
         try:
-            note("OSMU 单任务验证 v3 / 对照 Ops Studio V0.2.321")
+            note("OSMU 多产品采集验证 v3")
             note(f"Python={sys.version_info.major}.{sys.version_info.minor} Playwright={version('playwright')}")
             run(args, password)
             return 0

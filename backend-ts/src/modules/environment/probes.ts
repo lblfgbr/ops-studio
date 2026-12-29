@@ -6,6 +6,7 @@ import {probeAddress,probeWebLogin,type WebLogin,type WebProbeFailure} from '../
 import type {EnvironmentService} from './environment.js';
 
 const hour=3_600_000;
+const retryInterval=2*hour;
 const channel=z.enum(['ssh','management','business']);
 type Channel=z.infer<typeof channel>;
 type Environment=ReturnType<EnvironmentService['get']>;
@@ -71,7 +72,7 @@ function webAddress(url:string|null){
 }
 
 // Keep account identities in memory only. Different saved passwords for the
-// same account must not cause another automatic attempt after a failure.
+// same account must not bypass the retry interval after a failure.
 function identity(target:Target){
  if(target.channel==='ssh'){
   const {host,port,username}=target.connection;
@@ -109,6 +110,11 @@ export function environmentProbeRoutes(app:FastifyInstance,store:TaskStore,
    );
   END;
  `);
+ // Older versions left failed checks unscheduled. Only a completed login
+ // failure is retryable, never a shared hold or an inconclusive attempt.
+ db.prepare(`UPDATE environment_probes SET next_at=checked_at+?
+  WHERE state='paused' AND next_at IS NULL AND checked_at IS NOT NULL
+   AND reason NOT IN ('shared','interrupted','changed')`).run(retryInterval);
  const read=db.prepare('SELECT state,checked_at,next_at,reason FROM environment_probes WHERE environment_id=? AND channel=?');
  const write=db.prepare(`INSERT INTO environment_probes(environment_id,channel,state,checked_at,next_at,reason)
   VALUES(?,?,?,?,?,?) ON CONFLICT(environment_id,channel) DO UPDATE SET
@@ -151,7 +157,10 @@ export function environmentProbeRoutes(app:FastifyInstance,store:TaskStore,
    const login=target(env,kind);
    if(!login||identity(login)!==account)continue;
    const row=record(env.id,kind);
-   if(!row||row.state==='healthy')write.run(env.id,kind,'paused',row?.checked_at??null,null,'shared');
+   // The most recent failure owns the retry, even when a different copy
+   // of the account was manually checked during the waiting period.
+   if(!row||row.state==='healthy'||(row.state==='paused'&&row.next_at!==null))
+    write.run(env.id,kind,'paused',row?.checked_at??null,null,'shared');
   }
  }
  // A crash may have happened just after submitting the credentials. Block
@@ -185,7 +194,8 @@ export function environmentProbeRoutes(app:FastifyInstance,store:TaskStore,
    const current=target(environments.get(id),kind);
    const reason=shutdown.signal.aborted?'interrupted':!sameLogin(login,current)?'changed':failure;
    const now=Date.now();
-   write.run(id,kind,reason?'paused':'healthy',now,reason?null:now+hour,reason);
+   const next=reason==='interrupted'||reason==='changed'?null:now+(reason?retryInterval:hour);
+   write.run(id,kind,reason?'paused':'healthy',now,next,reason);
   }
  }
  function run(env:Environment,login:Target){
@@ -205,7 +215,7 @@ export function environmentProbeRoutes(app:FastifyInstance,store:TaskStore,
   for(const {id} of list)for(const kind of channel.options){
    if(shutdown.signal.aborted)return;
    const row=record(id,kind);
-   if(row&&(row.state!=='healthy'||row.next_at===null||row.next_at>Date.now()))continue;
+   if(row&&(row.state==='running'||row.next_at===null||row.next_at>Date.now()))continue;
    let env:Environment;
    try{env=environments.get(id);}catch{break;}
    const login=target(env,kind);

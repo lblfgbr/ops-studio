@@ -5,7 +5,7 @@ import {bindLocalPictures,localEditor,localEnvironmentOptions,localScreenshots,r
 import './knowledge-center.css';
 import './issues.css';
 import {agentDisplayText,agentModelName} from './agent-display.js';
-import {issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueVersionOptions,issueStage,issueBadge,issueCompletenessLink,issueInformation,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
+import {issueLogStage,waitingForLogProduct,issueHead,issueScopes,issueDtsBadge,issueClosedCells,issueStates,issueFilters,issueVersionOptions,issueStage,issueBadge,issueCompletenessLink,issueInformation,issueStateMatches,issueBoard,versionButton,versionDetails} from './issue-views.js';
 import {issueDiagnostics} from './issue-diagnostics.js';
 import {issueTarget} from './issue-target.js';
 import './issue-views.css';
@@ -322,7 +322,7 @@ function fixForm(available,{previous,skipped=0,embedded=false}){
  <div class="ixline ixactions"><button type="button" class="kc-btn" data-ix="close">取消</button><button class="kc-btn primary">生成修复方案</button></div></form>`;
 }
 function fixStatus(r){
- if(r.osmu?.pending)return r.osmu.jobId&&!r.osmu.queued?'采集中':'等待采集';
+ if(r.osmu?.pending)return issueLogStage(r);
  if(checkingMr(r))return r.state==='排队中'?'自动核对已排队':'自动核对中';
  if(r.state==='执行中'&&r.step===4&&r.iid)return '配置 MR';
  return r.state==='执行中'?fixSteps[r.step]:r.state==='UT 失败'?'验证失败':r.state;
@@ -524,7 +524,7 @@ function runAction(r,ticket){
  if(canFinish(r,ticket)&&!decisionOf(r))return finishButton(r);
  if(url&&(published(r)||r.state==='待核对'||mrSetupFailed(r)))return `<a class="ixticket" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${r.state==='待核对'?'核对 MR':'查看 MR'} !${esc(r.iid)} ↗</a>`;
  if(awaitingPlan(r))return `<button data-fx="plan" data-seq="${seq}">${changedSuggestion(r)||recognitionChanged(r)?'核对变化':r.state==='已暂缓'?'继续审阅':'审阅方案'}</button>`;
- const label=r.state==='等待补充'?'继续讨论':r.superseded||published(r)?'查看详情':fixing(r)?'查看进度':r.state==='待核对'?'核对状态':'查看原因';
+ const label=waitingForLogProduct(r)?'选择日志产品':r.state==='等待补充'?'继续讨论':r.superseded||published(r)?'查看详情':fixing(r)?'查看进度':r.state==='待核对'?'核对状态':'查看原因';
  return `<button data-fx="detail" data-seq="${seq}">${label}</button>`;
 }
 function fixRows(visible){
@@ -536,7 +536,7 @@ function fixRows(visible){
   const group=runGroup(r),failure=group==='error'?failureGroup(r):'';
   const label=r.superseded?'历史任务':r.diagnostic?.code==='COMPILE_FAILED'?'编译失败':group==='plan'?'待审方案':failure&&failure!=='other'?failureGroups[failure]:fixStatus(r);
   const proof=r.step>2?'验证通过':r.state==='UT 失败'?'验证未通过':!r.plan?r.step+' / 5 步完成':'';
-  const record=r.osmu?.pending?'采集日志 '+taskDrawer.logCount(r.osmu.items)+' / '+r.osmu.items.length:
+  const record=waitingForLogProduct(r)?'已采集 '+r.osmu.products.length+' 个产品':r.osmu?.pending?'采集日志 '+taskDrawer.logCount(r.osmu.items)+' / '+r.osmu.items.length:
    [r.plan?'方案 V'+r.plan.version:'',proof].filter(Boolean).join(' · ');
   const history=past&&ticket?` · <button data-ix="records" data-id="${id}">历史 ${past} 次</button>`:'';
   const pick=`<input type="checkbox" class="ixpick" data-fxpick="${seq}" aria-label="选择任务 #${seq}" title="${protect(r)}" ${removable(r)?'':'disabled'}>`;
@@ -850,8 +850,8 @@ function fixDetail(r){
  const tone=failed?'failed':check||reviewing?'uncertain':ready?'done':'active';
  const publishStep=merged||automatic?'核对原 MR':setup?issueDiagnostics.mrOperation(r)||'完善 MR 信息':'推送与创建 MR';
  const steps=['拉取代码',analyzing||reviewing||(r.review&&!r.plan)?'只读分析与方案':'AI 修复','变更验证','提交代码',publishStep];
- const collecting=r.osmu?.pending;
- const summary=collecting?(r.osmu.jobId&&!r.osmu.queued?'正在采集服务日志':'等待空闲采集位置'):replaced?'旧方案已失效':automatic?'第 '+r.mrRecovery.attempts+' / 3 次自动核对'+(queued?'已排队':'中'):{
+ const collecting=r.osmu?.pending,choosing=waitingForLogProduct(r);
+ const summary=choosing?'等待选择日志产品':collecting?(r.osmu.jobId&&!r.osmu.queued?'正在采集服务日志':'等待空闲采集位置'):replaced?'旧方案已失效':automatic?'第 '+r.mrRecovery.attempts+' / 3 次自动核对'+(queued?'已排队':'中'):{
   '已合入':'MR'+(r.iid?' !'+r.iid:'')+' 已合入',
   '已创建 MR':'MR'+(r.iid?' !'+r.iid:'')+' 已创建，等待评审',
   '待核对':'MR 状态待核对','排队中':setup?'MR 配置已排队':'任务已排队','UT 失败':'验证未通过，已停止提交',
@@ -859,7 +859,7 @@ function fixDetail(r){
   '待确认':'修复方案待确认','已暂缓':'修复方案已暂缓','等待补充':'等待补充'
  }[r.state]||'正在'+steps[r.step];
  const message=agentDisplayText(r.message);
- const next=collecting?'可关闭详情，采集完成后会自动分析。在「解决任务」查看进度。':
+ const next=choosing?'选定后自动继续，无需重新采集。':collecting?'可在「解决任务」查看进度。采集到多个产品时，请选择一个用于分析。':
   waiting?'在对话框里补充要求，或发送“继续”。':replaced?'目标分支已更换，请查看新任务。原方案不会再执行。':reviewing?'确认后按改动执行校验，通过后自动提交、推送并创建 MR。':
   merged?message||'原 MR 已合入，已停止自动核对。':
   readOnly?'仅核对远端状态，不修改原 MR。':
@@ -902,7 +902,7 @@ function fixDetail(r){
    </dl></details>
   </div>
   <details class="it-track iq-fold" data-history="workflow"><summary>执行流程<small>${esc(r.step)} / ${steps.length} 步完成</small></summary>${timeline}</details>`;
- const footer=`<div class="iq-hint">${fixing(r)?'关闭详情后，任务仍会在后台继续。':''}</div>
+ const footer=`<div class="iq-hint">${choosing?'可稍后回到「解决任务」选择产品。':fixing(r)?'关闭详情后，任务仍会在后台继续。':''}</div>
   <div class="iq-actions">${ticket?'<button class="kc-btn" data-ix="log" data-id="'+esc(ticket.id)+'">操作记录</button>':''}${collecting?'<button class="kc-btn primary" data-ix="close">返回列表</button>':runNav(r,true)}
    ${r.discussion?.canSend&&analysisPending?discussionButton:''}
    ${finish?finishButton(r,true):''}
@@ -1157,6 +1157,32 @@ async function controlMr(button,r){
   await loadFixes();
  }
 }
+async function chooseLogProduct(button,run){
+ const panel=button.closest('[data-fix-detail]'),{job,logProduct:product}=button.dataset;
+ if(panel?.dataset.fixDetail!==run.seq||!waitingForLogProduct(run)||job!==run.osmu.jobId||!run.osmu.products.includes(product))return;
+ const choices=button.closest('.ia-products'),alert=panel.querySelector('#fxerr');
+ alert.replaceChildren();
+ busy=true;fixGeneration++;clearTimeout(fixTimer);
+ for(const option of choices.querySelectorAll('button'))option.disabled=true;
+ choices.setAttribute('aria-busy','true');
+ let accepted=false;
+ try{
+  const result=await request('/api/osmu/jobs/'+encodeURIComponent(job)+'/product','POST',{seq:run.seq,product});
+  if(result.id!==job||result.product!==product)throw Error('未能核对所选产品，请刷新任务状态。');
+  accepted=true;
+  choices.textContent='已选择 '+product+'，正在继续分析…';
+ }catch(e){
+  alert.innerHTML=errorHtml(e,'选择日志产品',{id:run.id,seq:run.seq});
+ }finally{
+  // A lost response may still mean the choice was accepted. Only refresh the task.
+  busy=false;
+  await loadFixes();
+  if(choices.isConnected){
+   choices.removeAttribute('aria-busy');
+   if(!accepted)for(const option of choices.querySelectorAll('button'))option.disabled=false;
+  }
+ }
+}
 async function launchFix(form,retry){
  const d=root.querySelector('#ixdialog');
  const sections=form?[...form.querySelectorAll('.fxitem')]:[];
@@ -1197,7 +1223,6 @@ async function launchFix(form,retry){
   const body=previous?{version:Number(form.dataset.version),item:items[0],note:form.elements.note.value.trim()}:
    form?{items,note:form.elements.note.value.trim(),review:true}:{review:true};
   const result=await request(base+'/runs'+path,'POST',body);
-  if(form)analysis.submitted(form);
   for(const item of items)picked.delete(item.id);
   d.close();busy=false;
   const ids=result.ids||[];
@@ -1264,6 +1289,7 @@ root.addEventListener('click',async e=>{
  const r=fixRuns.find(t=>t.seq===btn.dataset.seq);
  if(!r)return;
  const d=root.querySelector('#ixdialog');
+ if(action==='log-product')return chooseLogProduct(btn,r);
  if(action==='publish-check')return retryPublish(btn,r);
  if(action==='mr-control')return controlMr(btn,r);
  if(action==='remove'||action==='archive')return confirmFixRemoval(d,[r],action==='archive');
@@ -1620,7 +1646,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.353 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.354 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }

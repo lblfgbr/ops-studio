@@ -2,13 +2,14 @@ import {constants,existsSync} from 'node:fs';
 import {copyFile,stat,unlink} from 'node:fs/promises';
 import timers from 'node:timers/promises';
 import {archiveResponse,archiveStatus,verifyDownload,type ArchiveResponse} from './download.js';
+import {chooseProduct,ProductMismatch,readProducts,sameProducts,verifyProduct} from './products.js';
 import type {Browser,CDPSession,Download,LaunchOptions,Locator,Page,Response} from 'playwright-core';
 import {creationWindow,fillCollectionTime,initialClock,timeMatches,usesUtcClock,wallStamp,wallTime,
  type ClockCode,type InitialClock,type TimeEditCode} from './time.js';
 
 export const maxArchiveBytes=512*1024*1024;
 export type CollectionStage='启动浏览器'|'初始化会话'|'打开采集页面'|'检查管理面会话'|'登录管理面'|'打开运行日志'|'选择服务日志'|'选择显示方式'|
- '搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
+ '核对产品'|'搜索采集对象'|'选择采集对象'|'设置采集时间'|'核对采集参数'|'提交采集任务'|'核对创建提示'|
  '等待采集完成'|'定位下载链接'|'点击下载'|'等待下载授权'|'核对下载文件'|'保存日志包';
 const failureHints={
  multiple_matches:'发现多个可见的同名控件，请检查页面是否重复打开。',
@@ -25,7 +26,7 @@ const failureHints={
 export type SelectionCounts={total:number;picked:number;before?:number};
 export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'success'|'manual'|'service_mode'|'pod_mode'|'search_retry'|
  'search_unfiltered'|'list_loading'|'counts_missing'|'count_mismatch'|'transfer_unavailable'|
- 'rejected'|'skipped'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
+ 'rejected'|'skipped'|'product_mismatch'|'task_mismatch'|'range_mismatch'|'history_missing'|'file_mismatch'|'no_receipt'|
  'history_opened'|'history_utc'|'history_poll'|'history_refresh'|'history_unmatched'|'history_progress'|
  'history_snapshot'|'history_no_snapshot'|'history_delta'|ClockCode|
  'download_origin'|'download_blob'|'download_renamed'|'download_generic'|'download_multiple'|'download_size'|'download_invalid_zip'|
@@ -33,7 +34,8 @@ export type DiagnosticCode=keyof typeof failureHints|WebProbeFailure|'start'|'su
 type Step=(stage:CollectionStage,code?:DiagnosticCode,counts?:SelectionCounts)=>void;
 export type Collector=(input:{
  url:string;username:string;password:string;services:string[];start:string;end:string;
- unattended?:boolean;signal:AbortSignal;path:(index:number)=>string;
+ unattended?:boolean;signal:AbortSignal;path:(index:number,filename?:string)=>string;
+ products?:(available:string[])=>(string|undefined)[];
  diagnose?:(index:number,stage:CollectionStage,code:DiagnosticCode,counts?:SelectionCounts)=>void;
  update:(index:number,state:'running'|'authorization'|'skipped'|'failed'|'downloaded',message:string)=>void;
 })=>Promise<void>;
@@ -88,6 +90,7 @@ const permission=/授权|书面|同意|许可|下载|authori[sz]|consent|permiss
 const success=/^(?:采集成功|任务成功|成功|已完成|采集完成|完成|success(?:ful)?|succeed(?:ed)?|completed|finish(?:ed)?)$/i;
 const failed=/失败|异常|取消|中止|终止|fail|error|exception|cancel|abort|unsuccessful/i;
 const serviceName=/^[a-z0-9\u3400-\u9fff][a-z0-9\u3400-\u9fff._-]{0,127}$/i;
+const wholeService=(name:string)=>new RegExp('(?:^|[^a-z0-9_.])'+name.replace(/\./g,'\\.')+'(?=$|[^a-z0-9_.])','i');
 
 function originOf(url:string){
  if(!URL.canParse(url))throw new CollectionError('请检查 OSMU 管理面地址。');
@@ -157,6 +160,7 @@ function navigationFailure(error:unknown):WebProbeFailure{
 }
 
 const managementEntry='/adminhomeui/index.html#/data-collection';
+const formEntry=(product?:string)=>managementEntry+(product?'?product='+encodeURIComponent(product):'');
 // OSMU can keep a hidden copy of the login button in the DOM. Filter before
 // Playwright's strict match, and never pick the first of two visible controls.
 const userField='#username:visible',passwordField='#value:visible',loginButton='div.loginformbutton:visible';
@@ -278,7 +282,7 @@ async function verifyProbe(page:Page,origin:string,signal:AbortSignal,before:str
  throw new AccessError('未确认网页登录结果。','web_unverified');
 }
 
-async function openLogPage(page:Page,origin:string,signal:AbortSignal){
+async function openLogPage(page:Page,origin:string,signal:AbortSignal,product?:string){
  let response;
  // Chromium can reject goto() for a 404 with an empty response body.
  // Only a confirmed same-origin document response permits this fallback.
@@ -288,7 +292,7 @@ async function openLogPage(page:Page,origin:string,signal:AbortSignal){
    missing=res.status()===404&&onOrigin(res.url(),origin);
  };
  page.on('response',observe);
- try{response=await page.goto(origin+managementEntry,{waitUntil:'domcontentloaded',timeout:30000});}
+ try{response=await page.goto(origin+formEntry(product),{waitUntil:'domcontentloaded',timeout:30000});}
  catch(error){
   if(missing&&error instanceof Error&&error.message.includes('net::ERR_HTTP_RESPONSE_CODE_FAILURE')){
    // Let the browser commit its internal error page before opening the portal.
@@ -308,10 +312,10 @@ async function openLogPage(page:Page,origin:string,signal:AbortSignal){
   .then(()=>true,()=>false);
 }
 
-async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},purpose:'probe'|Step){
+async function signIn(page:Page,origin:string,input:Login,session:{submitted:boolean},purpose:'probe'|Step,product?:string){
  const probe=purpose==='probe';
  if(probe)await openLoginForm(page,origin,input);
- else if(!await openLogPage(page,origin,input.signal)){
+ else if(!await openLogPage(page,origin,input.signal,product)){
   // Some installations expose the log route only after a portal login.
   if(session.submitted)throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');
   await openLoginForm(page,origin,input,true);
@@ -353,7 +357,7 @@ async function signIn(page:Page,origin:string,input:Login,session:{submitted:boo
     // A signed-in portal is not a log page. Reuse its session, never resubmit.
     if(!await tab.isVisible()&&pageRoute(page.url())!==managementEntry&&
        !await page.locator(formControls.join(',')).first().isVisible()){
-     if(!await openLogPage(page,origin,input.signal))
+     if(!await openLogPage(page,origin,input.signal,product))
       throw new AccessError('未找到 OSMU 登录表单或运行日志页，本批已停止。','web_form');
     }
     await tab.waitFor({timeout:30000});
@@ -493,7 +497,23 @@ async function transferButton(page:Page){
  const button=page.locator('button:visible').filter({hasText:/^\s*>>\s*$/});
  return await button.count()?button:page.locator('[class*="doubleSelect"] >> text=">>"');
 }
-async function configure(page:Page,service:string,input:Input,index:number,step:Step){
+// OSMU filters by substring. An object such as "api2" alone must not turn
+// "api" into a product match. Some versions show counters without object rows.
+async function matchesListedService(page:Page,service:string){
+ const list=page.locator('.eui_doubleSelect:visible').first();
+ if(!await list.count())return true;
+ return list.evaluate((element,whole)=>{
+  const panel=element.querySelector<HTMLElement>('.eui_doubleSelect_left')??element;
+  if(!(panel instanceof HTMLElement))return false;
+  const items=Array.from(panel.querySelectorAll<HTMLElement>('li,[role=option]'))
+   .filter(row=>!row.closest('.eui_paging')&&row.getClientRects().length&&getComputedStyle(row).visibility!=='hidden')
+   .map(row=>row.innerText.trim()).filter(Boolean);
+  const listed=items.length?items:panel.innerText.split(/\r?\n/).slice(2).map(line=>line.trim())
+   .filter(line=>line&&!/^(?:总计|已选|total\b|selected\b|[<>]+|[\d/\s]+$)/i.test(line));
+  return !listed.length||listed.some(name=>whole.test(name));
+ },wholeService(service));
+}
+async function configure(page:Page,service:string,input:Input,index:number,step:Step,product?:string){
  step('搜索采集对象');
  await dismissReminder(page,input.unattended?input.signal:undefined);
  const search=await searchField(page);
@@ -530,8 +550,9 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  };
  const initial=await observe();
  const before=initial.total;
- if(input.unattended&&(!before||initial.picked))
-  throw new CollectionError('搜索前列表为空或已有选中对象，未提交任务。',false,'count_mismatch',initial);
+ if(input.unattended&&initial.picked)
+  throw new CollectionError('搜索前列表已有选中对象，未提交任务。',false,'count_mismatch',initial);
+ if(input.unattended&&!before)throw new CollectionError('该产品没有可采集对象，已跳过。',true,'skipped',initial);
  const filter=async()=>{
   await search.fill(service);
   await pause(500,input.signal);
@@ -549,7 +570,10 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
   throw new CollectionError('重搜后列表总数仍未变化，未全选。',false,'search_unfiltered',counts);
  if(input.unattended&&(counts.total>before||counts.picked))
   throw new CollectionError('搜索后总数增加或已有选中对象，未全选。',false,'count_mismatch',counts);
+ if(input.unattended&&!await matchesListedService(page,service))
+  throw new CollectionError('未找到完整匹配服务关键字的对象，已跳过。',true,'skipped',counts);
  step('搜索采集对象','success',counts);
+ await verifyProduct(page,product);
  step('选择采集对象');
  const move=await transferButton(page);
  if(await move.count()!==1||!await move.isEnabled())
@@ -562,7 +586,7 @@ async function configure(page:Page,service:string,input:Input,index:number,step:
  const utc=!input.unattended&&await usesUtcClock(page);
  await setTime(page,input,index,step);
  step('核对采集参数');
- const snapshot=await previousRows(page,input);
+ const snapshot=await previousRows(page,input,product);
  await dismissReminder(page,input.unattended?input.signal:undefined);
  if(input.unattended){
   for(const row of await readHistory(page)??[]){
@@ -609,13 +633,15 @@ async function checkTime(page:Page,input:Input){
   throw new CollectionError('时间范围回读不一致，未开始采集。',false,'range_mismatch');
 }
 
-type HistoryRow={key:string;id:string;user:string;namespace:string;objects:string;range:string;created:string;file:string;status:string;progress?:number;downloadable?:boolean};
+type HistoryRow={key:string;id:string;user:string;namespace:string;objects:string;range:string;created:string;file:string;status:string;progress?:number;downloadable?:boolean;product?:string};
+const productColumn=/^(?:产品(?:名称|名)?|product(?: name)?)$/i;
 const statusColumn=/^(?:(?:采集)?(?:任务)?状态|(?:collection )?(?:task )?status)$/i;
 const progressColumn=/^(?:采集进度|进度|(?:collection |task )?progress)$/i;
 const fileColumn=/^(?:日志包名称|(?:日志|压缩)?文件(?:名|名称)?|(?:log |archive )?file(?:\s*name)?)$/i;
 // EUI can omit the status, progress and duration labels while still rendering
 // those three cells. Require all eight anchors in order before using offsets.
-function scopeHeader(row:string[]){
+function scopeHeader(labelsWithProduct:string[]){
+ const row=labelsWithProduct.filter(label=>!productColumn.test(label));
  if(row.length<8||row.length>11)return false;
  const labels=row.map(v=>v.replace(/(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g,'')).filter(Boolean);
  let index=0;
@@ -635,9 +661,9 @@ function scopeHeader(row:string[]){
   next(/^(?:操作|operations?|actions?)$/i)&&index===labels.length;
 }
 const isHeader=(row:string[])=>row.some(v=>statusColumn.test(v))&&row.some(v=>fileColumn.test(v))||scopeHeader(row);
-function historyRow(id:string,user:string,namespace:string,objects:string,range:string,created:string,file:string,status:string,progress?:string):HistoryRow{
- const key=JSON.stringify([id,user,namespace,objects,rangeKey(range),wallTime(created)]);
- const row:HistoryRow={key,id,user,namespace,objects,range,created,file,status};
+function historyRow(id:string,user:string,namespace:string,objects:string,range:string,created:string,file:string,status:string,progress?:string,product?:string):HistoryRow{
+ const key=JSON.stringify([id,user,namespace,objects,rangeKey(range),wallTime(created),product]);
+ const row:HistoryRow={key,id,user,namespace,objects,range,created,file,status,...(product===undefined?{}:{product})};
  const percent=/^(\d{1,3}(?:\.\d{1,2})?)\s*[%％]$/.exec(progress??'');
  if(percent&&Number(percent[1])<=100)row.progress=Number(percent[1]);
  return row;
@@ -658,6 +684,8 @@ export function history(tables:string[][][],busy:boolean[]=[]){
   const id=col(/^(?:任务(?:ID|编号|号)|task (?:id|no\.?|number))$/i);
   const user=col(/创建人|创建者|操作员|用户名|created by|creator|operator|user ?name/i);
   const namespace=col(/^(?:命名空间|name\s*space)$/i);
+  const product=col(productColumn);
+  if(product!==head.findLastIndex(h=>productColumn.test(h)))return;
   if(!scoped&&[created,objects,range].includes(-1))continue;
   if(busy[index])return null;
   found=true;
@@ -677,18 +705,23 @@ export function history(tables:string[][][],busy:boolean[]=[]){
   for(const cells of data){
    if(scoped){
     if(!cells.length||cells.length===1&&emptyList.test(cells[0]!)||isHeader(cells))continue;
-    const expanded=cells.length===11;
-    if(!expanded&&cells.length!==8)return;
-    const row=historyRow('','',cells[1]!,cells[0]!,cells[2]!,cells[expanded?5:3]!,cells[expanded?7:4]!,expanded?cells[3]!:'',expanded?cells[4]:undefined);
+    // EUI may omit status/progress/duration labels. A product column among
+    // these optional fields cannot be assigned a position by guesswork.
+    if(product>2&&cells.length!==head.length&&product<head.length-4)return;
+    const offset=product<=2?product:cells.length-head.length+product;
+    const fields=product<0?cells:cells.filter((_,i)=>i!==offset);
+    const expanded=fields.length===11;
+    if(!expanded&&fields.length!==8||product>=0&&!cells[offset])return;
+    const row=historyRow('','',fields[1]!,fields[0]!,fields[2]!,fields[expanded?5:3]!,fields[expanded?7:4]!,expanded?fields[3]!:'',expanded?fields[4]:undefined,cells[offset]);
     if(!row.objects||!row.range||!row.created)return;
     // In the eight-cell view require an explicit download action and no
     // reported exception. The unique visible link is checked again at click.
-    if(!expanded)row.downloadable=/^(?:--?|—)?$/.test(cells[6]!)&&/^(?:下载(?:\s*删除)?|Download(?:\s*Delete)?)$/i.test(cells[7]!);
+    if(!expanded)row.downloadable=/^(?:--?|—)?$/.test(fields[6]!)&&/^(?:下载(?:\s*删除)?|Download(?:\s*Delete)?)$/i.test(fields[7]!);
     records.push(row);
     continue;
    }
    if(cells.length!==head.length||isHeader(cells)||user>=0&&!cells[user])continue;
-   records.push(historyRow(cells[id]??'',cells[user]??'',cells[namespace]??'',cells[objects]!,cells[range]!,cells[created]!,cells[file]!,cells[status]!,cells[progress]));
+   records.push(historyRow(cells[id]??'',cells[user]??'',cells[namespace]??'',cells[objects]!,cells[range]!,cells[created]!,cells[file]!,cells[status]!,cells[progress],cells[product]));
   }
  }
  return found?records:undefined;
@@ -718,7 +751,7 @@ async function snapshot(page:Page,rows:HistoryRow[],signal:AbortSignal):Promise<
 }
 // The form loses its selections if we open history there. An optional tab
 // can reuse the existing session, but must never log in or submit a task.
-async function previousRows(page:Page,input:Input):Promise<Snapshot>{
+async function previousRows(page:Page,input:Input,product?:string):Promise<Snapshot>{
  const rows=await readHistory(page)??[];
  if(!input.unattended)return {prior:new Set(rows.map(row=>row.key))};
  const {signal}=input;
@@ -730,7 +763,7 @@ async function previousRows(page:Page,input:Input):Promise<Snapshot>{
   await restrict(other,origin);
   other.setDefaultTimeout(4500);
   other.on('popup',popup=>{void popup.close().catch(()=>{});});
-  await other.goto(origin+managementEntry,{waitUntil:'domcontentloaded',timeout:9000});
+  await other.goto(origin+formEntry(product),{waitUntil:'domcontentloaded',timeout:9000});
   await other.locator(logTab+','+userField).first().waitFor();
   if(!onOrigin(other.url(),origin)||await other.locator(userField).count())return {prior:new Set()};
   await dismissReminder(other,signal);
@@ -739,6 +772,7 @@ async function previousRows(page:Page,input:Input):Promise<Snapshot>{
    await other.locator(logTab).click();
    await other.locator('#log-type_radio_1:visible').click();
   }
+  if(product)await chooseProduct(other,product,signal);
   signal.throwIfAborted();
   await open.click();
   for(let pass=0;pass<12;pass++){
@@ -755,7 +789,7 @@ async function previousRows(page:Page,input:Input):Promise<Snapshot>{
 // distinguish an earlier download for the same interval. Observe the clock
 // on the submission itself. This never shifts the requested log interval.
 type CreationWindow={from:number;to:number};
-async function submit(page:Page,origin:string,input:Input,index:number,step:Step,initial?:InitialClock){
+async function submit(page:Page,origin:string,input:Input,index:number,step:Step,initial?:InitialClock,product?:string){
  const before=Date.now();
  const offsets:number[]=[];
  const observe=(response:Response)=>{
@@ -766,7 +800,7 @@ async function submit(page:Page,origin:string,input:Input,index:number,step:Step
  };
  page.on('response',observe);
  try{
-  const receipt=await start(page,input,index,step);
+  const receipt=await start(page,input,index,step,product);
   if(initial){
    const created=creationWindow(initial,before,Date.now(),offsets);
    step('核对创建提示',created.source);
@@ -780,10 +814,9 @@ async function submit(page:Page,origin:string,input:Input,index:number,step:Step
   return {...receipt,created:{from,to:Date.now()+offset+5000}};
  }finally{page.off('response',observe);}
 }
-type Target=Pick<Input,'username'|'start'|'end'>&Snapshot&{utc?:boolean;taskId:string;keyword:string;created:CreationWindow;unattended?:boolean;confirmed?:boolean};
+type Target=Pick<Input,'username'|'start'|'end'>&Snapshot&{utc?:boolean;taskId:string;keyword:string;created:CreationWindow;unattended?:boolean;confirmed?:boolean;product?:string};
 function serviceMatches(row:Pick<HistoryRow,'objects'>,target:Pick<Target,'keyword'>){
- const keyword=target.keyword.replace(/\./g,'\\.');
- return new RegExp('(?:^|[^a-z0-9_.])'+keyword+'(?=$|[^a-z0-9_.])','i').test(row.objects);
+ return wholeService(target.keyword).test(row.objects);
 }
 function addedRow(rows:HistoryRow[],target:Target){
  const {prior,latest,created}=target;
@@ -812,7 +845,8 @@ function inScope(row:HistoryRow,target:Target){
 }
 export function matchTask(rows:HistoryRow[],target:Target){
  const added=addedRow(rows,target);
- const matches=rows.filter(row=>sameRange(row.range,target)&&(!target.unattended||serviceMatches(row,target))&&
+ const matches=rows.filter(row=>(row.product===undefined||row.product===target.product)&&
+  sameRange(row.range,target)&&(!target.unattended||serviceMatches(row,target))&&
   (inScope(row,target)||row===added&&(!row.user||row.user===target.username)));
  if(matches.length>1)throw mismatch();
  const row=matches[0];
@@ -826,7 +860,7 @@ export function matchTask(rows:HistoryRow[],target:Target){
  return row;
 }
 const confirmation='#testid-create-task-2nd-confirm-dialog-ok-btn:visible';
-async function start(page:Page,input:Input,index:number,step:Step){
+async function start(page:Page,input:Input,index:number,step:Step,product?:string){
  step('提交采集任务');
  const startLabel=/^\s*(?:开\s*始\s*采\s*集|Start\s+Collection)\s*$/i;
  // A different aria-label can mask the button's visible EUI text. Resolve
@@ -853,6 +887,7 @@ async function start(page:Page,input:Input,index:number,step:Step){
    confirmed=true;
    if(timeNotice&&!interactive&&!permission.test(text)&&!changesRange.test(text)){
     await checkTime(page,input);
+    await verifyProduct(page,product);
     input.signal.throwIfAborted();
     await confirm.click();
    }else{
@@ -1080,7 +1115,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
  const fresh=matchTask(historyRows??[],target);
  if(fresh?.key!==row.key||fresh.file!==row.file||!readyToDownload(fresh))throw mismatch();
  let rows=page.locator('table:visible tr:visible');
- for(const name of [row.file,row.created,row.range,row.objects,row.namespace,row.user,row.id,fresh.status]){
+ for(const name of [row.file,row.created,row.range,row.objects,row.namespace,row.user,row.id,row.product,fresh.status]){
   if(!name)continue;
   // Match the same cell text as readHistory. A tooltip or an aria-label
   // can replace the accessible name of an otherwise identical EUI cell.
@@ -1088,6 +1123,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
   rows=rows.filter({has:page.locator('td:visible,th:visible').filter({hasText:new RegExp('^\\s*'+exact+'\\s*$')})});
  }
  const link=rows.locator('a:visible,button:visible').filter({hasText:/^\s*(下载|Download)\s*$/i});
+ if(target.product)await verifyProduct(page,target.product,true);
  if(await rows.count()!==1||await link.count()!==1||!onOrigin(page.url(),origin))throw mismatch();
  const timeout=AbortSignal.timeout(120000),limit=new AbortController(),duplicate=new AbortController();
  const signal=AbortSignal.any([input.signal,timeout,limit.signal,duplicate.signal]);
@@ -1153,7 +1189,7 @@ async function downloadRow(page:Page,cdp:CDPSession,row:HistoryRow,target:Target
   }
   step('保存日志包');
   input.update(index,'running','正在保存本次采集的日志包。');
-  await save(file,input.path(index),signal,verify);
+  await save(file,input.path(index,row.file),signal,verify);
  }catch(error){
   if(duplicate.signal.aborted)throw new CollectionError('本次操作触发多个下载，未保存文件。',false,'download_multiple');
   if(limit.signal.aborted)throw new CollectionError('日志包超过 512 MiB，已停止下载。');
@@ -1187,26 +1223,47 @@ async function withHistoryScope(origin:string,input:Input,index:number,keyword:s
  finally{collecting.delete(entry);}
 }
 
-async function collectService(page:Page,input:Input,index:number,service:string,origin:string,session:{submitted:boolean},step:Step){
- const {signal}=input;
+type Batch={submitted:boolean;available?:string[];selected:(string|undefined)[]};
+async function collectService(page:Page,input:Input,index:number,service:string,origin:string,batch:Batch,step:Step){
+ const {signal}=input,slot=Math.floor(index/input.services.length);
  const cdp=await restrict(page,origin);
  page.setDefaultTimeout(15000);
  page.on('popup',popup=>{void popup.close().catch(()=>{});});
- const reuse=session.submitted;
+ const reuse=batch.submitted;
  input.update(index,'running',reuse?'正在检查本批 OSMU 管理面会话。':'正在打开管理面并搜索采集对象。');
  step('检查管理面会话');
- const first=await signIn(page,origin,input,session,step);
+ const first=await signIn(page,origin,input,batch,step,batch.selected[slot]);
  if(reuse){
   step('检查管理面会话','session_reused');
   input.update(index,'running','已复用本批管理面会话，正在搜索采集对象。');
  }
- const initial=await runLogTab(page,input.signal,step,input.unattended?first:undefined);
- const selection=await configure(page,service,input,index,step);
+ const initial=await runLogTab(page,signal,step,input.unattended?first:undefined);
+ checkLoginOrigin(page,origin,signal);
+ step('核对产品');
+ const available=await readProducts(page,signal);
+ if(batch.available){
+  if(!sameProducts(batch.available,available))throw new ProductMismatch();
+ }else{
+  if(!input.products&&available.length>1)throw new ProductMismatch();
+  const selected=input.products?input.products([...available]):[available[0]];
+  if(new Set(selected).size!==selected.length||
+     selected.some(name=>name===undefined?available.length>0:!available.includes(name)))throw new ProductMismatch();
+  batch.available=available;
+  batch.selected=selected;
+  if(!selected.length)return;
+ }
+ const product=batch.selected[slot];
+ // readProducts returns the verified current value first.
+ if(available[0]!==product)await chooseProduct(page,product,signal);
+ step('核对产品','success');
+ const selection=await configure(page,service,input,index,step,product);
+ await verifyProduct(page,product);
  signal.throwIfAborted();
  if(!onOrigin(page.url(),origin))throw mismatch();
  input.update(index,'running','正在向 OSMU 提交采集任务。');
- const receipt=await submit(page,origin,input,index,step,initial);
- const target={username:input.username,start:input.start,end:input.end,...selection,...receipt,keyword:service,unattended:!!input.unattended};
+ const receipt=await submit(page,origin,input,index,step,initial,product);
+ const target={username:input.username,start:input.start,end:input.end,...selection,...receipt,keyword:service,unattended:!!input.unattended,
+  ...(product?{product}:{})};
  step('等待采集完成');
  if(selection.utc&&!receipt.taskId)step('等待采集完成','history_utc');
  const notify=(message:string)=>input.update(index,'running',message);
@@ -1267,29 +1324,33 @@ export async function probeWebLogin(input:WebLogin,report?:(reason:WebProbeFailu
 
 export const collect:Collector=async input=>{
  const {signal}=input,origin=originOf(input.url);
+ const batch:Batch={submitted:false,selected:[undefined]};
  let stage:CollectionStage='启动浏览器';
  let current=0;
  const step:Step=(next,code='start',counts)=>{
   stage=next;
   input.diagnose?.(current,next,code,counts);
  };
- function report(error:unknown,stopBatch:boolean){
+ function report(cause:unknown,stopBatch=true){
   signal.throwIfAborted();
+  const invalidProduct=cause instanceof ProductMismatch||stage==='核对产品';
+  if(invalidProduct||cause instanceof AccessError||!batch.available)stopBatch=true;
+  const error=invalidProduct?new CollectionError(new ProductMismatch().message,false,'product_mismatch'):cause;
   const known=error instanceof CollectionError,code=failureCode(error);
   step(stage,known?error.code:code,known?error.counts:undefined);
   const message=known?error.message:stage+'失败，'+failureHints[code];
-  const end=stopBatch?input.services.length:current+1;
+  const end=stopBatch?input.services.length*batch.selected.length:current+1;
   for(let i=current;i<end;i++)input.update(i,known&&error.skip?'skipped':'failed',message);
+  return stopBatch;
  }
  let session:BrowserSession;
  step('启动浏览器');
  if(input.unattended)step('启动浏览器','headless');
  try{session=await launch(signal,input.unattended?'unattended':'collection');}
  catch(error){
-  report(error,true);
+  report(error);
   return;
  }
- const login={submitted:false};
  const close=()=>{void session.browser.close().catch(()=>{});};
  signal.addEventListener('abort',close,{once:true});
  try{
@@ -1297,21 +1358,22 @@ export const collect:Collector=async input=>{
   step('初始化会话');
   let context;
   try{context=await isolatedContext(session,origin);}
-  catch(error){report(error,true);return;}
-  for(const [index,service] of input.services.entries()){
+  catch(error){report(error);return;}
+  // The first form binds product slots. Keep service indexes stable within
+  // each product, including misses, so callbacks never refer to a different ZIP.
+  for(let index=0;index<input.services.length*batch.selected.length;index++){
+   const service=input.services[index%input.services.length]!;
    signal.throwIfAborted();
    current=index;
    step('打开采集页面');
    let page;
    try{page=await context.newPage();}
-   catch(error){report(error,true);return;}
+   catch(error){report(error);return;}
    try{
     if(!serviceName.test(service))throw new CollectionError('请检查服务名或 Pod 关键字格式。');
-    await withHistoryScope(origin,input,index,service,()=>collectService(page,input,index,service,origin,login,step));
+    await withHistoryScope(origin,input,index,service,()=>collectService(page,input,index,service,origin,batch,step));
    }catch(error){
-    const stop=error instanceof AccessError;
-    report(error,stop);
-    if(stop)return;
+    if(report(error,false))return;
    }finally{await page.close().catch(()=>{});}
   }
  }finally{

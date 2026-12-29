@@ -133,8 +133,16 @@ const stageInfo={
  plan:[1,'待审方案','warm'],hold:[1,'已暂缓','plain'],running:[2,'修复中','live'],
  failed:[2,'失败','error'],verify:[2,'MR 待核对','warm'],mr:[3,'已提 MR','good']
 };
+export function waitingForLogProduct(run){
+ const job=run?.osmu;
+ return !!(job?.pending&&job.jobId&&!job.product&&job.products?.length>1);
+}
+export function issueLogStage(run){
+ if(waitingForLogProduct(run))return '待选择日志产品';
+ return run.osmu.jobId&&!run.osmu.queued?'采集中':'等待采集';
+}
 function stageLabel(stage,run,fallback){
- if(run?.osmu?.pending)return run.osmu.jobId&&!run.osmu.queued?'采集中':'等待采集';
+ if(run?.osmu?.pending)return issueLogStage(run);
  if(run?.state==='等待补充')return '等待补充';
  if(run?.state==='已合入')return '已合入';
  if(stage==='running'&&run.step===4&&run.iid&&run.mrRecovery?.attempts>0)return '自动核对';

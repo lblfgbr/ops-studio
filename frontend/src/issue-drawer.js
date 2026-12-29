@@ -1,6 +1,7 @@
 import {createDesignReader} from './issue-design-reader.js';
 import {createAgentInput} from './issue-agent-input.js';
 import {confirmPublish,compileField,compileChoice,compileDraft,mountCompile} from './issue-publish.js';
+import {issueLogStage,waitingForLogProduct} from './issue-views.js';
 import {createIssuePi} from './issue-pi.js';
 
 // Refreshes can replace the content while the handle is being dragged.
@@ -109,6 +110,12 @@ function logPack(run,esc){
   <a href="/?osmuJob=${encodeURIComponent(job.jobId)}#/container/logs" target="_blank" rel="noopener noreferrer">查看采集记录与原包 ↗</a></div>`;
 }
 function logProgress(run,esc){
+ if(waitingForLogProduct(run)){
+  const {jobId,products}=run.osmu;
+  return `<section class="ia-report" data-outcome="partial" aria-label="选择日志产品">
+   <div role="status"><b>日志采集完成</b>共 ${products.length} 个产品。请选择一个，仅使用该产品的日志摘要生成修复方案。</div>
+   <div class="ia-products">${products.map(name=>`<button type="button" class="kc-btn" data-fx="log-product" data-log-product="${esc(name)}" data-job="${esc(jobId)}" data-seq="${esc(run.seq)}">${esc(name)}</button>`).join('')}</div></section>`;
+ }
  const items=run.osmu.items,done=logCount(items);
  const labels={queued:'等待采集',running:'采集中',authorization:'等待授权',downloaded:'已采集',skipped:'已跳过',failed:'采集失败'};
  return `<section class="ia-report" data-outcome="running" aria-label="采集进度">
@@ -149,7 +156,7 @@ function logReport(input,esc){
  }
  const status=item=>attached(item)?'已采集 · 已附摘要':
   ({downloaded:'已采集 · 未附摘要',failed:'采集失败',skipped:'已跳过'})[item.state]||'未确认';
- return `<details class="ia-report" data-history="collection" data-outcome="${tone}"><summary><b>日志采集 · ${title}</b>${count?'已附 '+count+' / '+items.length+' 个服务的摘要':'本次分析不含日志'}</summary>
+ return `<details class="ia-report" data-history="collection" data-outcome="${tone}"><summary><b>日志采集 · ${title}${result.product?' · '+esc(result.product):''}</b>${count?'已附 '+count+' / '+items.length+' 个服务的摘要':'本次分析不含日志'}</summary>
   <ul>${items.map(item=>`<li>${esc(item.service)}<span>${status(item)}</span></li>`).join('')}</ul></details>`;
 }
 
@@ -215,8 +222,8 @@ export function createIssueDrawer(options){
  function panel(r,{stage,setup,nav,context,tabs,primary,source='',footer,decision,finish}){
   const review=stage==='review',failed=stage==='failed';
   const prior=stage==='analysis'||r.diagnostic?.code==='ANALYSIS_FAILED'||r.superseded;
-  const outputHint=r.osmu?.pending?'采集完成后会自动分析。':r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
-  const label=r.osmu?.pending?(r.osmu.jobId&&!r.osmu.queued?'采集中':'等待采集'):r.state==='待确认'?'待审方案':r.state;
+  const outputHint=waitingForLogProduct(r)?'请选择日志产品后继续。':r.osmu?.pending?'采集到多个产品时，请选择一个用于分析。':r.state==='等待补充'?'等待补充，尚未修改代码。':review?'方案 V'+esc(r.plan.version)+' 已生成，请审阅后再确认。':stage==='analysis'?'正在分析，确认前不会修改文件。':esc(r.state);
+  const label=r.osmu?.pending?issueLogStage(r):r.state==='待确认'?'待审方案':r.state;
   const tone=review?'warm':failed?'error':stage==='done'?'good':'live';
   return `<div class="iq-panel ${review?'ip-review':'it-view'}" data-stage="${stage}">
    <div class="iq-head">

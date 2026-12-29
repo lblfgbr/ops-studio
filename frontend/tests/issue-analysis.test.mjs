@@ -205,7 +205,12 @@ async function osmuCase(t,{occurrence='2026-12-15 00:15:45',detail='',gateway=tr
   await analysis.prepare($('#fixForm'),rows);
  };
  const requested=path=>calls.filter(c=>c.path===path);
- const start=async()=>{const btn=$('[data-osmu-collect]');btn.click();btn.click();await tick();};
+ // The old server needs collection to finish before the plan can be submitted.
+ const start=async()=>{
+  assert.equal($('[data-osmu-collect]'),null);
+  mock.plan=analysis.collectForPlan($('#fixForm'));
+  await tick();
+ };
  const poll=async()=>{assert.ok(polls.length);polls.shift()();await tick();};
  const pollAll=async()=>{
   assert.ok(polls.length);
@@ -258,14 +263,14 @@ test('OSMU 按最新预览的容器 ID 预选，允许手选，重新预览后�
  assert.equal(env().value,'1');
  mock.environmentLink={state:'ambiguous'};
  $('[data-service][value=报告导出]').click();await tick();
- assert.equal(env().value,'');assert.ok($('[data-osmu-collect]').disabled);
+ assert.equal(env().value,'');assert.match($('[data-collect-note]').textContent,/未选择容器环境.*跳过日志/);
  mock.environments[1].name='容器二 <img src=x>';
  mock.environmentLink=linked(2);
  await open();assert.equal(env().value,'2');
  assert.match($('.ia-osmu').textContent,/关联环境 · 容器二 <img src=x>/);assert.equal($('img'),null);
  mock.environments.pop();
  $('[data-service][value=报告导出]').click();await tick();
- assert.equal(env().value,'');assert.ok($('[data-osmu-collect]').disabled);
+ assert.equal(env().value,'');assert.match($('[data-collect-note]').textContent,/未选择容器环境.*跳过日志/);
 });
 
 test('OSMU 未匹配、待核实、非容器或关联容器不可用时不默认选首项，手选后才能发起采集',async t=>{
@@ -278,7 +283,7 @@ test('OSMU 未匹配、待核实、非容器或关联容器不可用时不默认
   const env=$('[data-evidence=osmuEnv]');
   assert.equal(env.value,'');assert.equal(env.selectedOptions[0].textContent,'请选择环境');
   assert.match($('.ia-osmu').textContent,/请选择本次采集使用的容器环境/);
-  assert.ok($('[data-osmu-collect]').disabled);await start();
+  assert.match($('[data-collect-note]').textContent,/未选择容器环境/);await start();
   assert.equal(requested(collect).length,0);
  }
  await change('[data-evidence=osmuEnv]','2');await start();
@@ -292,30 +297,30 @@ test('关联环境改变后重新打开抽屉，不恢复旧采集缓存，不�
  mock.environmentLink=linked(2);
  await open();wait.resolve();await tick();
  assert.equal($('[data-evidence=osmuEnv]').value,'2');
- assert.equal($('[data-log-pending]'),null);assert.equal($('[data-osmu-collect]').disabled,false);
+ assert.equal($('[data-log-pending]'),null);assert.equal($('[data-osmu-collect]'),null);
  assert.deepEqual(choice(),{services:serviceNames});assert.equal($('[data-summary]').textContent,'');
  assert.equal(requested(collect).length,1);
  assert.equal(requested(collect+'/summary').length,1);
 });
 
-test('OSMU 默认勾选全部可用服务，仅在用户发起后采集，成功时只提交服务选择和摘要凭据',async t=>{
+test('旧版生成方案才采集默认全选的服务，成功时只提交服务选择和摘要凭据',async t=>{
  const {analysis,$,calls,requested,choice,start,finish,mock,poll,click,change}=await osmuCase(t);
  const target={id:'DTS12345',branch:'master',repositories:['AssistantService','AssistantWeb'],materials:{services:serviceNames}};
  assert.deepEqual(requested(api+'/preview').at(-1).body,target);
  assert.equal(requested(collect).length,0);assert.equal($('[data-gateway]').hidden,true);
- assert.match($('.ia-osmu').textContent,/已获客户书面授权.*自动确认授权并下载日志包.*分析只使用脱敏摘要/);
+ assert.match($('.ia-osmu').textContent,/已获客户书面授权.*自动确认授权并下载日志包.*AI 只接收统计摘要/);
  assert.doesNotMatch($('.ia-osmu').textContent,/手动确认|OSMU 窗口/);
  assert.equal($('[data-evidence=osmuTime]').value,'自定义');
  assert.equal($('[data-evidence=osmuFrom]').value.slice(0,19),'2026-12-14T23:15:45');
  assert.equal($('[data-evidence=osmuTo]').value.slice(0,19),'2026-12-15T01:15:45');
  await start();
- assert.deepEqual(requested(collect),[{path:collect,method:'POST',body:{...target,selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}}}]);
- assert.ok($('[data-log-pending]'));assert.ok($('[data-osmu-collect]').disabled);
+ assert.deepEqual(requested(collect),[{path:collect,method:'POST',body:{...target,autoCollect:true,selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}}}]);
+ assert.ok($('[data-log-pending]'));assert.equal($('.ia-osmu').getAttribute('aria-busy'),'true');
  mock.task.status='running';
  Object.assign(mock.task.items[0],{state:'running',message:'正在自动确认下载授权。'});await poll();
  assert.match($('[data-state=running]').textContent,/采集中.*正在自动确认下载授权/);
  assert.equal($('[data-state=authorization]'),null);
- assert.ok($('[data-osmu-collect]').disabled);
+ assert.equal($('.ia-osmu').dataset.osmuState,'running');
  assert.equal(requested(collect+'/summary').length,0);
  await finish();
  assert.equal($('[data-log-pending]'),null);
@@ -337,10 +342,10 @@ test('OSMU 默认勾选全部可用服务，仅在用户发起后采集，成功
 test('没有明确时间时只允许手选，切换预设和服务保留编辑的秒级时间，未选服务时不可采集',async t=>{
  const {root,$,requested,change,choice,start,finish}=await osmuCase(t,{occurrence:'',gateway:false});
  assert.equal($('[data-evidence=logSource]'),null);assert.equal($('[data-gateway]'),null);
- assert.equal($('[data-evidence=osmuFrom]').value,'');assert.ok($('[data-osmu-collect]').disabled);
+ assert.equal($('[data-evidence=osmuFrom]').value,'');assert.match($('[data-collect-note]').textContent,/未设置完整采集时段/);
  await change('[data-evidence=osmuFrom]','2026-12-15T15:05:03','input');
  await change('[data-evidence=osmuTo]','2026-12-15T15:04:06','input');
- assert.ok($('[data-osmu-collect]').disabled);assert.match($('.ia-osmu [role=alert]').textContent,/晚于/);
+ assert.match($('[data-collect-note]').textContent,/跳过日志/);assert.match($('.ia-osmu [role=alert]').textContent,/晚于/);
  await change('[data-evidence=osmuTo]','2026-12-15T15:30:16','input');
  await change('[data-evidence=osmuTime]','最近 30 分钟');assert.ok($('[data-custom]').hidden);
  await change('[data-evidence=osmuTime]','自定义');
@@ -353,13 +358,13 @@ test('没有明确时间时只允许手选，切换预设和服务保留编辑�
  await change('[data-evidence=osmuFrom]','2026-12-15T15:02:01','input');assert.equal(choice().logId,undefined);
  $('[data-service][value=网元查询]').click();await tick();
  assert.equal(root.querySelectorAll('[data-service]:checked').length,0);
- assert.ok($('[data-osmu-collect]').disabled);assert.deepEqual(choice(),{services:[]});
+ assert.match($('[data-collect-note]').textContent,/未选择服务/);assert.deepEqual(choice(),{services:[]});
 });
 
 test('多个候选等待选择，明示时段直接使用，最近时段保持北京时间',async t=>{
  const {$,change,start,requested,finish,choice}=await osmuCase(t,{detail:'日志时间段 2026-12-15 14:20 至 14:50'});
  const candidate=$('[data-evidence=osmuCandidate]');
- assert.equal(candidate.options.length,3);assert.equal(candidate.value,'');assert.ok($('[data-osmu-collect]').disabled);
+ assert.equal(candidate.options.length,3);assert.equal(candidate.value,'');assert.match($('[data-collect-note]').textContent,/未设置完整采集时段/);
  await change('[data-evidence=osmuCandidate]',candidate.options[2].value);
  assert.equal($('[data-evidence=osmuFrom]').value,'2026-12-15T14:20');
  assert.equal($('[data-evidence=osmuTo]').value,'2026-12-15T14:50');
@@ -384,7 +389,7 @@ test('重新打开相同范围的抽屉继续已提交的采集，期间不重�
  const preview=Promise.withResolvers();mock.preview=preview.promise;
  const reopening=open();assert.ok($('[data-log-pending]'));
  preview.resolve();await reopening;
- assert.ok($('[data-log-pending]'));assert.ok($('[data-osmu-collect]').disabled);
+ assert.ok($('[data-log-pending]'));assert.equal($('.ia-osmu').getAttribute('aria-busy'),'true');
  assert.equal($('[data-evidence=osmuEnv]').value,'2');assert.ok(!$('[data-service][value=报告导出]').checked);
  wait.resolve();await tick();await finish(['downloaded']);
  assert.equal(requested(collect).length,1);assert.equal(requested(collect+'/summary').length,1);
@@ -408,17 +413,17 @@ test('切换服务、目标分支或仓库后，迟到的 OSMU 摘要不能回�
 });
 
 test('采集异常、中断以及范围校验失败均不阻塞继续分析或自动重试',async t=>{
- const {mock,start,finish,choice,requested,$,poll}=await osmuCase(t);
+ const {mock,start,finish,choice,requested,$,poll,open}=await osmuCase(t);
  await start();await finish(['failed','failed'],'interrupted');
  assert.equal($('[data-log-pending]'),null);assert.match($('[data-log-status]').textContent,/中断/);
- await start();mock.task.start='2026-12-01 01:00:00';await finish();
+ await open();await start();mock.task.start='2026-12-01 01:00:00';await finish();
  assert.match($('.ia-osmu [role=alert]').textContent,/范围/);
- await start();mock.task.id='a77a3683-35fa-4786-85cf-ea03d55b88bc';await finish();
+ await open();await start();mock.task.id='a77a3683-35fa-4786-85cf-ea03d55b88bc';await finish();
  assert.match($('.ia-osmu [role=alert]').textContent,/范围/);
- await start();mock.pollError=true;await poll();
+ await open();await start();mock.pollError=true;await poll();
  assert.equal($('[data-log-pending]'),null);assert.match($('.ia-osmu [role=alert]').textContent,/进度失败/);
  assert.equal(requested(collect+'/summary').length,0);
- mock.pollError=false;mock.summaryError=true;await start();await finish();
+ mock.pollError=false;mock.summaryError=true;await open();await start();await finish();
  assert.equal($('[data-log-pending]'),null);assert.match($('.ia-osmu [role=alert]').textContent,/失效/);
  assert.equal(choice().logId,undefined);assert.equal(requested(collect).length,5);
  assert.equal(requested(collect+'/summary').length,1);
@@ -433,53 +438,55 @@ async function skipPlanCollection({analysis,$,requested}){
 }
 
 const repoServices=['assistantservice','assistantweb'];
-test('后台采集按仓库范围提交，手动调整环境不套用默认校验，已移除和已失败的采集不重放',async t=>{
+test('后台模式只提交生成时的采集配置，未选环境跳过，不在采集前选择产品',async t=>{
  const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
- const {mock,open,choice,change,start,finish,click,requested}=ctx;
+ const {mock,open,choice,change,requested,$}=ctx;
  mock.backgroundOsmu=true;
- await open();await skipPlanCollection(ctx);
+ await open();
+ assert.equal($('[data-osmu-collect],[data-log-product],[data-evidence=osmuProduct]'),null);
+ assert.doesNotMatch($('.ia-osmu').textContent,/立即采集|重新采集|提前采集/);
+ assert.match($('[data-collect-note]').textContent,/点击「生成修复方案」后，后台将采集 2 个服务的日志。采集到多个产品时，请选择一个用于分析。/);
+ assert.equal($('[data-collect-note] b').textContent,'2 个服务');
+ await skipPlanCollection(ctx);
  const selection={environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'};
  assert.deepEqual(choice(),{services:[],osmu:{selection,autoCollect:true}});
  await change('[data-evidence=osmuEnv]','');await skipPlanCollection(ctx);
  assert.deepEqual(choice(),{services:[],logSkip:'environment'});
  await change('[data-evidence=osmuEnv]','2');await skipPlanCollection(ctx);
  assert.deepEqual(choice(),{services:[],osmu:{selection:{...selection,environmentId:2}}});
- await start();await finish();await skipPlanCollection(ctx);
- assert.deepEqual(choice(),{services:[],logId});
- await click('clear');await skipPlanCollection(ctx);
- assert.deepEqual(choice(),{services:[],logSkip:'removed'});
- await start();await finish(['failed','failed']);await skipPlanCollection(ctx);
- assert.deepEqual(choice(),{services:[],osmuJobId:logId});
- assert.equal(requested(collect).length,2);
+ $('[data-log-mode=upload]').click();
+ assert.deepEqual(choice(),{services:[]});
+ $('[data-log-mode=osmu]').click();
+ assert.deepEqual(choice(),{services:[],osmu:{selection:{...selection,environmentId:2}}});
+ assert.equal(requested(collect).length,0);
+ assert.equal(requested(collect+'/summary').length,0);
 });
 
-test('后台批量分析复用另一单的手动采集，即使手动摘要仍在获取也无需等待或重采',async t=>{
+test('后台批量生成逐单保留采集环境与时段，配置阶段不创建或轮询采集任务',async t=>{
  const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
- const {mock,rows,analysis,$,requested,finish}=ctx;
+ const {mock,rows,analysis,$,calls}=ctx;
  mock.backgroundOsmu=true;
- const pending=Promise.withResolvers();
- mock.summary=pending.promise;
- Object.assign(rows[1],{module:rows[0].module,occurredAt:rows[0].occurredAt});
+ Object.assign(rows[1],{module:rows[0].module,occurredAt:'2026-12-15 14:05:16'});
  const form=$('#fixForm');
  form.innerHTML=rows.map(row=>'<section class="fxitem" data-id="'+row.id+'"><input name="branch" value="master"><div data-material></div></section>').join('');
  await analysis.prepare(form,rows);
  const [first,second]=form.querySelectorAll('.fxitem');
- second.querySelector('[data-osmu-collect]').click();await tick();
- await finish();await skipPlanCollection(ctx);
- assert.equal(analysis.choice(first).osmu.selection.environmentId,1);
- assert.deepEqual(analysis.choice(second),{services:[],osmu:{jobId:mock.task.id}});
- analysis.submitted(form);
- $('#ixdialog').close();
- pending.resolve();await tick();
- assert.equal(requested(collect).length,1);
- assert.equal(requested(collect+'/summary').length,1);
+ const env=second.querySelector('[data-evidence=osmuEnv]');
+ env.value='2';env.dispatchEvent(new form.ownerDocument.defaultView.Event('change',{bubbles:true}));
+ await skipPlanCollection(ctx);
+ assert.deepEqual(analysis.choice(first),{services:[],osmu:{autoCollect:true,
+  selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}}});
+ assert.deepEqual(analysis.choice(second),{services:[],osmu:{
+  selection:{environmentId:2,start:'2026-12-15 13:05:16',end:'2026-12-15 15:05:16'}}});
+ assert.equal(form.querySelector('[data-osmu-collect],[data-log-pending]'),null);
+ assert.ok(calls.every(({path})=>path===api+'/preview'||path==='/api/osmu/environments'));
 });
 
 test('模块仓库自动采集无需配置补充资料，开始和读取摘要均保留原仓库名及全部仓范围',async t=>{
  const {analysis,$,requested,choice,finish}=await osmuCase(t,{osmuServices:repoServices,available:[]});
  assert.equal($('[data-service]'),null);
  assert.match($('[data-log-services]').textContent,/assistantservice.*assistantweb/s);
- assert.equal($('[data-osmu-collect]').disabled,false);
+ assert.equal($('[data-osmu-collect]'),null);
  assert.equal(requested(collect).length,0);
  const target={id:'DTS12345',branch:'master',repositories:['AssistantService','AssistantWeb'],repositoryScope:'all',materials:{services:[]}};
  const plan=analysis.collectForPlan($('#fixForm'));await tick();
@@ -532,8 +539,8 @@ test('单仓切换只采集预览中的关联仓库，未关联或超限时不�
  for(const [names,reason] of [[[],'repositories'],[Array.from({length:81},(_,i)=>'repo'+i),'limit']]){
   mock.osmuServices=names;await open();
   assert.ok($('[data-service]:checked'));
-  assert.ok($('[data-osmu-collect]').disabled);
-  await start();await skipPlanCollection(ctx);
+  assert.match($('[data-collect-note]').textContent,/跳过日志/);
+  await skipPlanCollection(ctx);
   assert.equal(choice().logSkip,reason);
  }
  assert.equal(requested(collect).length,2);
@@ -578,7 +585,7 @@ test('生成修复方案沿用手选容器、时间段和服务子集，不套�
  assert.deepEqual(choice(),{services:['网元查询'],logId});
 });
 
-test('生成修复方案等待已经手动发起的采集，共用原任务和摘要',async t=>{
+test('旧版重复发起生成修复方案，等待同一个采集任务和摘要',async t=>{
  const {analysis,$,requested,start,mock,finish,choice}=await osmuCase(t);
  const started=Promise.withResolvers();mock.start=started.promise;
  await start();
@@ -588,7 +595,7 @@ test('生成修复方案等待已经手动发起的采集，共用原任务和�
  assert.equal(done,false);assert.equal(requested(collect).length,1);
  started.resolve();await tick();
  assert.equal(done,false);
- await finish();await plan;
+ await finish();await Promise.all([mock.plan,plan]);
  assert.equal(requested(collect).length,1);
  assert.equal(requested(collect+'/summary').length,1);
  assert.equal(choice().logId,logId);
@@ -645,17 +652,18 @@ test('批量生成按单据顺序提交，前两单采集时第三单排队，�
  first.status=second.status='running';
  await pollAll();
  assert.deepEqual(progress.at(-1),{mode:'osmu',running:2,queued:1});
- const buttons=sections.map(section=>section.querySelector('[data-osmu-collect]'));
- assert.ok(buttons.every(button=>button.disabled&&button.getAttribute('aria-busy')==='true'));
- assert.match(buttons[0].textContent,/采集中/);
- assert.match(buttons[1].textContent,/采集中/);
- assert.match(buttons[2].textContent,/排队中/);
+ const panels=sections.map(section=>section.querySelector('.ia-osmu'));
+ assert.ok(panels.every(panel=>panel.getAttribute('aria-busy')==='true'));
+ const statuses=sections.map(section=>section.querySelector('[data-log-status]'));
+ assert.match(statuses[0].textContent,/采集中/);
+ assert.match(statuses[1].textContent,/采集中/);
+ assert.match(statuses[2].textContent,/排队中/);
  assert.match(sections[2].querySelector('[data-collect-note]').textContent,/轮到后自动开始/);
- buttons[2].click();
+ assert.equal(form.querySelector('[data-osmu-collect]'),null);
  assert.equal(requested(collect+'/summary').length,0);
  third.status='running';
  await complete(second,['failed','downloaded']);
- assert.match(buttons[2].textContent,/采集中/);
+ assert.match(statuses[2].textContent,/采集中/);
  assert.match(sections[1].querySelector('[data-collect-note]').textContent,/已完成采集/);
  assert.deepEqual(progress.at(-1),{mode:'osmu',running:2,queued:0});
  assert.equal(analysis.choice(sections[1]).logId,second.id);
@@ -710,31 +718,29 @@ test('批量提交首单时关闭抽屉，不再提交余下单据或获取摘�
  assert.equal(requested(collect+'/summary').length,0);
 });
 
-test('批量生成复用手动采集并提交另一单，切换本地上传后两单只带各自的摘要',async t=>{
+test('批量生成分别使用自动采集和本地上传，先采集再上传，两单只带各自的摘要',async t=>{
  const {analysis,rows,form,sections,jobs,requested,posts,complete,mock}=await batchOsmu(t,2);
  const uploadId='0ce41af2-c829-4d7f-b6c0-4b00ab8ad51e',job=mock.job;
  mock.job=(path,body)=>path===api+'/upload'?
   {logId:uploadId,log:{source:'upload',files:1,skipped:0,summary:'ERROR 1 行'}}:job(path,body);
  const [first,second]=sections,w=form.ownerDocument.defaultView;
- second.querySelector('[data-osmu-collect]').click();await tick();
  second.querySelector('[data-log-mode=upload]').click();
  const files=second.querySelector('[data-log-files=files]');
  Object.defineProperty(files,'files',{value:[new w.File(['ERROR'],'test.log')]});
  files.dispatchEvent(new w.Event('change',{bubbles:true}));
  const plan=analysis.collectForPlan(form);await tick();
- assert.deepEqual(posts(),[rows[1].id,rows[0].id]);
- const [manual,automatic]=jobs.values();
- await complete(manual,['downloaded','skipped']);
+ assert.deepEqual(posts(),[rows[0].id]);
+ const [automatic]=jobs.values();
  assert.equal(requested(api+'/upload').length,0);
  await complete(automatic,['downloaded','skipped']);
  await plan;
  assert.equal(requested(api+'/upload').length,1);
- assert.deepEqual(posts(),[rows[1].id,rows[0].id]);
+ assert.deepEqual(posts(),[rows[0].id]);
  assert.deepEqual(analysis.choice(first),{services:[],logId:automatic.id});
  assert.deepEqual(analysis.choice(second),{services:[],logId:uploadId});
 });
 
-test('已手动采集失败时生成修复方案不会重试，分析可不带摘要继续',async t=>{
+test('旧版采集失败后再次生成修复方案不会重试，分析可不带摘要继续',async t=>{
  const ctx=await osmuCase(t);
  await ctx.start();await ctx.finish(['failed','failed']);
  await skipPlanCollection(ctx);
@@ -779,8 +785,8 @@ test('批量等待超过摘要有效期仅重读原任务，记录已失效时�
  assert.equal($('[data-summary]').textContent,'');
 });
 
-test('摘要续期期间移除凭据或重新采集，迟到的续期结果不会复活旧摘要或清除新摘要',async t=>{
- const {analysis,$,start,finish,requested,choice,mock,click}=await osmuCase(t);
+test('摘要续期期间移除凭据或切换环境，迟到的续期结果不会复活旧摘要或清除新摘要',async t=>{
+ const {analysis,$,start,finish,requested,choice,mock,click,change}=await osmuCase(t);
  let now=Date.now();
  t.mock.method(Date,'now',()=>now);
  await start();await finish();
@@ -798,9 +804,9 @@ test('摘要续期期间移除凭据或重新采集，迟到的续期结果不�
  removed.waiting.resolve();await removed.plan;
  assert.equal(choice().logId,undefined);
  assert.equal($('[data-summary]').textContent,'');
- await start();await finish();
+ await change('[data-evidence=osmuEnv]','2');await start();await finish();
  const replaced=await renew();
- await start();await finish();
+ await change('[data-evidence=osmuEnv]','1');await start();await finish();
  replaced.waiting.reject(Error('旧摘要已失效'));await replaced.plan;
  assert.equal(choice().logId,logId);
  assert.match($('[data-summary]').textContent,/脱敏摘要/);
@@ -824,16 +830,16 @@ test('生成时等待手动网关请求，选择网关不会自动调用 OSMU',a
  assert.equal(requested(api+'/logs').length,1);
 });
 
-test('立即采集后切换本地日志不串用凭据，切回后复用，显式移除不再重采',async t=>{
+test('旧版生成方案取得摘要后切换本地日志不串用凭据，切回后复用，显式移除不再重采',async t=>{
  const ctx=await osmuCase(t),{mock,open,start,finish,$,choice,click,requested}=ctx;
  mock.canUpload=true;await open();
- const btn=$('[data-osmu-collect]');
- assert.equal(btn.textContent,'立即采集');
+ const panel=$('.ia-osmu');
+ assert.equal(panel.querySelector('[data-osmu-collect]'),null);
  await start();
- assert.equal(btn.getAttribute('aria-busy'),'true');
+ assert.equal(panel.getAttribute('aria-busy'),'true');
  await finish();
- assert.equal(btn.hasAttribute('aria-busy'),false);
- assert.equal(btn.textContent,'重新采集');
+ assert.equal(panel.hasAttribute('aria-busy'),false);
+ assert.doesNotMatch(panel.textContent,/立即采集|重新采集/);
  $('[data-log-mode=upload]').click();
  assert.ok($('[data-summary]').hidden);
  assert.deepEqual(choice(),{services:serviceNames});
@@ -851,13 +857,13 @@ test('日志采集时段、服务、网络和中断分别记录，未确认的�
  const ctx=await osmuCase(t),{mock,rows,open,choice,start,finish,poll,$}=ctx;
  mock.canUpload=true;rows[0].occurredAt='';await open();
  assert.equal(choice().logSkip,'time');
- assert.match($('[data-osmu-collect]').title,/时段/);
+ assert.match($('[data-collect-note]').textContent,/时段/);
  for(const el of serviceNames){$('[data-service][value='+el+']').click();await tick();}
  assert.equal(choice().logSkip,'services');
  rows[0].occurredAt='2026-12-15 00:15:45';await open();
  mock.pollError=true;await start();await poll();
  assert.equal(choice().logSkip,'unknown');
- mock.pollError=false;await start();await finish(['failed','failed'],'interrupted');
+ mock.pollError=false;await open();await start();await finish(['failed','failed'],'interrupted');
  assert.deepEqual(choice(),{services:serviceNames,osmuJobId:logId});
  mock.canCollect=false;await open();
  assert.equal(choice().logSkip,'unavailable');

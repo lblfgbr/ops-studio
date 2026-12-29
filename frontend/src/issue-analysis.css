@@ -79,5 +79,3 @@
 .ix #ixdialog .ia-log-modes button:hover{color:var(--kc-green);background:#ffffffa6}
 .ix #ixdialog .ia-log-modes button[aria-pressed=true]{background:white;color:var(--kc-green);border-color:#badccd;box-shadow:0 1px 3px #1635270c;font-weight:600}
 .ix #ixdialog .ia-log-modes button:disabled,.ix #ixdialog #fixForm .ixactions button:disabled{cursor:default}
-.ix #ixdialog .ia-osmu [data-osmu-collect]:disabled{cursor:not-allowed}
-.ix #ixdialog .ia-osmu [data-osmu-collect][aria-busy=true]:disabled{cursor:default}
