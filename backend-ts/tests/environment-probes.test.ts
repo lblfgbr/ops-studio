@@ -80,7 +80,7 @@ test('定时探测所有版本的环境，虚机和容器共用前台登录，�
  assert.equal(login.mock.callCount(),6);assert.equal(web.mock.callCount(),6);
 });
 
-test('失败只暂停对应通道，重启或更新密码后仍需主动复测，复测失败保留告警，成功恢复排期',async t=>{
+test('失败通道两小时后自动复测，重启或更新密码不会提前登录，手动复测成功恢复每小时探测',async t=>{
  const {env,login,web,tick,items,restart}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management,...business}));
  login.mock.mockImplementationOnce(async()=>({status:'FAILED',latencyMs:0,error:'private-diagnostic'}));
@@ -88,6 +88,9 @@ test('失败只暂停对应通道，重启或更新密码后仍需主动复测�
  await tick();
  const paused=(rows:Item[])=>rows.filter(r=>r.state==='paused').map(r=>r.channel).sort();
  assert.deepEqual(paused(await items()),['business','ssh']);
+ for(const row of (await items()).filter(r=>r.state==='paused')){
+  assert.equal(row.nextCheckAt,new Date(Date.now()+2*hour).toISOString());
+ }
  const next=await restart();
  next.env.update(vm.id,environmentInput.parse({...host,...management,...business,version:vm.version,businessPlanePassword:'new-secret'}));
  t.mock.timers.tick(hour);await setImmediate();
@@ -97,16 +100,46 @@ test('失败只暂停对应通道，重启或更新密码后仍需主动复测�
  const failed=await next.retry(vm.id,'business');
  assert.equal(failed.statusCode,200);assert.doesNotMatch(failed.body,secrets);
  assert.equal(failed.json<Item>().state,'paused');
+ assert.equal(failed.json<Item>().nextCheckAt,new Date(Date.now()+2*hour).toISOString());
  assert.equal(web.mock.calls.at(-1)?.arguments[0].password,'new-secret');
  web.mock.mockImplementation(async()=>true);
  const ok=await next.retry(vm.id,'business');
  assert.equal(ok.statusCode,200);assert.equal(ok.json<Item>().state,'healthy');
  assert.deepEqual(paused(await next.items()),['ssh']);
  t.mock.timers.tick(hour);await setImmediate();
- assert.equal(login.mock.callCount(),1);assert.equal(web.mock.callCount(),7);
+ assert.equal(login.mock.callCount(),2);assert.equal(web.mock.callCount(),7);
+ assert.deepEqual(paused(await next.items()),[]);
 });
 
-test('手动探测只登录所选通道，支持首次检查、主动刷新和解除暂停，从成功时重新计算下次探测时间',async t=>{
+test('手动复测失败后重新计时，持续失败每两小时只探测一次，自动恢复后每小时探测',async t=>{
+ const {env,login,tick,retry,items}=await fixture(t);
+ const build=env.create(environmentInput.parse({...host,type:'BUILD'}));
+ const failed:SshOperations['test']=async()=>({status:'FAILED',latencyMs:1,error:'连接超时'});
+ login.mock.mockImplementationOnce(failed);
+ await tick();
+ t.mock.timers.tick(hour);await setImmediate();
+ login.mock.mockImplementationOnce(failed);
+ assert.equal((await retry(build.id,'ssh')).json<Item>().state,'paused');
+ login.mock.mockImplementationOnce(failed);
+ const advance=async(ms:number,count:number)=>{
+  t.mock.timers.tick(ms);await setImmediate();
+  assert.equal(login.mock.callCount(),count);
+ };
+ await advance(2*hour-1,2);
+ await advance(1,3);
+ const [again]=await items();
+ assert.equal(again?.state,'paused');
+ assert.equal(again.nextCheckAt,new Date(Date.now()+2*hour).toISOString());
+ await advance(2*hour-1,3);
+ await advance(1,4);
+ const [recovered]=await items();
+ assert.equal(recovered?.state,'healthy');
+ assert.equal(recovered.nextCheckAt,new Date(Date.now()+hour).toISOString());
+ await advance(hour-1,4);
+ await advance(1,5);
+});
+
+test('手动探测只登录所选通道，支持首次检查、主动刷新和解除告警，从本次结果重新计算下次探测时间',async t=>{
  const {env,items,probe,retry,login,web}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management,...business}));
  const run=async(state:'healthy'|'paused')=>{
@@ -116,7 +149,7 @@ test('手动探测只登录所选通道，支持首次检查、主动刷新和�
   const row=response.json<Item>();
   assert.equal(row.environmentId,vm.id);assert.equal(row.channel,'ssh');assert.equal(row.state,state);
   assert.equal(row.lastCheckedAt,new Date().toISOString());
-  assert.equal(row.nextCheckAt,state==='paused'?null:new Date(Date.now()+hour).toISOString());
+  assert.equal(row.nextCheckAt,new Date(Date.now()+(state==='paused'?2:1)*hour).toISOString());
   const list=await items();
   assert.deepEqual(list.find(item=>item.channel==='ssh'),row);
   assert.equal(list.filter(item=>item.state==='pending'&&item.lastCheckedAt===null).length,2);
@@ -132,14 +165,15 @@ test('手动探测只登录所选通道，支持首次检查、主动刷新和�
  assert.deepEqual(env.get(vm.id),vm);
 });
 
-test('SSH 和前台失败仅反馈可识别的原因，暂停状态与原因重启后仍保留，兼容旧告警',async t=>{
+test('SSH 和前台失败仅反馈可识别的原因，重启后按旧告警的上次探测时间恢复排期',async t=>{
  const {env,items,probe,web,login,store,restart}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management,...business}));
  const verify=async(channel:string,expected:RegExp)=>{
   const response=await probe(vm.id,channel);
   assert.equal(response.statusCode,200);
   const item=response.json<Item>();
-  assert.equal(item.state,'paused');assert.equal(item.nextCheckAt,null);assert.match(item.message,expected);
+  assert.equal(item.state,'paused');assert.match(item.message,expected);
+  assert.equal(item.nextCheckAt,new Date(Date.now()+2*hour).toISOString());
   assert.deepEqual((await items()).find(row=>row.channel===channel),item);
  };
  for(const [error,expected] of [
@@ -162,11 +196,14 @@ test('SSH 和前台失败仅反馈可识别的原因，暂停状态与原因重�
  store.db.prepare("UPDATE environment_probes SET reason='failed' WHERE channel='business'").run();
  const before=await items();
  assert.match(before.find(r=>r.channel==='business')!.message,/登录未通过/);
- const next=await restart();
  t.mock.timers.tick(hour);await setImmediate();
+ store.db.exec("UPDATE environment_probes SET next_at=NULL WHERE state='paused'");
+ const next=await restart();
  assert.deepEqual(await next.items(),before);
  assert.equal((await next.retry(vm.id,'business')).json<Item>().state,'healthy');
  assert.equal((await next.items()).filter(r=>r.state==='paused').length,2);
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.ok((await next.items()).every(row=>row.state==='healthy'));
 });
 
 test('前台凭据缺失或地址不安全时不登录，手动探测与复测拒绝指定目标和未知环境',async t=>{
@@ -225,13 +262,15 @@ test('探测中不得重复提交，配置变更后不采纳过期成功结果�
   env.update(vm.id,environmentInput.parse({...host,...management,version:vm.version,managementPlaneUrl:'https://new.invalid'}));
   assert.equal((await probe(vm.id,'management')).statusCode,409);
  }finally{finish(true);await running;}
- assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='paused'&&/配置已变更/.test(r.message)));
+ t.mock.timers.tick(2*hour);await setImmediate();
+ assert.equal(web.mock.callCount(),1);
+ assert.ok((await items()).some(r=>r.channel==='management'&&r.state==='paused'&&r.nextCheckAt===null&&/配置已变更/.test(r.message)));
  env.delete(vm.id);
  assert.deepEqual(await items(),[]);
  assert.deepEqual(store.db.prepare('SELECT * FROM environment_probes').all(),[]);
 });
 
-test('同一前台账号失败后，不自动使用其他环境保存的凭据再次登录',async t=>{
+test('同一前台账号持续失败，跨环境共用两小时等待期，不连续尝试多份凭据',async t=>{
  const {env,web,restart,items,tick}=await fixture(t);
  env.create(environmentInput.parse({...host,...management}));
  env.create(environmentInput.parse({...host,...business,host:'vm2.invalid',name:'第二台',
@@ -244,9 +283,24 @@ test('同一前台账号失败后，不自动使用其他环境保存的凭据�
  t.mock.timers.tick(hour);await setImmediate();
  assert.equal(web.mock.callCount(),1);
  assert.equal((await next.items()).filter(r=>r.state==='paused').length,2);
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(web.mock.callCount(),2);
+ assert.equal(web.mock.calls[1]?.arguments[0].channel,web.mock.calls[0]?.arguments[0].channel);
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(web.mock.callCount(),2);
+ const shared=(await next.items()).find(row=>row.state==='paused'&&row.nextCheckAt===null);
+ assert.ok(shared);
+ const failed=await next.retry(shared.environmentId,shared.channel);
+ assert.equal(failed.json<Item>().nextCheckAt,new Date(Date.now()+2*hour).toISOString());
+ await restart();
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(web.mock.callCount(),3);
+ t.mock.timers.tick(hour);await setImmediate();
+ assert.equal(web.mock.callCount(),4);
+ assert.equal(web.mock.calls.at(-1)?.arguments[0].channel,shared.channel);
 });
 
-test('同账号通道失败会联动暂停，手动探测互斥，恢复后仅成功的通道按时探测',async t=>{
+test('同账号通道失败后手动探测互斥，复测成功的通道先恢复每小时探测',async t=>{
  const {env,web,items,tick,probe,retry}=await fixture(t);
  const vm=env.create(environmentInput.parse({...host,...management,...business,
   businessPlaneUrl:management.managementPlaneUrl,businessPlaneUser:management.managementPlaneUser}));
@@ -255,7 +309,7 @@ test('同账号通道失败会联动暂停，手动探测互斥，恢复后仅�
  await tick();
  assert.equal(web.mock.callCount(),2);
  assert.deepEqual((await items()).filter(r=>r.state==='paused').map(r=>r.channel).sort(),['business','management']);
- t.mock.timers.tick(hour);await setImmediate();
+ t.mock.timers.tick(hour/2);await setImmediate();
  assert.equal(web.mock.callCount(),2);
  let finish!:(ok:boolean)=>void,entered!:()=>void;
  const gate=new Promise<boolean>(resolve=>{finish=resolve;});
@@ -282,7 +336,7 @@ test('进程中断留下的探测任务重启后标记待人工处理，不自�
  await tick();
  store.db.prepare("UPDATE environment_probes SET state='running',next_at=NULL WHERE environment_id=?").run(build.id);
  const next=await restart();
- t.mock.timers.tick(hour);await setImmediate();
+ t.mock.timers.tick(3*hour);await setImmediate();
  assert.equal(login.mock.callCount(),1);
  const [interrupted]=await next.items();
  assert.equal(interrupted?.state,'paused');assert.equal(interrupted.nextCheckAt,null);

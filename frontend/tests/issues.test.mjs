@@ -2777,7 +2777,8 @@ async function planLogCase(t,{batch=false,fromTicket=false,backgroundOsmu=false}
  }
  await pause();
  const form=d.querySelector('#fixForm'),generate=form.querySelector('.ixactions .primary');
- assert.ok(form.querySelector('[data-osmu-collect]'));
+ assert.ok(form.querySelector('[data-evidence=osmuEnv]'));
+ assert.equal(form.querySelector('[data-osmu-collect],[data-log-product]'),null);
  assert.deepEqual(calls,[]);
  assert.deepEqual(submitted,[]);
  return {w,form,generate,submit,submitted,collect,logId,services,selection,target,calls,result,summary};
@@ -2839,14 +2840,14 @@ test('识别结果改关联环境后沿用知识服务和补充要求，生成�
  const field=selector=>d.querySelector('#fixForm '+selector),note='仅修复探测超时';
  d.querySelector('.iv-ticket-title').click();switchIssueTab(d,'work');await pause();
  field('[data-service][value=探测服务]').click();input(w,field('[name=note]'),note);await pause();
- field('[data-osmu-collect]').click();
- await t.waitFor(()=>assert.match(field('[data-summary]').textContent,/容器 01/));
+ assert.equal(field('[data-osmu-collect]'),null);
+ assert.deepEqual(jobs,[]);
  switchIssueTab(d,'result');await pause();
  const select=d.querySelector('[data-link-select]');
  select.value='8';select.dispatchEvent(new w.Event('change',{bubbles:true}));
  switchIssueTab(d,'work');
  assert.equal(field('[data-evidence=osmuEnv]').value,'7');
- assert.match(field('[data-summary]').textContent,/容器 01/);
+ assert.equal(field('[data-summary]').textContent,'');
  switchIssueTab(d,'result');await pause();
  assert.equal(d.querySelector('[data-link-select]').value,'8');
  d.querySelector('[data-ix=link-environment]').click();await pause();
@@ -2855,11 +2856,11 @@ test('识别结果改关联环境后沿用知识服务和补充要求，生成�
  assert.equal(field('[data-summary]').textContent,'');
  assert.equal(field('[name=note]').value,note);
  assert.ok(field('[data-service][value=探测服务]').checked);
- assert.equal(jobs.length,1);
+ assert.equal(jobs.length,0);
  await submit();
  await t.waitFor(()=>assert.equal(submitted.length,1));
- assert.deepEqual(jobs.map(j=>j.environmentId),[7,8]);
- assert.deepEqual(submitted[0].items[0].materials,{services:['探测服务'],logId:jobs[1].id});
+ assert.deepEqual(jobs.map(j=>j.environmentId),[8]);
+ assert.deepEqual(submitted[0].items[0].materials,{services:['探测服务'],logId:jobs[0].id});
  assert.equal(submitted[0].note,note);
 });
 
@@ -2879,28 +2880,30 @@ test('批量生成先校验每单仓库与分支，后续单据无效时首单�
 
 test('后台采集随解决任务一次提交，生成不创建前台采集任务，连点也只提交一次',async t=>{
  const {form,generate,submitted,services,selection,target,calls}=await planLogCase(t,{backgroundOsmu:true});
- assert.match(form.querySelector('[data-collect-note]').textContent,/后台.*解决任务.*code\/.*logs\//);
+ assert.match(form.querySelector('[data-collect-note]').textContent,/生成修复方案.*后台.*采集到多个产品.*选择一个/);
  generate.click();generate.click();await pause();
  assert.equal(form.isConnected,false);
  assert.deepEqual(calls,[]);
  assert.deepEqual(submitted,[{items:[{...target,materials:{services,osmu:{selection,autoCollect:true}}}],note:'',review:true}]);
 });
 
-test('手动采集尚未结束，生成方案只等待任务编号，关闭后不再轮询或申请摘要',async t=>{
- const {w,form,generate,submitted,collect,services,target,logId,calls,result}=await planLogCase(t,{backgroundOsmu:true});
- const original=w.fetch,started=Promise.withResolvers();
+test('切换容器环境只改自动采集参数，不请求产品或提前创建采集任务',async t=>{
+ const {w,form,generate,submitted,services,target,calls}=await planLogCase(t,{backgroundOsmu:true});
+ const original=w.fetch,lookups=[];
  w.fetch=async(url,options)=>{
-  if(url===collect)await started.promise;
+  if(url.includes('osmu'))lookups.push(url);
   return original(url,options);
  };
- form.querySelector('[data-osmu-collect]').click();
- generate.click();generate.click();await pause();
- assert.deepEqual(submitted,[]);
- started.resolve();await pause();
- assert.equal(form.isConnected,false);
- assert.deepEqual(submitted,[{items:[{...target,materials:{services,osmu:{jobId:logId}}}],note:'',review:true}]);
- result.resolve(true);await pause();
- assert.deepEqual(calls.map(call=>call[0]),[collect]);
+ const env=form.querySelector('[data-evidence=osmuEnv]');
+ for(const value of ['','7']){
+  env.value=value;env.dispatchEvent(new w.Event('change',{bubbles:true}));await pause();
+  assert.equal(form.querySelector('[data-osmu-collect],[data-log-product],[data-evidence=osmuProduct]'),null);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(lookups,[]);
+ }
+ generate.click();await pause();
+ assert.deepEqual(submitted,[{items:[{...target,materials:{services,osmu:{selection:{environmentId:7,start:'2026-12-15 09:00:00',end:'2026-12-15 11:00:00'},autoCollect:true}}}],note:'',review:true}]);
+ assert.deepEqual(lookups,[]);
 });
 
 test('旧版服务开始分析只预览，连点生成只采集一次，等摘要就绪再提交服务及日志编号',async t=>{
@@ -2935,12 +2938,10 @@ test('生成方案只显示自动采集和本地上传，缺环境提交跳过�
  assert.deepEqual(modes.map(btn=>btn.textContent),['自动采集','上传本地日志']);
  assert.equal(modes[0].getAttribute('aria-pressed'),'true');
  assert.equal(form.querySelector('[data-evidence=logSource],[data-gateway]'),null);
- const env=form.querySelector('[data-evidence=osmuEnv]'),collect=form.querySelector('[data-osmu-collect]');
+ const env=form.querySelector('[data-evidence=osmuEnv]');
  env.value='';env.dispatchEvent(new w.Event('change',{bubbles:true}));
- assert.ok(collect.disabled);
- assert.equal(collect.title,'未选择容器环境');
- assert.equal(collect.hasAttribute('aria-busy'),false);
- collect.dispatchEvent(new w.MouseEvent('mouseover',{bubbles:true}));
+ assert.match(form.querySelector('[data-collect-note]').textContent,/未选择容器环境/);
+ env.dispatchEvent(new w.MouseEvent('mouseover',{bubbles:true}));
  await submit();
  assert.deepEqual(calls,[]);
  assert.deepEqual(submitted,[{items:[{...target,materials:{...target.materials,logSkip:'environment'}}],note:'',review:true}]);
@@ -3835,6 +3836,64 @@ test('后台采集可关闭重开，监控进度不重复读取输入，同状�
  assert.equal(get('.ia-report').dataset.outcome,'partial');
  runs.length=0;await poll();
  assert.equal(d.querySelector('#ixdialog[open]'),null);assert.ok(sources.at(-1).closed);
+});
+
+test('后台采完才选一个产品，重开可选，连点只提交一次并刷新已选摘要',async t=>{
+ const {w,d,runs,open,get,poll}=await discussionPage(t,{state:'排队中',turns:[]});
+ const run=runs[0],original=w.fetch,jobId='3b81fe08-a70a-4402-9462-3151713d9049';
+ const items=[{service:'Demo',state:'running'}],writes=[],response=Promise.withResolvers();
+ run.discussion={canStop:false,canSend:false,turn:0};
+ run.osmu={jobId,items,pending:true};
+ w.fetch=async(url,opts)=>{
+  if(url.endsWith('/input'))return Response.json({input:{title:run.title,detail:'描述',collection:
+   run.osmu.pending?{source:'osmu',reason:'unknown'}:{source:'osmu',included:true,product:run.osmu.product,items:[{...items[0],included:true}]}}});
+  if(url.endsWith('/product')){
+   writes.push([url,opts.method,JSON.parse(opts.body)]);
+   await response.promise;
+   return Response.json({id:jobId,product:run.osmu.product});
+  }
+  return original(url,opts);
+ };
+ await poll();await open();
+ assert.equal(get('[data-log-product]'),null);
+ items[0].state='downloaded';
+ run.osmu.products=['MAE-1','MAE-2'];run.discussion.canStop=true;
+ await poll();
+ assert.match(d.querySelector('#fxrows').textContent,/已采集 2 个产品.*待选择日志产品/s);
+ assert.equal(get('.iq-head .iv-tag').textContent,'待选择日志产品');
+ assert.equal(get('.iq-pi-status').textContent,'待选择日志产品');
+ assert.equal(get('.ia-report a'),null);
+ get('.iq-actions [data-ix=close]').click();await pause();await open();
+ assert.deepEqual([...d.querySelectorAll('[data-log-product]')].map(btn=>btn.textContent),run.osmu.products);
+ assert.deepEqual(writes,[]);
+ get('[data-log-product="MAE-2"]').click();get('[data-log-product="MAE-1"]').click();
+ assert.deepEqual(writes,[['/api/osmu/jobs/'+jobId+'/product','POST',{seq:run.seq,product:'MAE-2'}]]);
+ assert.equal(get('[data-log-product]:enabled'),null);
+ run.osmu={jobId,items,product:'MAE-2',pending:false};
+ response.resolve();
+ await t.waitFor(()=>assert.match(get('.ia-report').textContent,/MAE-2.*已附 1 \/ 1/));
+ assert.equal(get('[data-log-product]'),null);
+ assert.doesNotMatch(get('.ia-report').textContent,/MAE-1/);
+ assert.equal(writes.length,1);
+});
+
+test('选择日志产品响应丢失只刷新，不重发，按服务端结果继续',async t=>{
+ const {w,runs,open,get,poll}=await discussionPage(t,{state:'排队中',turns:[]});
+ const run=runs[0],original=w.fetch,jobId='3b81fe08-a70a-4402-9462-3151713d9049';
+ let posts=0;
+ run.osmu={jobId,items:[{service:'Demo',state:'downloaded'}],pending:true,products:['A','B']};
+ w.fetch=async(url,opts)=>{
+  if(url.endsWith('/product')){
+   posts++;run.osmu={jobId,items:run.osmu.items,pending:false,product:'A'};run.state='分析中';
+   throw Error('连接中断');
+  }
+  return original(url,opts);
+ };
+ await poll();await open();
+ get('[data-log-product="A"]').click();
+ await t.waitFor(()=>assert.equal(get('[data-log-product]'),null));
+ assert.equal(get('.iq-head .iv-tag').textContent,'分析中');
+ assert.equal(posts,1);
 });
 
 test('日志结果随本次分析输入展示，轮询、方案审阅和调整保留逐服务展开状态',async t=>{

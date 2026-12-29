@@ -3,7 +3,8 @@ export const osmuQueueHint='容器运维和问题单同时最多执行 2 个采�
 export const collectionNotice='仅限已获客户书面授权的采集。系统在后台自动确认授权并下载日志包。';
 const status={downloaded:'已采集',running:'采集中',authorization:'待确认',queued:'等待中',skipped:'已跳过',failed:'失败'};
 const active=job=>job.status==='queued'||job.status==='running';
-const removable=job=>job.status==='finished'||job.status==='interrupted';
+const watched=job=>active(job)||job.awaitingProduct;
+const removable=job=>!job.awaitingProduct&&(job.status==='finished'||job.status==='interrupted');
 const jobsUrl='/api/osmu/jobs';
 
 async function request(url,options={cache:'no-store'}){
@@ -31,15 +32,17 @@ function renderJob(job,open){
  const esc=window.escapeHtml;
  const count=state=>job.items.filter(item=>item.state===state).length;
  const waiting=job.status==='queued';
+ const unselected=job.products?.length>1&&!job.product;
+ const product=job.product?' · 日志产品 '+esc(job.product):job.awaitingProduct?' · 待选择日志产品':unselected?' · 未选择日志产品':'';
  const state=waiting?'排队中':job.status==='running'?'进行中':job.status==='interrupted'?'已中断':'已结束';
  const row=(item,index)=>{
-  const file=item.state==='downloaded';
+  const file=item.state==='downloaded'&&!unselected&&item.downloadable!==false;
   const size=file&&item.size?' · '+Math.max(1,Math.round(item.size/1024)).toLocaleString()+' KB':'';
   return `<div class="os-service"><code>${esc(item.service)}</code>
    <span class="os-tag ${esc(item.state)}">${status[item.state]}</span><small>${waiting?'任务排队中，轮到后自动开始':esc(item.message)}${size}</small>
    ${file?`<a class="os-button" href="${jobsUrl}/${encodeURIComponent(job.id)}/files/${index}">下载日志包</a>`:''}</div>`;
  };
- return `<section class="os-job"><div class="os-job-head"><div><strong>${esc(job.environment)} · ${job.items.length} 个服务</strong>
+ return `<section class="os-job"><div class="os-job-head"><div><strong>${esc(job.environment)} · ${job.items.length} 个服务${product}</strong>
   <time>${esc(job.start)} — ${esc(job.end)}</time></div>
   <div class="os-line"><span class="os-tag ${waiting?'queued':job.status==='running'?'running':job.status==='interrupted'?'failed':''}">${state}</span>
    <small>已采集 ${count('downloaded')}　跳过 ${count('skipped')}　失败 ${count('failed')}</small>
@@ -52,7 +55,7 @@ function layout(){
  return `<form class="panel" id="os-form"><div class="os-title"><h2>新建采集</h2><span class="os-tag">OSMU 运行日志</span></div>
   <div class="os-fields">
    <label>容器环境<select name="env" required disabled><option value="">正在读取环境…</option></select><small>使用环境中已配置的管理面账号</small></label>
-   <label>服务名称 / Pod 关键字<input name="names" placeholder="输入一个或多个服务名称" required><small>支持自定义，多个名称用逗号或空格分隔。没有日志的服务将自动跳过。</small></label>
+   <label>服务名称 / Pod 关键字<input name="names" placeholder="输入一个或多个服务名称" required><small>多个名称用逗号或空格分隔。采集所有匹配的产品，下载后按产品分目录查看。</small></label>
    <div class="os-time"><b>采集时间</b>
     <div class="os-chips">${ranges.map((name,i)=>`<button type="button" data-os-range="${i}" aria-pressed="${i===1}">${name}</button>`).join('')}</div>
     <div data-os-custom class="os-line" hidden><label>开始时间<input type="datetime-local" name="start" step="1"></label><label>结束时间<input type="datetime-local" name="end" step="1"></label></div>
@@ -113,7 +116,7 @@ export function mountOsmuLogs(){
  // A 202 initially reports queued, even if a slot is free. Bring the next
  // read forward once, without deferring it with every subsequent submission.
  function schedule(urgent=false){
-  if(!root.isConnected||!jobs.some(active))return;
+  if(!root.isConnected||!jobs.some(watched))return;
   if(urgent&&!soon){
    soon=true;
    clearTimeout(timer);
@@ -127,7 +130,7 @@ export function mountOsmuLogs(){
   timer=undefined;
   reading=true;
   soon=false;
-  const pending=jobs.filter(active);
+  const pending=jobs.filter(watched);
   const single=poll&&pending.length===1&&pending[0].status==='running'?pending[0]:null;
   const before=new Set(jobs.map(job=>job.id));
   try{

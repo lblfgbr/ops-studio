@@ -279,3 +279,101 @@ test(title,
  }
  assert.deepEqual(readFileSync(path),archive);
 });
+
+const productForm=`
+<div class="eui_paging"><button class="eui_selectCom">20</button></div>
+<div class="eui_selectCom" hidden>wrong</div>
+<script>
+ const picker=document.createElement('button'), menu=document.createElement('div');
+ picker.className='eui_selectCom';
+ // The server silently ignores ?product=... and always opens the empty product.
+ picker.textContent='MAE-0';
+ panel.prepend(picker,menu);
+ const list=document.querySelector('.eui_doubleSelect'),search=list.querySelector('input');
+ const item=document.createElement('li');
+ list.appendChild(item);
+ function resetProduct(name){
+  picker.textContent=name;
+  menu.replaceChildren();
+  search.value=item.textContent='';
+  stats.textContent='总计: '+(name==='MAE-0'?0:377)+'，已选: 01/4';
+ }
+ resetProduct('MAE-0');
+ picker.onclick=()=>{
+  for(const name of ['MAE-0','MAE-1','MAE-2','MAE-3','MAE-4']){
+   if(name===picker.textContent)continue;
+   const option=document.createElement('div');
+   option.className='eui_popup_option';
+   option.textContent=name;
+   option.onclick=()=>resetProduct(name);
+   menu.appendChild(option);
+  }
+ };
+ document.onkeydown=e=>{if(e.key==='Escape')menu.replaceChildren()};
+ search.onkeydown=e=>{
+  if(e.key!=='Enter')return;
+  const hit=search.value==='${chinese.service}'&&picker.textContent!=='MAE-3';
+  filterService();
+  item.textContent=search.value+(hit?'-pod':'2-pod');
+ };
+ if(localStorage.getItem('session')){login.hidden=true;tab.hidden=false;}
+ document.querySelector('.loginformbutton').addEventListener('click',()=>{
+  console.debug('login');localStorage.setItem('session','yes');
+ });
+ move.addEventListener('click',()=>{
+  console.debug('move:'+picker.textContent);
+  if(picker.textContent==='MAE-4')picker.textContent='mae-4';
+ });
+ submitTask.addEventListener('click',()=>console.debug('submit:'+picker.textContent));
+</script>`;
+test('Chromium 在一次登录中依次采集所有命中产品，排除分页、空产品和子串，切换产品时禁止错采',
+ {skip:executablePath?false:'未安装测试用 Chromium'},async t=>{
+ const {service,start,end,created}=chinese,range=start+' 至 '+end;
+ const server=Date.parse(created.replace(' ','T')+'Z');
+ t.mock.timers.enable({apis:['Date'],now:server});
+ const root=mkdtempSync(join(tmpdir(),'osmu-products-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const browser=await chromium.launch({headless:true,executablePath:executablePath!});
+ t.after(()=>browser.close());
+ const archive=Buffer.from(zipSync({'current.log':Buffer.from('fixture')}));
+ const context=await browser.newContext({acceptDownloads:true}),open=context.newPage.bind(context);
+ const events:string[]=[],posts:string[]=[],downloads:string[]=[];
+ t.mock.method(chromium,'launch',async()=>browser);
+ t.mock.method(browser,'newContext',async()=>context);
+ const pages=t.mock.method(context,'newPage',async()=>{
+  const page=await open();
+  page.on('console',message=>{if(message.type()==='debug')events.push(message.text());});
+  await page.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.pathname==='/adminhomeui/index.html')
+    return route.fulfill({contentType:'text/html',body:portal(range,'direct')+productForm});
+   if(url.pathname==='/tasks'&&req.method()==='POST'){
+    posts.push(req.url());
+    return route.fulfill({headers:{Date:new Date(server).toUTCString()},body:'ok'});
+   }
+   if(url.pathname==='/'+currentFile){
+    downloads.push(url.pathname);
+    return route.fulfill({contentType:'application/zip',headers:{'Content-Disposition':'attachment; filename="'+currentFile+'"'},body:archive});
+   }
+   return route.abort();
+  });
+  return page;
+ });
+ const delay=timers.setTimeout;
+ t.mock.method(timers,'setTimeout',(ms:number)=>delay(Math.min(ms,5)));
+ const updates:string[]=[],files:string[]=[],names:string[][]=[];
+ await collect({url:'https://management.invalid',username:'fixture',password:'fixture',services:[service],start,end,unattended:true,
+  signal:AbortSignal.timeout(300000),products:available=>{names.push(available);return available;},
+  path:(i,name)=>{files.push(i+':'+name);return join(root,i+'.zip');},
+  update:(i,state)=>{if(state!=='running')updates.push(i+':'+state);}
+ });
+ assert.deepEqual(names,[['MAE-0','MAE-1','MAE-2','MAE-3','MAE-4']]);
+ assert.deepEqual(updates,['0:skipped','1:downloaded','2:downloaded','3:skipped','4:failed']);
+ assert.deepEqual(events,['login','move:MAE-1','submit:MAE-1','request','move:MAE-2','submit:MAE-2','request','move:MAE-4']);
+ assert.deepEqual(files,['1:'+currentFile,'2:'+currentFile]);
+ assert.deepEqual(readFileSync(join(root,'1.zip')),archive);
+ assert.deepEqual(readFileSync(join(root,'2.zip')),archive);
+ assert.equal(pages.mock.callCount(),5);
+ assert.equal(posts.length,2);
+ assert.equal(downloads.length,2);
+});

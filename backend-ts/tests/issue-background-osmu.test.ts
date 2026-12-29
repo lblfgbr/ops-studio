@@ -28,9 +28,14 @@ const item=(id=first,osmu:object={selection,autoCollect:true})=>({...target,id,m
 const archive=zipSync({'app.log':Buffer.from('ERROR private-line\n')});
 const path='src/main/java/ApiService.java';
 const secrets=/private-line|test-password|test-account|osmu\.example\.test/;
-type Progress={pending:boolean;queued?:boolean;jobId?:string;items:{service:string;state:string}[]};
-type Listed=Omit<Run,'osmu'>&{osmu?:Progress;discussion?:{canStop:boolean;canSend:boolean}};
+type Progress=NonNullable<Run['osmu']>&{pending:boolean};
+type Listed=Omit<Run,'osmu'>&{osmu?:Progress;discussion?:{turn:number;canStop:boolean;canSend:boolean}};
 type Call={services:string[];file:string;finish:(failure?:boolean)=>void};
+type Product={name:string;files:(Uint8Array|undefined)[]};
+const multi:Product[]=[
+ {name:'MAE-1',files:[archive,archive]},
+ {name:'MAE-2',files:[undefined,zipSync({'app.log':Buffer.from('timeout private-line\ntimeout private-line\n')})]}
+];
 
 async function until(check:()=>boolean){
  for(let n=0;n<500;n++){
@@ -40,7 +45,7 @@ async function until(check:()=>boolean){
  assert.fail('后台任务未到达预期阶段');
 }
 
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,available?:Product[]){
  const root=await realpath(await mkdtemp(join(tmpdir(),'issue-background-')));
  const previous=process.env.OPS_ISSUE_WORKSPACE;
  process.env.OPS_ISSUE_WORKSPACE=root;
@@ -64,19 +69,23 @@ async function fixture(t:TestContext){
   releaseVersionId:1,type:'CONTAINER',name,host:'host.test',sshPort:22,password:'fixture',rootPassword:'fixture',
   managementPlaneUrl:'https://osmu.example.test',managementPlaneUser:'test-account',managementPlanePassword:'test-password'
  }));
- const osmu=osmuRoutes(app,store,environments,join(root,'data'),async({services,update,path,signal})=>{
+ const osmu=osmuRoutes(app,store,environments,join(root,'data'),async({services,update,path,signal,products})=>{
+  if(available)assert.deepEqual(products!(available.map(p=>p.name)),available.map(p=>p.name));
   update(0,'running','正在采集');
   const failure=await new Promise<boolean>(resolve=>{
    calls.push({services,file:path(0),finish:(failed=false)=>resolve(failed)});
    signal.addEventListener('abort',()=>resolve(true),{once:true});
   });
   if(signal.aborted)return;
-  if(failure)update(0,'failed','采集失败');
-  else{
-   await writeFile(path(0),archive);
-   update(0,'downloaded','已采集');
+  const files=available?available.flatMap(p=>p.files):[archive,undefined];
+  for(const [index,file] of files.entries()){
+   if(!file)update(index,'skipped','没有日志');
+   else if(failure)update(index,'failed','采集失败');
+   else{
+    await writeFile(path(index),file);
+    update(index,'downloaded','已采集');
+   }
   }
-  update(1,'skipped','没有日志');
  },logs);
  app.decorate('osmu',osmu);
  const refresh=issueRefresh(osmu);
@@ -134,9 +143,19 @@ async function fixture(t:TestContext){
   assert.equal(run.state,expected,run.message);
   return run;
  }
+ async function waiting(seq:string){
+  await until(()=>!!store.getRecord<Run>('issue-fix',seq)?.osmu?.jobId);
+  const run=await current(seq);
+  assert.equal(run.osmu?.pending,true);
+  assert.deepEqual(run.osmu.products,['MAE-1','MAE-2']);
+  assert.equal(run.osmu.product,undefined);
+  assert.equal(run.discussion?.canSend,false);
+  assert.equal(run.discussion?.canStop,true);
+  return '/api/osmu/jobs/'+run.osmu.jobId+'/product';
+ }
  const runDir=(seq:string,id=first)=>join(root,'issues',id,'run-'+seq);
  const diagnostic=(id:string)=>join(logs.root,'osmu',id+'.jsonl');
- return {app,store,osmu,refresh,post,launch,submit,current,done,calls,clones,prompts,linked,runDir,diagnostic};
+ return {app,store,osmu,refresh,post,launch,submit,current,done,waiting,calls,clones,prompts,linked,runDir,diagnostic};
 }
 
 test('生成方案立即返回任务，采集中可查进度，结束后自动拉取代码并只使用脱敏摘要',async t=>{
@@ -306,4 +325,157 @@ test('非法范围整批拒绝，轮到下一单时再次核对关联环境，�
  assert.deepEqual(f.clones,repositories.map(name=>join(f.runDir(a),'code',name)));
  f.calls[1]!.finish();
  await f.done(b);
+});
+
+test('生成方案先采完全部产品，待选时不可分析或获取摘要，选择后仅使用目标产品的服务和统计',async t=>{
+ const f=await fixture(t,multi);
+ assert.equal((await f.post(manual,{...manualTarget,selection:{...selection,product:'MAE-2'}})).statusCode,400);
+ assert.equal((await f.submit(item(first,{selection:{...selection,product:'MAE-2'}}))).statusCode,400);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ const active=await f.current(seq),jobId=active.osmu!.jobId;
+ assert.equal(active.osmu?.products,undefined);
+ const choice={seq,product:'MAE-2'};
+ const url='/api/osmu/jobs/'+jobId;
+ assert.equal((await f.post(url+'/product',choice)).statusCode,409);
+ f.calls[0]!.finish();
+ const choose=await f.waiting(seq);
+ const progress=await f.app.inject(base+'/'+seq+'/progress');
+ assert.match(progress.body,/等待选择日志产品/);
+ assert.doesNotMatch(progress.body,/MAE-|private-line|ERROR \d/);
+ assert.equal(progress.json().ended,false);
+ const before=await f.app.inject(url);
+ assert.doesNotMatch(before.body,/summary|private-line/);
+ assert.equal((await f.post(manual+'/summary',{...manualTarget,jobId})).statusCode,409);
+ assert.equal(f.store.getRecord('issue-analysis-log',jobId),undefined);
+ assert.equal((await f.post(choose,{...choice,product:'../'})).statusCode,400);
+ assert.equal((await f.post(choose,{...choice,product:'mae-2'})).statusCode,409);
+ assert.equal((await f.post(choose,{...choice,seq:'000000000000'})).statusCode,409);
+ assert.equal((await f.app.inject({method:'DELETE',url})).statusCode,409);
+ assert.equal(f.clones.length,0);
+ assert.equal(f.prompts.length,0);
+ assert.equal((await f.post(choose,choice)).statusCode,200);
+ assert.equal((await f.post(choose,{seq,product:'MAE-1'})).statusCode,409);
+ const completed=await f.done(seq);
+ assert.equal(completed.osmu?.pending,false);
+ assert.equal(completed.osmu?.product,'MAE-2');
+ assert.equal(completed.osmu?.products,undefined);
+ assert.deepEqual(completed.osmu?.items.map(i=>i.state),['skipped','downloaded']);
+ const input=await f.app.inject(base+'/'+seq+'/input');
+ const {materials,collection}=input.json().input;
+ assert.equal(collection.product,'MAE-2');
+ assert.deepEqual(collection.items.map((i:{included:boolean})=>i.included),[false,true]);
+ assert.equal(materials.log.product,'MAE-2');
+ assert.equal(materials.log.service,'client');
+ assert.match(materials.log.summary,/超时 2 行/);
+ assert.equal(f.calls.length,1);
+ assert.equal(f.prompts.length,1);
+ assert.ok(f.prompts[0]?.includes(materials.log.summary));
+ assert.doesNotMatch(input.body+f.prompts[0],/MAE-1|private-line|ERROR 1 行/);
+ assert.deepEqual((await f.post(manual+'/summary',{...manualTarget,jobId})).json().log,materials.log);
+});
+
+test('提前采集完成后提交任务，原包归档后才能选，不再登录或采集',async t=>{
+ const f=await fixture(t,multi);
+ const response=await f.post(manual,{...manualTarget,selection});
+ assert.equal(response.statusCode,202,response.body);
+ const jobId:string=response.json().job.id;
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ await f.osmu.wait(jobId,new AbortController().signal);
+ assert.equal((await f.post(manual+'/summary',{...manualTarget,jobId})).statusCode,409);
+ const [seq]=await f.launch({...target,materials:{services:[],osmuJobId:jobId}});
+ const choose=await f.waiting(seq);
+ assert.equal(existsSync(f.calls[0]!.file),false);
+ assert.ok(existsSync(join(f.runDir(seq),'logs',jobId,'3.zip')));
+ assert.equal((await f.post(choose,{seq,product:'MAE-1'})).statusCode,200);
+ assert.equal((await f.done(seq)).osmu?.product,'MAE-1');
+ assert.equal(f.calls.length,1);
+ assert.match(f.prompts[0]!,/ERROR 1 行/);
+ assert.doesNotMatch(f.prompts[0]!,/超时 2 行/);
+});
+
+test('只有一个产品成功时自动使用其摘要，不要求选择',async t=>{
+ const f=await fixture(t,[{name:'MAE-1',files:[undefined,undefined]},multi[1]!]);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ const run=await f.done(seq);
+ assert.equal(run.osmu?.products,undefined);
+ assert.equal(run.osmu?.product,'MAE-2');
+ assert.match(f.prompts[0]!,/超时 2 行/);
+});
+
+test('选中产品只有原包时不能改用其他产品的摘要',async t=>{
+ const raw=zipSync({'opaque.bin':Buffer.from('private-line')});
+ const f=await fixture(t,[multi[0]!,{name:'MAE-2',files:[raw,undefined]}]);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ const choose=await f.waiting(seq);
+ assert.equal((await f.post(choose,{seq,product:'MAE-2'})).statusCode,200);
+ const completed=await f.done(seq);
+ const {materials,collection}=(await f.app.inject(base+'/'+seq+'/input')).json().input;
+ assert.equal(collection.product,'MAE-2');
+ assert.equal(collection.included,false);
+ assert.equal(materials.log,undefined);
+ assert.equal(f.store.getRecord('issue-analysis-log',completed.osmu!.jobId),undefined);
+ assert.doesNotMatch(f.prompts.join(''),/private-line|ERROR 1 行/);
+});
+
+test('等待选择期间关联环境变更，确认后重新核对并停止，不生成日志凭据',async t=>{
+ const f=await fixture(t,multi);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ const choose=await f.waiting(seq);
+ f.linked.set(first,2);
+ assert.equal((await f.post(choose,{seq,product:'MAE-1'})).statusCode,200);
+ const stopped=await f.done(seq,'失败');
+ assert.match(stopped.message,/已变化/);
+ assert.equal(stopped.osmu?.product,'MAE-1');
+ assert.equal(f.store.records('issue-analysis-log').length,0);
+ assert.equal(f.clones.length,0);
+ assert.equal(f.prompts.length,0);
+});
+
+test('等待产品选择期间可取消，任务中断后不能以补充消息或迟到的产品选择继续',async t=>{
+ const f=await fixture(t,multi);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ const choose=await f.waiting(seq),run=await f.current(seq);
+ const round={turn:run.discussion!.turn,version:0};
+ const discuss=()=>f.post(base+'/'+seq+'/discussion',{...round,message:'继续'});
+ assert.equal((await discuss()).statusCode,409);
+ assert.equal((await f.post(base+'/'+seq+'/stop',round)).statusCode,200);
+ const stopped=await f.done(seq,'已中断');
+ assert.equal(stopped.osmu?.pending,false);
+ assert.equal(stopped.osmu?.products,undefined);
+ assert.equal((await f.post(choose,{seq,product:'MAE-1'})).statusCode,409);
+ assert.equal((await discuss()).statusCode,409);
+ assert.equal(f.clones.length,0);
+ assert.equal(f.prompts.length,0);
+});
+
+test('等待选择不占采集或分析名额，关闭服务时不自动选择或重放',async t=>{
+ const f=await fixture(t,multi);
+ const [a,b,c,d]=await f.launch(item(),item(second),item(third),{...target,id:fourth});
+ assert.ok(b&&c&&d);
+ await until(()=>f.calls.length===2);
+ f.calls[0]!.finish();
+ f.calls[1]!.finish();
+ await Promise.all([f.waiting(a),f.waiting(b)]);
+ await until(()=>f.calls.length===3);
+ f.calls[2]!.finish();
+ await f.waiting(c);
+ await f.done(d);
+ assert.equal(f.prompts.length,1);
+ await f.app.close();
+ for(const seq of [a,b,c]){
+  const run=f.store.getRecord<Run>('issue-fix',seq);
+  assert.equal(run?.state,'已中断');
+  assert.equal(run.osmu?.products,undefined);
+ }
+ assert.equal(f.prompts.length,1);
 });

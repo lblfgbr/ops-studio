@@ -74,8 +74,10 @@ type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;hel
 function owner(r:Pick<Run,'id'|'seq'>):RunOwner{
  return {id:r.id,seq:r.seq,workspaceVersion:2};
 }
-function logProgress(job:Job){
- return {jobId:job.id,environment:job.environment,...job.status==='queued'?{queued:true}:{},items:job.items.map(({service,state})=>({service,state}))};
+function logProgress(job:Job,choosing=false){
+ return {jobId:job.id,environment:job.environment,...(job.product?{product:job.product}:{}),
+  ...(choosing&&!job.product&&job.products&&job.products.length>1?{products:job.products}:{}),
+  ...job.status==='queued'?{queued:true}:{},items:job.items.map(({service,state})=>({service,state}))};
 }
 export type Run=z.infer<typeof target>&{
  workspaceVersion?:2;osmu?:ReturnType<typeof logProgress>;discussionTurn?:number;compilation?:string;
@@ -150,10 +152,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
  const collecting=new Map<string,NonNullable<WorkInput['acquisition']>>();
  const live=new Map<string,Round>();
  function controls(r:Run){
-  const current=live.get(r.seq);
-  const enabled=!!r.review&&!r.superseded&&!controller.signal.aborted&&!collecting.has(r.seq);
-  const canStop=enabled&&!!current&&!current.intent&&active(r);
-  const canSend=enabled&&(canStop||!current&&(pending(r)||r.state==='等待补充'));
+  const current=live.get(r.seq),acquisition=collecting.get(r.seq);
+  const enabled=!!r.review&&!r.superseded&&!controller.signal.aborted;
+  const canStop=enabled&&!!current&&!current.intent&&active(r)&&(!acquisition||acquisition.choosing());
+  const canSend=enabled&&!acquisition&&(canStop||!current&&(pending(r)||r.state==='等待补充'));
   return {turn:r.discussionTurn??0,canSend,canStop};
  }
  const all=()=>store.records<Run>(domain);
@@ -260,7 +262,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(acquisition){
     try{
      const job=acquisition.progress();
-     if(job)progress=logProgress(job);
+     if(job)progress=logProgress(job,acquisition.choosing());
     }catch{/* The collection may have been removed independently. */}
    }
    const osmu=progress?{...progress,pending:!!acquisition}:acquisition?
@@ -830,9 +832,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(info?.acquisition&&info.selection){
     acquiring=true;
     collecting.set(r.seq,info.acquisition);
-    stage('等待采集服务日志','采集完成后会自动分析，可关闭详情查看其他任务。');
+    stage('等待采集服务日志','采集到多个产品的日志时，请先在任务中选择一个产品再分析。');
     try{
-     const {job,collection,logId}=await info.acquisition.run(signal);
+     const {job,collection,logId}=await info.acquisition.run(signal,current=>{
+      // Keep the live list of choices out of persisted runs and SSE history.
+      r.osmu=logProgress(current);
+      r.message=current.product?'已选择日志产品，正在核对分析范围':'请选择日志产品后继续分析';
+      save(r);
+      if(!current.product)stage('等待选择日志产品','日志已采集。请选择一个产品，分析时只使用该产品的脱敏摘要。');
+     });
      r.osmu=logProgress(job);
      info.collection=collection;
      r.message='等待分析';
@@ -1214,6 +1222,11 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     catch{app.log.warn('未完成的检出目录无法移开，后续拉取将拒绝复用。');}
    }
    if(slot?.intent){
+    if(acquiring){
+     r.state='已中断';
+     r.message='已取消日志产品选择，未启动分析';
+     stage('任务已中断',r.message);return;
+    }
     r.state=slot.restore;
     r.message=r.plan?'本轮已停止，保留原方案':'本轮已停止，可发送消息继续';
     stage('本轮已停止',r.message);return;

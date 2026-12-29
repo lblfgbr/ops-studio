@@ -51,6 +51,7 @@ test('日志采集可从侧栏进入，缺失环境禁用提交，历史按服�
  const {find,d,posts,errors}=await setup(t,{environments:[]});
  assert.ok(find('[data-page=logs]'));
  assert.match(find('#os-form .os-actions').textContent,/已获客户书面授权.*自动确认授权并下载/);
+ assert.match(find('#os-form').textContent,/采集所有匹配的产品，下载后按产品分目录查看/);
  assert.equal(d.querySelector('#os-form input[type=checkbox]'),null);
  assert.ok(find('#os-form [type=submit]').disabled);
  assert.match(find('#os-form [name=env]').textContent,/请先配置/);
@@ -62,6 +63,24 @@ test('日志采集可从侧栏进入，缺失环境禁用提交，历史按服�
  find('[data-os-toggle]').click();
  assert.equal(d.querySelectorAll('.os-service').length,0);
  assert.deepEqual(posts,[]);assert.deepEqual(errors,[]);
+});
+
+test('问题单未选择产品时隐藏下载，选择后显示产品和对应服务的原包入口',async t=>{
+ const products=['MAE-1','MAE-2'];
+ const {d,find}=await setup(t,{items:[{...job,products,awaitingProduct:true},
+  {...job,id:'cancelled',products},
+  {...job,id:'selected',products,product:'MAE-2'},
+  {...job,id:'incomplete',items:job.items.map(item=>({...item,downloadable:false}))}]});
+ assert.match(find('.os-job-head').textContent,/待选择日志产品/);
+ assert.equal(find('.os-job-head').querySelector('[data-os-delete]'),null);
+ assert.ok(find('[data-os-delete="cancelled"]'));
+ assert.equal(d.querySelector('.os-service a'),null);
+ find('[data-os-toggle="incomplete"]').click();
+ assert.equal(d.querySelector('.os-service a'),null);
+ find('[data-os-toggle="selected"]').click();
+ assert.match(find('[data-os-toggle="selected"]').closest('.os-job-head').textContent,/日志产品 MAE-2/);
+ assert.equal(d.querySelectorAll('.os-service a').length,1);
+ assert.equal(find('.os-service a').getAttribute('href'),api+'/selected/files/1');
 });
 
 test('解决任务的原包链接定位到指定历史记录，记录失效时不展开其他任务',async t=>{

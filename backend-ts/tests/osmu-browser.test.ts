@@ -62,6 +62,22 @@ const euiRow=[categories[0]!,'mae',start+' 至 '+end,'采集成功','100%','2026
 const scopeHead=['采集范围','命名空间','采集时间范围','创建时间','文件名','包大小','异常原因','操作'];
 const scopeTarget={...target,keyword:group};
 const compact=euiRow.filter((_,index)=>![3,4,6].includes(index));
+test('中英文历史的产品列参与身份锁定，同服务同时段也不可跨产品或忽略大小写',()=>{
+ for(const label of ['产品','产品名称','Product','Product Name']){
+  const head=[label,...scopeHead];
+  for(const cells of [compact,euiRow]){
+   const rows=history([[head],[['MAE-1',...cells],['MAE-2',...cells]]])!;
+   assert.notEqual(rows[0]!.key,rows[1]!.key);
+   assert.equal(matchTask(rows,{...scopeTarget,product:'MAE-2'})?.product,'MAE-2');
+   assert.equal(matchTask(rows,{...scopeTarget,product:'mae-1'}),undefined);
+   assert.equal(matchTask(rows,scopeTarget),undefined);
+  }
+  const tasks=history([[[...headers,label],[...current,'MAE-1']]])!;
+  assert.equal(matchTask(tasks,{...target,taskId:'task1',product:'MAE-1'})?.id,'task1');
+  assert.equal(matchTask(tasks,{...target,taskId:'task1',product:'MAE-2'}),undefined);
+  assert.equal(history([[[label,...headers,label],['MAE-2',...current,'MAE-1']]]),undefined);
+ }
+});
 test('容器任务按初始两小时日历与写响应校时，冻结创建时间窗，不平移采集范围',()=>{
  const before=Date.parse('2026-12-24T07:54:25.420Z'),after=before+1000;
  const observed=before-18000,first=observed-12000;
@@ -285,7 +301,7 @@ function fixture(t:TestContext,mode:Mode,expectedArgs:string[]=[]){
    first:()=>control,or:()=>selector==='#run-log-tab:visible'?api('login-marker'):control,
    isEnabled:async()=>mode!=='empty',filter:()=>control,locator:api,
    getByRole:()=>api(started&&input.unattended&&!selector.includes('drawer')?'receipt-ok':'modal'),
-   count:async()=>selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'||selector.includes('exception-notice')?0:
+   count:async()=>selector.startsWith('.eui_selectCom:')||selector==='.eui-datepicker-icon-calendar:visible'||selector==='.eui-date-picker-panel:visible'||selector.includes('exception-notice')?0:
     selector==='history'&&mode==='history-refresh'||selector==='refresh'&&mode==='history-stale'?0:
     mode==='removed-transfer'&&selected&&selector.includes('all2R')?0:
     selector==='input.eui-datepicker-input:visible'?inHistory?0:2:selector==='modal'||selector.includes('role=checkbox')&&mode!=='interactive'?0:1,

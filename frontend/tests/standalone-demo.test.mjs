@@ -7,12 +7,12 @@ const demoUrl=new URL('../../mock-demo.html',import.meta.url);
 const html=await readFile(demoUrl,'utf8');
 const pkg=JSON.parse(await readFile(new URL('../../package.json',import.meta.url),'utf8'));
 const wait=(ms=70)=>new Promise(resolve=>setTimeout(resolve,ms));
-async function openDemo(route='home/tools'){
+async function openDemo(route='home/tools',query=''){
   const errors=[],requests=[],alerts=[],vc=new VirtualConsole();
   vc.on('jsdomError',error=>{if(!error.message.includes('Not implemented'))errors.push(error.message)});
   // Styles are checked separately; these tests exercise scripts and interaction, not browser layout.
   const dom=new JSDOM(html.replace(/<style>[\s\S]*?<\/style>/g,''),{
-    url:demoUrl.href+'#/'+route,runScripts:'dangerously',resources:{interceptors:[requestInterceptor(request=>{requests.push(request.url);return new Response('',{status:403})})]},virtualConsole:vc,pretendToBeVisual:true,
+    url:demoUrl.href+query+'#/'+route,runScripts:'dangerously',resources:{interceptors:[requestInterceptor(request=>{requests.push(request.url);return new Response('',{status:403})})]},virtualConsole:vc,pretendToBeVisual:true,
     beforeParse(w){
       w.Response=Response;w.Request=Request;w.Headers=Headers;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;
       w.fetch=url=>{requests.push(String(url));throw Error('Unexpected live fetch')};
@@ -127,4 +127,24 @@ test('检视规则不随定时计划或后台任务重绘，返回列表恢复�
  assert.equal(w.__mockRequests.find(r=>r.path.endsWith('/group-mr/rules')&&r.method==='PUT').body.rules[0].repo,'');
  d.querySelector('[data-group-mr-config-back]').click();await wait();
  assert.ok(w.eval('groupMrUi.poll'));assert.deepEqual(page.errors,[]);
+});
+
+test('问题单点击生成修复方案后采集，采完选择一个产品才开始分析',async t=>{
+ const page=await openDemo('issues/list','?osmu=issue');t.after(page.close);
+ const {d,w}=page;
+ w.structuredClone=structuredClone;
+ const find=selector=>d.querySelector(selector);
+ assert.equal(find('[data-evidence=osmuEnv]').value,'集成容器集群');
+ assert.equal(find('[data-osmu-collect],[data-log-product],[data-evidence=osmuProduct]'),null);
+ find('[data-iq=analyze]').click();
+ assert.equal(find('[data-log-product]'),null);
+ assert.match(find('.ia-report').textContent,/后台采集/);
+ for(let i=0;i<60&&!find('[data-log-product]');i++)await wait(100);
+ assert.deepEqual(Array.from(d.querySelectorAll('[data-log-product]'),el=>el.textContent),['MAE-1','MAE-2']);
+ assert.match(find('.iq-primary').textContent,/等待选择日志产品/);
+ find('[data-log-product="MAE-2"]').click();await wait();
+ assert.equal(find('[data-log-product]'),null);
+ assert.match(find('.ia-report').textContent,/MAE-2/);
+ assert.doesNotMatch(find('.ia-report').textContent,/MAE-1/);
+ assert.deepEqual(page.errors,[]);
 });

@@ -38,7 +38,7 @@ export const runMaterials=choices.extend({osmu:osmuRequest.optional()})
  .refine(item=>[item.logId,item.osmuJobId,item.logSkip,item.osmu].filter(Boolean).length<=1);
 type UploadStats={source:'upload';files:number;skipped:number};
 export type LogCollection=UploadStats&{included:true}|{
- source:'osmu'|'gateway';included:boolean;reason?:z.infer<typeof logSkip>|'interrupted';
+ source:'osmu'|'gateway';product?:string;included:boolean;reason?:z.infer<typeof logSkip>|'interrupted';
  items?:{service:string;state:'downloaded'|'failed'|'skipped'|'unknown';included:boolean}[];
 };
 type Scope=z.infer<typeof scope>;
@@ -46,7 +46,7 @@ type Settings=z.infer<typeof options>;
 type Ticket={title:string;environmentLink?:EnvironmentLink|undefined;occurredAt?:string|undefined;detail?:string|undefined;moduleName?:string;versionCode?:string;dependencies?:{name:string}[]};
 type Target={id:string;branch:string;repositories:string[];repositoryScope?:RepositoryScope|undefined;materials?:z.infer<typeof runMaterials>|undefined};
 type LogSummary=Awaited<ReturnType<typeof fetchLogSummary>>|UploadStats&{summary:string}|{
- source:'osmu';environment:string;start:string;end:string;service:string;summary:string;
+ source:'osmu';environment:string;product?:string;start:string;end:string;service:string;summary:string;
 };
 type Receipt={key:string;expires:number;log:LogSummary};
 type Prepared={scopeId:string;lessons:()=>ReturnType<typeof confirmedLessons>;moduleName:string;version:string;query:string;services:string[];available:string[];documents:()=>ReturnType<typeof documentsFor>;
@@ -249,7 +249,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    job.items.length===plan.services.length&&job.items.every((item,i)=>item.service===plan.services[i]):
    matchesRepositories(job,plan.osmuServices));
   if(!matches)return unknown;
-  return {source:'osmu',included,...(job.status==='interrupted'?{reason:'interrupted'}:{}),
+  return {source:'osmu',included,...(job.product?{product:job.product}:{}),...(job.status==='interrupted'?{reason:'interrupted'}:{}),
    items:job.items.map(({service,state,summary})=>({
     service,state:state==='downloaded'||state==='failed'||state==='skipped'?state:'unknown',
     included:included&&state==='downloaded'&&!!summary
@@ -374,9 +374,12 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
   return saveLog(log,plan.key);
  });
  function osmuSummary(job:Job,services:string[]):LogSummary|undefined{
+  if(job.productError)throw conflict(job.productError);
+  if(job.products?.length&&(!job.product||!job.products.includes(job.product)))
+   throw conflict('请先在解决任务中选择一个日志产品');
   const results=job.items.filter(i=>i.state==='downloaded'&&i.summary&&services.includes(i.service));
   if(!results.length)return;
-  return {source:'osmu',environment:job.environment,start:job.start,end:job.end,
+  return {source:'osmu',environment:job.environment,...(job.product?{product:job.product}:{}),start:job.start,end:job.end,
    service:results.map(i=>i.service).join('、'),summary:results.map(i=>i.service+' · '+i.summary).join('\n')};
  }
  // OSMU owns the shared FIFO. Waiting for a browser never occupies a Git/Agent slot.
@@ -406,18 +409,27 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    if(range&&(!osmuInputSchema.safeParse({...range,services}).success||!osmu.available().some(e=>e.id===range.environmentId)))
     throw conflict('请核对容器环境、采集服务和起止时间');
   }
+  let useResult=!!request;
   if(id){
    const job=osmu.checkRun(id,owner,...keys);
-   if(request&&!matchesRepositories(job,services))throw conflict('采集结果与分析仓库不匹配，请核对采集范围');
+   if(job.productError)throw conflict(job.productError);
+   // A finished manual collection without a receipt is normally display-only.
+   // Multi-product jobs can acquire evidence only after the owner explicitly chooses.
+   if(!request&&job.products&&job.products.length>1&&!job.product){
+    if(!key||!choice?.osmuJobId)throw conflict('请核对本次日志采集范围');
+    osmu.checkRun(id,owner,key);
+    useResult=true;
+   }
+   if(useResult&&!matchesRepositories(job,services))throw conflict('采集结果与分析仓库不匹配，请核对采集范围');
   }
   function recheck(){
    const ticket=read(item.id);
    check(prepare(ticket,item),ticket);
   }
-  let currentId=id;
+  let currentId=id,choosing=false;
   return {
-   progress:()=>currentId?osmu.read(currentId,...keys):undefined,services,
-   async run(stop:AbortSignal){
+   progress:()=>currentId?osmu.read(currentId,...keys):undefined,services,choosing:()=>choosing,
+   async run(stop:AbortSignal,onProductChange:(job:Job)=>void){
     let job:Job;
     if(id){
      await osmu.wait(id,stop);
@@ -434,11 +446,23 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
      currentId=started.id;
      job=await osmu.wait(started.id,stop);
     }
-    // A DTS refresh can start while this job is already collecting. Recheck
+    stop.throwIfAborted();
+    if(job.productError)throw new FixError(job.productError);
+    if(job.status==='finished'&&job.products&&job.products.length>1&&!job.product){
+     choosing=true;
+     try{
+      onProductChange(job);
+      job=await osmu.waitForProduct(job.id,owner,stop);
+     }finally{choosing=false;}
+     stop.throwIfAborted();
+     if(!job.product||!job.products?.includes(job.product))throw new FixError('日志产品选择已失效，请重新采集');
+     onProductChange(job);
+    }
+    // A DTS refresh can start while this job is already collecting or waiting for the user. Recheck
     // only after it publishes or fails, without holding either execution slot.
     await providers.waitForRefresh?.(stop);
     stop.throwIfAborted();
-    if(!request)return {job,collection:prior,logId:choice?.logId};
+    if(!useResult)return {job,collection:prior,logId:choice?.logId};
     recheck();
     if(!key||!matchesRepositories(job,services))throw new FixError('采集结果与分析仓库不匹配');
     const log=job.status==='finished'?osmuSummary(job,services):undefined;

@@ -1,3 +1,4 @@
+import {waitingForLogProduct} from './issue-views.js';
 import {createIssueDiscussion} from './issue-discussion.js';
 import {agentDisplayText} from './agent-display.js';
 
@@ -101,7 +102,7 @@ export function createIssuePi(options){
   const {run,area,conversation:rows,replaying}=s;
   const live=replaying||active(run)&&!s.ended&&analyzing(run);
   const complete=run.plan&&run.plan.version===s.version&&(!analyzing(run)||!active(run));
-  const status=run.osmu?.pending?'等待日志':replaying?'回放中':s.missing?'仅显示任务状态':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
+  const status=waitingForLogProduct(run)?'待选择日志产品':run.osmu?.pending?'等待日志':replaying?'回放中':s.missing?'仅显示任务状态':s.unavailable?'实时输出不可用':s.ended&&!rows.length?'无输出记录':
    complete?'分析完成':s.retry?'正在重连':!rows.length&&!s.ended?'读取中':run.state;
   area.querySelector('.iq-pi-status').innerHTML=(status==='分析完成'?icon('check'):'')+esc(status);
   area.querySelector('.iq-stream').classList.toggle('streaming',live&&!s.unavailable);
@@ -110,7 +111,7 @@ export function createIssuePi(options){
   replay.textContent=replaying?'结束回放':'回放输出';
   followButton(s);
   if(!rows.length&&!replaying){
-   if(run.osmu?.pending)s.working.textContent='采集结束后，Agent 将使用可用的统计摘要分析问题。';
+   if(run.osmu?.pending)s.working.textContent='Agent 尚未开始分析。多个产品的日志将分别保存，只分析选中产品的统计摘要。';
    else if(s.ended||s.unavailable){
     s.working.textContent='';
     const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Agent 输出。';

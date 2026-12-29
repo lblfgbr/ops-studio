@@ -247,7 +247,7 @@ export function createAnalysis({root,context,esc,request,icon}){
    node.querySelector('[data-log-status]').hidden=local;
    node.querySelector('[data-summary]').hidden=local;
   }
-  // The manual collection can finish while the upload tab is selected. Keep
+  // A legacy collection can finish while the upload tab is selected. Keep
   // its receipt separate, so toggling back never starts a duplicate job.
   state.submitUpload=async()=>{
    const i=version,box=node.querySelector('.ia-upload');
@@ -345,12 +345,6 @@ export function createAnalysis({root,context,esc,request,icon}){
   // The server derives service names from the submitted repository scope.
   return {...selected,...(state.osmu?.result()||{logSkip:'unavailable'})};
  }
- function submitted(form){
-  for(const node of form.querySelectorAll('[data-material]')){
-   const state=controls.get(node);
-   if(state?.mode==='osmu'&&state.osmu?.background)state.osmu.submitted();
-  }
- }
  async function prepare(form,targets){
   const items=[...form.querySelectorAll('.fxitem')];
   let environments;
@@ -384,9 +378,6 @@ export function createAnalysis({root,context,esc,request,icon}){
    const local=nodes.filter(node=>controls.get(node)?.mode==='upload');
    if(local.some(node=>!controls.get(node).upload?.validate()))return false;
    const automatic=nodes.filter(node=>controls.get(node)?.mode!=='upload');
-   // Reuse manual acquisitions even if their ticket has since switched to
-   // uploads. Local files always have their own receipt.
-   const ordered=automatic.length?[...nodes.filter(inProgress),...automatic.filter(node=>!inProgress(node))]:[];
    const notify=()=>{
     if(!results.length||!open()||!onCollect)return;
     const count=state=>form.querySelectorAll('[data-osmu-state="'+state+'"]').length;
@@ -395,17 +386,12 @@ export function createAnalysis({root,context,esc,request,icon}){
    const results=[];
    form.addEventListener('osmustatechange',notify);
    try{
-    for(const node of ordered){
+    for(const node of automatic){
      if(!open())return false;
      const state=controls.get(node);
-     if(state?.osmu?.background&&state.mode==='upload')continue;
+     // Background OSMU collection starts with the run. Older servers still need a receipt.
+     if(state?.osmu?.background&&!state.gateway)continue;
      const {work,started}=state?.gateway?{work:state.gateway}:state?.osmu?.collect()??{};
-     // A background run only needs the validated ID from a manual start.
-     // Older servers still require all observers to finish before submission.
-     if(state?.osmu?.background&&!state.gateway){
-      if(started)await started.catch(()=>{});
-      continue;
-     }
      if(!inProgress(node))continue;
      if(!results.length)node.scrollIntoView?.({block:'nearest'});
      results.push(work);
@@ -470,5 +456,5 @@ export function createAnalysis({root,context,esc,request,icon}){
    btn.disabled=action==='save'&&capabilities.every(([key])=>panel.querySelector('[data-provider='+key+']').checked===settings.options[key]);
   }
  });
- return {page,show,active,prepare,collectForPlan,refresh,choice,submitted,snapshot};
+ return {page,show,active,prepare,collectForPlan,refresh,choice,snapshot};
 }
