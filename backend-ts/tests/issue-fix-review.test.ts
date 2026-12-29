@@ -14,6 +14,7 @@ import {TaskStore} from '../src/platform/store.js';
 import {runProcess,type PiKnowledgeEnv,type ProcessResult} from '../src/infrastructure/process.js';
 import {MrConfiguration} from '../src/modules/autout/mr-settings.js';
 import {websiteOutputs,publicationDomain,type Checkpoint} from '../src/modules/issues/fix-publication.js';
+import {createSkill,updateSkill,type SkillRef} from '../src/modules/skills/skills.js';
 import {fixRoutes} from '../src/modules/issues/fixes.js';
 import {agentInput} from '../src/modules/issues/agent-input.js';
 import {ScreenshotStore,type ScreenshotBlob,type ScreenshotItem} from '../src/modules/issues/screenshot-store.js';
@@ -36,6 +37,7 @@ type FixtureOptions={
 type DiscussionState={turn:number;canSend:boolean;canStop:boolean};
 type CompilePreview={compileDefaults?:{dir:'.'|'website';command:string}[];compileFromUt?:boolean};
 type Run=CompilePreview&{
+ skills?:SkillRef[];
  discussion?:DiscussionState;
  recognitionStamp?:string;repo:string;repositories?:string[];
  seq:string;review:boolean;dir:string;state:string;step:number;message:string;url:string;source:string;
@@ -153,7 +155,7 @@ async function fixture(t:TestContext,customPlan?:Record<string,unknown>|((attemp
     assert.match(args[extension+1]!,/[\\/]pi-issue-knowledge\.js$/);
     assert.ok(!args.join(' ').includes(token)&&!input?.includes(token));
     if(env?.OPS_ISSUE_STEER==='only'){
-     assert.equal(tools,'read,grep,find,ls,report_progress');
+     assert.equal(tools,'read,grep,find,ls,report_progress'+(env.OPS_ISSUE_SKILLS?',skill_reference':''));
      assert.match(input??'',/report_progress/);
     }else{
      assert.ok(materials?.search);
@@ -2918,4 +2920,52 @@ test('包含源码删除片段及新 UT 的扩大范围方案必须先审阅',as
  assert.equal(run.state,'待确认',run.message);
  assert.equal(await readFile(join(run.dir,src),'utf8'),original);
  assert.equal(state.uploads,0);
+});
+
+test('问题单 Skill 由服务端按业务复核，任务锁定版本，后续调整使用原始正文且不记录正文',async t=>{
+ const prompts:string[]=[],modules=()=>['故障助手','近端探测'];
+ const {app,store,mr,post,wait}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const add=(title:string,biz:Record<string,string>)=>createSkill(store,{title,desc:'业务指导',text:'private-skill-'+title,
+  refs:[{name:'guide.md',body:'private-reference'}],route:{issue:'off',mr:'off',biz}},modules);
+ const manual=add('辅助分析',{'故障助手':'manual'}),auto=add('通用指导',{'故障助手':'auto'}),other=add('其他',{'近端探测':'auto'});
+ const preview=await app.inject({method:'POST',url:'/api/issues/analysis/preview',payload:{id:item.id,branch:item.branch,repositories:[item.repo]}});
+ assert.equal(preview.statusCode,200);
+ assert.deepEqual(new Set(preview.json<{skills:SkillRef[]}>().skills.map(s=>s.id)),new Set([auto.id,manual.id]));
+ assert.doesNotMatch(preview.body,/private-skill|private-reference/);
+ const submit=(skillIds:string[])=>post('',{items:[{...item,skillIds}],review:true});
+ for(const id of [other.id,'code-review-skill']){
+  assert.equal((await submit([id])).statusCode,400);
+  assert.equal(store.records('issue-fix').length,0);
+ }
+ const result=await submit([manual.id]);
+ assert.equal(result.statusCode,200,result.body);
+ const seq=result.json<{ids:string[]}>().ids[0]!;
+ updateSkill(store,manual.id,{revision:manual.revision,on:false,text:'更新后不可用于原任务'},modules);
+ const run=await wait(seq);
+ assert.equal(run.state,'待确认',run.message);
+ assert.deepEqual(run.skills,[{id:manual.id,title:manual.title,version:'1.0',origin:'本单指定'}]);
+ assert.equal((await post('/'+seq+'/revise',{version:1,note:'改为 3'})).statusCode,200);
+ assert.equal((await wait(seq)).plan?.version,2);
+ assert.equal(prompts.length,2);
+ for(const prompt of prompts){
+  assert.match(prompt,/private-skill-辅助分析/);
+  assert.match(prompt,/guide\.md/);
+  assert.doesNotMatch(prompt,/更新后不可用于原任务|private-skill-通用指导|private-reference/);
+ }
+ assert.doesNotMatch(JSON.stringify([run,mr.events]),/private-skill|private-reference/);
+});
+
+test('问题单 Skill 省略时加载模块默认，重新分析明确传空数组时不再加载',async t=>{
+ const prompts:string[]=[];
+ const {begin,store,post,wait}=await fixture(t,undefined,{},{moduleName:'故障助手',versionCode:'27B',prompts});
+ const s=createSkill(store,{title:'排错',desc:'业务指导',text:'按模块指导排错',route:{issue:'off',mr:'off',biz:{'故障助手':'auto'}}},()=>['故障助手']);
+ const first=await begin();
+ assert.deepEqual(first.skills,[{id:s.id,title:s.title,version:s.version,origin:'模块默认'}]);
+ assert.match(prompts[0]!,/按模块指导排错/);
+ const response=await post('/'+first.seq+'/reanalyze',{version:1,note:'',item:{...item,skillIds:[]}});
+ assert.equal(response.statusCode,200,response.body);
+ const next=await wait(response.json<{ids:string[]}>().ids[0]!);
+ assert.equal(next.state,'待确认',next.message);
+ assert.deepEqual(next.skills,[]);
+ assert.doesNotMatch(prompts[1]!,/按模块指导排错/);
 });

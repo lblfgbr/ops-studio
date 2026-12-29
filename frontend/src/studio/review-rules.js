@@ -95,16 +95,22 @@ export function mountReviewRules(root,request,json){
   };
  }
  function basic(){
+  const skillName=skill=>'检视 Skill · '+escape(skill?.title||'code-review-skill')+(skill?.version?' v'+escape(skill.version):'');
   view.innerHTML=`<div class="panel group-mr-config"><div class="row"><h2 class="grow">基础提示词</h2><button class="button" data-action="undo">取消修改</button><button class="button primary" data-action="save">保存修改</button></div>
    <small>适用于所有仓库。切换页签前请保存修改。</small>
    ${labels.map((name,i)=>`<div class="pair"><b>${name}</b><button class="qw-link" data-default="${i}">恢复默认</button></div><textarea maxlength="4000" aria-label="${name}" rows="3">${escape(config.base[i])}</textarea>`).join('')}
    <details><summary>系统约束 · 只读</summary><p class="body">仅使用只读工具，按提交范围检视，复核并去重历史意见。平台校验结构化结果后提交意见。完整约束见最终提示词预览。</p></details>
-   <details data-skill><summary>内置 code-review-skill · 只读</summary><pre></pre></details></div>`;
+   <div class="mr-review-skill"><details data-skill><summary>${skillName(config.skill)}</summary><pre></pre></details>
+    <a class="qw-link" href="/knowledge.html#skills" data-manage-mr-skills>管理 Skill</a></div></div>`;
   const panel=find('[data-skill]'),body=panel.querySelector('pre');
   panel.ontoggle=async()=>{
    if(!panel.open||panel.dataset.loaded)return;
    body.textContent='正在读取…';
-   try{body.textContent=(await request(path+'/skill')).content;panel.dataset.loaded='true';}
+   try{
+    const data=await request(path+'/skill');
+    if(data.skill){config.skill=data.skill;panel.querySelector('summary').innerHTML=skillName(config.skill);}
+    body.textContent=data.content;panel.dataset.loaded='true';
+   }
    catch(error){body.textContent=error.message;}
   };
  }

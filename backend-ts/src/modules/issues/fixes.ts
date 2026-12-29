@@ -1,5 +1,6 @@
 import type {Job,RunOwner} from '../osmu/jobs.js';
 import {confirmedMerge} from './fix-completion.js';
+import {resolveSkills,skillFiles,skillIds,skillPrompt,type SkillRef} from '../skills/skills.js';
 import {codeDirectory,createRunDirectory,issueWorkspace,prepareRunRemoval,stageRunRemoval,restoreRunRemoval,removeRunDirectory} from './fix-workspace.js';
 import {discussionHistory,discussionInbox,publicPlan,publicAnalysis} from './fix-discussion.js';
 import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
@@ -47,7 +48,8 @@ const target=z.object({
 const note=z.string().trim().max(4000);
 const employee=z.string().trim().max(120).regex(/^[A-Za-z]+\d+$/);
 const moduleTarget=target.omit({repo:true}).extend({repositories:z.array(repo).min(1)});
-const selection=z.union([target.extend({materials:runMaterials.optional()}),moduleTarget.extend({materials:runMaterials.optional()})]);
+const extras={materials:runMaterials.optional(),skillIds:skillIds.optional()};
+const selection=z.union([target.extend(extras),moduleTarget.extend(extras)]);
 const start=z.object({items:z.array(selection).min(1).max(100),note:note.default(''),review:z.boolean().optional()}).strict();
 const retry=z.object({review:z.boolean().optional()});
 const mrControl=z.object({action:z.enum(['retry','apply-settings'])}).strict();
@@ -80,6 +82,7 @@ function logProgress(job:Job,choosing=false){
   ...job.status==='queued'?{queued:true}:{},items:job.items.map(({service,state})=>({service,state}))};
 }
 export type Run=z.infer<typeof target>&{
+ skills?:SkillRef[];
  workspaceVersion?:2;osmu?:ReturnType<typeof logProgress>;discussionTurn?:number;compilation?:string;
  suggestedBranch?:string;activeVersion?:string;recognitionStamp?:string;recognition?:Recognition;
  repositories?:string[];
@@ -137,7 +140,7 @@ function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[],scope?:Revi
  const url=r.repositories||!r.plan&&bases.length?[sources,bases]:sources[0]!.url;
  return createHash('sha256').update(JSON.stringify([r.id,r.repo,r.branch,r.dir,r.source,r.plan,r.note,url,info.title,info.legacyContext??info.context,
   ...(info.materials?[info.materials]:[]),...(hasOsmuLog(info)?[info.occurredAt,...(info.environmentLink?.id?[info.environmentLink.id]:[])]:[]),
-  ...(scope?[scope]:[])])).digest('hex');
+  ...(scope?[scope]:[]),...(r.skills?.length?[r.skills]:[])])).digest('hex');
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store),changed:()=>void=()=>{},waitForRefresh?:(signal:AbortSignal)=>Promise<void>){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
@@ -461,7 +464,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if('repositories' in item&&!review)throw fail('按模块分析必须先审阅方案');
    const sources=resolveSources(store,info.dependencies,item);
    const selected=sources.length===1?sources[0]!.name:'';
-   const {materials:choice,...scope}=item;
+   const {materials:choice,skillIds:requestedSkills,...scope}=item;
+   const skills=resolveSkills(store,'issue',info.moduleName??'',requestedSkills);
    if(info.moduleName!==undefined){
     const request={id:item.id,branch:item.branch,repositories:sources.map(s=>s.name),
      repositoryScope:'repositories' in item?'all' as const:'single' as const,materials:choice};
@@ -469,7 +473,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     info.collection=materials.collection(info.selection,choice);
     info.acquisition=materials.acquisition(request,info.selection,owner({id:item.id,seq}),info.collection);
    }else if(choice?.osmu)throw fail('请先核对模块关联仓库');
-   const r:Run={...scope,repo:selected,
+   const r:Run={...scope,repo:selected,skills,
     ...(info.suggestedBranch?{suggestedBranch:info.suggestedBranch}:{}),
     ...(info.activeVersion===undefined?{}:{activeVersion:info.activeVersion}),
     ...(info.recognitionStamp===undefined?{}:{recognitionStamp:info.recognitionStamp}),
@@ -864,6 +868,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(action.type==='mr')stage('核对已有 MR','检查原合并请求及人员配置。');
    else stage('核对目标分支',checkout?'拉取目标分支并检查仓库基线。':'复核仓库基线和当前工作区。');
    const reads=reviewReads();
+   // Keep the original task's versions through queueing, discussions and revisions.
+   // Skill text only travels on Pi stdin, never in the command or task logs.
+   const selectedSkills=planning?r.skills:undefined;
+   const references=selectedSkills?.flatMap(ref=>skillFiles(store,ref).map(file=>({...file,id:ref.id})));
    let websiteBuilt=false;
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     signal.throwIfAborted();
@@ -895,7 +903,10 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     try{
      const web=args[0]==='npm'||args[0]==='mvn'&&cwd===resolve(r.dir,'website');
      const command=web?await jsExecutionCommand(args,cwd).catch(()=>{throw new FixError('未找到可用的 Git Bash，请检查 Git for Windows 和 AUTO_UT_GIT_BASH');}):args;
-     result=await execute(command,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,input,signal,600000,true,knowledge);
+     // Segmented reads and correction runs can have a smaller tool set than the initial request.
+     const prompt=pi&&selectedSkills?.length&&input&&!args.includes('--no-tools')
+      ?skillPrompt(store,selectedSkills,knowledge?.OPS_ISSUE_SKILLS?'skill_reference':undefined)+'\n'+input:input;
+     result=await execute(command,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,prompt,signal,600000,true,knowledge);
     }catch(error){
      failedCommand={tool,operation};
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
@@ -1097,7 +1108,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
        if(discussion&&(!resume||savedRecovery))return discussCode(dir,run,context,names,env,inbox);
        if(inbox)return liveReview(dir,run,context,names,env,inbox);
        return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
-      },inbox?.subscribe);
+      },inbox?.subscribe,references);
      }catch(error){
       // An obsolete, malformed reply must not consume a newer request.
       // Never replay a failed command, cancelled task or invalid workspace.

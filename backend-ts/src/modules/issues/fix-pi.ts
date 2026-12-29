@@ -6,7 +6,7 @@ export type PiActivity={kind:'text'|'tool';title:string;body:string;tool?:string
 type Completion={model?:string;finishReason?:string;content?:string};
 const tools=new Map([
  ['ls','查看仓库目录'],['find','查找相关文件'],['grep','搜索相关内容'],
- ['read','读取相关代码'],['experience_search','补查已确认经验']
+ ['read','读取相关代码'],['experience_search','补查已确认经验'],['skill_reference','读取 Skill 参考资料']
 ]);
 const limit=600001; // Keep one extra character so the caller can reject an oversized plan.
 const publicReasons=new Set(['stop','length','toolUse','error','aborted','pending']);

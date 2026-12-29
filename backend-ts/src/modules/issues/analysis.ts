@@ -4,6 +4,7 @@ import {confirmedLessons,lessonId,rankLessons} from './experience-recall.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
+import {availableSkills,listSkills} from '../skills/skills.js';
 import type {TaskStore} from '../../platform/store.js';
 import type {Document,Folder} from '../knowledge/knowledge.js';
 import {redactDiagnostic} from '../autout/diagnostics.js';
@@ -151,7 +152,12 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  const hasOsmu=()=>!!osmu?.available().length;
  const path='/api/issues/analysis';
  const settings=()=>({options:enabled(store),bindings:store.records<z.infer<typeof binding>>(links),logConfigured:!!providers.logs||hasOsmu()});
- app.get(path,async()=>settings());
+ app.get(path,async()=>{
+  const enabled=listSkills(store).filter(s=>s.on);
+  const defaults=enabled.filter(s=>s.route.issue==='auto').map(s=>s.title);
+  const modules=new Set(enabled.flatMap(s=>Object.keys(s.route.biz))).size;
+  return {...settings(),skillSummary:{defaults,modules}};
+ });
  app.put(path,async req=>{
   store.putRecord(domain,'settings',options.parse(req.body));
   return settings();
@@ -338,7 +344,8 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
  app.post(path+'/preview',async(req,reply)=>{
   reply.header('Cache-Control','no-store');
   const item=target.parse(req.body),ticket=read(item.id),plan=prepare(ticket,item);
-  return {...await collect(plan),previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.canFetch,
+  const skills=availableSkills(store,'issue',plan.moduleName);
+  return {...await collect(plan),skills,previous:previousReferences(item,ticket,plan),available:plan.available,canFetch:plan.canFetch,
    environmentLink:ticket.environmentLink,canCollect:plan.options.logs&&hasOsmu(),...(osmu?.wait?{backgroundOsmu:true}:{}),canUpload:plan.options.logs,osmuServices:plan.osmuServices};
  });
  const purge=()=>store.db.prepare("DELETE FROM domain_records WHERE domain=? AND json_extract(payload,'$.expires')<=?").run(receipts,Date.now());

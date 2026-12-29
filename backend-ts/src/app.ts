@@ -1,6 +1,7 @@
 import {dirname} from 'node:path';
 import {osmuRoutes} from './modules/osmu/jobs.js';
-import {issueRoutes} from './modules/issues/issues.js';
+import {skillRoutes} from './modules/skills/skills.js';
+import {issueRoutes,issueSkillModules} from './modules/issues/issues.js';
 import {knowledgeCenterRoutes} from './modules/knowledge/knowledge.js';
 import {ToolsService,toolsRoutes} from './modules/tools/tools.js';
 import {ApplicationService,applicationRoutes} from './modules/applications/applications.js';
@@ -64,6 +65,7 @@ export async function createApp(config: Config) {
   languageSettingsRoutes(app,autoUt.languageSettings);
   environmentRoutes(app,environments,ssh);buildRoutes(app,builds);await autoUtRoutes(app,autoUt,schedules);containerResourceRoutes(app,containers);deploymentRoutes(app,deployments);
   knowledgeCenterRoutes(app,store);
+  skillRoutes(app,store,()=>issueSkillModules(store));
   app.decorate('osmu',osmuRoutes(app,store,environments,dirname(config.database),undefined,logs));
   environmentProbeRoutes(app,store,environments,ssh);
   issueRoutes(app,store,undefined,logs);

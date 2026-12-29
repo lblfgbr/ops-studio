@@ -3963,3 +3963,45 @@ test('日志结果区分上传、本次未使用、采集中断、缺少条件�
  action('detail');await pause();
  assert.equal(d.querySelector('.ia-report').textContent,'服务日志已附日志摘要');
 });
+
+test('处理问题按本单勾选 Skill，可恢复默认或全部取消，更换目标分支不丢失本单临时选择',async t=>{
+ const {w,d,ticket,refresh,submitted,submit}=await moduleTickets(t);
+ const original=w.fetch;
+ const skills=[
+  {id:'auto',title:'通用指导',version:'1.0',origin:'全局默认'},
+  {id:'module',title:'探测排查',version:'1.1',origin:'模块默认'},
+  {id:'manual',title:'查看 <img src=x>',desc:'<script>不执行</script>',version:'1.0',origin:'本单指定'}
+ ];
+ w.fetch=(url,opts)=>url==='/api/issues/analysis/preview'?Response.json({moduleName:'探测',skills}):original(url,opts);
+ await refresh();
+ d.querySelector('[data-row="'+ticket.id+'"] .iv-ticket-title').click();
+ switchIssueTab(d,'work');
+ await pause();
+ const $=sel=>d.querySelector(sel);
+ const selected=()=>[...d.querySelectorAll('[data-skill-id]:checked')].map(el=>el.dataset.skillId);
+ assert.deepEqual(selected(),['auto','module']);
+ assert.equal($('[data-skill-id=manual]'),null);
+ $('[data-skill-id=auto]').click();$('[data-skill-id=module]').click();
+ assert.deepEqual(selected(),[]);
+ $('[data-restore-skills]').click();assert.deepEqual(selected(),['auto','module']);
+ $('[data-skill-id=auto]').click();
+ $('[data-add-skills]').click();
+ const more=$('dialog.ia-skill-dialog[open]');
+ assert.ok(more);
+ assert.equal(more.querySelector('img,script'),null);
+ more.querySelector('[value=manual]').click();more.querySelector('.primary').click();
+ assert.deepEqual(selected(),['module','manual']);
+ input(w,$('#fixForm [name=branch]'),'release/27B');
+ await new Promise(resolve=>setTimeout(resolve,350));
+ assert.deepEqual(selected(),['module','manual']);
+ // Disabling the manual Skill elsewhere must not leave an invisible ID on submission.
+ skills.pop();
+ input(w,$('#fixForm [name=branch]'),'release/27C');
+ await new Promise(resolve=>setTimeout(resolve,350));
+ assert.deepEqual(selected(),['module']);
+ assert.match($('[data-issue-skills]').textContent,/已选 1 个/);
+ await submit();
+ assert.equal(submitted.length,1);
+ assert.deepEqual(submitted[0].items[0].skillIds,['module']);
+ assert.doesNotMatch(JSON.stringify(submitted),/通用指导|探测排查|查看/);
+});

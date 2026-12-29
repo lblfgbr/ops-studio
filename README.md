@@ -123,7 +123,13 @@ MR 检视的 Agent 只暴露本地只读工具与 `codehub_read` 参数化查询
 
 不同能力按需准备 Agent、CodeHub CLI、WeLink CLI / MCP、质量数据源及远程环境访问条件。相关身份认证和操作权限由对应工具与目标系统校验。
 
-项目内置 Skill 保存在 `skills/`，随项目代码更新，当前包含完整的 `code-review-skill`。平台启动 Agent 时统一加载该目录中的 Skill。同名时项目版本优先，Agent 仍会从个人目录等原有位置查找资源。Windows 个人目录通过当前用户主目录解析为 `%USERPROFILE%\.agents\skills`，不需要修改用户名或复制文件。明确指定 `--no-skills` 的知识整理等任务不注入 Skill。新增项目 Skill 时放入 `skills/<名称>/SKILL.md`，配套指南、脚本放在该 Skill 目录内。下次通过平台启动 Agent 时生效，不修改本机全局配置。
+### 管理 Skill
+
+从 V0.2.357 起，在「知识中心 → Skill 库」中管理团队 Skill。每行展示一个 Skill 的版本、用途和适用场景。点击名称可查看文件与历史版本，点击「编辑」可修改说明、正文及参考资料。
+
+- **MR 检视**固定使用一个可编辑的内置 `code-review-skill`。首次使用时从 `skills/code-review-skill/` 初始化至 SQLite。手动检视与群监听使用同一份配置，更新内容后新检视使用新版本。
+- **问题单自动化**支持导入 `SKILL.md` 或 ZIP。在对应行选择「默认加载」或「按需选择」，再选「全部业务」或指定多个业务模块。生成修复方案时可临时调整本单的选择。操作示例见[知识中心说明](KNOWLEDGE_CENTER.md#skill-库)。
+- 以上两个场景按任务固定 Skill 版本。任务启动后修改团队设置，不会改变该任务已选用的内容。其他沿用 Agent 自动发现机制的独立工具仍按原配置使用项目或个人目录。
 
 ## 启动
 
