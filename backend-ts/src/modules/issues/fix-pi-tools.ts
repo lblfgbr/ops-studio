@@ -49,14 +49,14 @@ export function startTool(tool:string,fallback:string,input:unknown){
 type Call=ReturnType<typeof startTool>;
 type Observe=(filename:string,first:number,last:number)=>void;
 
-// Pi adds continuation instructions to partial reads. They do not represent
-// lines of source. Only show a range if the returned text agrees with it.
+// Pi's "more lines in file" footer means the requested page ended. Only a
+// "Showing lines" footer or explicit tool metadata signals a read cap.
 function readLines(call:Call,text:string,details:Fields,observe?:Observe){
  const truncation=fields(details.truncation)?details.truncation:{};
  const output=text.replace(/\n$/,'');
  const footer=/\n\n\[(?:Showing lines (\d+)-(\d+) of (\d+)(?: \([^\n\]]{1,60}\))?|\d+ more lines? in file)\. Use offset=(\d+) to continue\.\]$/.exec(output);
- const partial=!!footer||truncation.truncated===true;
- const suffix=partial?' · 结果已截断':'';
+ const limited=!!footer?.[1]||truncation.truncated===true||truncation.lastLinePartial===true;
+ const suffix=limited?' · 达到读取上限':'';
  if(truncation.firstLineExceedsLimit===true||/^\[Line \d+ is .{1,60}exceeds .{1,60} limit/i.test(text))return '首行超出读取上限';
  const tail=output.slice(output.lastIndexOf('\n')+1);
  if(!call.first||!text||!footer&&tail.startsWith('[')&&/offset=|truncated|limit|showing lines|more lines? in file/i.test(tail))
@@ -64,12 +64,14 @@ function readLines(call:Call,text:string,details:Fields,observe?:Observe){
  const content=footer?output.slice(0,footer.index):output;
  const rows=content.split('\n').length;
  const last=call.first+rows-1;
+ const next=footer?positive(Number(footer[4])):0;
  if(!positive(last)||call.limit&&rows>call.limit||truncation.outputLines!==undefined&&truncation.outputLines!==rows||
-    footer&&(Number(footer[4])!==last+1||footer[1]&&(Number(footer[1])!==call.first||Number(footer[2])!==last||Number(footer[3])<last)))
+    footer&&(next!==last+1||footer[1]&&(Number(footer[1])!==call.first||Number(footer[2])!==last||Number(footer[3])<=last)))
   return '已'+call.request+suffix;
  if(call.name&&truncation.lastLinePartial!==true)observe?.(call.name,call.first,last);
  const range='第 '+call.first+(rows>1?'–'+last:'')+' 行';
- return '已'+call.title+' · '+range+' · '+rows+' 行'+suffix;
+ const resume=limited&&next&&truncation.lastLinePartial!==true?'，可从第 '+next+' 行继续':'';
+ return '已'+call.title+' · '+range+' · '+rows+' 行'+suffix+resume;
 }
 
 function listing(tool:string,text:string,details:Fields){
