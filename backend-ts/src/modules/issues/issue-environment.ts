@@ -17,6 +17,13 @@ function webHost(value:unknown){
  return url&&['https:','http:'].includes(url.protocol)&&!url.username&&!url.password?host(url.hostname):'';
 }
 const label=/(?:发生环境|发送环境|复现环境|问题环境|故障环境|运行环境|测试环境|环境名称|^环境|(?:前台|后台|业务面|管理面)(?:登录)?(?:地址|主机|IP)?)\s*[：:＝=】为是]\s*/i;
+const infoHeading=/^环境信息\s*(?:】\s*[：:＝=]?|[：:＝=])\s*/;
+const endpoint=/(?:^|[\s、（(])(?:osmu|mae|om|(?:前台|后台|业务面|管理面)(?:登录)?(?:地址|主机|ip)?)(?:\s*[：:＝=为是]\s*|\s+)/;
+// A service field can stand alone in free text. Do not treat a status like
+// "OM 查询失败" as an address just because the service name is present.
+const serviceAddress=/^(?:osmu|mae|om)(?:\s*[：:＝=]\s*|\s+)(?=https?:\/\/|\[|[a-z\d.-]+\.)/;
+const nextSection=/(?:^|\s)(?:问题描述|详细描述|问题现象|操作步骤|复现步骤|实际结果|预期结果|参考资料|参考链接|参考环境|对照环境|备注)\s*[:：]/;
+const placeholder=/^(?:未知|无|暂无|未提供|待补充|待填写|不详|不涉及|n\/a)$/;
 const symptom=/报错|异常|故障|失败|超时|无响应|无法|崩溃|卡顿|闪退|丢失|复现|中断|不可用/;
 const negative=/未复现|未发生|未出现|未报错|无异常|并非|不是|未在|无法确定|另一次|不同批次/;
 
@@ -55,23 +62,51 @@ export function issueEnvironments(store:TaskStore){
   function record(entries:Map<number,Match>|undefined){
    if(entries)hits.add(entries);
   }
+  function address(value:string){
+   if(value.includes('@'))return;
+   const key=/^https?:\/\//.test(value)?webHost(value):host(value.replace(/^(\[[\da-f:]+\]|[a-z\d.-]+):\d+$/,'$1'));
+   if(key)record(hosts.get(key));
+  }
   if(fact?.状态==='已提供')record(names.get(normalize(fact.说明.replace(/^.+? · /,''))));
   for(const source of [ticket.title,ticket.detail,...notes,ticket.comments]){
-   for(const part of (source||'').split(/[\n\r，,。；;|【]| +(?=(?:[\u4e00-\u9fff]{0,6}(?:时间|环境|版本|描述|地址|前台|后台|IP))[：:=为])/i)){
-    const clause=normalize(part);
+   let section:'plain'|'info'|'other'='plain';
+   for(const part of (source||'').split(/[\n\r，,。；;|]|(?=【)| +(?=(?:[\u4e00-\u9fff]{0,6}(?:时间|环境|版本|描述|地址|前台|后台|IP))[：:=为])/i)){
+    const clause=normalize(part.replace(/^【/,''));
+    const heading=infoHeading.exec(clause);
+    if(heading)section='info';
+    else if(part.startsWith('【'))section='other';
+    // DTS can flatten several sections onto one line. End the address block
+    // before the next heading, even if it is only separated by a space.
+    const end=clause.search(nextSection);
+    const structured=section==='info'||section==='plain'&&serviceAddress.test(clause);
+    if(end>=0)section='other';
     if(!clause||negative.test(clause))continue;
+    if(structured&&end!==0){
+     const body=clause.slice(heading?.[0].length??0,end<0?undefined:end);
+     const fields=body.split(endpoint);
+     if(heading||fields.length>1&&!fields[0]){
+      for(const field of fields){
+       const tag=label.exec(field);
+       const text=(tag?.index===0?field.slice(tag[0].length):field).trim();
+       if(!text||placeholder.test(text))continue;
+       provided=true;
+       record(names.get(text));
+       address(text.split(/[\s、（）()【】]+/,1)[0]!);
+      }
+      continue;
+     }
+    }
     const tag=label.exec(clause);
     if(!tag&&!symptom.test(clause))continue;
     const text=tag?clause.slice(tag.index+tag[0].length):clause;
-    if(tag&&text&&!/^(?:未知|无|暂无|未提供|待补充|待填写|不详|不涉及|n\/a)$/.test(text))provided=true;
+    if(tag&&text&&!placeholder.test(text))provided=true;
     // An unlabelled mention must be in the same clause as a failure.
     record(names.get(text));
     for(const token of text.split(/[\s、（）()【】]+/)){
      if(!token||token.includes('@'))continue;
      const value=token.replace(/^在/,'');
      if(!tag||text===token)record(names.get(value));
-     const address=/^https?:\/\//.test(value)?webHost(value):host(value.replace(/^(\[[\da-f:]+\]|[a-z\d.-]+):\d+$/,'$1'));
-     if(address)record(hosts.get(address));
+     address(value);
     }
    }
   }

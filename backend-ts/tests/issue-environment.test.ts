@@ -45,6 +45,47 @@ test('识别已配置环境名和前后台地址，地址须完整命中，多�
   assert.deepEqual(link(detail),{state:'missing'},detail);
 });
 
+test('环境信息段识别各入口，旧初判未提供时仍核对地址，不采纳密码、参考链接或其他段落',t=>{
+ const store=new TaskStore(':memory:'),service=new EnvironmentService(store,new SshOperations());
+ t.after(()=>store.close());
+ const first=service.create(environmentInput.parse(config));
+ const second=service.create(environmentInput.parse({...vm,businessPlaneUrl:'https://vm.example.test'}));
+ const envs=issueEnvironments(store);
+ const prior=assessInformation({title:'',detail:''},undefined);
+ assert.equal(prior.发生环境.状态,'未提供');
+ const link=(detail:string,manualEnvironmentId?:number)=>envs.resolve({title:'',comments:'',detail,...manualEnvironmentId?{manualEnvironmentId}:{}},prior,[]);
+ const backend=matched(first,'后台地址');
+ assert.deepEqual(link('【环境信息】 OSMU：https://192.0.2.31:31945 MAE： https://192.0.2.34:31943 OM 192.0.2.1 后台密码：…'),backend);
+ assert.deepEqual(link('【环境信息】\nOSMU：https://192.0.2.31:31945\nMAE：https://192.0.2.34:31943\nOM：192.0.2.1'),backend);
+ assert.deepEqual(link('【环境信息】OSMU：https://192.0.2.2:31945'),matched(first,'管理面地址'));
+ assert.deepEqual(link('【环境信息】MAE:https://portal.example.test:31943'),matched(first,'业务面地址'));
+ const empty={title:'',detail:'',comments:''},entry='OM 192.0.2.1';
+ for(const field of ['title','detail','comments'])
+  assert.deepEqual(envs.resolve({...empty,[field]:entry},prior,[]),backend,field);
+ assert.deepEqual(envs.resolve(empty,prior,[entry]),backend);
+ assert.deepEqual(link('导出失败。\nMAE:https://portal.example.test:31943'),matched(first,'业务面地址'));
+ assert.deepEqual(link('OSMU：https://192.0.2.2:31945 OM 192.0.2.10'),{state:'ambiguous'});
+ assert.deepEqual(link('OM 查询失败'),{state:'unknown'});
+ assert.deepEqual(link('对照环境：\nOM 192.0.2.10'),{state:'unknown'});
+ assert.deepEqual(link('【环境信息】OM 192.0.2.31 参考资料： OM 192.0.2.1'),{state:'missing'});
+ assert.deepEqual(link('OM 192.0.2.1 备注： OM 192.0.2.10'),backend);
+ assert.deepEqual(link('【参考资料】\nOM 192.0.2.10'),{state:'unknown'});
+ assert.deepEqual(link('参考链接：\nMAE：https://vm.example.test'),{state:'unknown'});
+ const conflict='【环境信息】OSMU：https://192.0.2.2:31945 OM 192.0.2.10';
+ assert.deepEqual(link(conflict),{state:'ambiguous'});
+ assert.deepEqual(link(conflict,second.id),matched(second,'手动关联'));
+ assert.deepEqual(link('【环境信息】后台IP：192.0.2.1 OM 192.0.2.10'),{state:'ambiguous'});
+ assert.deepEqual(link('【环境信息】后台IP：192.0.2.31 后台密码： 192.0.2.10'),{state:'missing'});
+ assert.deepEqual(link('【环境信息】OM 192.0.2.31\n问题描述：\nOM 192.0.2.10'),{state:'missing'});
+ assert.deepEqual(link('环境信息：OSMU：https://192.0.2.31；OM:192.0.2.1:22'),backend);
+ assert.deepEqual(link('【环境信息】深圳实验室'),matched(first,'名称'));
+ assert.deepEqual(link('【环境信息】待补充'),{state:'unknown'});
+ assert.deepEqual(link('【环境信息】OM 192.0.2.1 未复现'),{state:'unknown'});
+ assert.deepEqual(link('【环境信息】MAE：https://user@192.0.2.1:8443'),{state:'missing'});
+ for(const suffix of ['后台密码： 192.0.2.10','参考链接 https://vm.example.test','【参考资料】OM 192.0.2.10'])
+  assert.deepEqual(link('【环境信息】 OM 192.0.2.1 '+suffix),backend,suffix);
+});
+
 test('新增环境即时命中，手动关联独立于推断、抓取、忽略和 DTS 同步，分析预览使用当前关联',async t=>{
  const app=Fastify(),store=new TaskStore(':memory:'),service=new EnvironmentService(store,new SshOperations());
  t.after(async()=>{await app.close();store.close();});
@@ -107,4 +148,11 @@ test('新增环境即时命中，手动关联独立于推断、抓取、忽略�
  assert.equal((await link(second.id)).statusCode,409);
  assert.deepEqual((await preview()).json().environmentLink,auto);
  assert.equal(calls,3);
+
+ row.detailDesc='<p>【环境信息】</p><p>OSMU：https://192.0.2.31:31945<br>MAE：https://192.0.2.34:31943</p><p>OM 192.0.2.1 后台密码：…</p><p>备注： OM 192.0.2.2</p>';
+ const backend=matched(first,'后台地址');
+ assert.deepEqual((await fetch()).json().items[0].environmentLink,backend);
+ assert.deepEqual((await list()).items[0]?.environmentLink,backend);
+ assert.deepEqual((await preview()).json().environmentLink,backend);
+ assert.equal(calls,4);
 });
