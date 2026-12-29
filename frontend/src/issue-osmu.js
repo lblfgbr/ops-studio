@@ -1,4 +1,5 @@
 import {incidentWindows} from './issue-time.js';
+import {mountLogTime} from './issue-log-time.js';
 import {isLocalIssue} from './issue-id.js';
 import {ranges,collectionRange,osmuQueueHint} from './osmu-logs.js';
 
@@ -7,7 +8,7 @@ const precise=value=>value.length===16?value+':00':value.slice(0,19);
 
 // Only older servers require the client to wait for collection. Reopening
 // that ticket can resume the GET loop without replaying the original POST.
-export function createIssueOsmu({api,request,esc,select}){
+export function createIssueOsmu({api,request,esc,select,icon}){
  const tasks=new Map();
  return function forTicket(ticket,node){
   const candidates=incidentWindows(ticket.title,ticket.detail,ticket.occurredAt,isLocalIssue(ticket));
@@ -61,19 +62,20 @@ export function createIssueOsmu({api,request,esc,select}){
     ${field('osmuTime','时间段',ranges.map(v=>[v,v]))}
    </div>
    <div data-custom>
-    <p class="ia-incident" role="status"></p>
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
-    <div class="ia-line ia-log ia-times"><label>开始时间<input type="datetime-local" step="1" data-evidence="osmuFrom"></label><label>结束时间<input type="datetime-local" step="1" data-evidence="osmuTo"></label></div>
+    <div class="rc-window"></div>
    </div>
    <p>${osmuQueueHint}<br>仅限已获客户书面授权的采集。系统自动确认授权并下载日志包，AI 只接收统计摘要。自定义时段按管理面时间，最近时段按北京时间。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
-   const alert=box.querySelector('[role=alert]');
-   const input=name=>box.querySelector('[data-evidence='+name+']');
-   const showTime=()=>{
-    input('osmuFrom').value=fields.osmuFrom;input('osmuTo').value=fields.osmuTo;
-   };
-   showTime();
+   const alert=box.querySelector(':scope > [role=alert]');
    const chosen=()=>initial||candidates.find(c=>c.from+'/'+c.to===fields.osmuCandidate);
+   const editor=mountLogTime(box.querySelector('.rc-window'),{
+    fields,candidate:chosen(),multiple:candidates.length>1,esc,icon,
+    onChange(start,end){
+     fields.osmuFrom=start;fields.osmuTo=end;
+     clear();
+    }
+   });
    function progress(items){
     box.querySelector('[data-progress]').innerHTML=items.map(item=>
      `<div class="ia-step" data-state="${item.state}"><b>${esc(item.service)}</b><span>${steps[item.state]}</span>${item.message?'<small>'+esc(item.message)+'</small>':''}</div>`).join('');
@@ -93,14 +95,11 @@ export function createIssueOsmu({api,request,esc,select}){
      box.hidden=fields.logSource!=='osmu';
      gateway.hidden=!box.hidden;
     }
-    const custom=fields.osmuTime==='自定义',date=chosen();
+    const custom=fields.osmuTime==='自定义';
     const start=precise(fields.osmuFrom),end=precise(fields.osmuTo),valid=start&&end&&start<end;
     box.querySelector('[data-custom]').hidden=!custom;
-    box.querySelector('.ia-incident').textContent=date?date.source+' · '+date.label+' '+date.time+
-     (start!==date.from||end!==date.to?'，采集范围已手动修改。':date.range?'，沿用原时段，可修改。':'，前后各取 1 小时，可修改。'):
-     valid?'将按手动填写的时间段采集。':candidates.length?'单据中有多个时间，请选择发生时间或手动填写起止时间。':'未识别到明确的发生时间，请填写起止时间或选择最近时段。';
-    alert.textContent=!environments.length?'未读取到可用的容器环境，可跳过日志继续分析。':
-     custom&&start&&end&&!valid?'结束时间须晚于开始时间。':'';
+    if(!custom||box.hidden)editor.close();
+    alert.textContent=!environments.length?'未读取到可用的容器环境，可跳过日志继续分析。':'';
     missing=!environments.length?'unavailable':!services.length?(repositoryScope?'repositories':'services'):
      services.length>80?'limit':!fields.osmuEnv?'environment':
      !body.branch?'branch':custom&&!valid?'time':'';
@@ -115,17 +114,16 @@ export function createIssueOsmu({api,request,esc,select}){
    };
    function change(el){
     const name=el.dataset.evidence;
-    if(!name||fields[name]===el.value)return;
+    if(!name||el.dataset.rwEdit||fields[name]===el.value)return;
     fields[name]=el.value;
     if(name==='osmuCandidate'){
      const date=chosen();
-     fields.osmuFrom=date?.from||'';fields.osmuTo=date?.to||'';showTime();
+     fields.osmuFrom=date?.from||'';fields.osmuTo=date?.to||'';editor.reset(date);
     }
     clear();
    }
    if(source){source.value=fields.logSource;source.onchange=()=>change(source);}
    box.onchange=e=>change(e.target);
-   box.oninput=e=>{if(e.target.type==='datetime-local')change(e.target);};
    update();
 
    const open=()=>box.isConnected&&(box.closest('dialog')?.open??true);

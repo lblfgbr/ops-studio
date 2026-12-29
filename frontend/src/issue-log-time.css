@@ -1,0 +1,62 @@
+/* 问题单 · 自定义日志时段 */
+.ix .ia-osmu .rc-window{container-type:inline-size;min-width:0;margin:12px 0;font-variant-numeric:tabular-nums}
+.ix .ia-osmu .rc-window [hidden]{display:none!important}
+.ix .ia-osmu .rc-window button{font:inherit;line-height:1.2;min-width:0;min-height:0;cursor:pointer;box-shadow:none;border:1px solid transparent;border-radius:6px;padding:0 8px;height:30px;color:#405750;background:transparent;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+.ix .ia-osmu .rc-window button:hover{background:#e8f5ef;color:#12664f}
+.ix .ia-osmu .rc-window button:focus-visible{outline:2px solid #228970;outline-offset:1px}
+.ix .ia-osmu .rc-window .rw-source{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;line-height:1.5;color:#416255;font-size:13px}
+.ix .ia-osmu .rc-window .rw-source svg,.ix .ia-osmu .rc-window .rw-box svg{width:16px;height:16px;flex-shrink:0;color:var(--kc-green)}
+.ix .ia-osmu .rc-window .rw-source strong{font-size:14px;font-weight:600;color:#213d34}
+.ix .ia-osmu .rc-window .rw-source small{font-size:12px;color:var(--kc-muted)}
+.ix .ia-osmu .rc-window .rw-info{background:#eff7f3;padding:10px 12px;border-radius:8px;margin:0 0 10px}
+.ix .ia-osmu .rc-window .rw-options{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;font-size:12px;color:#435f53}
+.ix .ia-osmu .rc-window .rw-options button,.ix .ia-osmu .rc-window .rw-actions button{background:#fff;border:1px solid #cddfd6}
+.ix .ia-osmu .rc-window .rw-options button{min-width:60px}
+.ix .ia-osmu .rc-window .rw-options button:hover,.ix .ia-osmu .rc-window .rw-actions button:hover{border-color:#58a78e;color:#06694e}
+.ix .ia-osmu .rc-window button[aria-pressed=true],.ix .ia-osmu .rc-window .rw-actions .rw-done{background:var(--kc-green);border-color:var(--kc-green);color:white;font-weight:600}
+.ix .ia-osmu .rc-window .rw-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ix .ia-osmu .rc-window .rw-label{display:block;font-size:12px;margin:0 0 5px;color:#476457;line-height:18px}
+.ix .ia-osmu .rc-window .rw-box{display:flex;align-items:center;gap:0;background:#fff;border:1px solid #ccdbd4;border-radius:7px;min-width:0;height:38px}
+.ix .ia-osmu .rc-window .rw-box:focus-within,.ix .ia-osmu .rc-window .rw-box:has([aria-expanded=true]){border-color:#218765;box-shadow:0 0 0 2px #14725714}
+.ix .ia-osmu .rc-window .rw-box:has([aria-invalid=true]){border-color:#bb4a30}
+.ix .ia-osmu .rc-window .rw-box input{flex:1;display:block;width:100%;min-width:0;max-width:none;margin:0;padding:0 0 0 10px;height:34px;font:inherit;font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.25px;outline:none;border:0;background:transparent;color:#173b31;box-shadow:none}
+.ix .ia-osmu .rc-window .rw-box input::placeholder{font-size:12px;letter-spacing:0;color:#77847f}
+.ix .ia-osmu .rc-window .rw-box button{margin:0 2px 0 0;width:32px;flex:none}
+.ix .ia-osmu .rc-window .rw-meta{display:flex;align-items:center;justify-content:space-between;line-height:1.55;gap:4px 12px;flex-wrap:wrap;margin-top:7px;color:var(--kc-muted);font-size:12px}
+.ix .ia-osmu .rc-window .rw-length{font-size:13px;color:var(--kc-green);font-weight:600}
+.ix .ia-osmu .rc-window .rw-length[data-error]{color:#a54133;font-weight:500}
+.ix .ia-osmu .rc-window .rw-panel{scroll-margin-bottom:12px;border-radius:10px;border:1px solid #bfd9cd;box-shadow:0 5px 15px #0c473011;padding:12px;background:white;margin:8px 0 0;line-height:1.4;color:#213e33;font-size:13px}
+.ix .ia-osmu .rc-window .rw-main{display:grid;grid-template-columns:1.15fr 1fr;gap:16px}
+.ix .ia-osmu .rc-window .rw-month,.ix .ia-osmu .rc-window .rw-actions,.ix .ia-osmu .rc-window .rw-tabs{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ix .ia-osmu .rc-window .rw-month button{width:32px;font-size:19px}
+.ix .ia-osmu .rc-window .rw-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center;align-items:center}
+.ix .ia-osmu .rc-window .rw-days span{font-size:12px;color:var(--kc-muted);line-height:28px}
+.ix .ia-osmu .rc-window .rw-days button{height:29px;padding:0;font-variant-numeric:tabular-nums}
+.ix .ia-osmu .rc-window .rw-days .rw-out{color:#899c94}
+.ix .ia-osmu .rc-window .rw-days .rw-in{background:#e9f6f0;color:#16654e}
+.ix .ia-osmu .rc-window .rw-days button[aria-pressed=true]{background:var(--kc-green);color:#fff}
+.ix .ia-osmu .rc-window .rw-clock{border-left:1px solid #e3ece7;padding-left:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.ix .ia-osmu .rc-window .rw-unit{min-width:0;text-align:center}
+.ix .ia-osmu .rc-window .rw-unit>span{display:block;line-height:30px;color:#486459}
+.ix .ia-osmu .rc-window .rw-values{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#c9ddd4 transparent;overscroll-behavior:contain;height:216px}
+.ix .ia-osmu .rc-window .rw-values button{display:flex;width:100%;height:30px;font-size:14px;font-variant-numeric:tabular-nums}
+.ix .ia-osmu .rc-window .rw-actions{border-top:1px solid #e3ece7;margin-top:10px;padding-top:10px;justify-content:flex-start;flex-wrap:wrap;font-size:12px}
+.ix .ia-osmu .rc-window .rw-actions .rw-done{margin-left:auto;min-width:60px}
+.ix .ia-osmu .rc-window .rw-tabs{display:none}
+@container (max-width:470px){
+ .ix .ia-osmu .rc-window .rw-pair{grid-template-columns:1fr;gap:8px}
+ .ix .ia-osmu .rc-window .rw-info{padding:10px}
+ .ix .ia-osmu .rc-window .rw-options{gap:5px}
+ .ix .ia-osmu .rc-window .rw-options span{flex-basis:100%}
+ .ix .ia-osmu .rc-window .rw-options button{flex:1;min-width:0;padding:0 3px;height:32px}
+ .ix .ia-osmu .rc-window .rw-tabs{display:flex;gap:5px;margin-bottom:7px;background:#f1f6f4;border-radius:7px;padding:3px}
+ .ix .ia-osmu .rc-window .rw-tabs button{flex:1}
+ .ix .ia-osmu .rc-window .rw-main{display:block}
+ .ix .ia-osmu .rc-window .rw-clock{border:0;padding:0}
+ .ix .ia-osmu .rc-window [data-page=date] .rw-clock,.ix .ia-osmu .rc-window [data-page=time] .rw-calendar{display:none}
+ .ix .ia-osmu .rc-window .rw-values{height:180px}
+ .ix .ia-osmu .rc-window .rw-values button{height:36px}
+ .ix .ia-osmu .rc-window .rw-panel{padding:10px}
+ .ix .ia-osmu .rc-window .rw-actions button{padding:0 5px;height:33px}
+ .ix .ia-osmu .rc-window .rw-actions .rw-done{min-width:44px}
+}

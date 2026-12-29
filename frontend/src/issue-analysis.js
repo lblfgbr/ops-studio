@@ -22,7 +22,7 @@ export function createAnalysis({root,context,esc,request,icon}){
  let settings,ticketId='',moduleName='';
  const page=()=>'<div class="kc-panel ia" id="ia-panel" role="region" aria-label="分析能力">正在读取分析设置…</div>';
  const select=(values,current,attrs)=>`<select ${attrs}>${choices(values,current)}</select>`;
- const osmuFor=createIssueOsmu({api,request,esc,select});
+ const osmuFor=createIssueOsmu({api,request,esc,select,icon});
  async function show(){
   const panel=root.querySelector('#ia-panel');
   if(!panel)return;
