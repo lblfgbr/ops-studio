@@ -30,11 +30,37 @@ test('读取进度区分请求范围和实际返回的行，不计续读提示�
  assert.match(end.body,/第 68–69 行 · 2 行/);
  const partial=run('read',args,'private-one\nprivate-two\n\n[Showing lines 68-69 of 123 (50.0KB limit). Use offset=70 to continue.]',
   {truncation:{truncated:true,outputLines:2}});
- assert.match(partial.end.body,/第 68–69 行 · 2 行 · 结果已截断/);
+ assert.match(partial.end.body,/第 68–69 行 · 2 行 · 达到读取上限，可从第 70 行继续/);
  assert.match(run('read',args,'private-one\n\n[12 more lines in file. Use offset=69 to continue.]').end.body,/第 68 行 · 1 行/);
  assert.doesNotMatch(run('read',args,'private-one\n\n[12 more lines in file. Use offset=900 to continue.]').end.body,/900|第 68–/);
  assert.match(run('read',args,'private-error',{},true).end.body,/未成功/);
  assert.doesNotMatch(JSON.stringify(events),/private|src|core|123|50\.0KB/);
+});
+
+test('按请求分段读取时文件仍有后文，也只显示本次返回的范围、行数和耗时',()=>{
+ const {run}=fixture();
+ for(const [offset,limit] of [[1600,130],[1890,120]] as const){
+  const next=offset+limit;
+  const text='private-row\r\n'.repeat(limit)+'\r\n[25 more lines in file. Use offset='+next+' to continue.]\r\n';
+  const {end}=run('read',{path:'src/routes.yaml',offset,limit},text);
+  assert.equal(end.body,'已读取 routes.yaml · 第 '+offset+'–'+(next-1)+' 行 · '+limit+' 行 · 10 ms');
+ }
+});
+
+test('达到读取上限时仅给出经行数和偏移核对的续读位置，不跳过不完整的末行',()=>{
+ const {run,events}=fixture();
+ const args={path:'src/routes.yaml',offset:1600,limit:130};
+ const rows=Array.from({length:72},()=>'private-row').join('\n');
+ const footer='\n\n[Showing lines 1600-1671 of 3000. Use offset=1672 to continue.]';
+ const read=(suffix:string,truncation?:unknown)=>run('read',args,rows+suffix,{truncation}).end.body;
+ assert.match(read(footer),/第 1600–1671 行 · 72 行 · 达到读取上限，可从第 1672 行继续 · 10 ms$/);
+ assert.match(read('',{truncated:true,outputLines:72}),/达到读取上限 · 10 ms$/);
+ assert.doesNotMatch(read(footer.replace('1672','1900'),{truncated:true}),/可从|1900/);
+ assert.doesNotMatch(read(footer.replace('3000','1671')),/可从|1672/);
+ assert.doesNotMatch(read(footer,{truncated:true,outputLines:71}),/可从|1672/);
+ assert.doesNotMatch(read(footer,{truncated:true,lastLinePartial:true}),/可从|1672/);
+ assert.match(read('',{firstLineExceedsLimit:true}),/首行超出读取上限 · 10 ms$/);
+ assert.doesNotMatch(JSON.stringify(events),/private|src|offset=|3000|结果已截断/);
 });
 
 test('只把实际读取成功的安全文件名和范围交给阶段发现核对',()=>{
