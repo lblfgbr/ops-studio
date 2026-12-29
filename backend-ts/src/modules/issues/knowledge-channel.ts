@@ -8,14 +8,18 @@ export type KnowledgeSearch=(query:string,signal:AbortSignal)=>Promise<{
  message:string;refs:{name:string;location:string;service:string;excerpt:string}[];
 }>;
 type Steer=(publish:(line:string)=>void)=>()=>void;
+type SkillFile={id:string;name:string;body:string};
+const reference=z.object({
+ id:z.string().min(1).max(120),name:z.string().min(1).max(500),offset:z.int().nonnegative().default(0)
+}).strict();
 const input=z.object({query:z.string().min(2).max(160).regex(/^[^\x00-\x1f\x7f]+$/).trim().min(2)}).strict();
 
 // A capability for just one read-only Pi session. No persistent endpoint, database
 // handle, ticket selector or file path is exposed to the model.
 export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,signal:AbortSignal,
- run:(env?:PiKnowledgeEnv)=>Promise<T>,steer?:Steer):Promise<T>{
+ run:(env?:PiKnowledgeEnv)=>Promise<T>,steer?:Steer,skills?:readonly SkillFile[]):Promise<T>{
  signal.throwIfAborted();
- if(!search&&!steer)return run();
+ if(!search&&!steer&&!skills?.length)return run();
  const token=randomBytes(32).toString('hex'),expected=Buffer.from('Bearer '+token);
  const lifetime=new AbortController();
  const stop=AbortSignal.any([signal,lifetime.signal]);
@@ -47,7 +51,8 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
    });
    return;
   }
-  if(!search||req.method!=='POST'||req.url!=='/search')return reject(403);
+  const skill=req.url==='/skill'&&!!skills?.length;
+  if(req.method!=='POST'||!skill&&(!search||req.url!=='/search'))return reject(403);
   if(req.headers['content-type']?.split(';')[0]!=='application/json')return reject(415);
   const length=Number(req.headers['content-length']);
   if(!Number.isInteger(length)||length<1||length>2048)return reject(413);
@@ -58,6 +63,20 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
   }
   let value:unknown;
   try{value=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reject(400);}
+  if(skill){
+   const parsed=reference.safeParse(value);
+   if(!parsed.success)return reject(400);
+   const {id,name,offset}=parsed.data;
+   // Exact in-memory lookup, no filesystem access and no other task's versions.
+   const file=skills?.find(f=>f.id===id&&f.name===name);
+   if(!file||offset>file.body.length)return reject(404);
+   let end=Math.min(file.body.length,offset+5000);
+   if(end<file.body.length&&/[\uD800-\uDBFF]/.test(file.body[end-1]!))end--;
+   res.writeHead(200,{'content-type':'application/json','cache-control':'no-store',connection:'close'});
+   res.end(JSON.stringify({text:file.body.slice(offset,end),nextOffset:end<file.body.length?end:undefined}));
+   return;
+  }
+  if(!search)return reject(403);
   const parsed=input.safeParse(value);
   if(!parsed.success)return reject(400);
   const request=new AbortController();
@@ -89,6 +108,7 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
   const address=server.address();
   if(!address||typeof address==='string')return await run();
   return await run({OPS_ISSUE_KNOWLEDGE_PORT:String(address.port),OPS_ISSUE_KNOWLEDGE_TOKEN:token,
+   ...(skills?.length?{OPS_ISSUE_SKILLS:search?'both':'only'}:{}),
    ...(steer?{OPS_ISSUE_STEER:search?'both':'only'}:{})});
  }finally{
   signal.removeEventListener('abort',close);

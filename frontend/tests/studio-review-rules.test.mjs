@@ -4,11 +4,13 @@ import {createStudio} from './helpers/studio-harness.mjs';
 
 test('MR rules use workspace navigation, save team config, preview and escape user input',async()=>{
  const defaults=['目标','影响','意见'];
- let reads=0,config={revision:0,defaults,base:defaults,rules:[]},preview,conflict=false;
+ const skill={title:'code-review-skill',version:'1.2'};
+ let reads=0,config={revision:0,skill,defaults,base:defaults,rules:[]},preview,conflict=false;
  const page=await createStudio({route:'automation/group-mr',beforeParse(w){
   const original=w.fetch;
   w.fetch=async(url,opts={})=>{
    if(!String(url).startsWith('/api/automation/group-mr/rules'))return original(url,opts);
+   if(url.endsWith('/skill'))return Response.json({content:'<b>团队检视要求</b>',skill});
    if(url.endsWith('preview')){preview=JSON.parse(opts.body);return Response.json({revision:config.revision,count:1,prompt:'<b>preview</b>'});}
    if(opts.method==='PUT'){
     if(conflict)return Response.json({message:'请重新加载'},{status:409});
@@ -39,7 +41,12 @@ test('MR rules use workspace navigation, save team config, preview and escape us
   await click('[data-action=toggle]');assert.equal(config.rules[0].enabled,false);
   await click('[data-action=inspect]');assert.equal(preview.repo,'A/Demo');
   assert.equal(find('#view pre').textContent,'<b>preview</b>');
-  await click('[data-tab="1"]');await input('#view textarea','新的目标');await page.w.eval('render(false)');
+  await click('[data-tab="1"]');
+  assert.equal(find('[data-manage-mr-skills]').getAttribute('href'),'/knowledge.html#skills');
+  assert.equal(find('[data-skill] summary').textContent,'检视 Skill · code-review-skill v1.2');
+  await click('[data-skill] summary');
+  assert.equal(find('[data-skill] pre').textContent,'<b>团队检视要求</b>');
+  await input('#view textarea','新的目标');await page.w.eval('render(false)');
   assert.equal(find('#view textarea').value,'新的目标');
   assert.equal(reads,1);
   await click('[data-action=save]');

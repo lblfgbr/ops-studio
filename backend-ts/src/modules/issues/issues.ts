@@ -74,6 +74,13 @@ function knowledge(store:TaskStore,cfg:Settings){
  try{return compile(sources);}catch(err){throw fail(err instanceof Error?err.message:'编译失败');}
 }
 
+// Use the same canonical module names as analysis, including after a mapping change.
+export function issueSkillModules(store:TaskStore):string[]{
+ const cfg=settings.parse(store.getRecord<Settings>('issue-settings','main')??{});
+ try{return knowledge(store,cfg)?.cards.map(card=>card.name)??[];}
+ catch{return [];} // A missing knowledge source must not hide MR skills.
+}
+
 async function supplement(call:Call,id:string,cfg:Settings,signal:AbortSignal){
  const warnings:string[]=[],projects=new Set<string>();
  let comments='';

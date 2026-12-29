@@ -3,6 +3,7 @@ import {createAgentInput} from './issue-agent-input.js';
 import {confirmPublish,compileField,compileChoice,compileDraft,mountCompile} from './issue-publish.js';
 import {issueLogStage,waitingForLogProduct} from './issue-views.js';
 import {createIssuePi} from './issue-pi.js';
+import {issueSkillReport} from './issue-skills.js';
 
 // Refreshes can replace the content while the handle is being dragged.
 // Keep pointer capture on the dialog and widths local to this page.
@@ -238,7 +239,7 @@ export function createIssueDrawer(options){
    </div>
    ${track(r,stage,setup,decision,finish)}
    <div class="iq-scroll"><div class="iq-review-grid" ${pi.wide(r.seq)?'data-pi-wide':''}>
-    <div class="iq-primary">${r.osmu?.pending?logProgress(r,esc):''}${primary}
+    <div class="iq-primary">${r.osmu?.pending?logProgress(r,esc):''}${issueSkillReport(r.skills,esc)}${primary}
      ${!review&&r.plan?`<details class="iq-fold" data-history="confirmed"><summary>${prior?'原方案':'已确认的方案'} V${esc(r.plan.version)}</summary>${plan(r,false)}</details>`:''}
     </div>
     <div class="iq-split" role="separator" aria-orientation="vertical" aria-label="调整任务信息和 Agent 执行详情宽度" title="拖动分栏，双击恢复默认宽度" tabindex="0"></div>

@@ -3,6 +3,7 @@ import {after,test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import Fastify from 'fastify';
 import {GroupMrService,groupMrRoutes,manualMrLink,type Entry} from '../src/modules/automation/group-mr.js';
+import {listSkills,updateSkill} from '../src/modules/skills/skills.js';
 import {TaskStore} from '../src/platform/store.js';
 import type {runProcess} from '../src/infrastructure/process.js';
 
@@ -12,13 +13,13 @@ const oldToken=process.env.WELINK_TOKEN;process.env.WELINK_TOKEN='test-manual-no
 after(()=>{if(oldToken===undefined)delete process.env.WELINK_TOKEN;else process.env.WELINK_TOKEN=oldToken;});
 async function settle(service:GroupMrService){while(service['background'].size)await Promise.allSettled(service['background']);}
 function harness(){
- const store=new TaskStore(':memory:'),calls:string[][]=[],sent:Array<{receiver:string;content:string}>=[];
+ const store=new TaskStore(':memory:'),prompts:string[]=[],calls:string[][]=[],sent:Array<{receiver:string;content:string}>=[];
  const state:{pipeline:string;mr:string;issues:boolean;piFailure:boolean;notificationFailure:boolean;piBlock?:Promise<void>;piCalls:number}={pipeline:'success',mr:'opened',issues:false,piFailure:false,notificationFailure:false,piCalls:0};
  const execute:typeof runProcess=async(args,_dir,_timeout,_log,onLine,_input)=>{
   calls.push([...args]);let value:unknown={};
   if(args[0]==='welink-cli')throw Error('manual review must not invoke WeLink group CLI');
   if(args[0]==='pi'){
-   state.piCalls++;await state.piBlock;
+   prompts.push(JSON.parse(_input!).message);state.piCalls++;await state.piBlock;
    if(state.piFailure)return {exitCode:1,output:'test failure'};
    onLine?.(JSON.stringify({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:agentResult('检视已完成',sha)}}),false);
    onLine?.(JSON.stringify({type:'agent_settled'}),false);return {exitCode:0,output:''};
@@ -34,7 +35,7 @@ function harness(){
  };
  const notifier={send:async(receiver:string,content:string)=>{sent.push({receiver,content});if(state.notificationFailure)throw Error('unconfirmed');}};
  const service=new GroupMrService(store,execute,undefined,undefined,notifier);service.configure(config);
- return {service,store,calls,sent,state,execute,notifier,close:async()=>{await service.close();store.close();}};
+ return {service,store,prompts,calls,sent,state,execute,notifier,close:async()=>{await service.close();store.close();}};
 }
 
 test('manual URL validation accepts only a single supported URL and is independent of group prefix',()=>{
@@ -191,4 +192,32 @@ test('Agent 历史检视仅转换平台通知，原始写保护、回复及用�
   await h.service['notifyManualOutcome'](row);await h.service['notifyManualOutcome'](row);
   assert.equal(h.sent.length,2);assert.match(h.sent[1]!.content,/Agent 检视失败/);
  }finally{await app.close();await h.close();}
+});
+
+test('MR always pins the editable code-review-skill and invalidates same-SHA results after an edit',async()=>{
+ const h=harness();
+ try{
+  const original=listSkills(h.store)[0]!;
+  await assert.rejects(h.service.submitManual({url,skillIds:[]}));
+  assert.equal(h.service.list().length,0);
+  const first=await h.service.submitManual({url});
+  const next=updateSkill(h.store,original.id,{revision:original.revision,text:'本团队检视要求 v2'},()=>[]);
+  await settle(h.service);
+  const row=h.store.getRecord<Entry>('group-mr-entry',first.entryId)!;
+  assert.equal(row.skill?.version,original.version);
+  assert.match(h.prompts[0]!,/code-review-skill/);
+  assert.match(h.prompts[0]!,/只读参考目录/);
+  assert.doesNotMatch(h.prompts[0]!,/本团队检视要求 v2/);
+  assert.ok(h.calls.find(c=>c[0]==='pi')?.includes('--no-skills'));
+
+  const second=await h.service.submitManual({url});await settle(h.service);
+  assert.equal(h.store.getRecord<Entry>('group-mr-entry',second.entryId)?.skill?.version,next.version);
+  assert.equal(h.state.piCalls,2);
+  assert.match(h.prompts[1]!,/本团队检视要求 v2/);
+  assert.match(h.prompts[1]!,/首次全量检视/);
+  assert.match(h.service.rules.skill().content,/本团队检视要求 v2/);
+  assert.match(h.service.rules.preview({repo:'',incremental:false,knowledge:false},()=>[]).prompt,/本团队检视要求 v2/);
+  await h.service.submitManual({url});await settle(h.service);
+  assert.equal(h.state.piCalls,2);
+ }finally{await h.close();}
 });

@@ -121,7 +121,7 @@ function searchHints(context:string){
 const piBase=['pi','--print','--mode','json','--no-session','--no-extensions','--no-skills','--no-context-files','--no-prompt-templates'];
 const segmentHint='大改动可能超出单次输出时，可改用分段清单。清单不填写 design.changes，以 segments 替代 edits，每个文件只列一次，限 1 至 8 个文件。每项只含 path（仓内相对路径）和 goal（具体修改要求及验证方法，最多 600 字）。保留根因、方案、依据和适用的仓库字段，暂不输出源码。';
 function piRequest(source:ReviewContext,mode:'edit'|'review'|'discuss',repositories?:string[],knowledge?:PiKnowledgeEnv){
- const review=mode!=='edit',discuss=mode==='discuss',search=knowledge&&knowledge.OPS_ISSUE_STEER!=='only';
+ const review=mode!=='edit',discuss=mode==='discuss',search=knowledge&&knowledge.OPS_ISSUE_STEER!=='only'&&knowledge.OPS_ISSUE_SKILLS!=='only';
  const progress=review&&!!knowledge?.OPS_ISSUE_STEER;
  const insufficient=discuss?'用 answer 说明尚缺的证据，提出具体问题':'返回空 edits 和 reason="insufficient_evidence"';
  const prompt=(context=typeof source==='string'?source:source())=>[
@@ -162,7 +162,7 @@ function piRequest(source:ReviewContext,mode:'edit'|'review'|'discuss',repositor
  ].join('\n');
  const args=[...piBase,
   ...(knowledge?['--extension',fileURLToPath(new URL('../../infrastructure/pi-issue-knowledge.js',import.meta.url))]:[]),
-  '--tools','read,grep,find,ls'+(search?',experience_search':'')+(progress?',report_progress':'')];
+  '--tools','read,grep,find,ls'+(search?',experience_search':'')+(progress?',report_progress':'')+(knowledge?.OPS_ISSUE_SKILLS?',skill_reference':'')];
  return {prompt,args};
 }
 type PlanReply=Exclude<Awaited<ReturnType<typeof parsePlan>>,string>&{manual?:boolean};

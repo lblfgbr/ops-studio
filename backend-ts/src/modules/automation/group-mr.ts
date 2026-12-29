@@ -1,4 +1,5 @@
 import {agentMessage} from '../../infrastructure/agent-display.js';
+import {skillPrompt,withSkillFiles,type SkillRef} from '../skills/skills.js';
 import {ReviewRules,buildReviewPrompt,type ReportRef} from './review-rules.js';
 import {fileURLToPath} from 'node:url';
 import {stripVTControlCharacters} from 'node:util';
@@ -27,9 +28,9 @@ type Configuration=Omit<z.infer<typeof configSchema>,'humanReviewEnabled'> & {hu
 const defaults:Configuration={humanReviewEnabled:true,enabled:false,groupId:'',authorizedSender:'',repositoryPrefix:'MAE-M/Access/',intervalSeconds:10};
 const phase=z.enum(['QUEUED','HUMAN','PIPELINE','PI','COMMENTS','REVIEW','APPROVE','MERGE','DONE','CLOSED','ISSUES','FAILED','NO_PERMISSION','INTERRUPTED']);
 type Phase=z.infer<typeof phase>;
-export interface Entry{ruleReport?:ReportRef;reviewJob?:ReviewJob;source?:'manual'|'group';notificationReceiver?:string;approvalPending?:ApprovalPending;piExecution?:PiExecution;manualGateRequired?:boolean;readiness?:ReviewReadiness;title?:string;pipelineWaiting?:boolean;manualReviewLastOperation?:string;manualReviewPending?:{operationId:string;operationHash:string;action:'resolve'|'reply'|'create';sha:string;discussionId:string;marker:string;reason:string};reviewAssessment?:ReviewAssessment;rolesPrepared?:boolean;humanReviewRequired?:boolean;humanReviewSkipped?:boolean;queued?:boolean;humanStartedAt?:string;humanReview?:HumanReview;notification?:{sha:string;receiver:string;status:string;key?:string;kind?:string};knowledgeIds?:string[];piOutput?:string;reviewSkipped?:boolean;supersededBy?:string;pipelinePassed?:boolean;piReview?:{ruleReport?:ReportRef;source?:'codehub';ok?:boolean;findings?:Array<{path:string;line:number;body:string}>;sha:string;discussionKey:string;summary:string;resolvedDiscussionIds:string[]};id:string;repo:string;iid:string;url:string;sha:string;previousSha:string;messageId:string;sender:string;shortcut:boolean;phase:Phase;stage?:Phase;status:string;detail:string;createdAt:string;updatedAt:string;writePending:string;events:Array<{time:string;phase:Phase;message:string}>;reviewComments?:Array<{id:string;body:string;resolved:boolean}>;reply?:{text:string;mode:'quote'|'reference';status:'sending'|'sent'|'unconfirmed'|'checked'}}
+export interface Entry{skill?:SkillRef;ruleReport?:ReportRef;reviewJob?:ReviewJob;source?:'manual'|'group';notificationReceiver?:string;approvalPending?:ApprovalPending;piExecution?:PiExecution;manualGateRequired?:boolean;readiness?:ReviewReadiness;title?:string;pipelineWaiting?:boolean;manualReviewLastOperation?:string;manualReviewPending?:{operationId:string;operationHash:string;action:'resolve'|'reply'|'create';sha:string;discussionId:string;marker:string;reason:string};reviewAssessment?:ReviewAssessment;rolesPrepared?:boolean;humanReviewRequired?:boolean;humanReviewSkipped?:boolean;queued?:boolean;humanStartedAt?:string;humanReview?:HumanReview;notification?:{sha:string;receiver:string;status:string;key?:string;kind?:string};knowledgeIds?:string[];piOutput?:string;reviewSkipped?:boolean;supersededBy?:string;pipelinePassed?:boolean;piReview?:{skillVersion?:string;ruleReport?:ReportRef;source?:'codehub';ok?:boolean;findings?:Array<{path:string;line:number;body:string}>;sha:string;discussionKey:string;summary:string;resolvedDiscussionIds:string[]};id:string;repo:string;iid:string;url:string;sha:string;previousSha:string;messageId:string;sender:string;shortcut:boolean;phase:Phase;stage?:Phase;status:string;detail:string;createdAt:string;updatedAt:string;writePending:string;events:Array<{time:string;phase:Phase;message:string}>;reviewComments?:Array<{id:string;body:string;resolved:boolean}>;reply?:{text:string;mode:'quote'|'reference';status:'sending'|'sent'|'unconfirmed'|'checked'}}
 interface ReviewJob {id:string;sha:string;requestHash:string;status:'queued'|'checking'|'running'|'completed'|'failed';error?:string}
-interface PiExecution {entryId:string;sha:string;author:string;discussionIds:string[];completedAt?:string;commentsRecordedAt?:string|null}
+interface PiExecution {skillVersion?:string;entryId:string;sha:string;author:string;discussionIds:string[];completedAt?:string;commentsRecordedAt?:string|null}
 interface ApprovalPending {operationId:string;action:'检视'|'审核';sha:string;username:string}
 interface ReviewCheckpoint {sha:string;review:NonNullable<Entry['piReview']>;completedAt:string}
 interface GroupMessage{id:string;content:string;sender:string;quoteId:string;quotedContent?:string}
@@ -237,7 +238,7 @@ export class GroupMrService {
    if(restored)this.store.deleteRecord('group-mr-hidden',current.id);
    throw Object.assign(Error(`该 MR 的${blocked.writePending.replace(/\bPi\b/g,'Agent')}结果待核对；${restored?'已恢复待核对记录，请在列表中打开并确认远端状态':'请先在处理记录中确认远端状态'}`),{statusCode:409});
   }
-  const now=new Date().toISOString(),entry:Entry={id:randomUUID(),source:'manual',notificationReceiver:cfg.authorizedSender.toLowerCase(),repo:link.repo,iid:link.iid,url:link.url,sha:'',previousSha:old?.sha??'',messageId:'',sender:cfg.authorizedSender,shortcut:false,humanReviewRequired:true,pipelinePassed:false,phase:'QUEUED',stage:'PI',status:'手动检视已提交，排队等待执行',detail:'',createdAt:now,updatedAt:now,writePending:'',events:[]};
+  const now=new Date().toISOString(),entry:Entry={id:randomUUID(),source:'manual',skill:this.rules.currentSkill(),notificationReceiver:cfg.authorizedSender.toLowerCase(),repo:link.repo,iid:link.iid,url:link.url,sha:'',previousSha:old?.sha??'',messageId:'',sender:cfg.authorizedSender,shortcut:false,humanReviewRequired:true,pipelinePassed:false,phase:'QUEUED',stage:'PI',status:'手动检视已提交，排队等待执行',detail:'',createdAt:now,updatedAt:now,writePending:'',events:[]};
   if(old?.piReview)entry.piReview=old.piReview;
   for(const previous of related.filter(e=>!e.supersededBy)){previous.supersededBy=entry.id;this.store.putRecord('group-mr-entry',previous.id,previous,previous.createdAt);}
   this.save(entry);
@@ -258,7 +259,7 @@ export class GroupMrService {
   if(queued||this.reserved.has(key)&&!this.readOnlyLanes.has(key)&&!this.stateJobs.has(key))return {entryId:queued?.entry.id??old.id,duplicate:true};
   if(!['ISSUES','FAILED','NO_PERMISSION','INTERRUPTED','PIPELINE'].includes(old.phase))throw Object.assign(Error('当前状态无需重新执行，请刷新查看进度'),{statusCode:409});
   const cfg=this.configuration(),now=new Date().toISOString();
-  const entry:Entry={...structuredClone(old),id:randomUUID(),previousSha:old.sha,shortcut:false,phase:'QUEUED',stage:'PI',status:'重新执行已受理，排队核对最新提交',detail:'',createdAt:now,updatedAt:now,events:[{time:now,phase:'QUEUED',message:'用户手动重新执行，原失败记录已保留'}],pipelinePassed:false,queued:true};
+  const entry:Entry={...structuredClone(old),id:randomUUID(),skill:this.rules.currentSkill(),previousSha:old.sha,shortcut:false,phase:'QUEUED',stage:'PI',status:'重新执行已受理，排队核对最新提交',detail:'',createdAt:now,updatedAt:now,events:[{time:now,phase:'QUEUED',message:'用户手动重新执行，原失败记录已保留'}],pipelinePassed:false,queued:true};
   delete entry.supersededBy;delete entry.reviewJob;delete entry.readiness;delete entry.reply;
   this.retryEntries.set(key,entry);this.save(entry);old.supersededBy=entry.id;this.save(old);
   void this.enqueue(entry,async()=>{
@@ -320,7 +321,7 @@ export class GroupMrService {
    const e=group.find(r=>!r.supersededBy)??group[0]!;
    // Hiding the current MR must not resurrect an older attempt as a new row.
    if(this.store.getRecord('group-mr-hidden',e.id))return [];
-   return [{...e,running:this.active.has(e.repo+':'+e.iid)&&!this.activeReads.has(e.repo+':'+e.iid),checkingRemote:this.stateJobs.has(e.repo+':'+e.iid),attempts:group.map(r=>({id:r.id,phase:r.phase,stage:r.stage,status:r.status,detail:r.detail,sha:r.sha,createdAt:r.createdAt,updatedAt:r.updatedAt,events:r.events}))}];
+   return [{...e,running:this.active.has(e.repo+':'+e.iid)&&!this.activeReads.has(e.repo+':'+e.iid),checkingRemote:this.stateJobs.has(e.repo+':'+e.iid),attempts:group.map(r=>({id:r.id,skill:r.skill,phase:r.phase,stage:r.stage,status:r.status,detail:r.detail,sha:r.sha,createdAt:r.createdAt,updatedAt:r.updatedAt,events:r.events}))}];
   });
  }
  summary(){const today=new Date().toISOString().slice(0,10),rows=this.grouped(),pending=rows.filter(e=>!['DONE','CLOSED'].includes(e.phase)),history=rows.filter(e=>['DONE','CLOSED'].includes(e.phase)),activeCount=this.active.size-this.activeReads.size,queuedCount=this.queue.filter(job=>!job.readOnly).length;return {config:this.configuration(),pending,history,monitor:{...this.monitor(),state:activeCount?'processing':this.monitor().state,running:this.busy||activeCount>0,activeCount,queuedCount,concurrency:this.concurrency,command:[this.monitorContext.command,...[...this.workers.entries()].filter(([key])=>!this.activeReads.has(key)).map(([,c])=>c.command)].filter(Boolean).join(' · '),logs:this.store.getRecord<MonitorEvent[]>('group-mr-log','main')??[]},metrics:{pending:pending.length,issues:pending.filter(e=>e.phase==='ISSUES'&&!e.writePending).length,mergedToday:history.filter(e=>e.phase==='DONE'&&e.updatedAt.startsWith(today)).length,mergedTotal:history.filter(e=>e.phase==='DONE').length}};}
@@ -452,7 +453,7 @@ export class GroupMrService {
   }}
   const summary=unresolved.length?`已核对 Agent 检视结果，仍有 ${unresolved.length} 条未闭环检视意见，请先处理`:'已恢复 Agent 检视结果，CodeHub 无未闭环检视意见；可手动继续检视或一键审核';
   e.reviewComments=notes.map(({id,body,resolved})=>({id,body,resolved}));
-  e.piReview={...(e.ruleReport?.sha===e.sha?{ruleReport:e.ruleReport}:{}),source:'codehub',sha:e.sha,discussionKey:JSON.stringify(unresolved.map(({id,body})=>({id,body})).sort((a,b)=>a.id.localeCompare(b.id))),ok:unresolved.length===0,findings:[],summary,resolvedDiscussionIds:notes.filter(n=>n.resolved).map(n=>n.id)};
+  e.piReview={...(execution.skillVersion?{skillVersion:execution.skillVersion}:{}),...(e.ruleReport?.sha===e.sha?{ruleReport:e.ruleReport}:{}),source:'codehub',sha:e.sha,discussionKey:JSON.stringify(unresolved.map(({id,body})=>({id,body})).sort((a,b)=>a.id.localeCompare(b.id))),ok:unresolved.length===0,findings:[],summary,resolvedDiscussionIds:notes.filter(n=>n.resolved).map(n=>n.id)};
   if(e.piExecution)e.piExecution.commentsRecordedAt=new Date().toISOString();
   this.store.putRecord('group-mr-review-checkpoint',e.repo+':'+e.iid,{sha:e.sha,review:e.piReview,completedAt:execution.completedAt!} satisfies ReviewCheckpoint);
   e.writePending='';e.detail='';this.mark(e,'ISSUES',summary);
@@ -825,7 +826,7 @@ export class GroupMrService {
   this.updateMonitor({state:'processing',message:`处理 MR ${link.repo} !${link.iid}`});this.recordLog('info',`识别 MR ${link.repo} !${link.iid}，开始处理`);
   const key=link.repo+':'+link.iid;const stateJob=this.stateJobs.get(key);if(stateJob)await stateJob;if(this.reserved.has(key)||this.closing)return;
   const now=new Date().toISOString();const old=this.list().find(e=>e.repo===link.repo&&e.iid===link.iid&&e.phase!=='DONE'&&!e.supersededBy);
-  const entry:Entry={id:randomUUID(),source:'group',repo:link.repo,iid:link.iid,url:link.url,sha:'',previousSha:old?.sha??'',messageId:msg.id,sender:msg.sender,shortcut:!!shortcut,humanReviewRequired:cfg.humanReviewEnabled!==false,pipelinePassed:false,phase:'QUEUED',stage:shortcut?'PIPELINE':'PI',status:'排队中，等待执行（最多同时处理 5 个 MR）',detail:'',createdAt:now,updatedAt:now,writePending:'',events:[]};this.save(entry);
+  const entry:Entry={id:randomUUID(),source:'group',...(!shortcut?{skill:this.rules.currentSkill()}:{}),repo:link.repo,iid:link.iid,url:link.url,sha:'',previousSha:old?.sha??'',messageId:msg.id,sender:msg.sender,shortcut:!!shortcut,humanReviewRequired:cfg.humanReviewEnabled!==false,pipelinePassed:false,phase:'QUEUED',stage:shortcut?'PIPELINE':'PI',status:'排队中，等待执行（最多同时处理 5 个 MR）',detail:'',createdAt:now,updatedAt:now,writePending:'',events:[]};this.save(entry);
   const related=this.list().filter(e=>e.repo===link.repo&&e.iid===link.iid);
   const blocked=related.find(e=>!e.supersededBy&&e.writePending&&!this.agentPending(e)&&!this.pendingConfirmedBySuccessor(e,related));
   if(blocked){entry.sha=blocked.sha||old?.sha||'';if(blocked.stage)entry.stage=blocked.stage;entry.writePending=blocked.writePending;if(blocked.approvalPending)entry.approvalPending={...blocked.approvalPending};if(blocked.manualReviewPending)entry.manualReviewPending={...blocked.manualReviewPending};if(blocked.piExecution)entry.piExecution={...blocked.piExecution,discussionIds:[...blocked.piExecution.discussionIds]};this.mark(entry,'ISSUES',`上一次${blocked.writePending.replace(/\bPi\b/g,'Agent')}结果未确认，需人工核对后再处理`);for(const previous of this.list().filter(r=>r.id!==entry.id&&r.repo===entry.repo&&r.iid===entry.iid&&!r.supersededBy)){previous.supersededBy=entry.id;this.store.putRecord('group-mr-entry',previous.id,previous,previous.createdAt);}return;}
@@ -1053,18 +1054,28 @@ export class GroupMrService {
   e.writePending='';this.save(e);
   if(failures.length)throw Error(`${failures.length} 条 Agent 意见提交失败（${failures.join('；')}）；可重新执行检视`);
  }
- private async runPi(e:Entry,baseSha:string,notes:Discussion[],author=''){
+ private async runPi(e:Entry,baseSha:string,notes:Discussion[],author='',options=this.rules.forRepo(e.repo)){
   const knowledge=this.knowledge.use(e.repo,e.id,e.sha);e.knowledgeIds=knowledge.map(k=>k.id);this.save(e);
-  const options=this.rules.forRepo(e.repo);
+  const skill=e.skill??=this.rules.currentSkill();
   e.ruleReport=this.rules.start(options,e.sha);this.save(e);
-  const prompt=buildReviewPrompt(options,{url:e.url,sha:e.sha,baseSha,knowledge,notes,
-   pending:this.unsubmittedAgentFindings(e).map(s=>s.finding),
-   owned:notes.filter(n=>!n.resolved&&this.owned(e,n)).map(n=>n.id)
-  });
-  const stream=piReplyStream();const input=JSON.stringify({id:'group-mr-'+e.id,type:'prompt',message:prompt})+'\n';
+  const stream=piReplyStream();
   const startedAt=Date.now();this.diagnostic={command:'Agent 检视',timeoutMs:60*60_000};this.activeCommand='Agent 检视';this.recordLog('info','开始 Agent 检视');
-  e.piExecution={entryId:e.id,sha:e.sha,author,discussionIds:notes.map(n=>n.id)};this.save(e);
-  let result;try{result=await this.execute(['pi','--mode','rpc','--tools','read,grep,find,ls,codehub_read','--no-extensions','--extension',fileURLToPath(new URL('../../infrastructure/pi-review-guard.js',import.meta.url)),'--no-session','--no-context-files','--no-prompt-templates','--thinking','medium'],process.cwd(),60*60_000,undefined,stream.line,input,this.controller.signal);}finally{this.activeCommand='';}
+  e.piExecution={entryId:e.id,sha:e.sha,skillVersion:skill.version,author,discussionIds:notes.map(n=>n.id)};this.save(e);
+  let result;
+  try{
+   result=await withSkillFiles(this.store,[skill],async root=>{
+    const prompt=buildReviewPrompt(options,{url:e.url,sha:e.sha,baseSha,knowledge,notes,
+     skillText:skillPrompt(this.store,[skill],{root}),
+     pending:this.unsubmittedAgentFindings(e).map(s=>s.finding),
+     owned:notes.filter(n=>!n.resolved&&this.owned(e,n)).map(n=>n.id)
+    });
+    const input=JSON.stringify({id:'group-mr-'+e.id,type:'prompt',message:prompt})+'\n';
+    return this.execute(['pi','--mode','rpc','--tools','read,grep,find,ls,codehub_read','--no-extensions','--extension',
+     fileURLToPath(new URL('../../infrastructure/pi-review-guard.js',import.meta.url)),
+     '--no-session','--no-skills','--no-context-files','--no-prompt-templates','--thinking','medium'],
+     process.cwd(),60*60_000,undefined,stream.line,input,this.controller.signal);
+   });
+  }finally{this.activeCommand='';}
   const answer=stream.answer();delete e.reviewAssessment;e.piOutput=answer.replace(/<ops-studio-review-result>[\s\S]*?<\/ops-studio-review-result>/g,'').trim().slice(0,12000);this.save(e);
   this.diagnostic={...this.diagnostic,elapsedMs:Date.now()-startedAt,exitCode:result.exitCode,answerBytes:Buffer.byteLength(answer),terminationReason:result.terminationReason??'unknown',rpc:stream.diagnostic(),response:responseDiagnostic(result.output)};
   this.recordLog(result.exitCode===0&&stream.completed()&&!stream.failed()?'info':'error',result.exitCode===0&&stream.completed()&&!stream.failed()?'Agent 执行结束，待查询 CodeHub 意见':'Agent 检视未完成');
@@ -1094,12 +1105,16 @@ export class GroupMrService {
    const checkpoint=this.store.getRecord<ReviewCheckpoint>('group-mr-review-checkpoint',checkpointKey);
    // Older installations already persisted successful review results on each attempt.
    const prior=checkpoint?.review??(e.piReview?.source==='codehub'?e.piReview:undefined);
-   const sameRules=(prior?.ruleReport?.signature??'')===this.rules.forRepo(e.repo).signature;
+   const options=this.rules.forRepo(e.repo);
+   const skill=e.skill??=this.rules.currentSkill();
+   // Before the library, reviews always used the bundled Skill (seed version 1.0).
+   // Continuing an existing gate must not replay Pi. Any edit forces a new full review.
+   const sameRules=(prior?.ruleReport?.signature??'')===options.signature&&(prior?.skillVersion??'1.0')===skill.version;
    const baseSha=sameRules&&prior&&/^[a-f0-9]{40}$/i.test(prior.sha)?prior.sha:'';
    const cached=baseSha===e.sha&&!this.unsubmittedAgentFindings(e).length;
    if(cached&&prior?.ruleReport)e.ruleReport=prior.ruleReport;
    let reviewAuthor='';delete e.reviewAssessment;
-   if(!cached){reviewAuthor=string(object(jsonValues(await this.code(['user','view'],'id,name,username'))[0])?.username);this.mark(e,'PI',baseSha?'Agent 正在复核旧意见并检视新增修改':'Agent 正在全量检视当前提交');await this.runPi(e,baseSha,notes,reviewAuthor);}
+   if(!cached){reviewAuthor=string(object(jsonValues(await this.code(['user','view'],'id,name,username'))[0])?.username);this.mark(e,'PI',baseSha?'Agent 正在复核旧意见并检视新增修改':'Agent 正在全量检视当前提交');await this.runPi(e,baseSha,notes,reviewAuthor,options);}
    else this.mark(e,'PI','当前提交未变化，复用已完成的 Agent 检视；重新查询 CodeHub 意见');
    const afterPi=await this.view(e);if(this.archiveRemote(e,afterPi)){if(afterPi.state==='merged')await this.replyMerged(e,cfg);return;}if(afterPi.state!=='opened'||this.head(afterPi)!==e.sha)throw Error('MR 已关闭或提交已变化，本次检视结果不再适用；请重新发送 MR 链接');
    this.mark(e,'COMMENTS','正在通过 codehub-cli 获取检视意见');
@@ -1111,7 +1126,7 @@ export class GroupMrService {
    const unresolved=remote.filter(n=>!n.resolved);
    e.reviewComments=remote.map(n=>({id:n.id,body:n.body,resolved:n.resolved}));
    const summary=unresolved.length?`CodeHub 中仍有 ${unresolved.length} 条未闭环检视意见，请处理后重新发送 MR 链接。`:'Agent 已完成检视，CodeHub 无未闭环检视意见';
-   e.piReview={...(e.ruleReport?.sha===e.sha?{ruleReport:e.ruleReport}:{}),source:'codehub',sha:e.sha,discussionKey:JSON.stringify(unresolved.map(n=>({id:n.id,body:n.body})).sort((a,b)=>a.id.localeCompare(b.id))),ok:unresolved.length===0,findings:[],summary,resolvedDiscussionIds:remote.filter(n=>n.resolved).map(n=>n.id)};
+   e.piReview={skillVersion:skill.version,...(e.ruleReport?.sha===e.sha?{ruleReport:e.ruleReport}:{}),source:'codehub',sha:e.sha,discussionKey:JSON.stringify(unresolved.map(n=>({id:n.id,body:n.body})).sort((a,b)=>a.id.localeCompare(b.id))),ok:unresolved.length===0,findings:[],summary,resolvedDiscussionIds:remote.filter(n=>n.resolved).map(n=>n.id)};
    if(e.piExecution)e.piExecution.commentsRecordedAt=new Date().toISOString();
    e.writePending='';this.save(e);
    this.store.putRecord('group-mr-review-checkpoint',checkpointKey,{sha:e.sha,review:e.piReview,completedAt:cached?(checkpoint?.completedAt??new Date().toISOString()):new Date().toISOString()} satisfies ReviewCheckpoint);

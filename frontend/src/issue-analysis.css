@@ -77,3 +77,38 @@
 .ix #ixdialog .ia-log-modes button:hover{color:var(--kc-green);background:#ffffffa6}
 .ix #ixdialog .ia-log-modes button[aria-pressed=true]{background:white;color:var(--kc-green);border-color:#badccd;box-shadow:0 1px 3px #1635270c;font-weight:600}
 .ix #ixdialog .ia-log-modes button:disabled,.ix #ixdialog #fixForm .ixactions button:disabled{cursor:default}
+
+/* Per-ticket Skill choices and immutable task versions */
+.ix .ia-skill-summary{display:block}
+.ix .ia-skill-summary>div,.ix .ia-skill-report>div,.ix .ia .ia-skill-row,.ix .ia-skill-dialog :is(header,footer){
+ display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap
+}
+.ix .ia-skill-summary>div+div{margin-top:10px}
+.ix .ia-skill-summary .kc-btn,.ix .ia-skill-report button,.ix [data-issue-skills] .ia-line button{margin-left:auto}
+.ix .ia-skill-summary .kc-btn{font-size:13px;height:34px;text-decoration:none}
+.ix [data-issue-skills]{margin:14px 0 18px;padding-top:12px;border-top:1px solid var(--kc-line)}
+.ix [data-issue-skills] .ia-line{margin:0;justify-content:flex-start}
+.ix [data-issue-skills] .ia-line small{color:var(--kc-green)}
+.ix .ia-skill-list{padding:3px 10px;border:1px solid var(--kc-line);border-radius:8px;background:var(--kc-card)}
+.ix [data-issue-skills] button,.ix .ia-skill-report button,.ix .ia-skill-dialog [data-issue-skill],.ix .ia-skill-dialog header button{
+ font:inherit;font-size:13px;color:var(--kc-green);background:transparent;border:0;box-shadow:none;cursor:pointer;
+ padding:4px;display:inline-flex;align-items:center;justify-content:center;min-height:30px;border-radius:5px
+}
+.ix [data-issue-skills] button:hover,.ix .ia-skill-report button:hover,.ix .ia-skill-dialog [data-issue-skill]:hover{background:var(--kc-pale)}
+.ix .ia-skill-row{padding:6px 0}
+.ix .ia-skill-row+.ia-skill-row{border-top:1px solid var(--kc-line)}
+.ix .ia .ia-skill-row label,.ix .ia-skill-row label>span,.ix .ia-skill-row>input+span,.ix .ia-skill-row>b{flex:1;min-width:0}
+.ix .ia-skill-row>input+span>small{display:block}
+.ix .ia-skill-origin,.ix .ia-skill-report>span{font-size:12px;padding:2px 6px;background:var(--kc-pale);color:var(--kc-green);border-radius:5px}
+.ix .ia-skill-origin[data-origin=全局默认]{background:#edf3ff;color:#3d689c}
+.ix .ia-skill-origin[data-origin=本单指定]{background:#f0ebfc;color:#715299}
+.ix .ia-skill-report{margin:8px 0 14px;padding:8px 12px;border-radius:9px;background:var(--kc-pale);font-size:13px;overflow-wrap:anywhere}
+.ix .ia-skill-report strong{color:var(--kc-green);font-size:14px}
+.ix .ia-skill-report>span{display:inline-block;background:#fff;border:1px solid var(--kc-line);margin:3px 6px 3px 0;max-width:100%}
+.ix dialog.ia-skill-dialog{padding:0;width:min(540px,calc(100vw - 24px));max-height:90dvh}
+.ix .ia-skill-dialog[open]{display:flex;flex-direction:column}
+.ix .ia-skill-dialog :is(header,footer){padding:12px 18px;justify-content:space-between;border-bottom:1px solid var(--kc-line)}
+.ix .ia-skill-dialog header button{font-size:21px;color:var(--kc-muted);width:30px}
+.ix .ia-skill-dialog footer{justify-content:flex-end;border:0;border-top:1px solid var(--kc-line)}
+.ix .ia-skill-body{padding:12px 18px;overflow:auto;overscroll-behavior:contain}
+.ix .ia-skill-body pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}

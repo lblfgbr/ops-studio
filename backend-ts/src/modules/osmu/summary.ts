@@ -1,3 +1,4 @@
+import {zipDirectory} from '../../infrastructure/zip.js';
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -30,63 +31,6 @@ async function readArchive(path:string,signal:AbortSignal){
   }
   return data;
  }finally{await file.close();}
-}
-
-// Walk the ZIP32 directory, including ZIPs written with data descriptors.
-// Only regular log entries are decoded. Names are never used as local paths.
-function entries(zip:Buffer){
- let end=zip.length-22;
- while(end>=0&&end>=zip.length-22-65535){
-  if(zip.readUInt32LE(end)===0x06054b50&&end+22+zip.readUInt16LE(end+20)===zip.length)break;
-  end--;
- }
- if(end<0||end<zip.length-22-65535||zip.readUInt32LE(end+4)!==0)throw Error();
- const count=zip.readUInt16LE(end+10),directory=zip.readUInt32LE(end+16);
- if(count>maxEntries)throw new ScanLimit();
- if(count!==zip.readUInt16LE(end+8)||directory+zip.readUInt32LE(end+12)!==end)throw Error();
- const selected=[];
- let pos=directory,total=0,compressed=0,knownOnly=true;
- for(let i=0;i<count;i++){
-  if(pos+46>end||zip.readUInt32LE(pos)!==0x02014b50||zip.readUInt16LE(pos+34)!==0)throw Error();
-  const flags=zip.readUInt16LE(pos+8),method=zip.readUInt16LE(pos+10),crc=zip.readUInt32LE(pos+16);
-  const packed=zip.readUInt32LE(pos+20),size=zip.readUInt32LE(pos+24),length=zip.readUInt16LE(pos+28);
-  const attrs=zip.readUInt32LE(pos+38),mode=attrs>>>28,local=zip.readUInt32LE(pos+42);
-  const name=zip.subarray(pos+46,pos+46+length);
-  pos+=46+length+zip.readUInt16LE(pos+30)+zip.readUInt16LE(pos+32);
-  if(pos>end||length>4096)throw Error();
-  const path=name.toString('latin1').replaceAll('\\','/');
-  const folder=path.endsWith('/')||mode===4||!!(attrs&16);
-  if(!path||/^\/|^[a-z]:|\x00|(?:^|\/)\.\.(?:\/|$)/i.test(path)||
-     (mode&&mode!==(folder?4:8))||(folder?size!==0:!logName.test(path.slice(path.lastIndexOf('/')+1)))){
-   knownOnly=false;
-   continue;
-  }
-  total+=size;compressed+=packed;
-  if(size>maxFile||total>maxExpanded||compressed>maxArchive)throw new ScanLimit();
-  if((flags&~0x080e)||(method!==0&&method!==8))throw Error();
-  // Some streaming writers set the data-descriptor bit only in the local header.
-  if(local+30>directory||zip.readUInt32LE(local)!==0x04034b50||((zip.readUInt16LE(local+6)^flags)&~8)!==0||
-     zip.readUInt16LE(local+8)!==method||zip.readUInt16LE(local+26)!==length||
-     !zip.subarray(local+30,local+30+length).equals(name))throw Error();
-  const start=local+30+length+zip.readUInt16LE(local+28);
-  if(start+packed>directory||(!method&&packed!==size))throw Error();
-  let stop=start+packed,fields=local+14;
-  if((flags|zip.readUInt16LE(local+6))&8){
-   fields=stop+(zip.readUInt32LE(stop)===0x08074b50?4:0);
-   stop=fields+12;
-  }
-  if(stop>directory||zip.readUInt32LE(fields)!==crc||zip.readUInt32LE(fields+4)!==packed||zip.readUInt32LE(fields+8)!==size)throw Error();
-  selected.push({local,stop,data:zip.subarray(start,start+packed),method,crc,size,gzip:!folder&&/\.gz$/i.test(path)});
- }
- if(pos!==end)throw Error();
- // Gaps, overlaps or undeclared data prevent the archive being treated as empty.
- let offset=0;
- for(const entry of selected.sort((a,b)=>a.local-b.local)){
-  if(entry.local!==offset)knownOnly=false;
-  offset=entry.stop;
- }
- if(offset!==directory)knownOnly=false;
- return {selected,total,knownOnly};
 }
 
 function textLog(data:Buffer){
@@ -159,7 +103,8 @@ async function decompress(data:Buffer,limit:number,budget:Budget,signal:AbortSig
 }
 
 async function countArchive(zip:Buffer,result:Totals,budget:Budget,signal:AbortSignal){
- const {selected,total,knownOnly}=entries(zip);
+ const {selected,total,knownOnly}=zipDirectory(zip,{maxEntries,maxFile,maxExpanded,maxArchive,
+  accept:name=>logName.test(name),tooLarge:()=>new ScanLimit()});
  budget.bytes-=total;
  budget.entries-=selected.length;
  if(budget.bytes<0||budget.entries<0)throw new ScanLimit();
@@ -168,7 +113,7 @@ async function countArchive(zip:Buffer,result:Totals,budget:Budget,signal:AbortS
   signal.throwIfAborted();
   let data=entry.method===8?await inflate(entry.data,{maxOutputLength:Math.max(1,entry.size)}):entry.data;
   if(data.length!==entry.size||crc32(data)!==entry.crc)throw Error();
-  if(entry.gzip){
+  if(!entry.folder&&/\.gz$/i.test(entry.name.toString('latin1'))){
    if(!remaining)throw new ScanLimit();
    data=await decompress(data,Math.min(remaining,maxFile),budget,signal);
    remaining-=data.length;

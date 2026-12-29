@@ -1,5 +1,6 @@
 import {createIssueOsmu} from './issue-osmu.js';
 import {createLogUpload} from './issue-log-upload.js';
+import {createIssueSkills,issueSkillSummary} from './issue-skills.js';
 
 const api='/api/issues/analysis';
 const capabilities=[
@@ -23,6 +24,7 @@ export function createAnalysis({root,context,esc,request,icon}){
  const page=()=>'<div class="kc-panel ia" id="ia-panel" role="region" aria-label="分析能力">正在读取分析设置…</div>';
  const select=(values,current,attrs)=>`<select ${attrs}>${choices(values,current)}</select>`;
  const osmuFor=createIssueOsmu({api,request,esc,select,icon});
+ const mountSkills=createIssueSkills({root,request,esc,icon});
  async function show(){
   const panel=root.querySelector('#ia-panel');
   if(!panel)return;
@@ -50,6 +52,7 @@ export function createAnalysis({root,context,esc,request,icon}){
     <div><strong>${title}</strong><span>${mode}</span><small>${when}</small></div>
     <p>${description}${key==='logs'&&!result.logConfigured?' 未配置远端日志源时可上传本地日志。':''}</p>
     <label><input type="checkbox" data-provider="${key}" ${checked(result.options[key])}>${key==='logs'?'允许按单获取':'启用'}</label></section>`).join('')}
+   ${issueSkillSummary(result.skillSummary,esc)}
    <div class="ia-line ia-choose"><strong>模块资料</strong>
     ${cards.length?select(cards.map(c=>[c.name,c.name+' · '+c.repos.length+' 个关联仓']),moduleName,'id="ia-module" aria-label="选择业务模块"')+button('sources','查看与关联资料'):'请先在识别配置中保存模块映射。'}</div>
    <div class="ia-line ia-actions"><span role="status"></span>${button('preview','预览分析资料')}${button('save','保存能力设置','primary','disabled')}</div>`;
@@ -139,6 +142,7 @@ export function createAnalysis({root,context,esc,request,icon}){
    `<div class="ia-line"><b>补充资料</b><small>${separate?'仅筛选知识中心资料':'按服务筛选知识中心和日志'}</small></div>
     <div class="ia-line ia-services">${available.map(s=>`<label><input type="checkbox" data-service value="${esc(s)}" ${checked(services.includes(s))}>${esc(s)}</label>`).join('')||'未关联服务，仅检索模块通用资料。'}</div>`}
    <div data-knowledge-preview>${knowledgeMarkup(data)}</div>
+   ${!snapshot&&data.skills?'<section data-issue-skills aria-label="本次 Skill 加载"></section>':''}
    <div class="ia-line"><b>服务日志</b><span data-log-status role="status">${upload?'':esc(data.logStatus)}</span>
     ${collect&&gateway?`<label>日志来源${select([['osmu','OSMU'],['gateway','日志网关']],'osmu','data-evidence="logSource"')}</label>`:''}</div>
    ${upload?`<div class="ia-log-modes" role="group" aria-label="如何提供服务日志">
@@ -209,6 +213,7 @@ export function createAnalysis({root,context,esc,request,icon}){
     if(!current(i))return;
     delete node.dataset.logPending;
     node.innerHTML=markup(data,body.branch,preview?repos:body.repositories,scope,false,collect,local);
+    mountSkills(node,state,data,preview);
     if(collect)state.osmu=osmu.attach(body,data,items,clear,logMarkup);
     else osmu?.forget();
     if(local){
@@ -456,5 +461,6 @@ export function createAnalysis({root,context,esc,request,icon}){
    btn.disabled=action==='save'&&capabilities.every(([key])=>panel.querySelector('[data-provider='+key+']').checked===settings.options[key]);
   }
  });
- return {page,show,active,prepare,collectForPlan,refresh,choice,snapshot};
+ const skillChoice=section=>controls.get(section.querySelector('[data-material]'))?.skills?.ids;
+ return {page,show,active,prepare,collectForPlan,refresh,choice,skillChoice,snapshot};
 }

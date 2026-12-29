@@ -172,3 +172,21 @@ test('Pi 退出或任务取消会关闭检索，工具失败不泄露错误原�
  await assert.rejects(withKnowledgeChannel(search,controller.signal,async()=>assert.fail()),{name:'AbortError'});
  await withKnowledgeChannel(undefined,new AbortController().signal,async env=>assert.equal(env,undefined));
 });
+
+test('只向当前 Pi 会话开放已选 Skill 的文件清单，支持分段续读，不得访问其他路径或经验',async()=>{
+ const id='demo',name='docs/样例.md',body='a'.repeat(4999)+'𠮷段落';
+ await withKnowledgeChannel(undefined,new AbortController().signal,async env=>{
+  assert.ok(env);
+  assert.equal(env.OPS_ISSUE_SKILLS,'only');
+  assert.equal((await request(env,{query:'test'})).status,403);
+  const client=loadSteering(env);
+  assert.deepEqual(client.tools.map(t=>t.name),['skill_reference']);
+  const read=async(data:unknown)=>(await client.tools[0]!.execute('r',data)).content[0]!.text;
+  const part=JSON.parse(await read({id,name}));
+  assert.equal(part.nextOffset,4999);
+  assert.deepEqual(JSON.parse(await read({id,name,offset:part.nextOffset})),{text:'𠮷段落'});
+  for(const data of [{id:'other',name},{id,name:'../'+name},{id,name,offset:-1},{id,name,version:'1.0'}]){
+   assert.match(await read(data),/无法读取/);
+  }
+ },undefined,[{id,name,body}]);
+});
