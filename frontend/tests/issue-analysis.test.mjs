@@ -311,8 +311,8 @@ test('旧版生成方案才采集默认全选的服务，成功时只提交服�
  assert.match($('.ia-osmu').textContent,/已获客户书面授权.*自动确认授权并下载日志包.*AI 只接收统计摘要/);
  assert.doesNotMatch($('.ia-osmu').textContent,/手动确认|OSMU 窗口/);
  assert.equal($('[data-evidence=osmuTime]').value,'自定义');
- assert.equal($('[data-evidence=osmuFrom]').value.slice(0,19),'2026-12-14T23:15:45');
- assert.equal($('[data-evidence=osmuTo]').value.slice(0,19),'2026-12-15T01:15:45');
+ assert.equal($('[data-evidence=osmuFrom]').value,'2026-12-14 23:15:45');
+ assert.equal($('[data-evidence=osmuTo]').value,'2026-12-15 01:15:45');
  await start();
  assert.deepEqual(requested(collect),[{path:collect,method:'POST',body:{...target,autoCollect:true,selection:{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 01:15:45'}}}]);
  assert.ok($('[data-log-pending]'));assert.equal($('.ia-osmu').getAttribute('aria-busy'),'true');
@@ -345,12 +345,12 @@ test('没有明确时间时只允许手选，切换预设和服务保留编辑�
  assert.equal($('[data-evidence=osmuFrom]').value,'');assert.match($('[data-collect-note]').textContent,/未设置完整采集时段/);
  await change('[data-evidence=osmuFrom]','2026-12-15T15:05:03','input');
  await change('[data-evidence=osmuTo]','2026-12-15T15:04:06','input');
- assert.match($('[data-collect-note]').textContent,/跳过日志/);assert.match($('.ia-osmu [role=alert]').textContent,/晚于/);
+ assert.match($('[data-collect-note]').textContent,/跳过日志/);assert.match($('.rw-length[role=alert]').textContent,/晚于/);
  await change('[data-evidence=osmuTo]','2026-12-15T15:30:16','input');
  await change('[data-evidence=osmuTime]','最近 30 分钟');assert.ok($('[data-custom]').hidden);
  await change('[data-evidence=osmuTime]','自定义');
  $('[data-service][value=报告导出]').click();await tick();
- assert.equal($('[data-evidence=osmuTo]').value.slice(0,19),'2026-12-15T15:30:16');
+ assert.equal($('[data-evidence=osmuTo]').value,'2026-12-15 15:30:16');
  assert.equal(requested(collect).length,0);
  await start();assert.deepEqual(requested(collect)[0].body.materials,{services:['网元查询']});
  assert.equal(requested(collect)[0].body.selection.end,'2026-12-15 15:30:16');
@@ -366,8 +366,11 @@ test('多个候选等待选择，明示时段直接使用，最近时段保持�
  const candidate=$('[data-evidence=osmuCandidate]');
  assert.equal(candidate.options.length,3);assert.equal(candidate.value,'');assert.match($('[data-collect-note]').textContent,/未设置完整采集时段/);
  await change('[data-evidence=osmuCandidate]',candidate.options[2].value);
- assert.equal($('[data-evidence=osmuFrom]').value,'2026-12-15T14:20');
- assert.equal($('[data-evidence=osmuTo]').value,'2026-12-15T14:50');
+ assert.equal($('[data-rw-edit=osmuFrom]').value,'2026-12-15 14:20:00');
+ assert.equal($('[data-rw-edit=osmuTo]').value,'2026-12-15 14:50:00');
+ await change('[data-rw-edit=osmuTo]','2026-12-15 14:55:00','input');
+ $('[data-rw-reset]').click();
+ assert.equal($('[data-rw-edit=osmuTo]').value,'2026-12-15 14:50:00');
  await start();assert.equal(requested(collect)[0].body.selection.end,'2026-12-15 14:50:00');
  await finish(['failed','skipped']);
  assert.equal(requested(collect+'/summary').length,0);assert.equal($('[data-log-pending]'),null);
@@ -438,6 +441,101 @@ async function skipPlanCollection({analysis,$,requested}){
 }
 
 const repoServices=['assistantservice','assistantweb'];
+async function customTimeCase(t,options){
+ const ctx=await osmuCase(t,{osmuServices:repoServices,available:[],...options});
+ ctx.mock.backgroundOsmu=true;
+ await ctx.open();
+ return ctx;
+}
+
+test('自定义采集时间先选故障候选，四档快捷范围从该时间重新计算，跨年保留秒且不提前采集',async t=>{
+ const ctx=await customTimeCase(t,{detail:'复现时间 2027-01-01 00:08:32'});
+ const {$,choice,change,calls}=ctx;
+ assert.equal(choice().logSkip,'time');
+ assert.equal($('[data-rw-range]'),null);
+ const candidate=$('[data-evidence=osmuCandidate]');
+ await change('[data-evidence=osmuCandidate]',candidate.options[2].value);
+ for(const [n,start,end] of [
+  [5,'2027-01-01 00:03:32','2027-01-01 00:13:32'],
+  [15,'2026-12-31 23:53:32','2027-01-01 00:23:32'],
+  [30,'2026-12-31 23:38:32','2027-01-01 00:38:32'],
+  [60,'2026-12-31 23:08:32','2027-01-01 01:08:32']
+ ]){
+  $('[data-rw-range="'+n+'"]').click();
+  assert.equal($('[data-rw-range][aria-pressed=true]').dataset.rwRange,String(n));
+  assert.equal($('[data-rw-edit=osmuFrom]').value,start);
+  assert.equal($('[data-rw-edit=osmuTo]').value,end);
+  assert.deepEqual(choice().osmu.selection,{environmentId:1,start,end});
+ }
+ assert.match($('.rw-length').textContent,/跨天.*2 小时/);
+ await skipPlanCollection(ctx);
+ assert.ok(calls.every(({path})=>path===api+'/preview'||path==='/api/osmu/environments'));
+});
+
+test('无候选可粘贴整段，手输时分秒沿用日期，切换最近时段后保留，非法日期不能沿用旧值',async t=>{
+ const ctx=await customTimeCase(t,{occurrence:''});
+ const {$,choice,change,requested}=ctx;
+ const from=$('[data-rw-edit=osmuFrom]'),to=$('[data-rw-edit=osmuTo]');
+ assert.equal(from.value,'');assert.equal(to.value,'');
+ const paste=new from.ownerDocument.defaultView.Event('paste',{bubbles:true,cancelable:true});
+ Object.defineProperty(paste,'clipboardData',{value:{getData:()=>'2026-12-31 23:58:12.123 至 2027-01-01 00:08:12'}});
+ from.dispatchEvent(paste);
+ assert.equal(paste.defaultPrevented,true);
+ assert.deepEqual(choice().osmu.selection,{environmentId:1,start:'2026-12-31 23:58:12',end:'2027-01-01 00:08:12'});
+ assert.match($('.rw-length').textContent,/跨天.*10 分钟/);
+ to.focus();
+ await change('[data-rw-edit=osmuTo]','00:12:19','input');
+ to.blur();
+ await change('[data-evidence=osmuTime]','最近 30 分钟');
+ await change('[data-evidence=osmuTime]','自定义');
+ assert.equal($('[data-rw-edit=osmuTo]').value,'2027-01-01 00:12:19');
+ assert.equal(choice().osmu.selection.end,'2027-01-01 00:12:19');
+ await change('[data-rw-edit=osmuFrom]','2026-02-30 10:00:00','input');
+ assert.deepEqual(choice(),{services:[],logSkip:'time'});
+ assert.match($('[data-collect-note]').textContent,/跳过日志/);
+ await skipPlanCollection(ctx);
+ assert.equal(requested(collect).length,0);
+});
+
+test('从输入框转到已滚动的分钟列时不跳回原位，Esc 撤销本次选择，点击外部收起',async t=>{
+ const {$,choice}=await customTimeCase(t);
+ const from=$('[data-rw-edit=osmuFrom]'),win=from.ownerDocument.defaultView;
+ const original=choice().osmu.selection.start;
+ from.focus();from.click();
+ const minute=$('[data-rw-part="1"][data-rw-value="50"]');
+ const column=minute.parentElement;
+ column.scrollTop=1440;
+ minute.focus();
+ assert.equal(column.scrollTop,1440);
+ minute.click();
+ assert.equal(choice().osmu.selection.start,'2026-12-14 23:50:45');
+ minute.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(choice().osmu.selection.start,original);
+ assert.equal($('.rw-panel').hidden,true);
+ from.click();
+ assert.equal($('.rw-panel').hidden,false);
+ $('[data-collect-note]').dispatchEvent(new win.Event('pointerdown',{bubbles:true}));
+ assert.equal($('.rw-panel').hidden,true);
+ assert.equal(choice().osmu.selection.start,original);
+});
+
+test('日历与时分秒选择只修改当前端点，分钟微调可跨天，完成后提交最新时段',async t=>{
+ const ctx=await customTimeCase(t);
+ const {$,choice,requested}=ctx;
+ $('[data-rw-open=osmuTo]').click();
+ $('[data-rw-day="2026-12-14"]').click();
+ assert.equal(choice().logSkip,'time');
+ for(const [i,value] of ['23','58','09'].entries())$('[data-rw-part="'+i+'"][data-rw-value="'+value+'"]').click();
+ assert.equal(choice().osmu.selection.end,'2026-12-14 23:58:09');
+ $('[data-rw-step="5"]').click();
+ $('[data-rw-done]').click();
+ assert.equal($('[data-rw-open=osmuTo]').getAttribute('aria-expanded'),'false');
+ assert.equal($('[data-rw-range][aria-pressed=true]'),null);
+ await skipPlanCollection(ctx);
+ assert.deepEqual(choice().osmu.selection,{environmentId:1,start:'2026-12-14 23:15:45',end:'2026-12-15 00:03:09'});
+ assert.equal(requested(collect).length,0);
+});
+
 test('后台模式只提交生成时的采集配置，未选环境跳过，不在采集前选择产品',async t=>{
  const ctx=await osmuCase(t,{osmuServices:repoServices,available:[]});
  const {mock,open,choice,change,requested,$}=ctx;
