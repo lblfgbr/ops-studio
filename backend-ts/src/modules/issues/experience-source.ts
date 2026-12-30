@@ -5,6 +5,7 @@ import {reviewFiles,reviewSha} from '../automation/group-mr-workbench.js';
 import type {client} from '../autout/dts.js';
 import {jsonValues,mrIid,mrSchema,parseMr,type MrView} from '../autout/mr-codehub.js';
 import {experienceText} from './experience-evidence.js';
+import {evidenceText} from './agent-input.js';
 import type {ExperienceMr} from './experience-types.js';
 import {branchName} from './fix-repositories.js';
 import {read} from './issue-dts.js';
@@ -79,10 +80,31 @@ function hunks(diff:string){
 }
 
 type Source='tracking'|'retrospective';
+const diffRefs=mrSchema.shape.diff_refs.catch(undefined);
+function revisions(remote:MrView){
+ const refs:{headSha?:string;baseSha?:string}={};
+ function add(key:keyof typeof refs,value:unknown){
+  const parsed=reviewSha.safeParse(value);
+  if(!parsed.success||/^0+$/.test(parsed.data))return;
+  const sha=parsed.data.toLowerCase();
+  if(refs[key]&&refs[key]!==sha)throw Error();
+  refs[key]=sha;
+ }
+ function observe(meta:Record<string,unknown>){
+  const diff=diffRefs.parse(meta.diff_refs);
+  add('headSha',meta.sha);
+  add('headSha',diff?.head_sha);
+  add('baseSha',diff?.base_sha);
+ }
+ observe(remote);
+ return {refs,observe};
+}
 function evidence(output:string,remote:MrView,mr:Link,source:Source){
  const manual=source==='retrospective';
+ const git=manual?revisions(remote):undefined;
  let commit=remote.merge_commit_sha,conflictingCommit=false;
  const files=reviewFiles(output,(meta,size)=>{
+  git?.observe(meta);
   // Some CLI versions include the MR alongside changes. Reject a different revision or a partial list.
   if(!manual&&(meta.state!=null&&meta.state!=='merged'||meta.target_branch!=null&&meta.target_branch!==remote.target_branch))throw Error();
   if(meta.iid!=null&&String(meta.iid)!==String(mr.iid)||
@@ -119,12 +141,13 @@ function evidence(output:string,remote:MrView,mr:Link,source:Source){
  // Older drafts used the merge commit when available. Keep it only for comparing those drafts.
  const sha=!manual&&commit?reviewSha.parse(commit):'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex');
  const legacy=manual&&!conflictingCommit&&remote.state==='merged'?reviewSha.safeParse(commit):undefined;
- return {sha,...(legacy?.success?{legacyMergeSha:legacy.data}:{}),
+ return {sha,...git?.refs,...(legacy?.success?{legacyMergeSha:legacy.data}:{}),
   file:names.length>350?names.slice(0,330)+'… 等 '+files.length+' 个文件':names,diff:diff.trimEnd()};
 }
 
 // The user selected the MR. Unrelated DTS, reviewer and workflow fields are not required.
 const manualView=mrSchema.pick({id:true,iid:true,mr_url:true,web_url:true,sha:true}).extend({
+ diff_refs:diffRefs,title:z.string().optional().catch(undefined),description:z.string().optional().catch(undefined),
  state:mrSchema.shape.state.catch(undefined),target_branch:mrSchema.shape.target_branch.catch(undefined),
  merge_commit_sha:z.unknown().optional(),changes_count:z.unknown().optional()
 }).strip();
@@ -172,7 +195,10 @@ export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runP
    const {remote,changes}=await inspect(mr,signal,run,'retrospective');
    const state=remote.state??'unknown',branch=experienceText(remote.target_branch??'',200);
    step=name+'无法读取有效代码差异，请检查变更和 CodeHub 访问权限。';
-   result.push({...mr,branch,state,merged:state==='merged',...await changes()});
+   const summary=(text:unknown,limit:number)=>typeof text==='string'&&text.length<=64000?
+    evidenceText(experienceText(text,text.length)).slice(0,limit).trim():'';
+   const title=summary(remote.title,180),description=summary(remote.description,1200);
+   result.push({...mr,branch,state,merged:state==='merged',...(title?{title}:{}),...(description?{description}:{}),...await changes()});
   }
   return result;
  }catch{

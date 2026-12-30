@@ -653,3 +653,61 @@ test('已有手动经验没保存时后台生成仍可返回，放弃前提示�
  data.record=response().record;delete data.record.plan;held.resolve();await tick();
  await click('final');assert.equal($('#method').value,'核对两次查询条件');
 });
+
+test('结果页可直接重新复盘，只发送上次提交材料；修改中的材料保留，重入及重复点击不再提交',async t=>{
+ const data=response({approval:'recorded',count:1});
+ const rootCause='查询用了本地时区',manual='按平台时区查询';
+ data.record.mrs.push({...data.record.mrs[0],url:url+4,iid:4});
+ Object.assign(data.record,{rootCause,manual});
+ const {host,$,input,action,click,calls,mock}=await fixture(t,data);
+ assert.match($('.rv-original .usertext').textContent,/超时\n延长等待/);
+ assert.equal(action('source').textContent,'修改材料');
+ assert.equal(action('rerun').textContent,'重新复盘');
+ assert.equal(action('replay').textContent,'重新验证');
+ await click('source');
+ input('#plan',old.seq);input('#links',url+7);input('#rootCause','未提交的根因');input('#solution','未提交的方案');
+ await click('report');await click('rerun');
+ assert.match($('.prompt').textContent,/未提交的材料会保留/);
+ assert.match($('.prompt').textContent,/已录入的经验保持不变/);
+ await click('no');assert.equal(calls.length,1);
+ const hold=Promise.withResolvers();mock.hold=hold.promise;
+ await click('rerun');const yes=action('yes');
+ await click('yes');yes.click();await tick();
+ assert.equal(action('rerun'),null);
+ assert.match($('.rv-inputs').textContent,/按平台时区查询/);
+ assert.doesNotMatch($('.rv-inputs').textContent,/未提交的/);
+ assert.deepEqual(calls.slice(1),[{method:'POST',path:api,body:{urls:[url+3,url+4],seq:plan.seq,revision:'r1',manual,rootCause}}]);
+ await click('close');
+ await openRetrospective(ticket,{host});
+ assert.ok($('.rv-state'));assert.equal(calls.length,2);
+ data.record.revision='r2';hold.resolve();await tick();
+ assert.ok($('#queue'));await click('source');
+ assert.equal($('#plan').value,old.seq);assert.equal($('#links').value,url+7);
+ assert.equal($('#rootCause').value,'未提交的根因');assert.equal($('#solution').value,'未提交的方案');
+ assert.equal(calls.length,2);
+});
+
+test('仅有正确方案也能直接重新复盘，取消或失败不丢草稿，失败后可按最新修订重试',async t=>{
+ const data=response({plans:[]});
+ const manual='核对两轮任务标识';
+ Object.assign(data.record,{mrs:[],manual,plan:undefined});
+ const {input,$,click,calls,mock}=await fixture(t,data);
+ await click('edit');input('#draft','保留这条修改');
+ await click('rerun');assert.match($('.prompt').textContent,/尚未保存的建议修改/);
+ await click('no');assert.equal($('#draft').value,'保留这条修改');
+ mock.error='读取失败';await click('rerun');await click('yes');
+ assert.deepEqual(calls[1],{method:'POST',path:api,body:{seq:'',urls:[],manual,revision:'r1'}});
+ assert.match($('.rv-error').textContent,/读取失败/);assert.equal($('#solution').value,manual);
+ await click('report');assert.equal($('#draft').value,'保留这条修改');
+ mock.error='';data.record.revision='r2';data.record.findings[0].draft='保留这条修改';
+ await click('save');data.record.revision='r3';await click('rerun');await click('yes');
+ assert.equal(calls[3].body.revision,'r2');
+ assert.ok($('#queue'));
+});
+
+test('原分析已失效时不会无声切换到无原方案重跑',async t=>{
+ const {click,calls,$}=await fixture(t,response({plans:[old],stale:true}));
+ await click('rerun');
+ assert.match($('#toast').textContent,/原分析已失效/);
+ assert.equal(calls.length,1);
+});
