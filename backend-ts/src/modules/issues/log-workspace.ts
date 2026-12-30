@@ -90,7 +90,7 @@ export async function expandLogs(store:TaskStore,owner:RunOwner,archives:Archive
   }
   signal.throwIfAborted();
   await checked(store,folder);
-  return {services,files:budget.files,skipped:budget.skipped,remove,
+  return {services,files:budget.files,skipped:budget.skipped,remove,path:()=>checked(store,folder),
    contains:(cwd:string,path:unknown)=>{
     if(typeof path!=='string')return false;
     const absolute=resolve(cwd,path.replaceAll('\\','/'));

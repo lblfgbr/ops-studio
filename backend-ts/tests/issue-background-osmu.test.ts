@@ -299,14 +299,23 @@ test('纯嵌套压缩包无摘要时也解压，模块默认 Skill 可用现有�
   'INFO private-line 结束读取默认值'
  ].join('\n');
  const file=zipSync({'internal-path/inner.zip':zipSync({'app.log.gz':gzipSync(text),'other.txt':Buffer.from('info')})});
+ let nativeRoot='';
  const secondFile=zipSync({'client/worker.zip':zipSync({'app.log':Buffer.from('TraceId=probe-a699b8')})});
  const f=await fixture(t,[{name:'MAE-1',files:[file,secondFile]}],async(args,prompt,env,dir)=>{
   const tools=args[args.indexOf('--tools')+1]!.split(',');
-  for(const name of ['skill_reference','read','grep','find','ls']){
+  for(const name of ['skill_script','skill_reference','read','grep','find','ls']){
    assert.ok(tools.includes(name));
    assert.ok(prompt.includes(name));
   }
   assert.match(prompt,/按业务指引核对初始值/);
+  assert.ok(args.includes('--no-skills')&&args.includes('--skill'));
+  nativeRoot=args[args.indexOf('--skill')+1]!;
+  assert.equal(env.OPS_ISSUE_SCRIPT,'1');
+  assert.match(prompt,/\/logs/);
+  assert.doesNotMatch(prompt,/print\('private-code'\)|AQIDAA==/);
+  assert.match(await readFile(join(nativeRoot,skill.id,'SKILL.md'),'utf8'),/按业务指引核对初始值/);
+  assert.equal(await readFile(join(nativeRoot,skill.id,'scripts/check.py'),'utf8'),"print('private-code')");
+  assert.deepEqual(await readFile(join(nativeRoot,skill.id,'assets/rules.bin')),Buffer.from([1,2,3,0]));
   assert.equal(await readFile(join(dir,'apiservice/internal-path/inner.zip/app.log.gz/app.log'),'utf8'),text);
   assert.equal(await readFile(join(dir,'apiservice/internal-path/inner.zip/other.txt'),'utf8'),'info');
   assert.equal(await readFile(join(dir,'client/client/worker.zip/app.log'),'utf8'),'TraceId=probe-a699b8');
@@ -326,12 +335,14 @@ test('纯嵌套压缩包无摘要时也解压，模块默认 Skill 可用现有�
   return ['apiservice app.log 第 13 行，调用时读取了错误初值'];
  });
  const skill=createSkill(f.store,{title:'初值排查',desc:'本模块排查说明',text:'按业务指引核对初始值',
-  refs:[{name:'guide.md',body:'模块参考正文'}],route:{issue:'off',mr:'off',biz:{'示例模块':'auto'}}},()=>['示例模块']);
+  refs:[{name:'guide.md',body:'模块参考正文'},{name:'scripts/check.py',body:"print('private-code')"},
+   {name:'assets/rules.bin',body:'AQIDAA==',encoding:'base64'}],route:{issue:'off',mr:'off',biz:{'示例模块':'auto'}}},()=>['示例模块']);
  const [seq]=await f.launch(item());
  await until(()=>f.calls.length===1);
  f.calls[0]!.finish();
  const run=await f.done(seq);
  assert.equal(f.prompts.length,1);
+ assert.ok(nativeRoot&&!existsSync(nativeRoot));
  assert.deepEqual(run.skills,[{id:skill.id,title:skill.title,version:skill.version,origin:'模块默认'}]);
  const {progress}=await f.analysis(seq,run.osmu!.jobId!);
  assert.match(progress.body,/已解压 3 个文件，跳过 0 项/);

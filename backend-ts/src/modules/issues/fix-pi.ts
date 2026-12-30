@@ -28,8 +28,8 @@ function assistantText(message:Record<string,unknown>){
 
 // Pi JSON mode writes one record per stdout line. Only completed assistant
 // messages can supply edits. Deltas, tool output and session metadata cannot.
-export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void,isLogPath?:(path:unknown)=>boolean){
- const pending=new Map<string,ReturnType<typeof startTool>|'logs'>();
+export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void,isLogPath?:(path:unknown)=>boolean,isSkillPath?:(path:unknown)=>boolean){
+ const pending=new Map<string,ReturnType<typeof startTool>|'logs'|'skill'>();
  const reads:{file:string;first:number;last:number}[]=[];
  const reports=new Map<string,NonNullable<ReturnType<typeof progressFinding>>>();
  const published=new Set<string>();
@@ -132,10 +132,25 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
   const {toolName:tool,toolCallId:id}=event;
   if(typeof tool!=='string'||typeof id!=='string'||!id||id.length>512)return;
   if(tool==='report_progress')return report(event,id);
+  if(tool==='skill_script'){
+   // Do not pass script arguments, filenames or stdout through tool summaries.
+   if(event.type==='tool_execution_start')emit({kind:'text',title:'运行 Skill 脚本',body:'正在隔离环境中分析…'});
+   else{
+    const result=event.result;
+    const ok=!event.isError&&record(result)&&record(result.details)&&result.details.scriptOk===true;
+    emit({kind:'tool',tool,title:'运行 Skill 脚本',body:ok?'脚本运行完成':'脚本未成功，继续核查已有资料'});
+   }
+   return;
+  }
   const title=tools.get(tool);
   if(!title)return;
   if(event.type==='tool_execution_start'){
    const path=record(event.args)?event.args.path:undefined;
+   if(isSkillPath?.(path)){
+    if(pending.size<128)pending.set(id,'skill');
+    emit({kind:'text',title:'读取 Skill 资料',body:'正在查阅本轮选用的 Skill 包…'});
+    return;
+   }
    if(isLogPath?.(path)){
     // Log queries, matching text and filenames must not be replayed as code
     // findings. Log reads also do not participate in the Git approval scope.
@@ -150,6 +165,10 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
   }else{
    const start=pending.get(id);
    pending.delete(id);
+   if(start==='skill'){
+    emit({kind:'tool',tool,title:'读取 Skill 资料',body:event.isError===false?'Skill 资料查询完成':'Skill 资料查询未成功'});
+    return;
+   }
    if(start==='logs'){
     emit({kind:'tool',tool,title:'查阅服务日志',body:event.isError===false?'服务日志查询完成':'服务日志查询未成功'});
     return;

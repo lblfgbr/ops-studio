@@ -18,6 +18,10 @@ export function createSkillLibrary(root,esc,icon){
  const controls=title=>button('close','取消')+button('submit',title,'primary');
  const toggle=s=>`<button type="button" class="sk-switch" data-sk="toggle" ${builtIn(s)?'disabled title="MR 检视固定启用内置 Skill"':''} role="switch" aria-label="启用 ${esc(s.title)}" aria-checked="${s.on}"><i></i><span>${s.on?'已启用':'已停用'}</span></button>`;
  const uri=s=>'/'+encodeURIComponent(s.id);
+ const versionUri=(s,v)=>uri(s)+'/versions/'+encodeURIComponent(v);
+ const runtimeNote='仅问题单可在隔离运行时按需调用脚本。默认禁止联网和访问宿主机，只读当前包和本轮解压日志。未配置运行时仍可阅读资料。';
+ const binary=f=>f.encoding==='base64';
+ const script=f=>!binary(f)&&f.name.startsWith('scripts/')&&/[^/]\.(?:py|sh|js|mjs|cjs)$/i.test(f.name);
  let catalog=[],modules=[],page=1,current,notice;
  const dialogs=new Set();
 
@@ -121,7 +125,8 @@ export function createSkillLibrary(root,esc,icon){
    const data=await request();
    if(!el.isConnected)return;
    catalog=data.skills;modules=data.modules;page=1;current=catalog[0];
-   el.innerHTML=`<div class="sk-tools">${search('搜索 Skill 名称、用途或业务模块')}
+   el.innerHTML=`<p class="sk-muted">支持完整 Skill 包。导入时不执行脚本，任务锁定所选版本。可在「版本记录」中导出 ZIP。</p>
+    <div class="sk-tools">${search('搜索 Skill 名称、用途或业务模块')}
     <select data-filter aria-label="按适用场景筛选">${Object.entries({all:'全部场景',...scenes,none:'未设置场景',disabled:'已停用'}).map(([id,label])=>option(id,label,'all')).join('')}</select>
     ${button('preview',icon('settings')+'预览生效结果','text')}</div><div role="alert"></div><div data-list></div><div role="status"></div>`;
    draw();
@@ -209,34 +214,59 @@ export function createSkillLibrary(root,esc,icon){
   const d=modal('停用 Skill','<p>停用「'+esc(s.title)+'」后，所有场景的新任务将不再加载它。保留适用场景和历史记录。</p>',controls('确认停用'));
   d.querySelector('[data-sk=submit]').onclick=()=>perform(d,async()=>{await apply();d.close()});
  }
- function edit(item,imported,index=0){
-  const init=item||imported||{title:'',desc:'',text:'',refs:[]};
-  let route=item?.route||emptyRoute();
+ // Never embed an uploaded document as markup or open a resource as a page.
+ function previewFile(host,file){
+  if(!binary(file)){
+   const source=document.createElement('pre');
+   source.tabIndex=0;source.textContent=file.body;
+   host.replaceChildren(source);return;
+  }
+  const type=file.name.split('.').pop().toLowerCase().replace(/^jpg$/,'jpeg');
+  function unavailable(){host.textContent='二进制资源暂不支持预览，可在「版本记录」中导出 ZIP 查看原文件。'}
+  if(!/^(png|jpeg|webp|gif|bmp|avif)$/.test(type))return unavailable();
+  const image=document.createElement('img');
+  image.alt=file.name;image.className='sk-image';
+  image.onerror=()=>{if(host.contains(image))unavailable()};
+  host.replaceChildren(image);
+  image.src='data:image/'+type+';base64,'+file.body;
+ }
+ function edit(item,imported,index=0,route=item?.route||emptyRoute()){
+  const init=imported||item||{title:'',desc:'',text:'',refs:[]};
   const docs=[{name:'SKILL.md',body:init.text},...init.refs.map(ref=>({...ref}))];
   const d=modal(item?'编辑 Skill':imported?'确认导入':'新建 Skill',`<div class="sk-form">
    <label>Skill 名称<input data-field="title" ${builtIn(item)?'readonly title="内置 Skill 名称固定，说明和文件均可编辑"':''} maxlength="100" value="${esc(init.title)}" placeholder="例如，接口超时排查"></label>
    <label>用途说明<textarea data-field="desc" maxlength="2000" rows="2" placeholder="简述这个 Skill 解决的问题">${esc(init.desc)}</textarea></label>
-   <div class="sk-wide sk-route"><span data-summary>${esc(summary(route))}</span>${button('configure',icon('settings')+'设置适用场景','text')}</div>
+   <div class="sk-wide sk-route"><span data-summary>${esc(summary(route))}</span>${item&&!builtIn(item)?button('replace',icon('upload')+'替换整包','text'):''}${button('configure',icon('settings')+'设置适用场景','text')}</div>
    <div class="sk-wide">
     ${docs.length>1?`<label class="sk-pick"><span>${icon('folder')}编辑文件</span>
      <select data-edit-file aria-label="编辑文件">${docs.map((f,i)=>option(String(i),f.name,String(index))).join('')}</select>
      <small>共 ${docs.length} 个</small></label>`:''}
     <label><span data-doc-name></span>
     <textarea data-field="text" spellcheck="false" rows="11" placeholder="## 适用场景&#10;&#10;## 操作步骤&#10;1. &#10;&#10;## 输出要求"></textarea></label>
-   </div></div>`,
-   '<span class="sk-muted">'+(item?'内容改动适用于所有关联场景，历史任务保留原版本。':'可先保存，稍后选择适用场景。')+'</span>'+controls(item?'保存修改':'保存 v1.0'),'sk-editor');
+    <div data-image class="sk-muted" hidden></div>
+   </div>
+   ${!builtIn(item)&&docs.some(script)?'<div class="sk-muted sk-wide">'+runtimeNote+'</div>':''}</div>`,
+   '<span class="sk-muted">'+(item?'内容改动适用于所有关联场景，历史任务保留原版本。':'任务锁定所选版本，可在版本记录中导出 ZIP。')+'</span>'+controls(item?'保存修改':'保存 v1.0'),'sk-editor');
   const $=sel=>d.querySelector(sel),body=$('[data-field=text]'),picker=$('[data-edit-file]');
   const title=$('[data-field=title]'),desc=$('[data-field=desc]');
   function show(i){
    index=i;
    if(picker)picker.value=String(i);
-   $('[data-doc-name]').textContent=i?docs[i].name:'SKILL.md 正文';
-   body.value=docs[i].body;
+   const file=docs[i],image=$('[data-image]');
+   $('[data-doc-name]').textContent=i?file.name+(binary(file)?' · 只读':!builtIn(item)&&script(file)?' · 脚本':''):'SKILL.md 正文';
+   image.hidden=!binary(file);
+   image.replaceChildren();
+   body.hidden=body.disabled=binary(file);
+   body.value=body.disabled?'':file.body;
+   if(body.disabled)return previewFile(image,file);
    body.setSelectionRange(0,0);body.scrollTop=0;
   }
   show(index);
-  body.oninput=()=>{docs[index].body=body.value};
+  body.oninput=()=>{if(!body.disabled)docs[index].body=body.value};
   if(picker)picker.onchange=()=>show(Number(picker.value));
+  if(item&&!builtIn(item))$('[data-sk=replace]').onclick=()=>importFile(next=>{
+   if(d.open){d.close();edit(item,next,0,route)}
+  });
   $('[data-sk=configure]').onclick=()=>configure({title:title.value,icon:item?.icon||'box'},route,next=>{
    route=next;$('[data-summary]').textContent=summary(next);
   },true);
@@ -248,21 +278,48 @@ export function createSkillLibrary(root,esc,icon){
    if(!text.trim()){show(0);throw Error('请填写 SKILL.md 正文。')}
    if(text.length>64000){show(0);throw Error('SKILL.md 正文不能超过 64000 字。')}
    const fields={title:title.value.trim(),desc:desc.value.trim(),text,refs:docs.slice(1),route};
-   if(imported?.rawHeader)fields.rawHeader=imported.rawHeader;
+   if(init.rawHeader)fields.rawHeader=init.rawHeader;
    await save(item,fields,true);
    d.close();
   });
  }
- function importFile(){
-  const d=modal('导入 Skill',`<label class="sk-drop">${icon('upload')}<b>选择 SKILL.md 或 ZIP 压缩包</b><input type="file" accept=".md,.zip"></label>
-   <p class="sk-muted">使用 UTF-8 编码，在 SKILL.md 顶部填写 name 和 description。ZIP 可包含 Markdown 或 TXT 参考资料，解压前后均不超过 2 MiB。</p>
-   <pre>---\nname: 接口重试排查\ndescription: 检查超时与重试次数\n---\n## 排查步骤\n1. 核对请求时间和超时配置。</pre>`,controls('预览导入'));
+ function examplePackage(){
+  const canvas=document.createElement('canvas');canvas.width=570;canvas.height=156;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#eef7f3';ctx.fillRect(0,0,570,156);
+  ctx.textAlign='center';ctx.font='bold 18px sans-serif';
+  ['请求入口','服务调用','数据库'].forEach((v,i)=>{
+   const x=25+i*185;
+   ctx.fillStyle='#13785f';ctx.fillRect(x,46,150,64);
+   ctx.fillStyle='white';ctx.fillText(v,x+75,85);
+   if(i){ctx.fillStyle='#13785f';ctx.fillText('→',x-17,85)}
+  });
+  return {title:'MAE 日志定位',desc:'按故障时间与调用链分析超时，核对最早失败点。',
+   text:'## 排查步骤\n1. 参照 assets/flow.png 确认服务调用顺序。\n2. 按时间范围查阅本轮日志，按需调用 scripts/count.py 统计异常。\n3. 结合 references/guide.md 和目标仓库代码核对根因。\n\n## 输出要求\n列出服务、文件和行号，概述因果关系，不复制日志原文。',
+   refs:[{name:'scripts/count.py',body:'from pathlib import Path\nimport sys\n\nwith Path(sys.argv[1]).open(encoding="utf-8") as source:\n    print(sum("ERROR" in row for row in source))\n'},
+    {name:'scripts/count.sh',body:'#!/bin/sh\ngrep -c "timeout" "$1"\n'},
+    {name:'scripts/count.mjs',body:'import { readFileSync } from "node:fs";\nconst text = readFileSync(process.argv[2], "utf8");\nconsole.log(text.split("\\n").filter(line => line.includes("WARN")).length);\n'},
+    {name:'references/guide.md',body:'## 核对时间\n先检查服务时间与故障发生时间的时区，再对照调用链确认最早的异常。'},
+    {name:'assets/flow.png',body:canvas.toDataURL().split(',')[1],encoding:'base64'}]};
+ }
+ function importFile(replace){
+  const d=modal(replace?'替换整包':'导入 Skill',`<label class="sk-drop">${icon('upload')}<b>选择 SKILL.md 或 ZIP 压缩包</b><input type="file" accept=".md,.zip"></label>
+   ${replace?'<p>导入后将替换编辑器中的名称、说明和全部文件，保留适用场景。保存修改后生效。</p>':''}
+   <p class="sk-muted">请用 UTF-8 编写 SKILL.md，在顶部填写 name 和 description。ZIP 上传限 17 MiB，解压后合计限 16 MiB，最多 256 个附件，单附件限 8 MiB。</p>
+   <pre>SKILL.md       使用说明
+scripts/       Python、Shell、Node.js 脚本
+references/    参考资料
+assets/        图片与其他资源</pre>
+   <p class="sk-muted">导入时不执行脚本。仅支持调用 scripts/ 下的 UTF-8 脚本（.py、.sh、.js、.mjs、.cjs）。${runtimeNote}</p>`,
+   (replace?'':button('example','导入示例包','text'))+controls(replace?'替换到编辑器':'预览导入'));
+  if(!replace)d.querySelector('[data-sk=example]').onclick=()=>{d.close();edit(null,examplePackage())};
   d.querySelector('[data-sk=submit]').onclick=()=>perform(d,async()=>{
    const file=d.querySelector('input').files[0];
    if(!file)throw Error('请选择文件。');
+   if(file.size>17*1024*1024)throw Error('导入文件不能超过 17 MiB。');
    const data=new FormData();data.append('file',file);
    const item=await request('/import','POST',data);
-   if(d.open){d.close();edit(null,item)}
+   if(d.open){d.close();if(replace)replace(item);else edit(null,item)}
   });
  }
  function detail(s,historical=false){
@@ -284,7 +341,8 @@ export function createSkillLibrary(root,esc,icon){
     content.innerHTML='<pre tabindex="0" aria-label="SKILL.md 原文">'+esc(docs[0].body)+'</pre>';
    }else if(key==='versions'){
     content.innerHTML=[s,...s.history].map((v,i)=>`<div class="sk-hist"><b>v${esc(v.version)}</b>${i===0?'当前版本':esc(v.title)}
-     ${button('version','查看版本','text','data-version="'+esc(v.version)+'"')}</div>`).join('');
+     ${button('version','查看版本','text','data-version="'+esc(v.version)+'"')}
+     <a class="sk-btn text" download href="${esc(endpoint+versionUri(s,v.version))}/export" aria-label="导出 v${esc(v.version)} ZIP">导出 ZIP</a></div>`).join('');
    }else if(key==='files'){
     content.innerHTML=search('搜索文件名')+'<div class="sk-paths"></div>';
     const input=content.querySelector('input');
@@ -303,13 +361,14 @@ export function createSkillLibrary(root,esc,icon){
    if(sk==='toggle')return switchSkill(s,d);
    if(sk==='edit'){d.close();edit(s)}
    if(sk==='version')return perform(d,async()=>{
-    const old=version===s.version?s:await request(uri(s)+'/versions/'+encodeURIComponent(version));
+    const old=version===s.version?s:await request(versionUri(s,version));
     if(d.open)detail(old,true);
    });
    if(sk==='open'){
-    const f=docs[Number(index)];
-    const view=modal(f.name,'<pre tabindex="0">'+esc(f.body)+'</pre>',button('close','关闭')+(historical?'':button('edit','编辑文件','primary')));
-    if(!historical)view.querySelector('[data-sk=edit]').onclick=()=>{view.close();d.close();edit(s,null,Number(index))};
+    const f=docs[Number(index)],editable=!historical&&!binary(f);
+    const view=modal(f.name,'<div data-file></div>',button('close','关闭')+(editable?button('edit','编辑文件','primary'):''));
+    previewFile(view.querySelector('[data-file]'),f);
+    if(editable)view.querySelector('[data-sk=edit]').onclick=()=>{view.close();d.close();edit(s,null,Number(index))};
    }
   };
  }

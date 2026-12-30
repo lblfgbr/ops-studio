@@ -65,6 +65,9 @@
 .sk-headbtn,.sk .sk-tools,.sk .sk-hist,.sk .sk-info,.sk .sk-find,.sk .sk-context,.sk .sk-pages,.sk .sk-copy>span,.sk .sk-route{display:flex;min-width:0;align-items:center;gap:10px}
 .sk .sk-hist,.sk .sk-route,.sk .sk-info{flex-wrap:wrap}
 .sk .sk-hist>:last-child{margin-left:auto}
+.sk .sk-hist:has(a[download]) [data-sk=version]{margin-left:auto}
+.sk .sk-hist a[download]{margin-left:0}
+.sk .sk-image{display:block;max-height:260px;max-width:100%;margin:8px auto}
 .sk [role=alert]:not(:empty){color:#ad4832;font-size:13px;margin:10px 0;overflow-wrap:anywhere}
 .sk [role=status]:not(:empty){position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#315949;color:white;padding:10px 18px;z-index:10;border-radius:7px;overflow-wrap:anywhere;pointer-events:none}
 .sk .sk-glyph[data-tone=review]{color:#7158aa;background:#eeebfa}
@@ -200,6 +203,7 @@ dialog.sk-dialog.sk-scope{width:min(465px,calc(100vw - 22px))}
 .sk-dialog.sk-editor .sk-form{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:15px}
 .sk-dialog.sk-editor .sk-form label{min-width:0;grid-template-columns:minmax(0,1fr);margin:0}
 .sk-dialog.sk-editor .sk-route{gap:4px 12px;padding:6px 10px 6px 12px;overflow-wrap:anywhere}
+.sk-dialog.sk-editor [data-summary]{margin-right:auto}
 .sk-dialog.sk-editor .sk-form .sk-pick{grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;margin-bottom:10px}
 .sk-dialog.sk-editor .sk-pick span{display:flex;align-items:center;gap:6px}
 .sk-dialog.sk-editor .sk-pick small{font-size:13px;color:var(--sm);font-weight:400}
@@ -211,7 +215,8 @@ dialog.sk-dialog.sk-scope{width:min(465px,calc(100vw - 22px))}
  .sk-dialog.sk-editor .sk-form .sk-pick{grid-template-columns:auto minmax(0,1fr);gap:8px}
  .sk-dialog.sk-editor .sk-pick small,.sk-dialog.sk-editor footer .sk-muted,.sk-dialog.sk-editor .sk-pick .kc-icon{display:none}
  .sk-dialog.sk-editor .sk-route{padding:6px 9px}
- .sk-dialog.sk-editor .sk-route .sk-btn{margin-left:auto}
+ .sk-dialog.sk-editor .sk-route [data-summary]{width:100%}
+ .sk-dialog.sk-editor .sk-route .sk-btn:first-of-type{margin-left:auto}
  .sk-dialog.sk-editor textarea[data-field=text]{height:clamp(150px,calc(90dvh - 484px),300px);padding:8px 10px;font-size:13px}
 }
 @media(max-width:780px){
