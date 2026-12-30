@@ -24,6 +24,7 @@ import {createRecognition} from './issue-recognition.js';
 import {issueCategories} from '../../shared/issue-categories.ts';
 
 const icons={
+ book:'<path d="M2 5c3-2 7-2 10 0 3-2 7-2 10 0v15c-3-2-7-2-10 0-3-2-7-2-10 0zM12 5v15"/>',
  picture:'<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
  copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/>',
  file:'<path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h8"/>',
@@ -495,11 +496,41 @@ async function loadDecisions(){
   if(generation===decisionRequest)decisionsAt=Date.now()-50000;
  }
 }
+const reviewPhases=new Map();
+function reviewCaption(phase){
+ if(phase==='working')return '<span class="rv-wheel" aria-hidden="true"></span>复盘中';
+ if(phase==='done')return kcIcon('check')+'查看复盘';
+ if(phase==='failed')return kcIcon('alert')+'复盘失败';
+ return kcIcon('spark')+'AI 复盘';
+}
+function reviewButton(t,place){
+ const phase=reviewPhases.get(t.id)||'idle',hidden=place==='badge'&&phase==='idle';
+ const attrs=place==='menu'?'role="menuitem" tabindex="-1"':'class="rv-'+place+'"';
+ return `<button type="button" ${attrs} data-ix="retrospective" data-id="${esc(t.id)}" data-rv-state="${phase}"${hidden?' hidden':''}>${hidden?'':reviewCaption(phase)}</button>`;
+}
+function showReviewPhase(id,phase){
+ if(phase==='idle')reviewPhases.delete(id);
+ else reviewPhases.set(id,phase);
+ // Only change the controls. The current tab, file inputs and focus belong to the open drawer.
+ for(const el of root.querySelectorAll('[data-rv-state]')){
+  if(el.dataset.id!==id||el.dataset.rvState===phase)continue;
+  el.dataset.rvState=phase;
+  el.hidden=phase==='idle'&&el.classList.contains('rv-badge');
+  el.innerHTML=el.hidden?'':reviewCaption(phase);
+ }
+}
 function reviewExperience(ticket,button){
  const seq=button.dataset.seq;
  if(seq&&!fixRuns.some(r=>r.id===ticket.id&&r.seq===seq&&canFinish(r,ticket)))return;
+ const drawer=root.querySelector('#ixdialog');
+ if(!seq&&!drawer.open){
+  showTicket(drawer,ticket);
+  drawer.showModal();
+  drawer.querySelector('.rv-group [data-ix="'+button.dataset.ix+'"]')?.focus({preventScroll:true});
+ }
  return openRetrospective(ticket,{
   seq,lastStep:button.dataset.ix==='finishExperience',
+  onStatus:phase=>showReviewPhase(ticket.id,phase),
   onLibrary:id=>{location.href='/knowledge.html#experience'+(id?'?id='+encodeURIComponent(id)+'&source=retrospective':'');},
   onFinish:({decision})=>{
    ++decisionRequest;
@@ -1352,6 +1383,7 @@ function issueMenu(t,drawer=false){
  return `<button type="button" class="iv-more${drawer?' kc-btn quiet icon':''}" aria-label="更多操作 · ${id}" title="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="${menuId}">${kcIcon('more')}</button>
   <div popover="manual" class="iv-menu" id="${menuId}" role="menu" aria-label="更多操作 · ${id}">
    ${item('view','问题详情','file')}${item('records','解决记录','layers')}${item('log','操作记录','clock')}
+   ${t.ignored?'':reviewButton(t,'menu')+item('finishExperience','确认或补充经验','book')}
    ${readOnly?'':`${separator}${item('trial','试识别','spark',syncing)}
    ${item('edit','修正识别结果','wrench',syncing||!canEdit,!canEdit)}
    ${item('again','重新识别','sync',syncing||working(t)||!canEdit,!canEdit)}
@@ -1465,6 +1497,7 @@ function list(){
   const pick=t.ignored?'':`<input type="checkbox" class="ixpick" data-pick="${id}" aria-label="选择 ${id}" ${picked.has(t.id)?'checked':''}>`;
   const ticket=`<td>${ticketCode(t.id,pick,isLocalIssue(t))}</td>
    <td><div class="iv-ticket-cell"><button class="iv-ticket-title" data-ix="view" data-id="${id}">${esc(title||'无标题')}</button>
+    ${t.ignored?'':reviewButton(t,'badge')}
     ${isLocalIssue(t)?'<small><span class="iv-by-id">本地</span></small>':!t.closed&&!t.ignored&&t.manualTodoAt?'<small><span class="iv-by-id">按号抓取</span></small>':''}
    </div></td>
    ${scope==='closed'?`<td class="iv-dts-cell">${issueDtsBadge(t)}</td>`:''}`;
@@ -1649,7 +1682,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.359 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.360 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -2001,13 +2034,14 @@ function issueTabs(t,active){
  const run=latestFor(t),reason=!run&&blocked(t);
  if(!t.closed)tabs.push(['work',run?'当前任务':'处理问题']);
  return `<div class="iv-tabs" role="group" aria-label="问题单详情">${tabs.map(([key,label])=>
-  `<button type="button" data-ix="${key}" data-id="${esc(t.id)}" aria-pressed="${active===key}"${key==='work'&&reason?' disabled title="'+esc(reason)+'"':''}>${label}</button>`).join('')}</div>`;
+  `<button type="button" data-ix="${key}" data-id="${esc(t.id)}" aria-pressed="${active===key}"${key==='work'&&reason?' disabled title="'+esc(reason)+'"':''}>${label}</button>`).join('')}
+  ${t.ignored?'':`<span class="rv-group">${reviewButton(t,'open')}
+   <button type="button" class="rv-notes" data-ix="finishExperience" data-id="${esc(t.id)}">${kcIcon('book')}确认或补充经验</button></span>`}</div>`;
 }
 function records(t){
  const runs=fixRuns.filter(r=>r.id===t.id);
- const entry=`<div class="ixline"><button type="button" class="kc-btn" data-ix="retrospective" data-id="${esc(t.id)}">AI 复盘</button><button type="button" class="kc-btn" data-ix="finishExperience" data-id="${esc(t.id)}">确认或补充经验</button></div>`;
- if(!runs.length)return entry+'<p>此问题单暂无解决记录。</p>';
- return entry+runs.map(r=>`<button type="button" class="iv-record" data-fx="${awaitingPlan(r)?'plan':'detail'}" data-seq="${esc(r.seq)}">
+ if(!runs.length)return '<p>此问题单暂无解决记录。</p>';
+ return runs.map(r=>`<button type="button" class="iv-record" data-fx="${awaitingPlan(r)?'plan':'detail'}" data-seq="${esc(r.seq)}">
   <b>${esc(fixStatus(r))}${r.superseded?' · 已替代':''}</b><span>#${esc(r.seq)}</span>
   <small>${esc([r.repo,r.branch,agentDisplayText(r.message)].filter(Boolean).join(' · '))}</small></button>`).join('');
 }
@@ -2301,8 +2335,14 @@ async function change(d,key,ticket){
   if(response.queued)message='已提交后台推断 '+payload.ids.length+' 单';
   msg=message;
   if(key==='drop'||key==='run'&&d.dataset.batch==='yes')for(const id of payload.ids)picked.delete(id);
-  if(key==='drop'){const removed=new Set(payload.ids);rows=rows.filter(t=>!removed.has(t.id));}
-  if(key==='delete')rows=rows.filter(t=>t.id!==ticket.id);
+  if(key==='drop'||key==='delete'){
+   const removed=new Set(key==='drop'?payload.ids:[ticket.id]);
+   rows=rows.filter(t=>!removed.has(t.id));
+   for(const id of removed){
+    reviewPhases.delete(id);
+    openRetrospective.forget?.(id);
+   }
+  }
   try{await refresh();}catch{warning='操作已完成，列表刷新失败，请刷新页面';}
   if(!visible().length)clearFilters();
   d.close();render();
@@ -2351,7 +2391,7 @@ root.addEventListener('click',e=>{
   if(isDetailDrawer(d))return void dismissDetail(d);
   d.close();if(!syncing)render();return;
  }
- if(syncing&&!['view','result','records','log','version','newLocal','saveLocal'].includes(key))return;
+ if(syncing&&!['view','result','records','log','version','newLocal','saveLocal','retrospective','finishExperience'].includes(key))return;
  if(key==='refresh')return void refreshList();
  if(key==='dismiss-refresh'){refreshFeedback='';showRefreshState();return;}
  if(key==='clear'){picked.clear();batch=false;repaint();return;}

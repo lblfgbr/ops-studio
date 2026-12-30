@@ -274,3 +274,52 @@
 #iq-retrospective .replay{padding:22px 25px}
 #iq-retrospective .bar{width:auto;height:auto}
 @media(max-width:640px){#iq-retrospective .replay{padding:16px}}
+
+#iq-retrospective .rv-wheel{display:inline-block;width:15px;height:15px;flex:none;border:2px solid #a9d4c8;border-top-color:currentColor;border-radius:50%;animation:retro-spin .95s linear infinite}
+@keyframes retro-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#iq-retrospective .rv-wheel{animation:none}}
+#iq-retrospective .rv-pending{background:#fff7e9;border-radius:7px;color:#845214;margin:12px 0;padding:9px 12px;font-size:13px}
+#iq-retrospective .rv-note.rv-error{background:#fff2ea;color:#944023}
+#iq-retrospective .bar{position:sticky;top:0;z-index:7}
+#iq-retrospective .bar>.between{max-width:1220px;margin:auto;padding:0 40px;gap:4px}
+#iq-retrospective .crumb{gap:12px;flex-wrap:nowrap}
+#iq-retrospective .crumb .rv-back{font-size:14px;color:var(--forest);padding:7px 0;min-height:36px;white-space:nowrap}
+#iq-retrospective .crumb .rv-back:hover{text-decoration:underline;text-underline-offset:4px}
+#iq-retrospective .crumb i{width:1px;height:17px;background:#dce5e3}
+#iq-retrospective .rv-note{background:#eaf6f1;color:#275f50;font-size:13px;padding:11px 16px;border-radius:8px;margin:16px 0 -5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#iq-retrospective .rv-note button{margin-left:auto}
+#iq-retrospective .rv-note svg{width:16px;height:16px}
+#iq-retrospective #rvNote:empty{display:none}
+#iq-retrospective .rv-time{font-feature-settings:"tnum";font-size:13px;color:#487367;letter-spacing:.3px;white-space:nowrap}
+#iq-retrospective .rv-state{padding:25px 28px;background:#edf7f3;display:flex;align-items:center;gap:18px;border-bottom:1px solid #daebe4}
+#iq-retrospective .rv-state .rv-wheel{width:28px;height:28px;color:var(--teal);border-width:3px}
+#iq-retrospective .rv-state h2{font-size:18px;line-height:1.45;color:#174f43}
+#iq-retrospective .rv-state .rv-caption{margin:5px 0 0;color:#46665d}
+#iq-retrospective .rv-state .actions{margin-left:auto;flex-wrap:nowrap}
+#iq-retrospective .rv-state .actions button{min-height:38px;white-space:nowrap}
+#iq-retrospective .rv-inputs{padding:24px 28px 30px;line-height:1.75}
+#iq-retrospective .rv-inputs .mini{font-size:13px;margin:16px 0 3px;color:var(--sub)}
+#iq-retrospective .rv-inputs p{margin:4px 0 8px}
+#iq-retrospective .rv-inputs h3{color:var(--ink);font-size:15px}
+#iq-retrospective .rv-inputs h3 svg{color:var(--teal)}
+#iq-retrospective .rv-inputs .tag{display:inline-block;max-width:100%;overflow-wrap:anywhere;margin:5px 5px 0 0}
+#iq-retrospective .rv-back svg{width:17px;height:17px}
+#iq-retrospective .bar .rv-back,#iq-retrospective .bar .btn{flex-shrink:0}
+@media(max-width:960px){
+ #iq-retrospective .rv-state{align-items:flex-start;display:grid;grid-template-columns:auto 1fr;gap:12px}
+ #iq-retrospective .rv-state .actions{margin-left:0;grid-column:2;flex-wrap:wrap}
+}
+@media(max-width:640px){
+ #iq-retrospective .bar>.between{min-height:52px;padding:0 15px}
+ #iq-retrospective .crumb{gap:6px}
+ #iq-retrospective .crumb .rv-back{font-size:13px;gap:4px}
+ #iq-retrospective .crumb b{font-size:14px}
+ #iq-retrospective .rv-state{padding:17px 15px}
+ #iq-retrospective .rv-state .rv-wheel{width:22px;height:22px;border-width:2px}
+ #iq-retrospective .rv-state h2{font-size:16px}
+ #iq-retrospective .rv-state .rv-caption{font-size:13px}
+ #iq-retrospective .rv-state .actions{grid-column:1/-1}
+ #iq-retrospective .rv-inputs{padding:16px}
+ #iq-retrospective .bar .btn{padding:5px 9px;min-height:32px;font-size:12px}
+ #iq-retrospective .rv-note{padding:10px 12px;gap:6px}
+}

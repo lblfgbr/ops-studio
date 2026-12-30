@@ -1,9 +1,9 @@
 import {localVersion} from '../../shared/issue-version.ts';
 
 const paths={
- layers:'M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5',
+ left:'M20 12H4m7-7-7 7 7 7',
  spark:'M10 4c1.2 6 2 7 8 8-6 1.1-6.8 2.1-8 8-1.1-5.9-2-6.9-8-8 6-1 6.9-2 8-8Z M19 2v6m-3-3h6 M19 16v5m-2.5-2.5h5',
- back:'M18 6 6 18M6 6l12 12',ticket:'M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM14 5v2m0 4v2m0 4v2',
+ ticket:'M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM14 5v2m0 4v2m0 4v2',
  branch:'M6 4v12m5 3h3a4 4 0 0 0 4-4V9 M6 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6M18 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
  merge:'M5 8v8M5 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6M19 16v-5a6 6 0 0 0-6-6h-2m3-3-3 3 3 3M19 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
  edit:'m15 5 4 4M4 16 17 3a2 2 0 0 1 3 3L7 19l-4 1zM12 20h9',arrow:'M4 12h15m-6-6 6 6-6 6',
@@ -29,19 +29,27 @@ const singleLine=(text,max)=>text.trim().length>=2&&text.trim().length<=max&&!/[
 const compact=value=>value.trim().replace(/\s+/g,' ');
 const sensitive=value=>/(?:密码|令牌|token|password)\s*[:=：]/i.test(value);
 
-export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=document.body}={}){
+// Only retain in-flight work and unsaved source material for this page.
+// Never persist MR links or free text in browser storage.
+const reviews=new WeakMap();
+openRetrospective.forget=(id,doc=document)=>reviews.get(doc)?.delete(id);
+export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onStatus,seq,host=document.body}={}){
  const doc=host.ownerDocument,win=doc.defaultView;
  if(doc.getElementById('iq-retrospective'))return;
+ if(!reviews.has(doc))reviews.set(doc,new Map());
+ const jobs=reviews.get(doc),saved=jobs.get(ticket.id);
+ const sameTask=seq===undefined||seq===(saved?.running?.body.seq??saved?.form?.plan);
+ const session=saved&&sameTask?saved:{};
  const dialog=doc.createElement('dialog');
  dialog.id='iq-retrospective';
  dialog.setAttribute('aria-label','AI 复盘');
  dialog.innerHTML=`<div class="frame" tabindex="-1">
   <div class="bar"><div class="between">
-   <div class="row crumb"><span class="mark">${icon('layers')}</span><span>问题单自动化</span><i>/</i><span class="hide">解决记录</span><i class="hide">/</i><b id="trail">AI 复盘</b></div>
-   ${button('close','','back','close','aria-label="返回问题单" title="返回问题单"')}
+   <div class="row crumb">${button('close','返回问题单','left','link rv-back')}<i></i><b id="trail">AI 复盘</b></div>
+   <div id="navBack" class="actions"></div>
   </div></div>
   <main>
-   <div class="between intro"><div><h1>${safe(ticket.title)}</h1><div class="meta" id="meta"></div></div><div id="sourceBtn"></div></div>
+   <div class="between intro"><div><h1>${safe(ticket.title)}</h1><div class="meta" id="meta"></div></div></div>
    <div id="notice" role="alert"></div><fieldset id="content"></fieldset>
   </main>
   <div role="status" aria-live="polite" id="toast" class="toast" hidden></div>
@@ -52,6 +60,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  const api='/api/issues/'+encodeURIComponent(ticket.id)+'/retrospective';
  const manual={symptom:'',method:'',boundary:'',stage:'问题解决',business:'module',versionScope:'current'};
  let state,record,task=seq,rows=[],index=0,proof=false,mode='',timer,busy=false,sourceForm,initial;
+ const visible=()=>rows.filter(f=>!f.duplicate);
  const available=()=>state?.stale?[]:rows.filter(f=>!f.pending);
  const selected=()=>available().filter(f=>f.take);
  const unsaved=()=>rows.some(edited);
@@ -88,6 +97,92 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  const versionCode=()=>state.version||localVersion(scopeForm.experienceVersion).code;
  const versionName=()=>state.version||'版本待确认';
  const sourceTitle=()=>record.mrs.length?(record.manual?'修复 MR + 正确方案':'修复 MR'):'正确方案 · 人工提供';
+ const wheel='<span class="rv-wheel" aria-hidden="true"></span>';
+ let handle,poll,waitingForNotes=false;
+ function progress(){
+  const {body,start}=session.running;
+  screen('working');
+  const {urls,manual,rootCause,seq}=body;
+  const p=state.plans.find(row=>row.seq===seq);
+  get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||state.branch||'未指定分支');
+  const field=(label,value)=>value?'<div class="mini">'+label+'</div><p class="usertext">'+safe(value)+'</p>':'';
+  get('content').innerHTML=`<section class="panel">
+   <div class="rv-state">
+    ${wheel}
+    <div><div class="row"><h2 role="status">正在生成复盘</h2><span class="rv-time" id="elapsed"></span></div>
+     <p class="rv-caption">${waitingForNotes?'复盘完成后即可确认或补充经验。':''}返回问题单后复盘会继续。完成后，点击「查看复盘」即可打开结果。</p></div>
+    <div class="actions">${button('source','返回材料','left')}</div>
+   </div>
+   <div class="compare rv-inputs">
+    <article><h3>${icon('spark')}原分析</h3>
+     ${p?'<div class="mini">任务 #'+safe(p.seq)+' · V'+safe(p.revision)+'</div>'+field('原因判断',p.cause)+field('建议方案',p.solution):'<p>未选择原方案，将根据实际修复材料提炼经验。</p>'}
+    </article>
+    <article><h3>${icon('document')}本次提交的材料</h3>
+     ${urls.length?'<div class="mini">修复 MR</div>'+urls.map(url=>{const [,repo,no]=sourcePattern.exec(url);return '<span class="tag">'+safe(repo)+' !'+safe(no)+'</span>';}).join(''):''}
+     ${field('问题根因',rootCause)}${field('正确方案',manual)}
+    </article>
+   </div>
+  </section>`;
+  const elapsed=get('elapsed');
+  const update=()=>{elapsed.textContent='已用 '+Math.max(0,Math.floor((Date.now()-start)/1000))+' 秒';};
+  update();handle=win.setInterval(update,1000);
+ }
+ function sourceStatus(){
+  const note=get('rvNote'),action=get('rvAction');
+  if(session.running){
+   note.innerHTML=`<div class="rv-note" role="status">${wheel}<span>复盘中，修改材料不影响本次复盘。</span>${button('progress','查看进度','next','link')}</div>`;
+   action.innerHTML=button('close','返回问题单','','btn primary');
+  }else if(session.error){
+   note.innerHTML='<div class="rv-note rv-error" role="alert">复盘失败，材料已保留。'+safe(session.error)+'</div>';
+   action.innerHTML=(record?button('report','查看上次复盘','','quiet'):'')+button('generate','重新复盘','again','btn primary');
+  }else if(record){
+   note.innerHTML=`<div class="rv-note" role="status">${icon('check')}<span>复盘已完成，结果基于上次提交的材料。</span>${button('report','查看复盘','next','link')}</div>`;
+   action.innerHTML=button('report','查看复盘','','quiet')+button('generate','重新复盘','again','btn primary');
+  }else{
+   note.replaceChildren();
+   action.innerHTML=button('manual','直接填写经验','','quiet')+button('generate','开始复盘','spark','btn primary');
+  }
+ }
+ function showResult(data){
+  if(!dialog.open||!dialog.isConnected)return;
+  if(data){
+   task=waitingForNotes&&seq!==undefined?seq:data.record.plan?.seq??'';
+   adopt(data);
+   if(session.form)sourceForm=session.form;
+  }
+  // Completion may update the banner, but never replace fields being edited.
+  if(mode==='source')sourceStatus();
+  else if(!data)source();
+  else if(waitingForNotes)finalStep();
+  else report();
+  waitingForNotes=false;
+ }
+ async function startReview(body){
+  if(session.running)return;
+  const submitted={...sourceForm};
+  session.running={body,start:Date.now(),base:state};
+  session.form=sourceForm;
+  session.error='';
+  session.receive=showResult;
+  jobs.set(ticket.id,session);
+  progress();onStatus?.('working');
+  let data;
+  try{
+   const result=await send('','POST',body);
+   if(!result.record||result.record.revision===body.revision)throw Error('没有收到新的复盘结果，请重新打开核对。');
+   data=result;
+  }catch(e){session.error=e.message||'生成失败，请检查修复材料。';}
+  if(jobs.get(ticket.id)!==session)return;
+  session.running=null;
+  if(data&&Object.keys(submitted).every(key=>submitted[key]===session.form[key])){
+   session.form=null;
+   jobs.delete(ticket.id);
+  }
+  onStatus?.(data?'done':'failed');
+  const receive=session.receive;
+  session.receive=null;
+  receive?.(data);
+ }
  function tell(message,temporary=true){
   clearTimeout(timer);
   const toast=get('toast');
@@ -95,13 +190,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(temporary&&message)timer=setTimeout(()=>{toast.hidden=true},2700);
  }
  function screen(name){
-  mode=name;dialog.scrollTop=0;
+  win.clearInterval(handle);mode=name;dialog.scrollTop=0;
   get('trail').textContent=['finish','complete'].includes(mode)?'经验确认':'AI 复盘';
   get('notice').replaceChildren();
   get('meta').innerHTML=`<span>${icon('ticket')}${safe(ticket.id)}</span><span>${safe(moduleName())} · ${safe(versionName())}</span>
    <span id="retroBranch">${icon('branch')}${safe(record?.branch||state.plans.find(p=>p.seq===task)?.branch||state.branch||'未指定分支')}</span>`+
    (mode==='report'?`<span>${icon(record.mrs.length?'merge':'document')}${sourceTitle()}</span>`:'');
-  get('sourceBtn').innerHTML=mode==='report'?button('source','修改复盘材料','link'):'';
+  get('navBack').innerHTML=mode==='finish'?button('previous',record?'返回复盘':'返回材料','left'):
+   mode==='complete'?button('again','返回核对','left'):mode==='report'?button('source','返回材料','left'):'';
   tell('');
  }
  function confirmation(message,accept,fn){
@@ -116,29 +212,42 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  }
  function leave(library=false){
   const go=()=>{
-   dialog.close();
+   if(!library&&sourceChanged()&&!session.running&&mode!=='complete'&&
+      !sensitive(sourceForm.rootCause+sourceForm.solution)&&sourceForm.links.length<=10244){
+    session.form=sourceForm;
+    jobs.set(ticket.id,session);
+   }
+   if(session.receive===showResult)session.receive=null;
+   if(saved?.receive===load)saved.receive=null;
+   win.clearInterval(handle);win.clearTimeout(poll);
+   dialog.close();dialog.remove();
    if(library){
     if(state.approval)onLibrary?.(ticket.id);else onLibrary?.();
    }
   };
-  if(mode!=='complete'&&(customStarted()||scopeChanged()||library&&selected().length||selectionChanged()||unsaved()||sourceChanged())){
-   return confirmation(library?'本次尚未确认的内容不会录入。离开将放弃这些修改。':'关闭将放弃未保存的修改。',
+  if(mode!=='complete'&&(customStarted()||scopeChanged()||selectionChanged()||unsaved()||
+     library&&(selected().length||sourceChanged()))){
+   return confirmation(library?'本次尚未确认的内容不会录入。离开将放弃这些修改。':'返回将放弃尚未保存的经验修改。',
     library?'离开并查看':'放弃修改',go);
   }
   go();
+ }
+ async function send(path,method,body){
+  const options={method};
+  if(body){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(body);}
+  const response=await win.fetch(api+path,options);
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||!data)throw Error(data?.message||'无法读取复盘结果，请重新加载。');
+  return data;
  }
  async function request(path,method,body,message){
   if(busy)return;
   busy=true;
   get('content').disabled=true;control('close').disabled=method!=='GET';
-  get('sourceBtn').inert=true;get('notice').replaceChildren();
+  get('navBack').inert=true;get('notice').replaceChildren();
   tell(message,false);
   try{
-   const options={method};
-   if(body){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(body);}
-   const response=await win.fetch(api+path,options);
-   const data=await response.json().catch(()=>null);
-   if(!response.ok||!data)throw Error(data?.message||'无法读取复盘结果，请重新加载。');
+   const data=await send(path,method,body);
    if(dialog.open&&dialog.isConnected)return data;
   }catch(e){
    const node=get('finishError')||get('error')||get('notice');
@@ -147,30 +256,57 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    if(!state)get('content').innerHTML=button('load','重新加载');
   }finally{
    tell('');busy=false;
-   get('content').disabled=false;control('close').disabled=false;get('sourceBtn').inert=false;
+   get('content').disabled=false;control('close').disabled=false;get('navBack').inert=false;
   }
  }
  function adopt(data){
   state=data;
   // A ticket has one current draft. Do not preselect another run's findings.
   record=(data.record?.plan?.seq??'')===task?data.record:null;
-  rows=(record?.findings||[]).map(f=>({...f,pending:f.kind==='保留待核实项',text:f.draft,editing:false}));
+  // Legacy pending rows have no original text to recover. Hide exact repeats
+  // without renumbering persisted selection or approval indexes.
+  const seen=new Set();
+  rows=(record?.findings||[]).map(f=>{
+   const pending=f.kind==='保留待核实项';
+   const key=pending&&!f.pendingReason?JSON.stringify(f,Object.keys(f).sort()):'';
+   const duplicate=!!key&&seen.has(key);
+   if(key)seen.add(key);
+   return {...f,pending,duplicate,text:f.draft,editing:false};
+  });
   const plan=data.plans.find(p=>p.seq===task);
   initial={links:record?.mrs.map(m=>m.url).join('\n')||'',rootCause:record?.rootCause||'',solution:record?.manual||'',plan:plan?.seq||''};
-  sourceForm={...initial};index=0;proof=false;
+  sourceForm={...initial};index=Math.max(0,rows.findIndex(f=>!f.pending));proof=false;
  }
  async function load(){
-  const data=await request(seq===undefined?'':'?seq='+encodeURIComponent(seq),'GET',null,'正在读取复盘…');
-  if(!data)return;
-  if(data.busy){
-   get('content').innerHTML=`<p class="empty">本单正在复盘，请稍后刷新。 ${button('load','刷新')}</p>`;
+  win.clearTimeout(poll);
+  // A task-level confirmation must never adopt a different run's materials
+  // or approve its suggestions, even if the other run fails.
+  if(saved?.running&&!sameTask){
+   get('content').innerHTML=`<div class="panel rv-state" role="status">${wheel}同一问题单的另一项复盘正在进行，完成后会打开当前任务的经验确认。可以先返回问题单。</div>`;
+   saved.receive=load;
    return;
   }
-  task=seq??(data.record?data.record.plan?.seq??'':lastStep?'':data.plans[0]?.seq??'');
+  const running=session.running;
+  const data=running?.base||await request(seq===undefined?'':'?seq='+encodeURIComponent(seq),'GET',null,'正在读取复盘…');
+  if(!data)return;
+  if(data.busy){
+   // Another tab may be generating, replaying or confirming. Only poll GET.
+   get('content').innerHTML=`<p class="empty" role="status">本单正在处理，完成后自动更新。可以先返回问题单。 ${button('load','刷新')}</p>`;
+   poll=win.setTimeout(()=>{if(dialog.open)void load();},3000);
+   return;
+  }
+  task=running?.body.seq??seq??(data.record?data.record.plan?.seq??'':lastStep?'':data.plans[0]?.seq??'');
   adopt(data);
   scopeForm.experienceModule=data.savedScope?.module||'';
   scopeForm.experienceVersion=data.savedScope?.version||'';
-  if(lastStep)finalStep();else if(record)report();else source();
+  if(session.form)sourceForm=session.form;
+  if(running){
+   session.receive=showResult;
+   waitingForNotes=lastStep;
+   progress();return;
+  }
+  onStatus?.(saved?.error?'failed':data.record?'done':'idle');
+  if(lastStep)finalStep();else if(record&&!session.error)report();else source();
  }
  function showPlan(){
   const p=state.plans.find(p=>p.seq===get('plan').value);
@@ -180,7 +316,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  }
  function source(){
   screen('source');
-  get('content').innerHTML=`<section class="panel setup">
+  get('content').innerHTML=`<div id="rvNote"></div><section class="panel setup">
    <div class="form">
     <div class="before">
      <h2>${icon('spark')}AI 原分析</h2>
@@ -205,12 +341,12 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
     </div>
    </div>
    <div class="between sourceFoot"><p class="tip">只读核对修复材料。生成草稿不会向知识中心录入经验。</p>
-    <div class="actions">${record?button('report','返回复盘','','quiet'):button('manual','直接填写经验','','quiet')}${button('generate','开始复盘','spark','btn primary')}</div>
+    <div id="rvAction" class="actions"></div>
    </div>
   </section>
   <div class="outputs"><span>${icon('document')}对比原分析与实际修复</span>${icon('arrow')}<span>${icon('book')}提炼知识与排查规则</span>${icon('arrow')}<span>${icon('again')}隐藏答案重新验证</span></div>`;
   for(const field of Object.keys(sourceForm))get(field).value=sourceForm[field];
-  showPlan();parse();
+  sourceStatus();showPlan();parse();
  }
  function parse(){
   get('causeLength').textContent=get('rootCause').value.length+' / 6000';
@@ -232,18 +368,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(!urls.length&&!manual||manual&&(manual.length<2||manual.length>6000)){
    get('error').textContent=manual?'正确方案请填写 2 至 6000 字。':'请提供修复 MR 或正确方案。';get('solution').focus();return;
   }
-  const next=async()=>{
-   const data=await request('','POST',{urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null},'正在核对修复材料并生成复盘…');
-   if(!data)return;
-   task=plan;adopt(data);report();
-  };
+  const next=()=>startReview({urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null});
   if(state.record)return confirmation('重新生成会替换本单现有草稿、撤回选中的建议，并清空验证结果。已录入的经验保持不变。','重新生成',next);
   return next();
  }
 
  function report(){
   screen('report');
-  const first=rows[0],{plan,mrs}=record;
+  const first=available()[0]||rows[0],{plan,mrs}=record;
   const title=mrs.length?'修复 MR':'开发者提供的正确方案';
   const labels=new Map([['merged','已合入'],['opened','未合入'],['closed','已关闭（未合入）'],['locked','已锁定'],['unknown','状态未知']]);
   const links=mrs.map(m=>{
@@ -256,7 +388,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   get('content').innerHTML=`<section class="panel">
    ${state.stale?'<div class="warning">原资料已变更，请修改复盘材料并重新生成。本次仍可手动补充经验。</div>':''}
    <div class="focus"><span class="spark">${icon('spark')}</span><div>
-    <h2>${safe(first.headline)}</h2><p>${safe(first.why)}</p>
+    <h2>${first.pending?'待核实 · ':''}${safe(first.headline)}</h2><p>${safe(first.pending?first.pendingReason||first.why:first.draft)}</p>
    </div></div>
    <div class="compare">
     <article><div class="between"><h3>${icon('document')}原分析</h3><span class="ref">${plan?'#'+safe(plan.seq)+' · V'+safe(plan.revision):'未提供'}</span></div><p class="usertext">${safe(summary(plan))}</p></article>
@@ -280,10 +412,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   const total=available().length,n=selected().length;
   get('progress').innerHTML=`<span class="track">${Array.from({length:total},(_,i)=>`<i class="${i<n?'yes':''}"></i>`).join('')}</span>已选 ${n} / ${total}`;
   get('queue').innerHTML=rows.map((f,i)=>{
+   if(f.duplicate)return '';
    const glyph=kindIcon[f.kind]||'help';
+   const similar=rows.filter(row=>!row.duplicate&&row.headline===f.headline);
+   const source=/^M[1-9]\d*/.exec(f.evidence)?.[0];
+   const suffix=similar.length>1?' · '+(source?source+' · ':'')+(similar.indexOf(f)+1)+'/'+similar.length:'';
    return `<button class="item" type="button" data-idx="${i}" aria-pressed="${i===index}">
     <span class="square ${glyph}">${icon(glyph)}</span>
-    <span><strong>${safe(f.headline)}</strong><small>${safe(f.kind)} · <em class="${edited(f)?'warn':f.take?'on':''}">${state.stale?'已失效':edited(f)?'未保存':f.take?'已选':f.pending?'仅草稿':'待确认'}</em></small></span>
+    <span><strong>${safe(f.headline)}</strong><small>${safe(f.kind)}${suffix} · <em class="${edited(f)?'warn':f.take?'on':''}">${state.stale?'已失效':edited(f)?'未保存':f.take?'已选':f.pending?'仅草稿':'待确认'}</em></small></span>
     <span class="next">${icon('next')}</span>
    </button>`;
   }).join('');
@@ -297,8 +433,10 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   const label=record.mrs.length?f.evidence.split(' · “')[0]:'人工提供的正确方案';
   get('detail').innerHTML=`<div class="between title"><h3>${editing?'编辑建议':safe(f.headline)}</h3>
    <div class="actions">${!editing&&!state.stale?button('edit','编辑','edit','quiet','aria-label="编辑建议" title="编辑建议"'):''}${button('copy','复制','copy','quiet','aria-label="复制建议" title="复制建议"')}</div></div>
+   ${f.pending?`<div class="rv-pending">${safe(f.originalKind||'AI 建议')} · 待核实　${safe(f.pendingReason||'暂不能用于验证或录入。')}</div>`:''}
    ${text}
    <div class="info"><b>建议依据</b><span>${safe(f.why)}</span></div>
+   ${f.contextNote?`<div class="info"><b>资料范围</b><span>${safe(f.contextNote)}</span></div>`:''}
    <div class="info"><b>适用条件</b><span>${safe(f.scope)}</span></div>
    <div class="info"><b>如何验证</b><span>${safe(f.test)}</span></div>
    <div class="info"><b>${record.mrs.length?'修复证据':'资料来源'}</b>${button('proof',safe(label),proof?'up':'down','link','aria-expanded="'+proof+'"')}</div>
@@ -365,7 +503,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  function finalStep(){
   if(unsaved()){tell('请先保存或取消建议正文的修改。');return;}
   screen('finish');
-  const choices=available(),direct=!choices.length,pending=rows.length-choices.length;
+  const choices=available(),direct=!choices.length,pending=visible().length-choices.length;
   const needsScope=!knownModule()||!state.version;
   const ticketTitle=ticket.title?.trim()||'';
   const manualScope=`<div class="manualScope">
@@ -424,7 +562,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
     <span class="tip" id="selection" aria-live="polite"></span>
     <div class="actions">${button('skip','暂不录入','','quiet')}${button('finish','确认录入','check','btn primary')}</div>
    </div>
-  </section><p class="hint">经验默认仅限指定模块和问题单版本。每条经验可分别选择全部业务或全部版本，不改变原问题单。暂不录入后仍可从解决记录进入。</p>`;
+  </section><p class="hint">经验默认仅限指定模块和问题单版本。每条经验可分别选择全部业务或全部版本，不改变原问题单。暂不录入后仍可从问题单的复盘入口进入。</p>`;
   for(const key of Object.keys(manual))get(key).value=manual[key];
   if(direct||needsScope){
    get('experienceModule').value=knownModule()||scopeForm.experienceModule;
@@ -558,6 +696,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(key==='close')return leave();
   if(busy)return;
   if(key==='load')return load();
+  if(key==='progress')return progress();
   if(el.dataset.idx!==undefined){
    index=Number(el.dataset.idx);proof=false;render();
    dialog.querySelector('[data-idx="'+index+'"]').focus({preventScroll:true});
@@ -579,16 +718,13 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(key==='skip')return complete(true);
   if(key==='library')return leave(true);
   if(key==='source')return source();
-  if(key==='report'){
-   if(sourceChanged())return confirmation('放弃本次修改的复盘材料？','放弃修改',()=>{sourceForm={...initial};report();});
-   return report();
-  }
+  if(key==='report')return report();
   if(key==='generate')return generate();
   if(key==='evidence'){
    const panel=get('evidence');panel.hidden=!panel.hidden;
    el.setAttribute('aria-expanded',String(!panel.hidden));
    el.innerHTML=icon(panel.hidden?'code':'up')+(panel.hidden?'查看依据':'收起依据');
-   panel.innerHTML=rows.map(f=>`<div class="note"><div class="ref">${safe(f.headline)}</div><span class="code usertext">${safe(f.evidence)}</span></div>`).join('');
+   panel.innerHTML=visible().map(f=>`<div class="note"><div class="ref">${safe(f.headline)}</div><span class="code usertext">${safe(f.evidence)}</span></div>`).join('');
   }
   if(key==='proof'){proof=!proof;detail();}
   if(key==='edit'){f.editing=true;detail();get('draft').focus();}
@@ -602,13 +738,20 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   }
   if(key==='next'){
    const next=rows.map((_,i)=>(index+i+1)%rows.length).find(i=>!rows[i].take&&!rows[i].pending);
-   index=next??(index+1)%rows.length;proof=false;render();
+   index=next??rows.findIndex(f=>!f.pending);proof=false;render();
   }
   if(key==='replay')verify();
   if(key==='run')return run();
   if(key==='clear')get('replay').hidden=true;
  });
- dialog.oncancel=e=>{e.preventDefault();if(!control('close').disabled)leave();};
+ dialog.oncancel=e=>{
+  e.preventDefault();
+  if(control('close').disabled)return;
+  if(mode==='finish')return record?report():source();
+  if(mode==='working'||mode==='report')return source();
+  if(mode==='complete')return finalStep();
+  leave();
+ };
  dialog.onclose=()=>{clearTimeout(timer);dialog.remove();};
  dialog.showModal();dialog.querySelector('.frame').focus({preventScroll:true});
  return load();

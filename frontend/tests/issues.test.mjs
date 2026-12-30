@@ -30,6 +30,7 @@ async function page(t,configured,job,renew,onSync){
  const w=dom.window,d=w.document;
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
+ w.openRetrospective=()=>assert.fail('未请求打开复盘');
  w.fetch=async(url,options)=>{
   const errors=[];
   if(url==='/api/issues/fetch'){
@@ -54,6 +55,7 @@ async function page(t,configured,job,renew,onSync){
    '/api/issues/settings':options.method==='PUT'?{modules:['探测'],terms:2}:cfg,
    '/api/knowledge':{folders:[],documents:[{id:'a',status:'ready',name:'业务.md'},{id:'b',status:'disabled',name:'禁用.md'}]},
    '/api/issues/DTS2026121500011':{id:ticket.id},
+   '/api/issues/remove':url==='/api/issues/remove'?JSON.parse(options.body):undefined,
    '/api/issues/fetch':{items:[ticket],errors}
   };
   return {ok:true,json:async()=>structuredClone(data[url])};
@@ -472,7 +474,9 @@ test('侧栏一次展开一组，草稿试识别只发送预览请求，保存�
 });
 
 test('首列保留 DTS 外链，标题单列，删除需确认，重新推断保留手动修正',async t=>{
- const {d,click,writes}=await page(t,true);
+ const {w,d,click,writes}=await page(t,true);
+ const forgotten=[];
+ w.openRetrospective.forget=id=>forgotten.push(id);
  click('fetch');d.querySelector('#ixids').value='DTS2026121500011';click('go');await pause();
  const cells=d.querySelector('#ixrows tr').cells,link=cells[0].querySelector('.iv-code a.ixticket');
  assert.equal(link.textContent,'DTS2026121500011');
@@ -489,6 +493,7 @@ test('首列保留 DTS 外链，标题单列，删除需确认，重新推断保
  click('remove');click('delete');await pause();
  assert.equal(writes.length,3);
  assert.equal(writes[2][0],'/api/issues/DTS2026121500011');
+ assert.deepEqual(forgotten,['DTS2026121500011']);
  for(const [scope,count] of [['mine',7],['closed',8],['ignored',7]]){
   click(scope);
   assert.equal(d.querySelector('#ixrows td').colSpan,count);
@@ -1035,6 +1040,8 @@ test('已处理批删遇到并发状态变化时显示错误，保留选择且�
 
 test('刷新保留勾选和筛选，批量删除须确认且只处理可见项',async t=>{
  const {d,w,click,ticket,writes,syncs}=await page(t,true);
+ const forgotten=[];
+ w.openRetrospective.forget=id=>forgotten.push(id);
  const other={...ticket,id:'DTS88888',title:'另一张单'};
  const fetch=w.fetch;
  w.fetch=async(url,options)=>url==='/api/issues'?{ok:true,json:async()=>inbox([other,ticket])}:fetch(url,options);
@@ -1052,6 +1059,7 @@ test('刷新保留勾选和筛选，批量删除须确认且只处理可见项',
  click('discard');click('close');assert.equal(writes.length,0);
  click('discard');click('drop');await pause();
  assert.deepEqual(writes[0],['/api/issues/remove',{ids:[ticket.id]}]);
+ assert.deepEqual(forgotten,[ticket.id]);
 });
 
 test('多选跳过后台任务，重新抓取按20单分组，批量推断锁定确认名单',async t=>{
@@ -1163,7 +1171,8 @@ test('经验确认按解决任务隔离，跳过后可补录，删除后回到�
  assert.equal(row().querySelector('.ixops a').href,run.url);
  row().querySelector('.ir-title').click();await pause();
  assert.equal(view().querySelector('.iq-track li:last-child b').getAttribute('aria-label'),'经验已跳过');
- view().querySelector('[data-ix=finishExperience]').click();
+ view().querySelector('[data-ix=finishExperience][data-seq]').click();
+ assert.equal(opens.at(-1)[1].seq,run.seq);
  items=[{id,seq:run.seq,decision:'confirmed'}];
  opens.pop()[1].onFinish({decision:items[0]});await pause();
  assert.match(view().textContent,/经验已确认/);
@@ -1176,15 +1185,48 @@ test('经验确认按解决任务隔离，跳过后可补录，删除后回到�
  assert.equal(writes.length,0);
 });
 
-test('解决记录支持单据级复盘和手动录入，不要求先创建 MR',async t=>{
+test('详情顶部直接复盘和确认或补充经验，解决记录中不再重复，切换标签保留状态且不要求 MR',async t=>{
  const {w,d,ticket,assigned,click,writes}=await page(t,false);
  const calls=[];
- w.openRetrospective=(item,options)=>calls.push([item.id,options.lastStep,options.seq]);
- assigned.push(ticket);click('refresh');await pause();
- d.querySelector('.iv-ticket-title').click();
- d.querySelector('.iv-tabs [data-ix=records]').click();
- click('retrospective');click('finishExperience');
+ let phase;
+ w.openRetrospective=(item,options)=>{
+  calls.push([item.id,options.lastStep,options.seq]);
+  phase=options.onStatus;
+ };
+ assigned.push(ticket,{...ticket,id:'DTS88888'});click('refresh');await pause();
+ const row=d.querySelector('[data-row="'+ticket.id+'"]'),drawer=d.querySelector('#ixdialog');
+ row.querySelector('.iv-ticket-title').click();
+ assert.equal(row.querySelector('.rv-badge').hidden,true);
+ drawer.querySelector('.rv-open').click();
+ phase('working');
+ assert.equal(row.querySelector('.rv-badge').textContent,'复盘中');
+ assert.equal(row.querySelector('.rv-badge').hidden,false);
+ assert.equal(d.querySelector('[data-row="DTS88888"] .rv-badge').hidden,true);
+ switchIssueTab(d,'records');
+ assert.equal(drawer.querySelector('.rv-open').textContent,'复盘中');
+ assert.equal(drawer.querySelector('.iq-ticket-info > .ixline [data-ix=retrospective]:not([role])'),null);
+ const pane=drawer.querySelector('.iq-ticket');
+ pane.scrollTop=66;
+ const notes=drawer.querySelector('.rv-notes');
+ notes.focus();
+ phase('done');
+ assert.equal(pane.scrollTop,66);
+ assert.equal(d.activeElement,notes);
+ assert.equal(drawer.querySelector('.rv-open').textContent,'查看复盘');
+ assert.equal(drawer.querySelector('.iv-menu [data-ix=retrospective]').textContent,'查看复盘');
+ assert.equal(row.querySelector('.rv-badge').textContent,'查看复盘');
+ notes.click();
  assert.deepEqual(calls,[[ticket.id,false,undefined],[ticket.id,true,undefined]]);
+ assert.equal(drawer.querySelector('[data-ticket-view]').dataset.ticketView,'records');
+ phase('failed');
+ assert.equal(row.querySelector('.rv-badge').textContent,'复盘失败');
+ drawer.querySelector('[data-ix=close]').click();await pause();
+ row.querySelector('.rv-badge').click();
+ assert.equal(drawer.open,true);
+ assert.equal(drawer.querySelector('[data-ticket-view]').dataset.id,ticket.id);
+ assert.deepEqual(calls[2],[ticket.id,false,undefined]);
+ phase('idle');
+ assert.equal(row.querySelector('.rv-badge').hidden,true);
  assert.equal(writes.length,0);
 });
 
@@ -2689,7 +2731,8 @@ test('处理问题可往返其余三个标签，轮询和切换保留单仓、�
  d.querySelector('[data-row="'+ticket.id+'"] .iv-ticket-title').click();
  const drawer=d.querySelector('#ixdialog[open]'),tab=key=>switchIssueTab(d,key);
  tab('work');
- assert.deepEqual([...drawer.querySelectorAll('.iv-tabs button')].map(b=>b.textContent),['问题详情','识别结果','解决记录','处理问题']);
+ assert.deepEqual([...drawer.querySelectorAll('.iv-tabs [aria-pressed]')].map(b=>b.textContent),['问题详情','识别结果','解决记录','处理问题']);
+ assert.deepEqual([...drawer.querySelectorAll('.rv-group button')].map(b=>b.textContent),['AI 复盘','确认或补充经验']);
  drawer.querySelector('[data-fx=single-repo]').click();
  input(w,drawer.querySelector('[name=repo]'),'ProbeWebsite');
  input(w,drawer.querySelector('[name=branch]'),'release/27A');

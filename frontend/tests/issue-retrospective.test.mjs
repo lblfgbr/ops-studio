@@ -66,10 +66,12 @@ test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方�
  input('#links',' '+url+'3\n'+url+'5 ');
  const pending=Promise.withResolvers();
  mock.hold=pending.promise;
- await click('generate');await click('generate');
+ const start=action('generate');
+ await click('generate');start.click();await tick();
  assert.equal(calls.length,2);
  assert.deepEqual(calls[1],{method:'POST',path:api,body:{urls:[url+'3',url+'5'],manual:'',seq:'',revision:null}});
- assert.equal(action('close').disabled,true);
+ assert.equal(action('close').disabled,false);
+ assert.ok($('.rv-state'));assert.equal(action('generate'),null);
  data.record=response().record;
  delete data.record.plan;
  pending.resolve();await tick();
@@ -83,14 +85,14 @@ test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方�
  assert.equal(host.querySelector('#ixdialog').open,true);
 });
 
-test('问题根因位于正确方案上方，单独修改也提示放弃，不能替代修复材料或提交敏感信息',async t=>{
- const {w,$,input,click,calls,action}=await fixture(t,response({record:null}));
+test('问题根因位于正确方案上方，暂时返回保留输入，不能替代修复材料或提交敏感信息',async t=>{
+ const {w,$,input,click,calls,action,host}=await fixture(t,response({record:null}));
  assert.deepEqual([...$('.after').querySelectorAll('textarea')].map(el=>el.id),['links','rootCause','solution']);
  assert.match($('label[for=rootCause]').textContent,/问题根因.*选填/);
  assert.equal($('#rootCause').maxLength,6000);
  input('#rootCause','时区不一致');
  assert.equal($('#causeLength').textContent,'5 / 6000');
- await click('close');assert.ok(action('yes'));await click('no');
+ await click('close');assert.equal($('#rootCause'),null);await openRetrospective(ticket,{host});
  assert.equal($('#rootCause').value,'时区不一致');
  await click('generate');
  assert.match($('#error').textContent,/修复 MR 或正确方案/);
@@ -100,7 +102,7 @@ test('问题根因位于正确方案上方，单独修改也提示放弃，不�
   assert.match($('#error').textContent,/问题根因/);
   assert.equal(w.document.activeElement.id,'rootCause');
  }
- assert.equal(calls.length,1);
+ assert.equal(calls.length,2);assert.ok(calls.every(c=>c.method==='GET'));
 });
 
 test('人工问题根因和正确方案分别提交、转义与回填，失败保留输入，清空后重新生成不沿用旧根因',async t=>{
@@ -108,7 +110,7 @@ test('人工问题根因和正确方案分别提交、转义与回填，失败�
  const rootCause='平台时间未转换\n<img src=x>',manual='统一时间基准后重新匹配';
  input('#rootCause',rootCause);input('#solution',manual);
  mock.error='生成失败';await click('generate');
- assert.equal($('#error').textContent,mock.error);
+ assert.ok($('.rv-error').textContent.includes(mock.error));
  assert.equal($('#rootCause').value,rootCause);
  assert.equal($('#solution').value,manual);
  assert.deepEqual(calls[1].body,{seq:plan.seq,revision:null,urls:[],rootCause,manual});
@@ -120,7 +122,7 @@ test('人工问题根因和正确方案分别提交、转义与回填，失败�
  assert.equal($('#rootCause').value,rootCause);
  assert.equal($('#solution').value,manual);
  input('#rootCause','   ');
- delete data.record.rootCause;
+ delete data.record.rootCause;data.record.revision='r2';
  await click('generate');await click('yes');
  assert.deepEqual(calls[3].body,{seq:plan.seq,revision:'r1',urls:[],manual});
  assert.ok(!$('.compare').textContent.includes(rootCause));
@@ -176,11 +178,11 @@ test('预选指定任务，接受单独文字或两份材料，重新生成前�
  await click('source');input('#links',url+5);input('#plan',plan.seq);
  mock.error='<img src=x> 服务不可用';
  await click('generate');await click('yes');
- assert.equal($('#error').textContent,mock.error);
+ assert.ok($('.rv-error').textContent.includes(mock.error));
  assert.equal($('#solution').value,manual);
  assert.deepEqual(calls[2].body,{seq:plan.seq,revision:'r2',urls:[url+5],manual});
  assert.equal($('img'),null);
- await click('report');await click('yes');await click('final');
+ await click('report');await click('final');
  assert.match($('.warning').textContent,/已有 2 条/);
 });
 
@@ -540,4 +542,114 @@ test('首读失败或尚未返回时可以直接关闭，迟到响应不会重�
  pending.resolve({ok:true,json:async()=>response()});
  await load;
  assert.equal(host.querySelector('dialog'),null);
+});
+
+test('后台复盘可以逐级返回，同单重入只发一次，结果不覆盖编辑中的材料',async t=>{
+ const statuses=[],onStatus=status=>statuses.push(status);
+ const {w,host,$,input,click,mock,calls,data}=await fixture(t,response({record:null}),{onStatus});
+ const pending=Promise.withResolvers();mock.hold=pending.promise;
+ input('#solution','首次提交的材料');await click('generate');
+ assert.equal($('#content').disabled,false);
+ await click('source');input('#solution','返回后编辑的材料');await click('progress');
+ assert.match($('.rv-state').textContent,/正在生成/);
+ assert.match($('.rv-inputs').textContent,/首次提交/);
+ assert.doesNotMatch($('.rv-inputs').textContent,/返回后编辑/);
+ await click('close');
+ assert.equal($('#content'),null);assert.equal(host.querySelector('#ixdialog').open,true);
+ await openRetrospective(ticket,{host,onStatus});
+ assert.match($('.rv-state').textContent,/正在生成/);
+ assert.deepEqual(calls.map(c=>c.method),['GET','POST']);
+ host.querySelector('#iq-retrospective').dispatchEvent(new w.Event('cancel',{cancelable:true}));
+ const editing=$('#solution');assert.equal(editing.value,'返回后编辑的材料');
+ editing.focus();
+ data.record={...response().record,manual:'首次提交的材料',mrs:[]};
+ pending.resolve();await tick();
+ assert.equal(w.document.activeElement,editing);assert.equal($('#solution').value,'返回后编辑的材料');
+ assert.equal(statuses.at(-1),'done');assert.match($('#rvNote').textContent,/复盘已完成/);
+ await click('report');assert.ok($('#queue'));await click('final');await click('previous');
+ await click('source');assert.equal($('#solution').value,'返回后编辑的材料');
+ assert.equal(calls.length,2);
+});
+
+test('离开后失败仅保留本单输入，支持手工重试，删除后不保留旧材料',async t=>{
+ const statuses=[],onStatus=phase=>statuses.push(phase);
+ const {host,$,input,click,mock,calls,data}=await fixture(t,response({record:null}),{onStatus});
+ const pending=Promise.withResolvers();mock.hold=pending.promise;
+ input('#solution','按批次匹配');await click('generate');await click('close');
+ mock.error='读取失败 <img src=x>';pending.resolve();await tick();
+ assert.equal($('#content'),null);assert.equal(statuses.at(-1),'failed');
+ mock.error='';mock.hold=null;
+ await openRetrospective({...ticket,id:'LOCAL000002'},{host});assert.equal($('#solution').value,'');await click('close');
+ await openRetrospective(ticket,{host,onStatus});
+ assert.match($('.rv-error').textContent,/读取失败/);assert.equal($('img'),null);
+ assert.equal($('#solution').value,'按批次匹配');
+ data.record={...response().record,manual:'按批次匹配',mrs:[]};await click('generate');
+ assert.ok($('#queue'));assert.equal(calls.filter(c=>c.method==='POST').length,2);
+ await click('source');input('#solution','未提交的材料');await click('close');
+ openRetrospective.forget(ticket.id,host.ownerDocument);
+ await openRetrospective(ticket,{host});await click('source');assert.equal($('#solution').value,'按批次匹配');
+});
+
+test('从确认入口重入时等本次生成完成，其他任务不能选入本次的建议',async t=>{
+ const {host,$,input,click,mock,calls,data}=await fixture(t,response({record:null}));
+ const pending=Promise.withResolvers();mock.hold=pending.promise;
+ input('#solution','按本轮任务匹配');await click('generate');await click('close');
+ await openRetrospective(ticket,{host,seq:old.seq,lastStep:true});
+ assert.ok($('.rv-state'));assert.equal($('[data-choose]'),null);
+ data.record=response().record;pending.resolve();await tick();
+ assert.ok($('#method'));assert.equal($('[data-choose]'),null);
+ assert.equal(calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('已存的旧待核实项仅折叠完全相同的记录，证据不同保留，选择仍按原始下标',async t=>{
+ const data=response(),hold=data.record.findings[1];
+ data.record.findings=[hold,{...hold},{...hold,evidence:'另一条证据'},finding];
+ const {card,$,click,calls}=await fixture(t,data);
+ assert.equal($('#queue').querySelectorAll('.item').length,3);
+ assert.equal($('[data-idx="1"]'),null);
+ assert.match($('[data-idx="0"] small').textContent,/1\/3/);
+ assert.match($('[data-idx="2"] small').textContent,/2\/3/);
+ card(2);await click('proof');assert.match($('#detail .note').textContent,/另一条证据/);
+ card(3);await click('accept');
+ assert.deepEqual(calls[1].body.items.map(i=>i.take),[false,false,false,true]);
+});
+
+test('待核实显示原文和单独的核实原因，优先概括可收录的建议',async t=>{
+ const data=response();
+ data.record.findings=[{...finding,kind:'保留待核实项',originalKind:'补充知识',pendingReason:'请核对 <img src=x>',
+  headline:'需要验证的假设',why:'推断的依据',draft:'逐一比对各个响应分支'},{...finding,contextNote:'只有修复证据'}];
+ const {$,action,card,click}=await fixture(t,data);
+ assert.match($('.focus').textContent,/核对时区/);assert.doesNotMatch($('.focus').textContent,/假设/);
+ assert.equal($('[data-idx="1"]').getAttribute('aria-pressed'),'true');
+ card(0);assert.match($('.rv-pending').textContent,/补充知识.*待核实.*请核对/);
+ assert.match($('#detail').textContent,/推断的依据/);assert.match($('#detail').textContent,/逐一比对/);
+ assert.equal($('img'),null);assert.equal(action('accept'),null);
+ card(1);assert.match($('#detail').textContent,/只有修复证据/);
+ await click('final');assert.equal($('[data-choose="0"]'),null);assert.ok($('[data-choose="1"]'));
+});
+
+test('另一任务生成失败后仍按当前入口的任务确认，不显示旧任务报告或重试材料',async t=>{
+ const {host,$,action,input,click,mock,calls}=await fixture(t);
+ await click('source');input('#solution','第一项任务的私有材料');await click('generate');
+ const held=Promise.withResolvers();mock.hold=held.promise;
+ await click('yes');await click('close');
+ await openRetrospective(ticket,{host,seq:old.seq,lastStep:true});
+ assert.ok($('.rv-state'));assert.equal(action('source'),null);
+ assert.doesNotMatch($('#content').textContent,/第一项任务的私有材料/);
+ const fetch=host.ownerDocument.defaultView.fetch;
+ host.ownerDocument.defaultView.fetch=(url,opts)=>{mock.error='';return fetch(url,opts);};
+ mock.error='生成失败';held.resolve();await tick();
+ assert.equal(calls.at(-1).path,api+'?seq='+old.seq);
+ assert.ok($('#method'));assert.equal($('[data-choose]'),null);
+ await click('skip');assert.equal(calls.at(-1).body.seq,old.seq);
+});
+
+test('已有手动经验没保存时后台生成仍可返回，放弃前提示并允许继续填写',async t=>{
+ const {action,$,input,click,mock,data}=await fixture(t,response({record:null}),{lastStep:true});
+ input('#symptom','连续查询结果不一致');input('#method','核对两次查询条件');await click('previous');
+ input('#solution','改为按任务编号查询');
+ const held=Promise.withResolvers();mock.hold=held.promise;
+ await click('generate');await click('close');assert.ok(action('yes'));await click('no');
+ data.record=response().record;delete data.record.plan;held.resolve();await tick();
+ await click('final');assert.equal($('#method').value,'核对两次查询条件');
 });
