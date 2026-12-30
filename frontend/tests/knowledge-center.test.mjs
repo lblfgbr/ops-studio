@@ -271,7 +271,7 @@ test('five tabs, global search, nested folder creation, local favorites and lega
   const file={id:'doc',folderId:'a',name:'流程.md',updatedAt:'2026-12-10',status:'ready'};
   w.fetch=async()=>({ok:true,json:async()=>({folders:[{id:'a',parentId:null,name:'业务'}],documents:[file]})});
   w.eval(source);await tick();
-  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','chat','library','experience','skills']);
+  assert.deepEqual([...d.querySelectorAll('.kc-tabs button')].map(el=>el.dataset.value),['home','chat','library','skills','experience']);
   assert.ok(d.querySelector('#scope'));
   d.querySelector('.kc-tabs [data-value=home]').click();
   assert.equal(d.querySelector('[data-action=new-folder]'),null);
