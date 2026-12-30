@@ -2,6 +2,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {z} from 'zod';
+import {isRunnableScript,validScriptArgs,type runSkillScript} from '../skills/script-runner.js';
 import type {PiKnowledgeEnv} from '../../infrastructure/process.js';
 
 export type KnowledgeSearch=(query:string,signal:AbortSignal)=>Promise<{
@@ -9,6 +10,10 @@ export type KnowledgeSearch=(query:string,signal:AbortSignal)=>Promise<{
 }>;
 type Steer=(publish:(line:string)=>void)=>()=>void;
 type SkillFile={id:string;name:string;body:string};
+const scriptInput=z.strictObject({
+ id:z.uuid(),name:z.string().max(240).refine(isRunnableScript),args:z.array(z.string()).refine(validScriptArgs)
+});
+export type SkillScript=(input:z.infer<typeof scriptInput>,signal:AbortSignal)=>ReturnType<typeof runSkillScript>;
 const reference=z.object({
  id:z.string().min(1).max(120),name:z.string().min(1).max(500),offset:z.int().nonnegative().default(0)
 }).strict();
@@ -17,12 +22,13 @@ const input=z.object({query:z.string().min(2).max(160).regex(/^[^\x00-\x1f\x7f]+
 // A capability for just one read-only Pi session. No persistent endpoint, database
 // handle, ticket selector or file path is exposed to the model.
 export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,signal:AbortSignal,
- run:(env?:PiKnowledgeEnv)=>Promise<T>,steer?:Steer,skills?:readonly SkillFile[]):Promise<T>{
+ run:(env?:PiKnowledgeEnv)=>Promise<T>,steer?:Steer,skills?:readonly SkillFile[],script?:SkillScript):Promise<T>{
  signal.throwIfAborted();
  if(!search&&!steer&&!skills?.length)return run();
  const token=randomBytes(32).toString('hex'),expected=Buffer.from('Bearer '+token);
  const lifetime=new AbortController();
  const stop=AbortSignal.any([signal,lifetime.signal]);
+ let calls=0,running:ReturnType<SkillScript>|undefined;
  let detach:(()=>void)|undefined;
  async function handle(req:IncomingMessage,res:ServerResponse){
   const reject=(status:number)=>{res.writeHead(status,{connection:'close'});res.end();};
@@ -52,10 +58,11 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
    return;
   }
   const skill=req.url==='/skill'&&!!skills?.length;
-  if(req.method!=='POST'||!skill&&(!search||req.url!=='/search'))return reject(403);
+  const execute=req.url==='/skill-script'&&!!script&&!!skills?.length;
+  if(req.method!=='POST'||!skill&&!execute&&(!search||req.url!=='/search'))return reject(403);
   if(req.headers['content-type']?.split(';')[0]!=='application/json')return reject(415);
   const length=Number(req.headers['content-length']);
-  if(!Number.isInteger(length)||length<1||length>2048)return reject(413);
+  if(!Number.isInteger(length)||length<1||length>(execute?32768:2048))return reject(413);
   const chunks:Buffer[]=[];
   for await(const chunk of req){
    if(!Buffer.isBuffer(chunk))return reject(400);
@@ -63,6 +70,27 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
   }
   let value:unknown;
   try{value=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reject(400);}
+  if(execute){
+   const parsed=scriptInput.safeParse(value);
+   if(!parsed.success)return reject(400);
+   const {id,name}=parsed.data;
+   if(!skills?.some(f=>f.id===id&&f.name===name))return reject(404);
+   if(running||calls>=12)return reject(429);
+   const request=new AbortController();
+   res.setTimeout(85000);
+   res.once('close',()=>request.abort());
+   const cancelled=AbortSignal.any([stop,request.signal]);
+   cancelled.throwIfAborted();
+   calls++;
+   running=script(parsed.data,cancelled);
+   try{
+    const result=await running;
+    cancelled.throwIfAborted();
+    res.writeHead(200,{'content-type':'application/json','cache-control':'no-store',connection:'close'});
+    res.end(JSON.stringify(result));
+   }finally{running=undefined;}
+   return;
+  }
   if(skill){
    const parsed=reference.safeParse(value);
    if(!parsed.success)return reject(400);
@@ -109,9 +137,12 @@ export async function withKnowledgeChannel<T>(search:KnowledgeSearch|undefined,s
   if(!address||typeof address==='string')return await run();
   return await run({OPS_ISSUE_KNOWLEDGE_PORT:String(address.port),OPS_ISSUE_KNOWLEDGE_TOKEN:token,
    ...(skills?.length?{OPS_ISSUE_SKILLS:search?'both':'only'}:{}),
+   ...(script&&skills?.length?{OPS_ISSUE_SCRIPT:'1'}:{}),
    ...(steer?{OPS_ISSUE_STEER:search?'both':'only'}:{})});
  }finally{
   signal.removeEventListener('abort',close);
   if(!lifetime.signal.aborted)close();
+  // Never remove mounted inputs while cancellation is still stopping Docker.
+  if(running)await Promise.allSettled([running]);
  }
 }

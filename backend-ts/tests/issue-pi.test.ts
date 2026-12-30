@@ -386,3 +386,18 @@ test('查阅解压日志仅汇报工具状态，不记录文件名、查询词�
  assert.doesNotMatch(JSON.stringify(events),/private|secret-line|raw-query/);
  assert.deepEqual(reads,[]);
 });
+
+test('Skill 包读取及脚本调用只显示状态，不计入代码读取或暴露工具数据',()=>{
+ const events:PiActivity[]=[];
+ const stream=piStream(event=>events.push(event),undefined,()=>assert.fail('不应写入代码范围'),undefined,()=>true);
+ for(const toolName of ['read','grep','skill_script']){
+  const tool={toolName,toolCallId:'call'};
+  stream.line(JSON.stringify({...tool,type:'tool_execution_start',args:{path:'/private/rules.json',args:['private-token']}}));
+  stream.line(JSON.stringify({...tool,type:'tool_execution_end',isError:false,result:{
+   content:[{type:'text',text:'private-output'}],details:{scriptOk:true}
+  }}));
+ }
+ assert.equal(events.length,6);
+ assert.equal(events.at(-1)?.body,'脚本运行完成');
+ assert.doesNotMatch(JSON.stringify(events),/private|rules/);
+});

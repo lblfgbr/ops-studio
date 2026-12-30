@@ -190,3 +190,56 @@ test('只向当前 Pi 会话开放已选 Skill 的文件清单，支持分段续
   }
  },undefined,[{id,name,body}]);
 });
+
+test('Skill 脚本只能用本轮编号及清单中的脚本名，严格检查参数、内容和次数',async()=>{
+ const id='bbd0b475-e97c-44c3-ad12-75a9f7501716',name='scripts/demo.py',args=['a b','$(echo literal)'];
+ const sample={id,name,args};
+ let runs=0;
+ await withKnowledgeChannel(undefined,new AbortController().signal,async env=>{
+  assert.ok(env);
+  const client=loadSteering(env);
+  assert.deepEqual(client.tools.map(t=>t.name),['skill_reference','skill_script']);
+  const script=client.tools[1]!;
+  const call=(value:unknown)=>script.execute('t',value);
+  for(const change of [{id:'code-review-skill'},{id:'5069e762-8510-442f-8a2c-9128495115b3'},{version:'1.1'},
+   {root:'/home'},{logs:'/etc'},{command:'bad'},{name:'scripts/../demo.py'},{name:'scripts/missing.py'},
+   {name:'scripts/README.md'},{args:[1]},{args:['\0']},{args:Array(33).fill('')},{args:['z'.repeat(1025)]}]){
+   assert.match((await call({...sample,...change})).content[0]!.text,/未能运行/);
+  }
+  assert.equal(runs,0);
+  const reply=await call(sample);
+  assert.deepEqual(reply.details,{scriptOk:true});
+  assert.equal(JSON.parse(reply.content[0]!.text).output.length,32768);
+  for(let i=1;i<12;i++)await call(sample);
+  assert.match((await call(sample)).content[0]!.text,/未能运行/);
+  assert.equal(runs,12);
+ },undefined,[{id,name,body:'test'},{id,name:'scripts/README.md',body:'read'}],async data=>{
+  assert.deepEqual(data,sample);
+  runs++;
+  return {ok:true,output:'\n'.repeat(32768)};
+ });
+});
+
+test('取消 Pi 会话时等待容器停止，拒绝并发执行并清除私有通道',async()=>{
+ const id='bbd0b475-e97c-44c3-ad12-75a9f7501716',name='scripts/check.sh';
+ let runs=0,stopped=false;
+ const controller=new AbortController();
+ await withKnowledgeChannel(undefined,controller.signal,async env=>{
+  assert.ok(env);
+  const script=loadSteering(env).tools[1]!;
+  const params={id,name,args:[]};
+  const pending=script.execute('first',params);
+  await until(()=>runs===1);
+  assert.match((await script.execute('parallel',params)).content[0]!.text,/未能运行/);
+  controller.abort();
+  await pending;
+ },undefined,[{id,name,body:''}],async(_input,signal)=>{
+  runs++;
+  await new Promise<void>(done=>signal.addEventListener('abort',()=>done(),{once:true}));
+  await delay(5);
+  stopped=true;
+  return {ok:false,output:''};
+ });
+ assert.equal(runs,1);
+ assert.equal(stopped,true);
+});

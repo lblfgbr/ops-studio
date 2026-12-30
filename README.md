@@ -129,6 +129,7 @@ MR 检视的 Agent 只暴露本地只读工具与 `codehub_read` 参数化查询
 
 - **MR 检视**固定使用一个可编辑的内置 `code-review-skill`。首次使用时从 `skills/code-review-skill/` 初始化至 SQLite。手动检视与群监听使用同一份配置，更新内容后新检视使用新版本。
 - **问题单自动化**支持导入 `SKILL.md` 或 ZIP。在对应行选择「默认加载」或「按需选择」，再选「全部业务」或指定多个业务模块。生成修复方案时可临时调整本单的选择。操作示例见[知识中心说明](KNOWLEDGE_CENTER.md#skill-库)。
+- 从 V0.2.361 起，问题单可以加载带脚本、参考资料和二进制资源的完整包。可在版本记录中导出历史 ZIP。运行脚本前在后端主机执行 `docker build -t ops-studio-skill-runtime:1 scripts/skill-runtime`。脚本在隔离的本地容器里按需读取当前包和本轮解压日志。详见[运行环境及调用约定](KNOWLEDGE_CENTER.md#准备脚本运行环境)。
 - 以上两个场景按任务固定 Skill 版本。任务启动后修改团队设置，不会改变该任务已选用的内容。其他沿用 Agent 自动发现机制的独立工具仍按原配置使用项目或个人目录。
 
 ## 启动

@@ -1,6 +1,7 @@
 import type {Job,RunOwner} from '../osmu/jobs.js';
 import {confirmedMerge} from './fix-completion.js';
-import {resolveSkills,skillFiles,skillIds,skillPrompt,type SkillRef} from '../skills/skills.js';
+import {issueSkills} from './issue-skills.js';
+import {resolveSkills,skillIds,withSkillFiles,type SkillRef} from '../skills/skills.js';
 import {codeDirectory,createRunDirectory,issueWorkspace,prepareRunRemoval,stageRunRemoval,restoreRunRemoval,removeRunDirectory} from './fix-workspace.js';
 import {discussionHistory,discussionInbox,publicPlan,publicAnalysis} from './fix-discussion.js';
 import {agentInput,evidenceText,type AgentPreview} from './agent-input.js';
@@ -8,6 +9,7 @@ import {agentMessage} from '../../infrastructure/agent-display.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,realpath,rename} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {TaskStore} from '../../platform/store.js';
@@ -885,7 +887,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    // Keep the original task's versions through queueing, discussions and revisions.
    // Skill text only travels on Pi stdin, never in the command or task logs.
    const selectedSkills=planning?r.skills:undefined;
-   const references=selectedSkills?.flatMap(ref=>skillFiles(store,ref).map(file=>({...file,id:ref.id})));
+   let packages:ReturnType<typeof issueSkills>|undefined;
    let websiteBuilt=false;
    const run:Execute=async(args,label,cwd=r.dir,input,knowledge)=>{
     signal.throwIfAborted();
@@ -897,7 +899,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      const multi=sources.length>1&&(label.startsWith('Agent 自动纠正')||label.startsWith('Agent 分段生成第'));
      if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
      else reads.observe(cwd,path);
-    },path=>!!expanded?.contains(cwd,path)):undefined;
+    },path=>!!expanded?.contains(cwd,path),path=>!!packages?.contains(cwd,path)):undefined;
     if(pi&&label.startsWith('Agent 自动纠正'))stage(label,'仅核对失败片段，保留其余修改。');
     if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
@@ -918,9 +920,15 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      const web=args[0]==='npm'||args[0]==='mvn'&&cwd===resolve(r.dir,'website');
      const command=web?await jsExecutionCommand(args,cwd).catch(()=>{throw new FixError('未找到可用的 Git Bash，请检查 Git for Windows 和 AUTO_UT_GIT_BASH');}):args;
      // Segmented reads and correction runs can have a smaller tool set than the initial request.
-     const prompt=pi&&selectedSkills?.length&&input&&!args.includes('--no-tools')
-      ?skillPrompt(store,selectedSkills,knowledge?.OPS_ISSUE_SKILLS?'skill_reference':undefined)+'\n'+input:input;
-     result=await execute(command,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,prompt,signal,600000,true,knowledge);
+     const active=pi&&input&&args.includes('--tools')?packages:undefined;
+     // --no-skills disables automatic discovery. The single explicitly supplied
+     // directory contains only this task's pinned packages, never extensions.
+     const prompt=active?active.prompt(knowledge)+'\n'+input:input;
+     const scoped=active?[...command,'--skill',active.root,'--extension',
+      fileURLToPath(new URL('../../infrastructure/pi-issue-scope.js',import.meta.url))]:command;
+     const roots=active?[...sources.map(source=>resolve(parent,source.name)),active.root]:undefined;
+     if(roots&&expanded?.files&&r.osmu&&hasJob.get(r.osmu.jobId))roots.push(await expanded.path());
+     result=await execute(scoped,cwd,timeoutMs,undefined,stdoutOnly?collect:undefined,prompt,signal,600000,true,knowledge,roots);
     }catch(error){
      failedCommand={tool,operation};
      log('command_error',{tool,label,durationMs:Date.now()-started,reason:failureReason(error,signal.aborted)});
@@ -1159,12 +1167,23 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(slot&&inbox)slot.inbox=inbox;
      let result:typeof analysis|undefined;
      try{
-      result=await withKnowledgeChannel(search,signal,async env=>{
+      const analyze=()=>withKnowledgeChannel(search,signal,async env=>{
        if(retry)return continueReview(dir,run,names,retry.candidate,inbox);
        if(discussion&&(!resume||savedRecovery))return discussCode(dir,run,context,names,env,inbox);
        if(inbox)return liveReview(dir,run,context,names,env,inbox);
        return sources.length>1?reviewRepositories(parent,run,context,names,env):{...await reviewCode(r.dir,run,context,env),repo:r.repo};
-      },inbox?.subscribe,references);
+      },inbox?.subscribe,packages?.references,packages?.script);
+      if(!selectedSkills?.length)result=await analyze();
+      else result=await withSkillFiles(store,selectedSkills,async(root,documents)=>{
+       const logs=expanded;
+       const logRoot=logs?.files&&job&&hasJob.get(job.jobId)?async()=>{
+        checkEvidence(names);
+        if(!hasJob.get(job.jobId))throw new FixError('本轮日志已不可用');
+        return logs.path();
+       }:undefined;
+       packages=issueSkills(root,documents,selectedSkills,logRoot);
+       try{return await analyze();}finally{packages=undefined;}
+      },signal);
      }catch(error){
       // An obsolete, malformed reply must not consume a newer request.
       // Never replay a failed command, cancelled task or invalid workspace.

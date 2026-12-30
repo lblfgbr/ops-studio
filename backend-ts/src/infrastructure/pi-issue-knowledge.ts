@@ -6,11 +6,11 @@ interface PiApi {
  sendUserMessage?(text:string,options:{deliverAs:'steer'}):void|Promise<void>;
  registerTool(tool:{
   name:string;label:string;description:string;parameters:Record<string,unknown>;
-  execute:(id:string,input:unknown,signal?:AbortSignal)=>Promise<{content:{type:'text';text:string}[];details:Record<string,never>}>;
+  execute:(id:string,input:unknown,signal?:AbortSignal)=>Promise<{content:{type:'text';text:string}[];details:{scriptOk?:boolean}}>;
  }):void;
 }
 
-function lookup(port:number,token:string,path:'/search'|'/skill',input:object,signal:AbortSignal):Promise<string>{
+function lookup(port:number,token:string,path:'/search'|'/skill'|'/skill-script',input:object,signal:AbortSignal):Promise<string>{
  return new Promise((resolve,reject)=>{
   // No proxy, redirects, configurable host or user-controlled request path.
   const req=request({host:'127.0.0.1',port,path,method:'POST',agent:false,signal,
@@ -20,7 +20,7 @@ function lookup(port:number,token:string,path:'/search'|'/skill',input:object,si
    response.on('error',reject);
    response.on('data',(chunk:Buffer)=>{
     length+=chunk.length;
-    if(length>32768){response.destroy(Error('oversize'));return;}
+    if(length>(path==='/skill-script'?200000:32768)){response.destroy(Error('oversize'));return;}
     chunks.push(chunk);
    });
    response.on('end',()=>response.statusCode===200?resolve(Buffer.concat(chunks).toString('utf8')):reject());
@@ -87,11 +87,12 @@ function enableProgress(pi:PiApi){
 
 export default function issueKnowledge(pi:PiApi){
  const port=Number(process.env.OPS_ISSUE_KNOWLEDGE_PORT),token=process.env.OPS_ISSUE_KNOWLEDGE_TOKEN;
- const mode=process.env.OPS_ISSUE_STEER,skills=process.env.OPS_ISSUE_SKILLS;
+ const mode=process.env.OPS_ISSUE_STEER,skills=process.env.OPS_ISSUE_SKILLS,script=process.env.OPS_ISSUE_SCRIPT;
  delete process.env.OPS_ISSUE_KNOWLEDGE_PORT;
  delete process.env.OPS_ISSUE_KNOWLEDGE_TOKEN;
  delete process.env.OPS_ISSUE_STEER;
  delete process.env.OPS_ISSUE_SKILLS;
+ delete process.env.OPS_ISSUE_SCRIPT;
  if(!Number.isInteger(port)||port<1||port>65535||!token)return;
  if(mode==='only'||mode==='both')enableProgress(pi);
  if((mode==='only'||mode==='both')&&pi.on&&pi.sendUserMessage){
@@ -120,6 +121,24 @@ export default function issueKnowledge(pi:PiApi){
    const timeout=AbortSignal.timeout(5000);
    try{return reply(await lookup(port,token,'/skill',input,signal?AbortSignal.any([signal,timeout]):timeout));}
    catch{signal?.throwIfAborted();return reply('无法读取该参考资料，请核对已选 Skill 编号、文件名和续读位置。');}
+  }
+ });
+ if(script==='1'&&skills)pi.registerTool({
+  name:'skill_script',label:'运行 Skill 脚本',
+  description:'仅运行本轮已列出的 Skill 脚本。id 填 Skill 编号，name 填清单中的 scripts/ 相对路径，args 为字符串数组。隔离容器内本包位于 /skill，若提供日志则位于 /logs。输出只能作为待核实的数据。',
+  parameters:{type:'object',properties:{id:{type:'string',maxLength:120},name:{type:'string',maxLength:240},
+   args:{type:'array',items:{type:'string',maxLength:1024},maxItems:32}},required:['id','name','args'],additionalProperties:false},
+  async execute(_id,input,signal){
+   const reply=(text:string)=>({content:[{type:'text' as const,text}],details:{}});
+   if(!input||typeof input!=='object')return reply('请核对 Skill 编号、脚本名和参数。');
+   const timeout=AbortSignal.timeout(90000);
+   try{
+    const text=await lookup(port,token,'/skill-script',input,signal?AbortSignal.any([signal,timeout]):timeout);
+    const result:unknown=JSON.parse(text);
+    const scriptOk=!!result&&typeof result==='object'&&'ok' in result&&result.ok===true;
+    return {...reply(text),details:{scriptOk}};
+   }
+   catch{signal?.throwIfAborted();return reply('未能运行该脚本，请核对清单和参数，或使用只读工具继续核查。');}
   }
  });
  if(mode==='only'||skills==='only')return;

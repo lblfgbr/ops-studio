@@ -7,7 +7,7 @@ import {withPiSkills} from './pi-skills.js';
 
 export interface PiKnowledgeEnv {
  OPS_ISSUE_KNOWLEDGE_PORT:string;OPS_ISSUE_KNOWLEDGE_TOKEN:string;
- OPS_ISSUE_STEER?:'only'|'both';OPS_ISSUE_SKILLS?:'only'|'both';
+ OPS_ISSUE_STEER?:'only'|'both';OPS_ISSUE_SKILLS?:'only'|'both';OPS_ISSUE_SCRIPT?:'1';
 }
 export interface ProcessResult {exitCode:number;output:string;outputTruncated?:boolean;outputChars?:number;terminationReason?:'exit'|'completion-event'|'timeout'}
 async function executable(name:string):Promise<string>{
@@ -32,7 +32,7 @@ export function batchCommand(program:string,args:readonly string[]):string {
 export function displayCommand(command:readonly string[]):string {
  return command.map((arg,index)=>command[index-1]==='--text'||/[\s"&|<>]/.test(arg)?JSON.stringify(arg):arg).join(' ');
 }
-export async function runProcess(command:readonly string[],directory:string,timeoutMs:number,logFile?:string,onLine:(line:string,stderr:boolean)=>boolean|void=()=>{},input?:string,signal?:AbortSignal,maxCaptureChars=120000,closeInput=false,knowledge?:PiKnowledgeEnv):Promise<ProcessResult>{
+export async function runProcess(command:readonly string[],directory:string,timeoutMs:number,logFile?:string,onLine:(line:string,stderr:boolean)=>boolean|void=()=>{},input?:string,signal?:AbortSignal,maxCaptureChars=120000,closeInput=false,knowledge?:PiKnowledgeEnv,readRoots?:readonly string[]):Promise<ProcessResult>{
   if(!command.length)throw new Error('命令不能为空');
   signal?.throwIfAborted();command=await withPiSkills(command);
   signal?.throwIfAborted();const program=await executable(command[0]!);signal?.throwIfAborted();let output='',outputChars=0;let stopRequested=false;const captured=(line:string,stderr:boolean)=>{const text=line+'\n';outputChars+=text.length;output+=text.slice(0,Math.max(0,maxCaptureChars-output.length));if(onLine(line,stderr))stopRequested=true;};
@@ -44,10 +44,14 @@ export async function runProcess(command:readonly string[],directory:string,time
     delete env.OPS_ISSUE_KNOWLEDGE_TOKEN;
     delete env.OPS_ISSUE_STEER;
     delete env.OPS_ISSUE_SKILLS;
+    delete env.OPS_ISSUE_SCRIPT;
+    delete env.OPS_ISSUE_READ_ROOTS;
+    if(readRoots&&command[0]==='pi')env.OPS_ISSUE_READ_ROOTS=JSON.stringify(readRoots);
     if(knowledge&&command[0]==='pi'){
       env.OPS_ISSUE_KNOWLEDGE_PORT=knowledge.OPS_ISSUE_KNOWLEDGE_PORT;
       env.OPS_ISSUE_KNOWLEDGE_TOKEN=knowledge.OPS_ISSUE_KNOWLEDGE_TOKEN;
       if(knowledge.OPS_ISSUE_STEER)env.OPS_ISSUE_STEER=knowledge.OPS_ISSUE_STEER;
+      if(knowledge.OPS_ISSUE_SCRIPT)env.OPS_ISSUE_SCRIPT=knowledge.OPS_ISSUE_SCRIPT;
       if(knowledge.OPS_ISSUE_SKILLS)env.OPS_ISSUE_SKILLS=knowledge.OPS_ISSUE_SKILLS;
     }
     const child=spawn(batch?(process.env.ComSpec||'cmd.exe'):program,batch?['/d','/s','/v:off','/c',batchCommand(program,command.slice(1))]:command.slice(1),{cwd:directory,windowsHide:true,detached:process.platform!=='win32',shell:false,windowsVerbatimArguments:batch,stdio:['pipe','pipe','pipe'],env});
