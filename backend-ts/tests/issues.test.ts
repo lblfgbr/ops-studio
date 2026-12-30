@@ -74,6 +74,31 @@ test('目标分支校验修复分支长度，禁止绕过当前任务，已失�
   assert.equal((await update('main')).statusCode,200);
  }finally{await app.close();store.close();}
 });
+test('手动复盘不把版本推测的分支当作合入要求，保留明确指定的目标和历史方案分支',async t=>{
+ const app=Fastify(),store=new TaskStore(':memory:'),id='LOCAL000012',seq='aaaaaaaaaaaa';
+ t.after(async()=>{await app.close();store.close();});
+ issueRoutes(app,store);
+ store.putRecord('issue-data',id,{id,b:'27B',c:'',title:'查询超时',source:'local',status:'',detail:'',solution:'',
+  comments:'',projects:[],feature:'',manual:{module:'探测',category:'功能问题',raw:''}});
+ const base='/api/issues/'+id;
+ const read=async()=>{
+  const response=await app.inject(base+'/retrospective');
+  assert.equal(response.statusCode,200);
+  return response.json<{branch:string;plans:{seq:string;branch:string}[]}>();
+ };
+ const update=async(branch:string|null)=>{
+  const response=await app.inject({method:'PUT',url:base+'/target',payload:{branch}});
+  assert.equal(response.statusCode,200);
+ };
+ assert.equal((await read()).branch,'');
+ await update('release/27B');
+ assert.equal((await read()).branch,'release/27B');
+ await update(null);
+ store.putRecord('issue-fix',seq,{seq,id,branch:'release/historical',plan:{version:1,cause:'超时',solution:'调整轮询'}});
+ const data=await read();
+ assert.equal(data.branch,'');
+ assert.equal(data.plans[0]?.branch,'release/historical');
+});
 test('抓取去重、部分失败、文档失效、配置开关及 MR 分页',async()=>{
  const app=Fastify(),store=new TaskStore(':memory:'),id='DTS2026121500001',doc=crypto.randomUUID();
  const calls:string[]=[];

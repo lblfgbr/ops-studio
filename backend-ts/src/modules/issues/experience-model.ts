@@ -37,13 +37,20 @@ const system=[
 export function mrEvidence(mrs:ExperienceMr[],branch:string){
  if(!mrs.length||mrs.some(mr=>!mr.merged||mr.branch!==branch||!mr.sha||!mr.diff.trim()))
   throw Error('缺少目标分支已合入 MR 的实际变更');
+ return mrChanges(mrs);
+}
+// Manual reviews share the same diff limits and citation checks, without the
+// closed-ticket workflow's merge and target-branch requirements.
+export function mrChanges(mrs:ExperienceMr[]){
  const budget=Math.floor(36000/mrs.length);
  return mrs.map((mr,i)=>{
+  if(!mr.sha||!mr.diff.trim())throw Error('缺少可核实的 MR 变更片段');
   const diff=experienceText(mr.diff,Math.min(12000,budget));
   const omitted=diff!==mr.diff.trim()||/\[差异已(?:截断|脱敏)\]/.test(diff);
   const blocks=changedBlocks(diff);
   if(!blocks.length)throw Error('缺少可核实的 MR 变更片段');
-  return {id:'M'+(i+1),repo:experienceText(mr.repo,512),iid:mr.iid,diff,omitted,blocks};
+  const state=mr.state??(mr.merged?'merged':'unknown');
+  return {id:'M'+(i+1),repo:experienceText(mr.repo,512),iid:mr.iid,branch:experienceText(mr.branch,200),state,diff,omitted,blocks};
  });
 }
 function evidence(store:TaskStore,input:ExperienceInput){

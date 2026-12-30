@@ -99,7 +99,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   get('trail').textContent=['finish','complete'].includes(mode)?'经验确认':'AI 复盘';
   get('notice').replaceChildren();
   get('meta').innerHTML=`<span>${icon('ticket')}${safe(ticket.id)}</span><span>${safe(moduleName())} · ${safe(versionName())}</span>
-   <span>${icon('branch')}${safe(record?.branch||state.plans.find(p=>p.seq===task)?.branch||state.branch||'分支待确认')}</span>`+
+   <span id="retroBranch">${icon('branch')}${safe(record?.branch||state.plans.find(p=>p.seq===task)?.branch||state.branch||'未指定分支')}</span>`+
    (mode==='report'?`<span>${icon(record.mrs.length?'merge':'document')}${sourceTitle()}</span>`:'');
   get('sourceBtn').innerHTML=mode==='report'?button('source','修改复盘材料','link'):'';
   tell('');
@@ -156,7 +156,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   record=(data.record?.plan?.seq??'')===task?data.record:null;
   rows=(record?.findings||[]).map(f=>({...f,pending:f.kind==='保留待核实项',text:f.draft,editing:false}));
   const plan=data.plans.find(p=>p.seq===task);
-  initial={links:record?.mrs.map(m=>m.url).join('\n')||'',solution:record?.manual||'',plan:plan?.seq||''};
+  initial={links:record?.mrs.map(m=>m.url).join('\n')||'',rootCause:record?.rootCause||'',solution:record?.manual||'',plan:plan?.seq||''};
   sourceForm={...initial};index=0;proof=false;
  }
  async function load(){
@@ -174,6 +174,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
  }
  function showPlan(){
   const p=state.plans.find(p=>p.seq===get('plan').value);
+  get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||state.branch||'未指定分支');
   get('summary').innerHTML=p?`<div class="mini">原因判断</div><p>${safe(p.cause||'未记录')}</p>
    <div class="mini">建议方案</div><p>${safe(p.solution||'未记录')}</p>`:'<p>'+summary()+'</p>';
  }
@@ -191,13 +192,15 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
     </div>
     <div class="after">
      <h2>${icon('check')}实际解决方案</h2>
-     <p class="subtle">提供修复 MR 或正确方案，二选一即可。也可以两项都填。</p>
+     <p class="subtle">修复 MR 和正确方案至少填写一项。未合入、不同仓库或分支的 MR 也可复盘。</p>
      <label for="links">修复 MR 链接</label>
-     <textarea id="links" rows="2" spellcheck="false" placeholder="粘贴已合入的 CodeHub MR 链接，每行一个，最多 5 个"></textarea>
+     <textarea id="links" rows="2" spellcheck="false" placeholder="粘贴 CodeHub MR 链接，每行一个，最多 5 个"></textarea>
      <div class="row parsed" id="parsed"></div>
+     <div class="between"><label for="rootCause">问题根因 <span class="tip">选填</span></label><span id="causeLength" class="tip"></span></div>
+     <textarea id="rootCause" rows="3" maxlength="6000" placeholder="什么条件触发了问题？为什么会出现这个现象？"></textarea>
      <label for="solution">正确方案</label>
-     <textarea id="solution" rows="5" maxlength="6000" placeholder="可以直接粘贴开发者的解决说明。&#10;实际根因是什么？做了哪些修改？如何验证修复有效？"></textarea>
-     <div class="between"><span class="tip">文字方案会标为人工提供，请先去掉敏感信息。</span><span id="length" class="tip"></span></div>
+     <textarea id="solution" rows="3" maxlength="6000" placeholder="实际做了哪些修改？如何验证修复有效？"></textarea>
+     <div class="between"><span class="tip">根因和方案均标为人工提供，请先移除敏感信息。</span><span id="length" class="tip"></span></div>
      <div class="invalid" id="error" role="alert"></div>
     </div>
    </div>
@@ -210,22 +213,27 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   showPlan();parse();
  }
  function parse(){
+  get('causeLength').textContent=get('rootCause').value.length+' / 6000';
   get('length').textContent=get('solution').value.length+' / 6000';
   const links=get('links').value.trim().split(/\s+/).filter(Boolean);
   const matches=links.slice(0,5).map(v=>v.length<=2048&&sourcePattern.exec(v));
   const keys=matches.map(m=>m?m[1]+' !'+m[2]:'');
+  const unique=keys.map((key,i)=>key&&new URL(links[i]).hostname+' / '+key);
   get('parsed').innerHTML=keys.filter(Boolean).map(label=>`<span class="tag">${safe(label)}</span>`).join('');
-  get('error').textContent=links.length>5?'最多可以添加 5 个链接。':keys.some(k=>!k||k.includes('..'))?'请检查 CodeHub MR 链接格式。':new Set(keys).size!==keys.length?'请删除重复的 MR。':'';
+  get('error').textContent=links.length>5?'最多可以添加 5 个链接。':keys.some(k=>!k||k.includes('..'))?'请检查 CodeHub MR 链接格式。':new Set(unique).size!==keys.length?'请删除重复的 MR。':'';
   return get('error').textContent?null:links;
  }
  function generate(){
-  const urls=parse(),manual=get('solution').value.trim(),plan=get('plan').value;
+  const urls=parse(),rootCause=get('rootCause').value.trim(),manual=get('solution').value.trim(),plan=get('plan').value;
   if(!urls){get('links').focus();return;}
+  if(rootCause&&(rootCause.length<2||rootCause.length>6000||sensitive(rootCause))){
+   get('error').textContent=sensitive(rootCause)?'请先移除问题根因中的敏感信息。':'问题根因请填写 2 至 6000 字。';get('rootCause').focus();return;
+  }
   if(!urls.length&&!manual||manual&&(manual.length<2||manual.length>6000)){
    get('error').textContent=manual?'正确方案请填写 2 至 6000 字。':'请提供修复 MR 或正确方案。';get('solution').focus();return;
   }
   const next=async()=>{
-   const data=await request('','POST',{urls,manual,seq:plan,revision:state.record?.revision??null},'正在核对修复材料并生成复盘…');
+   const data=await request('','POST',{urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null},'正在核对修复材料并生成复盘…');
    if(!data)return;
    task=plan;adopt(data);report();
   };
@@ -237,10 +245,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   screen('report');
   const first=rows[0],{plan,mrs}=record;
   const title=mrs.length?'修复 MR':'开发者提供的正确方案';
+  const labels=new Map([['merged','已合入'],['opened','未合入'],['closed','已关闭（未合入）'],['locked','已锁定'],['unknown','状态未知']]);
   const links=mrs.map(m=>{
    const name=safe(m.repo+' !'+m.iid);
-   return sourcePattern.test(m.url)?`<a class="link" target="_blank" rel="noopener noreferrer" href="${safe(m.url)}">${name}</a>`:name;
-  }).join(' · ');
+   const link=sourcePattern.test(m.url)?`<a class="link" target="_blank" rel="noopener noreferrer" href="${safe(m.url)}">${name}</a>`:name;
+   const status=labels.get(m.state)??(m.merged===undefined?'':m.merged?'已合入':'未合入');
+   const detail=[m.branch,status].filter(Boolean).map(safe).join(' · ');
+   return `<p class="mr-source">${link}${detail?'<span class="ref"> · '+detail+'</span>':''}</p>`;
+  }).join('');
   get('content').innerHTML=`<section class="panel">
    ${state.stale?'<div class="warning">原资料已变更，请修改复盘材料并重新生成。本次仍可手动补充经验。</div>':''}
    <div class="focus"><span class="spark">${icon('spark')}</span><div>
@@ -249,7 +261,8 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
    <div class="compare">
     <article><div class="between"><h3>${icon('document')}原分析</h3><span class="ref">${plan?'#'+safe(plan.seq)+' · V'+safe(plan.revision):'未提供'}</span></div><p class="usertext">${safe(summary(plan))}</p></article>
     <article><div class="between"><h3>${icon(mrs.length?'merge':'document')}${title}</h3>${mrs.length?button('evidence','查看依据','code','link','aria-expanded="false"'):''}</div>
-     <p class="usertext">${safe(record.solution)}</p>${links?'<p>'+links+'</p>':''}
+     ${record.rootCause?'<p class="usertext"><b>问题根因 · 人工提供</b><br>'+safe(record.rootCause)+'</p>':''}
+     <p class="usertext">${safe(record.solution)}</p>${links}
      ${record.manual?'<p class="usertext"><b>人工说明　</b>'+safe(record.manual)+'</p>':''}</article>
     <span class="cross">${icon('arrow')}</span>
    </div>
@@ -327,7 +340,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(replayed())return showReplay();
   get('replay').hidden=false;
   get('replay').innerHTML=`<section class="panel replay"><div class="between"><h2>重新验证</h2>${button('clear','关闭','','quiet')}</div>
-   <p class="tip">隐藏修复 MR、正确方案和原分析，仅将原问题与选中的 ${lessons.length} 条草稿交给 AI。</p>
+   <p class="tip">隐藏修复 MR、问题根因、正确方案和原分析，仅将原问题与选中的 ${lessons.length} 条草稿交给 AI。</p>
    <div class="row parsed">${lessons.map(f=>`<span class="tag">${safe(f.headline)}</span>`).join('')}</div>
    ${button('run','开始验证','again','btn primary')}</section>`;
   get('replay').scrollIntoView?.({block:'nearest'});
@@ -343,7 +356,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   get('replay').hidden=false;
   get('replay').innerHTML=`<section class="panel replay">
    <div class="between"><h2>重新验证</h2>${button('clear','收起','up','quiet')}</div>
-   <p class="tip">使用选中的 ${selected().length} 条草稿，未提供修复 MR、正确方案和原分析。请对照实际修复判断改进是否有效。</p>
+   <p class="tip">使用选中的 ${selected().length} 条草稿，未提供修复 MR、问题根因、正确方案和原分析。请对照实际修复判断改进是否有效。</p>
    <div class="compare"><article><h3>原分析</h3><p class="usertext">${safe(summary(record.plan))}</p></article>
     <article><h3>重新分析</h3><p class="usertext">${safe(record.replay)}</p></article><span class="cross">${icon('arrow')}</span></div></section>`;
   queue();if(scroll)get('replay').scrollIntoView?.({block:'nearest'});
@@ -529,7 +542,8 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,
   if(Object.hasOwn(manual,el.id)){manual[el.id]=el.value;refreshCount();return;}
   if(Object.hasOwn(sourceForm,el.id)){
    sourceForm[el.id]=el.value;
-   if(el.id==='plan')showPlan();else parse();
+   if(el.id==='plan')showPlan();
+   parse();
   }
   if(el.id==='draft'){
    rows[index].text=el.value;queue();

@@ -57,7 +57,8 @@ test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方�
  assert.equal($('img'),null);
  assert.match($('#summary').textContent,/无法判断原分析/);
  await openRetrospective(ticket,{host});
- for(const urls of ['',url+'3\n'+url+'3/diffs',Array.from({length:6},(_,i)=>url+i).join('\n'),'javascript:alert(1)','https://other.example/a/b/merge_requests/3']){
+ for(const urls of ['',url+'3\n'+url+'3/diffs',url+'3\nhttp://CodeHub.huawei.com/group/repo/-/merge_requests/3#notes',
+  Array.from({length:6},(_,i)=>url+i).join('\n'),'javascript:alert(1)','https://other.example/a/b/merge_requests/3']){
   input('#links',urls);await click('generate');
   assert.ok($('#error').textContent);
  }
@@ -74,11 +75,87 @@ test('原详情之上粘贴多个 MR，校验数量与重复链接，无原方�
  pending.resolve();await tick();
  assert.match($('.compare').textContent,/无法判断原分析/);
  assert.equal($('.compare a').href,url+'3');
+ assert.doesNotMatch($('.compare').textContent,/已合入|未合入|状态未知/);
  await click('evidence');await click('proof');
  assert.equal($('img'),null);
  await click('close');
  assert.equal(host.querySelector('#iq-retrospective'),null);
  assert.equal(host.querySelector('#ixdialog').open,true);
+});
+
+test('问题根因位于正确方案上方，单独修改也提示放弃，不能替代修复材料或提交敏感信息',async t=>{
+ const {w,$,input,click,calls,action}=await fixture(t,response({record:null}));
+ assert.deepEqual([...$('.after').querySelectorAll('textarea')].map(el=>el.id),['links','rootCause','solution']);
+ assert.match($('label[for=rootCause]').textContent,/问题根因.*选填/);
+ assert.equal($('#rootCause').maxLength,6000);
+ input('#rootCause','时区不一致');
+ assert.equal($('#causeLength').textContent,'5 / 6000');
+ await click('close');assert.ok(action('yes'));await click('no');
+ assert.equal($('#rootCause').value,'时区不一致');
+ await click('generate');
+ assert.match($('#error').textContent,/修复 MR 或正确方案/);
+ input('#solution','统一使用平台时区');
+ for(const invalid of ['错','时'.repeat(6001),'密码：示例']){
+  input('#rootCause',invalid);await click('generate');
+  assert.match($('#error').textContent,/问题根因/);
+  assert.equal(w.document.activeElement.id,'rootCause');
+ }
+ assert.equal(calls.length,1);
+});
+
+test('人工问题根因和正确方案分别提交、转义与回填，失败保留输入，清空后重新生成不沿用旧根因',async t=>{
+ const {data,calls,input,$,click,mock}=await fixture(t,response({record:null}));
+ const rootCause='平台时间未转换\n<img src=x>',manual='统一时间基准后重新匹配';
+ input('#rootCause',rootCause);input('#solution',manual);
+ mock.error='生成失败';await click('generate');
+ assert.equal($('#error').textContent,mock.error);
+ assert.equal($('#rootCause').value,rootCause);
+ assert.equal($('#solution').value,manual);
+ assert.deepEqual(calls[1].body,{seq:plan.seq,revision:null,urls:[],rootCause,manual});
+ mock.error='';data.record={...response().record,mrs:[],rootCause,manual};
+ await click('generate');
+ assert.ok($('.compare').textContent.includes(rootCause));
+ assert.equal($('.compare img'),null);
+ await click('source');
+ assert.equal($('#rootCause').value,rootCause);
+ assert.equal($('#solution').value,manual);
+ input('#rootCause','   ');
+ delete data.record.rootCause;
+ await click('generate');await click('yes');
+ assert.deepEqual(calls[3].body,{seq:plan.seq,revision:'r1',urls:[],manual});
+ assert.ok(!$('.compare').textContent.includes(rootCause));
+ await click('source');
+ assert.equal($('#rootCause').value,'');
+});
+
+test('手动复盘按站点和仓库区分同号 MR，跨分支混用并分别展示实际状态和目标分支',async t=>{
+ const {data,calls,input,$,click}=await fixture(t,response({record:null}));
+ assert.doesNotMatch($('#links').placeholder,/已合入/);
+ const rootCause='时间戳单位不一致';
+ const mrs=[
+  {repo:'group/repo',iid:3,branch:'release/27A',state:'merged',merged:true},
+  {repo:'group/web',iid:3,branch:'feature/time',state:'opened',merged:false},
+  {repo:'group/api',iid:7,branch:'release/27B',state:'closed',merged:false},
+  {repo:'group/web',iid:9,branch:'review/lock',state:'locked',merged:false},
+  {host:'codehub-y.huawei.com',repo:'group/repo',iid:3,branch:'test/27A',state:'unknown',merged:false}
+ ].map(({host='codehub.huawei.com',...m})=>({...m,url:'https://'+host+'/'+m.repo+'/merge_requests/'+m.iid,file:'task.ts'}));
+ const urls=mrs.map(m=>m.url);
+ input('#links',urls.join('\n'));input('#rootCause',rootCause);
+ data.record={...response().record,mrs,rootCause};
+ await click('generate');
+ assert.equal(calls.length,2,$('#error')?.textContent);
+ assert.deepEqual(calls[1].body,{seq:plan.seq,revision:null,urls,manual:'',rootCause});
+ const sources=[...$('.compare').querySelectorAll('.mr-source')];
+ assert.deepEqual(sources.map(el=>el.querySelector('a').href),urls);
+ const labels=['已合入','未合入','已关闭（未合入）','已锁定','状态未知'];
+ for(const [i,el] of sources.entries()){
+  assert.ok(el.textContent.includes(mrs[i].branch));
+  assert.ok(el.textContent.includes(labels[i]));
+  if(!mrs[i].merged)assert.doesNotMatch(el.textContent,/已合入/);
+ }
+ await click('source');
+ assert.equal($('#links').value,urls.join('\n'));
+ assert.equal($('#rootCause').value,rootCause);
 });
 
 test('预选指定任务，接受单独文字或两份材料，重新生成前确认替换，保留原有经验',async t=>{
