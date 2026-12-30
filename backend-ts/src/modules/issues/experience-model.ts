@@ -71,13 +71,18 @@ function evidence(store:TaskStore,input:ExperienceInput){
 type Evidence=ReturnType<typeof evidence>;
 const invalid=()=>Error('模型返回的复盘格式或依据无效，请重新总结');
 
-function reference({source,quote}:z.infer<typeof citation>,mrs:Evidence['mrs'],path?:string){
+export function mrReference({source,quote}:z.infer<typeof citation>,mrs:Evidence['mrs'],path?:string){
  const mr=mrs.find(m=>m.id===source);
  const files=new Set(mr?.blocks.filter(b=>(!path||b.path===path)&&b.lines.some(line=>line.slice(1).includes(quote))).map(b=>b.path));
  if(!mr||files.size!==1)throw invalid();
- return {mr,label:(mr.repo.slice(-100)+' !'+mr.iid+' · '+[...files][0]).slice(0,240)};
+ return {mr,label:mr.repo.slice(-100)+' !'+mr.iid+' · '+[...files][0]};
 }
-export {reference as mrReference};
+// Automatic experience summaries use a compact label. A manual review needs
+// the complete file location to cross-check it against the code excerpts.
+function reference(row:z.infer<typeof citation>,mrs:Evidence['mrs'],path?:string){
+ const {mr,label}=mrReference(row,mrs,path);
+ return {mr,label:label.slice(0,240)};
+}
 function noteSource(note:Answer['notes'][number],data:Evidence){
  const {stage,kind,source,quote}=note;
  if(stage==='问题解决'){

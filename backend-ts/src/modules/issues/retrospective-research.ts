@@ -6,14 +6,14 @@ import {evidenceText} from './agent-input.js';
 import {experienceText} from './experience-evidence.js';
 import type {ExperienceMr} from './experience-types.js';
 import type {Run} from './fixes.js';
-import {openReviewCode} from './retrospective-code.js';
+import {openReviewCode,reviewPath,reviewSourcePath} from './retrospective-code.js';
 import {retrospectiveMaterials,type RetrospectiveMaterialOptions} from './retrospective-materials.js';
 import type {RetroContext} from './retrospective-model.js';
 
 const clean=(value:string,length:number)=>evidenceText(experienceText(value,value.length)).slice(0,length).trim();
 const term=z.string().trim().min(2).max(80).refine(value=>!/[\r\n]/.test(value)&&clean(value,80)===value);
 const view=z.string().regex(/^R[1-9]\d{0,2}$/);
-const path=z.string().min(1).max(320).refine(p=>p.split('/').every(s=>/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(s))&&clean(p,320)===p);
+const path=z.string().refine(reviewPath);
 // The model can ask for a literal or a bounded source excerpt. It never
 // controls a command, executable, URL, revision, or filesystem root.
 const query=z.discriminatedUnion('op',[
@@ -34,18 +34,25 @@ function originalPlan(store:TaskStore,input:RetroContext){
  const run=store.getRecord<Run>('issue-fix',input.plan.seq);
  if(run?.id!==input.id||run.seq!==input.plan.seq||run.plan?.version!==input.plan.revision)return;
  const values=(list:string[]=[])=>list.slice(0,8).map(item=>clean(item,220)).filter(Boolean);
- return {依据:values(run.plan.evidence),文件:values(run.plan.files),风险:clean(run.plan.risks||'',300),
+ return {依据:values(run.plan.evidence),文件:(run.plan.files??[]).slice(0,8).filter(reviewPath),风险:clean(run.plan.risks||'',300),
   验证计划:clean(run.plan.validation||'',300)};
 }
 
 // Derive the original location from the unified patch, including renamed files.
 // Never use a model-provided line or path for the initial evidence.
 function location(diff:string,before:boolean){
- const match=/^--- ([^\n]+)\n\+\+\+ ([^\n]+)\n@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(diff);
- if(!match)return;
- const file=match[before?1:2]!;
- if(!path.safeParse(file).success)return;
- return {path:file,line:Math.max(1,Number(match[before?3:4])-10)};
+ for(const match of diff.matchAll(/^--- ([^\n]+)\n\+\+\+ ([^\n]+)\n@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/gm)){
+  const file=match[before?1:2]!;
+  if(reviewSourcePath(file))return {path:file,line:Math.max(1,Number(match[before?3:4])-10)};
+ }
+}
+// Search rows have a trusted location prefix and an untrusted source line.
+// Never apply the free-text token heuristic to the combined path and line.
+function searchRows(content:string){
+ return experienceText(content,content.length).split('\n').filter(row=>{
+  const match=/^([^:]+):\d+: (.+)$/.exec(row);
+  return match&&reviewSourcePath(match[1]!)&&evidenceText(match[2]!)===match[2];
+ }).join('\n');
 }
 function symbols(mrs:ExperienceMr[]){
  const found=new Set<string>();
@@ -130,7 +137,8 @@ export async function openResearch(store:TaskStore,input:RetroContext,mrs:Experi
     }
    }
    signal.throwIfAborted();
-   const text=clean(content,Math.min(initial?1800:3000,remaining));
+   const limit=Math.min(initial?1800:3000,remaining);
+   const text=q.op==='search'?searchRows(content).slice(0,limit):clean(content,limit);
    if(text){
     remaining-=text.length;
     add(label,text);
@@ -145,7 +153,7 @@ export async function openResearch(store:TaskStore,input:RetroContext,mrs:Experi
    const at=mr?location(mr.diff,repo.side==='before'):undefined;
    if(at)seeds.push({op:'read',view:repo.id,...at});
    else if(repo.side==='task'){
-    const file=plan?.文件.find(p=>path.safeParse(p).success);
+    const file=plan?.文件.find(reviewSourcePath);
     if(words[0])tasks.push({op:'search',view:repo.id,term:words[0]});
     else if(file)tasks.push({op:'read',view:repo.id,path:file,line:1});
    }

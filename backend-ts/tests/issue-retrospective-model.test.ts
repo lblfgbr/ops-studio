@@ -57,6 +57,13 @@ test('复盘对照原方案和已读资料，证据只能由合入差异本地�
  await assert.rejects(draft(input,[{...mr,diff:mr.diff+'\n'+mr.diff.replaceAll('main.ts','list.ts')}]),/依据无效/);
 });
 
+test('手动复盘的 MR 引文保留深层目录末尾的实际文件名',async t=>{
+ const {draft}=fixture(t);
+ const file='src/main/java/'+'application/'.repeat(26)+'IRRequester.java';
+ const result=await draft(input,[{...mr,file,diff:mr.diff.replaceAll('main.ts',file)}]);
+ assert.ok(result.findings[0]!.evidence.includes(file+' · master'));
+});
+
 test('待核实项保留 AI 原始建议，校验原因单独保存，仅折叠完全重复的建议并保持首次出现顺序',async t=>{
  const {draft,model}=fixture(t);
  const first={...item,stage:'类型判断',draft:'结果重复时通过 current(id) 核对轮次。'};

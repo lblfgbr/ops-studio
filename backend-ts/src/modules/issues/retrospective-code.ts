@@ -26,10 +26,19 @@ const hash=(value?:string):value is string=>!!value&&/^(?:[a-f0-9]{40}|[a-f0-9]{
 const fileLimit=512*1024;
 const privateName=/(?:password|passwd|credential|private[ _-]?key|secret|api[ _-]?key|access[ _-]?key|token|cookie|authorization|密钥|私钥|凭据|密码|口令|令牌)/i;
 const clean=(s:string)=>experienceText(s,s.length)===s&&evidenceText(s)===s;
-function source(path:string){
- return path.length<=400&&/\.(?:java|kt|kts|scala|groovy|jsp|vue|svelte|[cm]?[jt]sx?|py|go|rs|c|cc|cpp|cs|h|hpp|rb|php|swift|dart|sql|proto|gradle|xml)$/i.test(path)&&
+// Keep the whole-path checks (including configured secrets). Only for a
+// structured path, treat separators as boundaries in the opaque-token check.
+function cleanPath(path:string){
+ const parts=path.replaceAll('/',' ');
+ return experienceText(path,path.length)===path&&evidenceText(parts)===parts;
+}
+export function reviewPath(path:string){
+ return path.length<=400&&
   path.split('/').every(part=>/^[-_\p{L}\p{N}][._ $\p{L}\p{N}-]*$/u.test(part)&&part.trim()===part&&!part.endsWith('.'))&&
-  !path.includes('..')&&!privateName.test(path)&&clean(path);
+  !path.includes('..')&&!privateName.test(path)&&cleanPath(path);
+}
+export function reviewSourcePath(path:string){
+ return /\.(?:java|kt|kts|scala|groovy|jsp|vue|svelte|[cm]?[jt]sx?|py|go|rs|c|cc|cpp|cs|h|hpp|rb|php|swift|dart|sql|proto|gradle|xml)$/i.test(path)&&reviewPath(path);
 }
 
 // Only an existing CodeHub mapping may supply a Git transport. Never construct
@@ -37,7 +46,7 @@ function source(path:string){
 function project(name:string,url:string){
  try{
   const path=new URL(checkedUrl(name,url,'card')).pathname.slice(1,-4);
-  if(path.split('/').every(part=>repo.safeParse(part).success)&&clean(path))return path;
+  if(path.split('/').every(part=>repo.safeParse(part).success)&&cleanPath(path))return path;
  }catch{/* Unrecognised transport. */}
 }
 const env={PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,GIT_CONFIG_NOSYSTEM:'1',
@@ -76,7 +85,7 @@ function reader({cwd,bare}:Project,signal:AbortSignal,budget:Budget){
   },
   async paths(sha:string,term:string){
    const output=await git('grep','-l','-z','-I','--no-color','--no-textconv','--threads=1','-F','-e',term,sha,'--');
-   return (output?.toString().split('\0')??[]).filter(p=>p.startsWith(sha+':')).map(p=>p.slice(sha.length+1)).filter(source).slice(0,8);
+   return (output?.toString().split('\0')??[]).filter(p=>p.startsWith(sha+':')).map(p=>p.slice(sha.length+1)).filter(reviewSourcePath).slice(0,8);
   }
  };
 }
@@ -86,7 +95,7 @@ type Hints={local:Local|undefined;changed:string[]};
 function tools(git:ReturnType<typeof reader>|undefined,sha:string,project:string,signal:AbortSignal,budget:Budget,run:typeof runProcess,hints?:Hints){
  const opened=new Set<string>();
  async function file(path:string){
-  if(!source(path))return [];
+  if(!reviewSourcePath(path))return [];
   const text=git?await git.read(sha,path):await budget(async timeout=>{
    const result=await run(['codehub-cli','repo','file','get','-p',project,'--file-path='+path,'--ref',sha,'--no-cache','--format','json'],
     process.cwd(),Math.min(timeout,7000),undefined,undefined,undefined,signal,800000);
@@ -194,7 +203,7 @@ export async function openReviewCode(store:TaskStore,id:string,seq:string|undefi
    const mr='M'+(index+1),name=item.repo.split('/').at(-1)!;
    const refs=[['before',item.baseSha],['after',item.headSha]] as const;
    if(!hash(item.baseSha)||!hash(item.headSha))notes.push(mr+' 缺少部分或全部提交编号，仅按已知版本查阅。');
-   if(!item.repo.includes('/')||item.repo.length>512||!item.repo.split('/').every(s=>repo.safeParse(s).data===s)||!clean(item.repo))continue;
+   if(!item.repo.includes('/')||item.repo.length>512||!item.repo.split('/').every(s=>repo.safeParse(s).data===s)||!cleanPath(item.repo))continue;
    const baseline=local.get(item.repo),git=baseline?.git;
    const missing:string[]=[];
    for(const [,sha] of refs)if(hash(sha)&&!await git?.has(sha))missing.push(sha);
@@ -212,7 +221,7 @@ export async function openReviewCode(store:TaskStore,id:string,seq:string|undefi
     if(!hash(sha))continue;
     const chosen=!missing.includes(sha)?git:await bare?.has(sha)?bare:undefined;
     const marker=side==='before'?'--- ':'+++ ';
-    const changed=item.diff.split('\n').filter(s=>s.startsWith(marker)).map(s=>s.slice(4)).filter(source);
+    const changed=item.diff.split('\n').filter(s=>s.startsWith(marker)).map(s=>s.slice(4)).filter(reviewSourcePath);
     add(mr+(side==='before'?' 修复前':' 修复后'),side,item.repo,sha,chosen,mr,{local:baseline,changed});
    }
   }
