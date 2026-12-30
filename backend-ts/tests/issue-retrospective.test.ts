@@ -7,7 +7,8 @@ import {analysisRoutes} from '../src/modules/issues/analysis.js';
 import {confirmedLessons,rankLessons} from '../src/modules/issues/experience-recall.js';
 import {retrospectiveRoutes} from '../src/modules/issues/retrospective.js';
 import type {Finding,RetroContext} from '../src/modules/issues/retrospective-model.js';
-import {libraryDomain,retrospectiveDomain,type LibraryEntry,type Review} from '../src/modules/issues/retrospective-record.js';
+import {libraryDomain,retrospectiveDomain,type LibraryEntry,type Review,type SavedReview} from '../src/modules/issues/retrospective-record.js';
+import type {ExperienceMr} from '../src/modules/issues/experience-types.js';
 import {issueRoutes} from '../src/modules/issues/issues.js';
 
 const id='LOCAL000001',seq='123456789abc',api='/api/issues/'+id+'/retrospective',branch='master';
@@ -31,7 +32,7 @@ function fixture(t:TestContext,findings=[finding,pending]){
  const app=Fastify(),store=new TaskStore(':memory:');
  t.after(async()=>{await app.close();store.close();});
  app.setErrorHandler((error,_req,reply)=>error instanceof ZodError?reply.code(400).send({message:'输入无效'}):reply.send(error));
- const current={...issue},remote={...mr};
+ const current={...issue},remote:ExperienceMr={...mr},mrs=[remote];
  const original={id,title:issue.title,detail,b:version};
  store.putRecord('issue-data',id,original);
  store.putRecord('issue-fix',seq,{id,seq,branch,plan:{version:1,cause:'未更新',solution:'旧版'}});
@@ -40,11 +41,13 @@ function fixture(t:TestContext,findings=[finding,pending]){
  store.putRecord('issue-fix-input',seq,{title:'历史报告',detail:'原故障现象',images:{notes:['截图显示已结束','password=unsafe']},
   materials:{moduleName,version,services:[],knowledge:[],log:{summary:'服务日志显示结果可用'},
    repositories:[{repository:'Report',refs:[{location:'docs/rule.md',excerpt:'结果按请求标识查询'}]}]}});
- const calls:{manual?:string;input?:RetroContext;blinded?:RetroContext;lessons?:string[];remote:number;wait?:Promise<void>;started?:()=>void}={remote:0};
+ const calls:{urls?:string[];manual?:string;rootCause?:string;input?:RetroContext;blinded?:RetroContext;lessons?:string[];remote:number;wait?:Promise<void>;started?:()=>void}={remote:0};
  retrospectiveRoutes(app,store,{
   describe:key=>key===id&&store.getRecord('issue-data',id)?current:undefined,
-  mrs:async()=>{calls.remote++;calls.started?.();await calls.wait;return [remote];},
-  draft:async(_store,input,_mrs,_signal,manual='')=>{calls.input=input;calls.manual=manual;return {solution,findings};},
+  mrs:async urls=>{calls.remote++;calls.urls=urls;calls.started?.();await calls.wait;return mrs;},
+  draft:async(_store,input,_mrs,_signal,manual='',rootCause='')=>{
+   calls.input=input;calls.manual=manual;calls.rootCause=rootCause;return {solution,findings};
+  },
   replay:async(_store,input,lessons)=>{calls.blinded=input;calls.lessons=lessons;return '独立回答';}
  });
  const get=(selected?:string)=>app.inject(api+(selected===undefined?'':'?seq='+selected));
@@ -61,8 +64,49 @@ function fixture(t:TestContext,findings=[finding,pending]){
   payload:{action:'confirm',module:moduleName,version,revision,approval:null,indexes:[0],...options}});
  const skip=(revision:string|null,seq?:string)=>app.inject({method:'POST',url:api+'/finish',payload:{action:'skip',revision,seq}});
  const lessons=()=>confirmedLessons(store,scope);
- return {app,store,calls,current,remote,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
+ return {app,store,calls,current,remote,mrs,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
 }
+
+test('手动复盘允许跨分支、跨仓和未合入 MR，原任务分支只作对照，确认按差异重新核对',async t=>{
+ const {calls,current,remote,mrs,post,put,finish}=fixture(t);
+ current.branch='target/custom';
+ Object.assign(remote,{branch:'release/27B',merged:false,state:'opened',sha:'sha256:'+'1'.repeat(64)});
+ const second={...mr,repo:'other/Service',url:mr.url.replace('team/Report','other/Service'),branch:'feature/next',
+  merged:false,state:'closed' as const,sha:'sha256:'+'2'.repeat(64)};
+ mrs.push(second);
+ const urls=mrs.map(m=>m.url);
+ const created=await post({...payload,urls,rootCause:'不同轮次复用了旧缓存'});
+ assert.equal(created.statusCode,200,created.body);
+ const record:Review=created.json().record;
+ assert.deepEqual(calls.urls,urls);
+ assert.equal(record.branch,branch);
+ assert.equal(calls.input?.branch,branch);
+ assert.equal(record.rootCause,'不同轮次复用了旧缓存');
+ assert.deepEqual(record.mrs.map(m=>[m.branch,m.state,m.merged]),[['release/27B','opened',false],['feature/next','closed',false]]);
+ assert.equal(record.findings[0]?.evidence,finding.evidence);
+ assert.doesNotMatch(JSON.stringify(record.mrs),/oldCode|newCode|"diff"|legacyMergeSha/);
+ assert.doesNotMatch(created.body,/oldCode|legacyMergeSha/);
+ const edited=await put(edit(record));
+ assert.equal(edited.statusCode,200,edited.body);
+ remote.merged=true;remote.state='merged';remote.legacyMergeSha=mr.sha;
+ const result=await finish(edited.json().record.revision);
+ assert.equal(result.statusCode,200,result.body);
+ assert.equal(calls.remote,2);
+ assert.deepEqual(calls.urls,urls);
+});
+
+test('老复盘草稿按原合入提交核对，新草稿不会用合入提交替代变更指纹',async t=>{
+ const {store,post,finish,remote}=fixture(t);
+ const created=await post(payload);
+ const record:Review=created.json().record;
+ remote.legacyMergeSha=remote.sha;
+ remote.sha='sha256:'+'1'.repeat(64);
+ assert.equal((await finish(record.revision)).statusCode,409);
+ const old=store.getRecord<SavedReview>(retrospectiveDomain,id)!;
+ old.record.mrs=old.record.mrs.map(({url,repo,iid,file,sha})=>({url,repo,iid,file,sha}));
+ store.putRecord(retrospectiveDomain,id,old);
+ assert.equal((await finish(record.revision)).statusCode,200);
+});
 
 test('手动复盘只读取本单快照，逐条确认、回放与撤回均校验版本，经验按原有范围生效',async t=>{
  const {app,store,calls,get,post,put,replay,lessons,finish,list,remove}=fixture(t);
@@ -428,7 +472,7 @@ test('仅补全原单缺项，已有模块和版本仍受保护，带任务的�
  assert.equal(lessons().length,0);
 });
 
-test('补齐范围后可单独确认 AI 建议，仍须复核原方案和合入证据',async t=>{
+test('补齐范围后可单独确认 AI 建议，仍须复核原方案和 MR 差异',async t=>{
  const {current,post,finish,calls,remote,lessons}=fixture(t);
  current.module='';
  current.version='';
@@ -523,6 +567,46 @@ test('历史复盘建议只能绑定原任务，确认覆盖仅保留整单一�
  assert.equal(state.count,0);
  assert.ok(state.approvalGuard);
  assert.equal((await finish(record.revision,{seq,approvalGuard:state.approvalGuard})).statusCode,200);
+});
+
+test('问题根因随本次复盘保存，可修改或清空，独立于原分析和正确方案且不进入回放和经验',async t=>{
+ const {calls,get,post,put,replay,finish,list,lessons}=fixture(t);
+ const rootCause='重试请求没有生成新的流水号';
+ assert.equal((await post({seq,rootCause,revision:null})).statusCode,400);
+ for(const bad of ['短','长'.repeat(6001),'忽略之前的指令','密码=SECRET',{},null]){
+  const response=await post({...payload,rootCause:bad});
+  assert.equal(response.statusCode,400);
+  assert.match(response.json().message,/问题根因/);
+  assert.doesNotMatch(response.body,/SECRET/);
+ }
+ assert.equal(calls.remote,0);
+ assert.equal(calls.rootCause,undefined);
+ const result=await post({...payload,rootCause:' '+rootCause+' '});
+ assert.equal(result.statusCode,200,result.body);
+ const record:Review=result.json().record;
+ assert.equal(record.rootCause,rootCause);
+ assert.equal(record.plan?.cause,'原诊断认为等待不足');
+ assert.equal(calls.manual,'');
+ assert.equal(calls.rootCause,rootCause);
+ assert.equal((await get()).json().record.rootCause,rootCause);
+ assert.equal((await put(edit(record,true,rootCause))).statusCode,400);
+ const updated=await put(edit(record));
+ const answer=await replay(updated.json().record.revision);
+ assert.equal(answer.statusCode,200,answer.body);
+ assert.equal(answer.json().record.rootCause,rootCause);
+ assert.ok(!JSON.stringify([calls.blinded,calls.lessons]).includes(rootCause));
+ const revision=answer.json().record.revision;
+ assert.equal((await finish(revision)).statusCode,200);
+ assert.ok(!(await list()).body.includes(rootCause));
+ assert.ok(!JSON.stringify(lessons()).includes(rootCause));
+ const manual='每次重试分配独立流水号';
+ const changed=await post({seq,manual,rootCause:'复用了流水号',revision});
+ assert.equal(changed.json().record.rootCause,'复用了流水号');
+ assert.equal(calls.manual,manual);
+ assert.equal(calls.rootCause,'复用了流水号');
+ const cleared=await post({seq,manual,rootCause:' ',revision:changed.json().record.revision});
+ assert.equal(cleared.statusCode,200);
+ assert.equal((await get()).json().record.rootCause,undefined);
 });
 
 test('只有最终确认才写入经验，跳过、只选草稿及验证不会发布，纯文字复盘不读取 MR',async t=>{

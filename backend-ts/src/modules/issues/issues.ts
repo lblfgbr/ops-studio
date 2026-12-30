@@ -571,7 +571,7 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   return settings.parse({text:text.active,vision:vision.active&&vision.images,...store.getRecord<Partial<Settings>>('issue-settings','main'),active:developmentVersion(store).active});
  };
  const corrections='issue-corrections';
- function describe(id:string,row?:Record<string,unknown>,archived?:Description):Description|undefined{
+ function describe(id:string,mode:'tracking'|'retrospective',row?:Record<string,unknown>,archived?:Description):Description|undefined{
   const t=store.getRecord<Ticket>('issue-data',id);
   if(!t){
    if(!row||!archived)return;
@@ -639,12 +639,16 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
   const module=view.module.name;
   if(module&&!t.manual?.module)records.push('模块识别：'+module+'（未复核）');
   if(type&&!t.manual?.category)records.push('类型判断：'+type+'（未复核）');
+  // A version-based suggestion is not evidence of where the developer merged.
+  // Manual reviews keep the task or explicit branch as context only.
+  const branch=t.targetBranch||(mode==='tracking'?view.version.branch:'');
   return {id,status:t.status||'',code:t.statusCode||'',working:active(t.job),title:experienceText(t.title||'',500),
    ticket:experienceText(t.detail||'',8000),solution:experienceText(t.solution||'',4000),module,type,
-   version:view.version.code,branch:t.targetBranch||view.version.branch,corrections:records};
+   version:view.version.code,branch,corrections:records};
  }
- const experiences=experienceRoutes(app,store,{connect:initialize,details:batchDetails,describe,changed:queue.changed});
- const reviews=retrospectiveRoutes(app,store,{describe});
+ const experiences=experienceRoutes(app,store,{connect:initialize,details:batchDetails,
+  describe:(id,row,archived)=>describe(id,'tracking',row,archived),changed:queue.changed});
+ const reviews=retrospectiveRoutes(app,store,{describe:id=>describe(id,'retrospective')});
  function remove(id:string){
   store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);reviews.remove(id);
  }

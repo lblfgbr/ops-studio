@@ -26,8 +26,9 @@ const identity=z.object({id:issueId});
 const guardDomain='issue-retrospective-approval-guard';
 const runSeq=z.union([z.literal(''),z.string().regex(/^[a-f0-9]{12}$/)]);
 const selection=z.object({seq:runSeq.optional()});
+const providedText=z.string().trim().max(6000).default('').refine(value=>!value||value.length>=2&&clean(value,6000)===value);
 const generate=z.object({urls:z.array(z.string().trim().min(1).max(2048)).max(5).default([]),
- manual:z.string().trim().max(6000).default('').refine(value=>!value||value.length>=2&&clean(value,6000)===value),
+ rootCause:providedText,manual:providedText,
  seq:runSeq,revision:z.uuid().nullable()}).strict()
  .refine(body=>!!body.manual||body.urls.length>0);
 const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
@@ -202,13 +203,15 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   try{
    let next:SavedReview;
    if(request){
-    const mrs=request.urls.length?await (deps.mrs??retrospectiveMrs)(id,input.branch,request.urls,signal):[];
+    const mrs=request.urls.length?await (deps.mrs??retrospectiveMrs)(request.urls,signal):[];
     ensureCurrent();
-    const branch=input.branch||mrs[0]?.branch||'';
-    const result=await (deps.draft??draftRetrospective)(store,{...input,branch},mrs,signal,request.manual);
-    next={source,record:{manual:request.manual,
+    const branch=input.branch;
+    const {rootCause,manual}=request;
+    const result=await (deps.draft??draftRetrospective)(store,input,mrs,signal,manual,rootCause);
+    next={source,record:{...(rootCause?{rootCause}:{}),manual,
      revision:randomUUID(),created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
-     mrs:mrs.map(({url,repo,iid,sha,file})=>({url,repo,iid,sha,file})),solution:result.solution,
+     mrs:mrs.map(({url,repo,iid,sha,file,branch,merged,state})=>({url,repo,iid,sha,file,branch,merged,...(state?{state}:{})})),
+     solution:result.solution,
      findings:result.findings.map(f=>({...f,take:false}))
     }};
    }else{
@@ -233,6 +236,8 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
  });
  app.post(path,async req=>{
   const parsed=generate.safeParse(req.body);
+  if(!parsed.success&&parsed.error.issues.some(issue=>issue.path[0]==='rootCause'))
+   throw fail('问题根因可留空，填写时请使用 2 至 6000 字并移除敏感信息',400);
   if(!parsed.success)throw fail('请提供有效的修复 MR 或正确方案，移除敏感信息后重试',400);
   const body=parsed.data;
   return analyze(identity.parse(req.params).id,body.revision,body);
@@ -249,7 +254,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    const item=items[i]!;
    if(item.take&&f.kind==='保留待核实项')
     throw fail('待核实项暂不可用于验证或录入');
-   if(item.take&&!checkLesson(item.draft,f.scope,record.solution,f.evidence,record.manual,record.plan))
+   if(item.take&&!checkLesson(item.draft,f.scope,record.solution,f.evidence,record.manual,record.plan,record.rootCause))
     throw fail('请去掉个案结论、修复代码或未经核实的归因，再选择通用经验',400);
    return {...f,...item};
   });
@@ -288,7 +293,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    throw fail('问题单或已录入的经验有更新，请刷新后核对');
   const notes:LibraryNote[]=indexes.map(i=>{
    const f=record?.findings[i];
-   if(!f||!record||f.kind==='保留待核实项'||!checkLesson(f.draft,f.scope,record.solution,f.evidence,record.manual,record.plan))
+   if(!f||!record||f.kind==='保留待核实项'||!checkLesson(f.draft,f.scope,record.solution,f.evidence,record.manual,record.plan,record.rootCause))
     throw fail('仅可录入有依据的通用建议，请核对选项和草稿');
    const allModules=allModuleIndexes.includes(i),versions=body.versionScopes[i];
    return {kind:f.kind,stage:f.stage,text:f.draft,scope:scopeText(f.scope,allModules,versions),
@@ -307,13 +312,17 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(180000)]);
    busy.add(id);
    try{
-    const current=await (deps.mrs??retrospectiveMrs)(id,record.branch,record.mrs.map(m=>m.url),signal);
-    if(current.length!==record.mrs.length||current.some((m,i)=>m.url!==record.mrs[i]!.url||m.sha!==record.mrs[i]!.sha))
-     throw fail('合入证据已变化，请重新生成复盘');
+    const current=await (deps.mrs??retrospectiveMrs)(record.mrs.map(m=>m.url),signal);
+    // Older drafts stored the merge commit. New drafts pin the actual changes,
+    // so a status change alone cannot invalidate an otherwise identical diff.
+    if(current.length!==record.mrs.length||current.some((m,i)=>{
+     const saved=record.mrs[i]!;
+     return m.url!==saved.url||m.sha!==saved.sha&&!(saved.merged===undefined&&m.legacyMergeSha===saved.sha);
+    }))throw fail('MR 代码差异已变化，请重新生成复盘');
     signal.throwIfAborted();
    }catch(error){
     if(error instanceof Error&&'statusCode' in error)throw error;
-    throw fail('无法重新核对合入证据，未录入，请检查链接及 CodeHub 权限');
+    throw fail('无法重新核对 MR 代码差异，未录入，请检查链接及 CodeHub 权限');
    }finally{busy.delete(id);}
    const fresh=check(id,body.revision).data;
    if(fresh.approval!==body.approval||fresh.approvalGuard!==body.approvalGuard||

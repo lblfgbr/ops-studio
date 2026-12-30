@@ -8,7 +8,8 @@ export const retrospectiveDomain='issue-retrospective';
 export type ReviewItem=Finding&{take:boolean};
 export type Review={
  revision:string;created:string;module:string;version:string;branch:string;plan?:RetroContext['plan'];
- manual?:string;mrs:Pick<ExperienceMr,'url'|'repo'|'iid'|'sha'|'file'>[];solution:string;findings:ReviewItem[];replay?:string;
+ rootCause?:string;manual?:string;mrs:(Pick<ExperienceMr,'url'|'repo'|'iid'|'sha'|'file'|'state'>&Partial<Pick<ExperienceMr,'branch'|'merged'>>)[];
+ solution:string;findings:ReviewItem[];replay?:string;
 };
 export type SavedReview={source:string;record:Review};
 export const libraryDomain='issue-retrospective-experience';

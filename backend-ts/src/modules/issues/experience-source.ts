@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {runProcess} from '../../infrastructure/process.js';
 import {reviewFiles,reviewSha} from '../automation/group-mr-workbench.js';
 import type {client} from '../autout/dts.js';
-import {mrIid,parseMr,type MrView} from '../autout/mr-codehub.js';
+import {jsonValues,mrIid,mrSchema,parseMr,type MrView} from '../autout/mr-codehub.js';
 import {experienceText} from './experience-evidence.js';
 import type {ExperienceMr} from './experience-types.js';
 import {branchName} from './fix-repositories.js';
@@ -78,16 +78,21 @@ function hunks(diff:string){
  return chunks;
 }
 
-function evidence(output:string,remote:MrView,mr:Link){
- let commit=remote.merge_commit_sha;
+type Source='tracking'|'retrospective';
+function evidence(output:string,remote:MrView,mr:Link,source:Source){
+ const manual=source==='retrospective';
+ let commit=remote.merge_commit_sha,conflictingCommit=false;
  const files=reviewFiles(output,(meta,size)=>{
   // Some CLI versions include the MR alongside changes. Reject a different revision or a partial list.
-  if(meta.iid!=null&&String(meta.iid)!==String(mr.iid)||meta.state!=null&&meta.state!=='merged'||
-    meta.target_branch!=null&&meta.target_branch!==remote.target_branch||
+  if(!manual&&(meta.state!=null&&meta.state!=='merged'||meta.target_branch!=null&&meta.target_branch!==remote.target_branch))throw Error();
+  if(meta.iid!=null&&String(meta.iid)!==String(mr.iid)||
     meta.sha!=null&&remote.sha&&meta.sha!==remote.sha||
     [meta.changes_count,meta.total].some(v=>v!=null&&count.parse(v)!==size)||
     [meta.web_url,meta.mr_url].some(url=>url!=null&&link(z.string().parse(url)).url!==mr.url))throw Error();
-  if(commit&&meta.merge_commit_sha&&meta.merge_commit_sha!==commit)throw Error();
+  if(commit&&meta.merge_commit_sha&&meta.merge_commit_sha!==commit){
+   if(!manual)throw Error();
+   conflictingCommit=true;
+  }
   commit||=meta.merge_commit_sha;
  }).sort((a,b)=>a.path.localeCompare(b.path));
  if(!files.length||remote.changes_count!=null&&count.parse(remote.changes_count)!==files.length)throw Error();
@@ -110,12 +115,26 @@ function evidence(output:string,remote:MrView,mr:Link){
  if(redacted)diff+='[差异已脱敏]\n';
  if(truncated)diff+='[差异已截断]\n';
  const names=[...paths].join(', ');
- // sha and diff_refs.head_sha describe the source, not necessarily the actual merge commit.
- const sha=commit?reviewSha.parse(commit):'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex');
- return {sha,file:names.length>350?names.slice(0,330)+'… 等 '+files.length+' 个文件':names,diff:diff.trimEnd()};
+ // Pin manual reviews to the full diff, even if an open MR is merged before confirmation.
+ // Older drafts used the merge commit when available. Keep it only for comparing those drafts.
+ const sha=!manual&&commit?reviewSha.parse(commit):'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex');
+ const legacy=manual&&!conflictingCommit&&remote.state==='merged'?reviewSha.safeParse(commit):undefined;
+ return {sha,...(legacy?.success?{legacyMergeSha:legacy.data}:{}),
+  file:names.length>350?names.slice(0,330)+'… 等 '+files.length+' 个文件':names,diff:diff.trimEnd()};
 }
 
-async function inspect(mr:Link,signal:AbortSignal,run:typeof runProcess){
+// The user selected the MR. Unrelated DTS, reviewer and workflow fields are not required.
+const manualView=mrSchema.pick({id:true,iid:true,mr_url:true,web_url:true,sha:true}).extend({
+ state:mrSchema.shape.state.catch(undefined),target_branch:mrSchema.shape.target_branch.catch(undefined),
+ merge_commit_sha:z.unknown().optional(),changes_count:z.unknown().optional()
+}).strip();
+function parseManualMr(output:string):MrView{
+ const candidates=jsonValues(output).flat().filter(v=>v&&typeof v==='object'&&('iid' in v||'mr_url' in v||'web_url' in v));
+ if(candidates.length!==1)throw Error();
+ return manualView.parse(candidates[0]);
+}
+
+async function inspect(mr:Link,signal:AbortSignal,run:typeof runProcess,source:Source){
  const code=async(action:'view'|'changes')=>{
   signal.throwIfAborted();
   const result=await run(['codehub-cli','mr',action,String(mr.iid),'-p',mr.repo,'--no-cache','--format','json'],
@@ -124,29 +143,36 @@ async function inspect(mr:Link,signal:AbortSignal,run:typeof runProcess){
   if(result.exitCode!==0||result.outputTruncated)throw Error();
   return result.output;
  };
- const remote=parseMr(await code('view'));
+ const view=await code('view');
+ const remote=source==='retrospective'?parseManualMr(view):parseMr(view);
  const urls=[remote.mr_url,remote.web_url].filter(s=>s!==undefined);
  if(mrIid(remote)!==String(mr.iid)||!urls.length||urls.some(url=>link(url).url!==mr.url))throw Error();
- const tickets=remote.e2e_issues?.flatMap(i=>[i.id,i.issue_id,i.issue_num,i.number].map(String).filter(n=>/^DTS\d+$/i.test(n)));
- return {remote,tickets,changes:async()=>evidence(await code('changes'),remote,mr)};
+ return {remote,changes:async()=>evidence(await code('changes'),remote,mr,source)};
 }
 
 // A manual pairing never modifies the DTS relationship list or the closed-ticket workflow.
-export async function retrospectiveMrs(id:string,branch:string,urls:string[],signal:AbortSignal,run=runProcess):Promise<ExperienceMr[]>{
- let step='请提供 1 至 5 个不同的 CodeHub MR 链接';
+export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runProcess):Promise<ExperienceMr[]>{
+ const requirement='请提供 1 至 5 个不同的 CodeHub MR 链接';
+ let step=requirement;
  try{
-  const links=urls.map(link);
-  if(!links.length||links.length>5||new Set(links.map(m=>m.url)).size!==links.length)throw Error();
+  if(!urls.length||urls.length>5)throw Error();
+  const seen=new Set<string>();
+  const links=urls.map((url,i)=>{
+   step='第 '+(i+1)+' 个 MR 链接无效，'+requirement;
+   const mr=link(url.trim());
+   step='第 '+(i+1)+' 个 MR 链接重复，'+requirement;
+   if(seen.has(mr.url))throw Error();
+   seen.add(mr.url);
+   return mr;
+  });
   const result:ExperienceMr[]=[];
-  for(const mr of links){
-   step='无法核实 CodeHub MR 身份，请检查链接和读取权限';
-   const {remote,tickets,changes}=await inspect(mr,signal,run);
-   step='请使用已合入目标分支、与本问题单相符的 MR';
-   branch||=remote.target_branch??'';
-   if(remote.state!=='merged'||!branchName.safeParse(branch).success||remote.target_branch!==branch||
-      id.startsWith('DTS')&&tickets?.length&&!tickets.some(n=>n.toUpperCase()===id))throw Error();
-   step='无法读取 MR 的有效代码差异，请检查变更和 CodeHub 访问权限';
-   result.push({...mr,branch,merged:true,...await changes()});
+  for(const [i,mr] of links.entries()){
+   const name='第 '+(i+1)+' 个 MR（!'+mr.iid+'）';
+   step='无法核实 CodeHub 中'+name+'的身份，请检查链接和读取权限。';
+   const {remote,changes}=await inspect(mr,signal,run,'retrospective');
+   const state=remote.state??'unknown',branch=experienceText(remote.target_branch??'',200);
+   step=name+'无法读取有效代码差异，请检查变更和 CodeHub 访问权限。';
+   result.push({...mr,branch,state,merged:state==='merged',...await changes()});
   }
   return result;
  }catch{
@@ -164,7 +190,8 @@ export async function experienceMrs(call:Call,request:Request,signal:AbortSignal
   const {links,local}=await relations(call,request,signal);
   for(const mr of links){
    step='无法核实 CodeHub MR 的身份、分支或状态，请检查关联关系和读取权限';
-   const {remote,changes,tickets}=await inspect(mr,signal,run);
+   const {remote,changes}=await inspect(mr,signal,run,'tracking');
+   const tickets=remote.e2e_issues?.flatMap(i=>[i.id,i.issue_id,i.issue_num,i.number].map(String).filter(n=>/^DTS\d+$/i.test(n)));
    if(remote.state!=='merged'&&(remote.merged_at||remote.merge_commit_sha))throw Error();
    if(remote.state==='closed')continue;
    if(!remote.target_branch?.trim())throw Error();
