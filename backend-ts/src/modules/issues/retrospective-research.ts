@@ -1,0 +1,191 @@
+import {z} from 'zod';
+import type {TaskStore} from '../../platform/store.js';
+import {checkInput} from '../knowledge/budget.js';
+import {Models} from '../models/models.js';
+import {evidenceText} from './agent-input.js';
+import {experienceText} from './experience-evidence.js';
+import type {ExperienceMr} from './experience-types.js';
+import type {Run} from './fixes.js';
+import {openReviewCode} from './retrospective-code.js';
+import {retrospectiveMaterials,type RetrospectiveMaterialOptions} from './retrospective-materials.js';
+import type {RetroContext} from './retrospective-model.js';
+
+const clean=(value:string,length:number)=>evidenceText(experienceText(value,value.length)).slice(0,length).trim();
+const term=z.string().trim().min(2).max(80).refine(value=>!/[\r\n]/.test(value)&&clean(value,80)===value);
+const view=z.string().regex(/^R[1-9]\d{0,2}$/);
+const path=z.string().min(1).max(320).refine(p=>p.split('/').every(s=>/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(s))&&clean(p,320)===p);
+// The model can ask for a literal or a bounded source excerpt. It never
+// controls a command, executable, URL, revision, or filesystem root.
+const query=z.discriminatedUnion('op',[
+ z.object({op:z.literal('read'),view,path,line:z.int().min(1).max(10000000)}).strict(),
+ z.object({op:z.literal('search'),view,term}).strict(),
+ z.object({op:z.literal('log'),term}).strict()
+]);
+export const inspection=z.object({inspect:z.array(query).min(1).max(4)}).strict();
+type Query=z.infer<typeof query>;
+export type ResearchOptions=RetrospectiveMaterialOptions&{
+ openCode?:typeof openReviewCode|undefined;
+ materials?:typeof retrospectiveMaterials|undefined;
+ ensureCurrent:()=>void;
+};
+
+function originalPlan(store:TaskStore,input:RetroContext){
+ if(!input.plan)return;
+ const run=store.getRecord<Run>('issue-fix',input.plan.seq);
+ if(run?.id!==input.id||run.seq!==input.plan.seq||run.plan?.version!==input.plan.revision)return;
+ const values=(list:string[]=[])=>list.slice(0,8).map(item=>clean(item,220)).filter(Boolean);
+ return {依据:values(run.plan.evidence),文件:values(run.plan.files),风险:clean(run.plan.risks||'',300),
+  验证计划:clean(run.plan.validation||'',300)};
+}
+
+// Derive the original location from the unified patch, including renamed files.
+// Never use a model-provided line or path for the initial evidence.
+function location(diff:string,before:boolean){
+ const match=/^--- ([^\n]+)\n\+\+\+ ([^\n]+)\n@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(diff);
+ if(!match)return;
+ const file=match[before?1:2]!;
+ if(!path.safeParse(file).success)return;
+ return {path:file,line:Math.max(1,Number(match[before?3:4])-10)};
+}
+function symbols(mrs:ExperienceMr[]){
+ const found=new Set<string>();
+ for(const mr of mrs)for(const row of mr.diff.split('\n')){
+  if(!/^[+-](?![+-])/.test(row))continue;
+  for(const match of row.matchAll(/\b[A-Za-z_$][\w$]{4,70}\b/g)){
+   if(/[a-z][A-Z]|[A-Z][a-z]/.test(match[0]))found.add(match[0]);
+  }
+ }
+ return [...found].sort((a,b)=>b.length-a.length).slice(0,12);
+}
+export type Research=Awaited<ReturnType<typeof openResearch>>;
+export async function openResearch(store:TaskStore,input:RetroContext,mrs:ExperienceMr[],signal:AbortSignal,options:ResearchOptions){
+ const plan=originalPlan(store,input);
+ const provider=new Models(store).current().text;
+ const words=symbols(mrs);
+ const {materials=retrospectiveMaterials,openCode=openReviewCode,ensureCurrent,...settings}=options;
+ const data=await materials(store,input,signal,{...settings,clues:[...words,...(settings.clues??[])]});
+ function check(){
+  signal.throwIfAborted();
+  if(JSON.stringify(new Models(store).current().text)!==JSON.stringify(provider))
+   throw Error('复盘期间模型配置已变化，请核对后重新复盘');
+  ensureCurrent();
+  data.check();
+ }
+ check();
+ const code=await openCode(store,input.id,input.plan?.seq,mrs,signal);
+ try{
+  check();
+  const notes=[...data.notes,...code.notes];
+  const entries:{id:string;label:string;content:unknown}[]=[];
+  // Keep raw excerpts in this request only. A generated narrative must not
+  // carry verbatim log lines or long source/Skill passages into the draft.
+  const excerpts=new Set<string>();
+  function remember(text:string,min=32){
+   for(const line of text.split('\n')){
+    const value=line.replace(/^(?:[^:]+:)?\d+: /,'').trim().replace(/\s+/g,' ');
+    if(value.length<min)continue;
+    if(value.length<=48)excerpts.add(value);
+    else for(let n=0;n+32<=value.length;n+=16)excerpts.add(value.slice(n,n+32));
+   }
+  }
+  for(const skill of data.skills){
+   remember(skill.body);
+   for(const ref of skill.references)remember(ref.body);
+  }
+  for(const row of data.logs)remember(row.text,18);
+  function checkOutput(values:string[]){
+   const body=values.map(s=>s.replace(/\s+/g,' ')).join('\n');
+   for(const excerpt of excerpts)if(body.includes(excerpt))throw Error('复盘结论含日志或资料原文，请重新复盘');
+  }
+  const add=(label:string,content:unknown)=>entries.push({id:'E'+(entries.length+1),label,content});
+  if(plan?.依据.length||plan?.文件.length)add('原任务的分析依据与验证计划（非实测结果）',plan);
+  const skillLabels=data.skills.map(s=>'Skill '+s.title+' v'+s.version+'（'+s.origin+'）');
+  data.skills.forEach((skill,i)=>add(skillLabels[i]!,skill));
+  if(data.logs.length)add('原任务服务日志摘录',data.logs);
+  const consulted=new Set<string>();
+  const seen=new Set<string>();
+  const requests:{query:Query;result:string}[]=[];
+  let remaining=24000;
+  async function inspect(q:Query,initial=false){
+   signal.throwIfAborted();
+   const key=JSON.stringify(q);
+   if(seen.has(key))return;
+   seen.add(key);
+   let content='',label='原任务日志检索';
+   if(q.op==='log'){
+    if(!data.search)throw Error('复盘请求的日志不在当前任务可读范围内');
+    if(remaining>=200)content=data.search(q.term);
+    if(content){
+     const rows=z.array(z.object({text:z.string()})).parse(JSON.parse(content));
+     for(const row of rows)remember(row.text,18);
+    }
+   }else{
+    const repo=code.views.find(v=>v.id===q.view);
+    if(!repo)throw Error('复盘请求的资料不在当前任务可读范围内');
+    label=repo.label+(q.op==='read'?' · '+q.path+' 由第 '+q.line+' 行起':' · 代码搜索');
+    if(remaining>=200)content=q.op==='read'?await repo.read(q.path,q.line):await repo.search(q.term);
+    if(content){
+     consulted.add(repo.label);
+     remember(content);
+    }
+   }
+   signal.throwIfAborted();
+   const text=clean(content,Math.min(initial?1800:3000,remaining));
+   if(text){
+    remaining-=text.length;
+    add(label,text);
+   }
+   if(!initial)requests.push({query:q,result:text?'E'+entries.length:'没有可用摘录，不能由此断定不存在'});
+  }
+  // Seed both sides of the change so a one-turn answer still sees context.
+  // Leave at least half the budget for the model to follow calls and logs.
+  const seeds:Query[]=[],tasks:Query[]=[];
+  for(const repo of code.views){
+   const mr=repo.mr?mrs[Number(repo.mr.slice(1))-1]:undefined;
+   const at=mr?location(mr.diff,repo.side==='before'):undefined;
+   if(at)seeds.push({op:'read',view:repo.id,...at});
+   else if(repo.side==='task'){
+    const file=plan?.文件.find(p=>path.safeParse(p).success);
+    if(words[0])tasks.push({op:'search',view:repo.id,term:words[0]});
+    else if(file)tasks.push({op:'read',view:repo.id,path:file,line:1});
+   }
+  }
+  // Reserve space for MR versions even if the original task had many repos.
+  for(const q of [...tasks.slice(0,1),...seeds,...tasks.slice(1)].slice(0,6))await inspect(q,true);
+  const context={可查代码版本:code.views.map(({id,label,side,mr})=>({id,label,side,mr})),
+   可检索日志:!!data.search,资料范围:notes,补充资料:entries,已查请求:requests};
+  // Shrink supplemental excerpts first. Preserve the question, original MR
+  // quotes and all evidence IDs so an omitted source can never be cited.
+  function fit(system:string,input:object){
+   if(!provider.active||!provider.contextWindow)return input;
+   const note='受模型上下文限制，补充资料仅提供部分摘录';
+   for(const limit of [Infinity,1200,500,160]){
+    const payload=limit===Infinity?input:{...input,补充资料:entries.map(row=>{
+     const text=typeof row.content==='string'?row.content:JSON.stringify(row.content);
+     return text.length>limit?{...row,content:text.slice(0,limit)+'…'}:row;
+    })};
+    try{checkInput(provider,system+'\n'+JSON.stringify(payload));return payload;}
+    catch{if(!notes.includes(note))notes.push(note);}
+   }
+   throw Error('复盘材料超过模型上下文窗口，请增大窗口、减少最大输出 Token 或分批复盘 MR');
+  }
+  function cite(ids:string[]){
+   return ids.map(id=>{
+    const row=entries.find(e=>e.id===id);
+    if(!row)throw Error('模型引用了未读取的复盘资料，请重新复盘');
+    return id+' · '+row.label;
+   });
+  }
+  function summary(){
+   const logs=data.logs.length||requests.some(r=>r.query.op==='log'&&r.result.startsWith('E'));
+   const parts=[
+    consulted.size?'已查阅 '+[...consulted].slice(0,4).join('、')+(consulted.size>4?' 等 '+consulted.size+' 个代码版本':''):
+     code.views.length?'未取得可用代码摘录':'',
+    logs?'已提供原任务日志摘录':'',
+    ...skillLabels,...notes
+   ];
+   return clean(parts.filter(Boolean).map(part=>part.replace(/。$/,'')).join('。'),640);
+  }
+  return {context,check,checkOutput,fit,inspect,cite,summary,canInspect:()=>remaining>=200&&(!!data.search||code.views.length>0),close:code.close};
+ }catch(error){await code.close();throw error;}
+}

@@ -3,6 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {localVersion} from '../../../../shared/issue-version.js';
 import type {TaskStore} from '../../platform/store.js';
+import type {osmuRoutes} from '../osmu/jobs.js';
 import {evidenceText} from './agent-input.js';
 import {historicalMaterials,type Materials} from './analysis.js';
 import type {Description} from './experience.js';
@@ -13,10 +14,11 @@ import {versionScope,type VersionScope} from './experience-versions.js';
 import type {FixInput,Run} from './fixes.js';
 import {issueId} from './issue-id.js';
 import {checkLesson,draftRetrospective,replayRetrospective,type RetroContext} from './retrospective-model.js';
+import {openResearch,type ResearchOptions} from './retrospective-research.js';
 import {decisionKey,lessonText,libraryDomain,retrospectiveDomain as domain,reviewDecisions,reviewSource,skippedDomain,
  type LibraryEntry,type LibraryNote,type SavedReview} from './retrospective-record.js';
 
-type Dependencies={
+type Dependencies=Pick<ResearchOptions,'currentScope'|'openCode'|'materials'>&{
  describe:(id:string)=>Description|undefined;
  mrs?:typeof retrospectiveMrs;draft?:typeof draftRetrospective;replay?:typeof replayRetrospective;
 };
@@ -191,7 +193,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   const source=reviewSource(store,id,seq);
   if(!source)throw fail('请先恢复问题单再复盘');
   const input=context(store,info,selected);
-  const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(300000)]);
+  const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(request?600000:300000)]);
   function ensureCurrent(){
    signal.throwIfAborted();
    const latest=deps.describe(id);
@@ -207,10 +209,21 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
     ensureCurrent();
     const branch=input.branch;
     const {rootCause,manual}=request;
-    const result=await (deps.draft??draftRetrospective)(store,input,mrs,signal,manual,rootCause);
+    const research=await openResearch(store,input,mrs,signal,{
+     osmu:app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined,
+     currentScope:deps.currentScope,openCode:deps.openCode,materials:deps.materials,ensureCurrent,
+     clues:[input.title,rootCause,manual,input.ticket]
+    });
+    let result;
+    try{
+     result=await (deps.draft??draftRetrospective)(store,input,mrs,signal,manual,rootCause,research);
+    }finally{await research.close();}
+    research.check();
     next={source,record:{...(rootCause?{rootCause}:{}),manual,
      revision:randomUUID(),created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
-     mrs:mrs.map(({url,repo,iid,sha,file,branch,merged,state})=>({url,repo,iid,sha,file,branch,merged,...(state?{state}:{})})),
+     mrs:mrs.map(({url,repo,iid,sha,file,branch,merged,state,headSha,baseSha})=>({
+      url,repo,iid,sha,file,branch,merged,...(state?{state}:{}),...(headSha?{headSha}:{}),...(baseSha?{baseSha}:{})
+     })),
      solution:result.solution,
      findings:result.findings.map(f=>({...f,take:false}))
     }};
@@ -317,7 +330,8 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
     // so a status change alone cannot invalidate an otherwise identical diff.
     if(current.length!==record.mrs.length||current.some((m,i)=>{
      const saved=record.mrs[i]!;
-     return m.url!==saved.url||m.sha!==saved.sha&&!(saved.merged===undefined&&m.legacyMergeSha===saved.sha);
+     return m.url!==saved.url||saved.headSha&&m.headSha!==saved.headSha||saved.baseSha&&m.baseSha!==saved.baseSha||
+      m.sha!==saved.sha&&!(saved.merged===undefined&&m.legacyMergeSha===saved.sha);
     }))throw fail('MR 代码差异已变化，请重新生成复盘');
     signal.throwIfAborted();
    }catch(error){

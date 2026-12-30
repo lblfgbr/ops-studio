@@ -648,7 +648,10 @@ export function issueRoutes(app:FastifyInstance,store:TaskStore,connect=async()=
  }
  const experiences=experienceRoutes(app,store,{connect:initialize,details:batchDetails,
   describe:(id,row,archived)=>describe(id,'tracking',row,archived),changed:queue.changed});
- const reviews=retrospectiveRoutes(app,store,{describe:id=>describe(id,'retrospective')});
+ const reviews=retrospectiveRoutes(app,store,{describe:id=>describe(id,'retrospective'),currentScope:id=>{
+  const t=existing(id),view=analyze(t,context(store,config()),issueEnvironments(store));
+  return {environmentId:view.environmentLink?.id,occurredAt:t.occurredAt};
+ }});
  function remove(id:string){
   store.deleteRecord('issue-data',id);store.deleteRecord(corrections,id);experiences.remove(id);reviews.remove(id);
  }

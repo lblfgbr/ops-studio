@@ -157,9 +157,10 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   else report();
   waitingForNotes=false;
  }
- async function startReview(body){
+ async function startReview(body,repeat){
   if(session.running)return;
-  const submitted={...sourceForm};
+  // A direct rerun uses the saved inputs, not any edits in the materials form.
+  const submitted=repeat?initial:{...sourceForm};
   session.running={body,start:Date.now(),base:state};
   session.form=sourceForm;
   session.error='';
@@ -197,7 +198,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
    <span id="retroBranch">${icon('branch')}${safe(record?.branch||state.plans.find(p=>p.seq===task)?.branch||state.branch||'未指定分支')}</span>`+
    (mode==='report'?`<span>${icon(record.mrs.length?'merge':'document')}${sourceTitle()}</span>`:'');
   get('navBack').innerHTML=mode==='finish'?button('previous',record?'返回复盘':'返回材料','left'):
-   mode==='complete'?button('again','返回核对','left'):mode==='report'?button('source','返回材料','left'):'';
+   mode==='complete'?button('again','返回核对','left'):mode==='report'?button('source','修改材料','edit')+button('rerun','重新复盘','again','btn primary'):'';
   tell('');
  }
  function confirmation(message,accept,fn){
@@ -368,9 +369,21 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(!urls.length&&!manual||manual&&(manual.length<2||manual.length>6000)){
    get('error').textContent=manual?'正确方案请填写 2 至 6000 字。':'请提供修复 MR 或正确方案。';get('solution').focus();return;
   }
-  const next=()=>startReview({urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null});
-  if(state.record)return confirmation('重新生成会替换本单现有草稿、撤回选中的建议，并清空验证结果。已录入的经验保持不变。','重新生成',next);
-  return next();
+  return submitReview({urls,manual,rootCause,plan});
+ }
+ function rerun(){
+  if(!record||mode!=='report')return;
+  if(record.plan&&!initial.plan){
+   tell('原分析已失效，请先修改材料并重新选择分析方案。');return;
+  }
+  return submitReview({urls:record.mrs.map(m=>m.url),manual:initial.solution,rootCause:initial.rootCause,plan:initial.plan},true);
+ }
+ function submitReview({urls,manual,rootCause,plan},repeat=false){
+  const next=()=>startReview({urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null},repeat);
+  if(!state.record)return next();
+  const source=repeat?'将使用本次结果对应的材料重新复盘。'+(sourceChanged()?'未提交的材料会保留，不参与本次复盘。':''):'';
+  const edits=unsaved()?'尚未保存的建议修改将丢失。':'';
+  return confirmation(source+edits+'重新生成会替换本单现有草稿、撤回选中的建议，并清空验证结果。已录入的经验保持不变。','重新生成',next);
  }
 
  function report(){
@@ -391,7 +404,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
     <h2>${first.pending?'待核实 · ':''}${safe(first.headline)}</h2><p>${safe(first.pending?first.pendingReason||first.why:first.draft)}</p>
    </div></div>
    <div class="compare">
-    <article><div class="between"><h3>${icon('document')}原分析</h3><span class="ref">${plan?'#'+safe(plan.seq)+' · V'+safe(plan.revision):'未提供'}</span></div><p class="usertext">${safe(summary(plan))}</p></article>
+    <article class="rv-original"><div class="between"><h3>${icon('document')}原分析</h3><span class="ref">${plan?'#'+safe(plan.seq)+' · V'+safe(plan.revision):'未提供'}</span></div><p class="usertext">${safe(summary(plan))}</p></article>
     <article><div class="between"><h3>${icon(mrs.length?'merge':'document')}${title}</h3>${mrs.length?button('evidence','查看依据','code','link','aria-expanded="false"'):''}</div>
      ${record.rootCause?'<p class="usertext"><b>问题根因 · 人工提供</b><br>'+safe(record.rootCause)+'</p>':''}
      <p class="usertext">${safe(record.solution)}</p>${links}
@@ -720,6 +733,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(key==='source')return source();
   if(key==='report')return report();
   if(key==='generate')return generate();
+  if(key==='rerun')return rerun();
   if(key==='evidence'){
    const panel=get('evidence');panel.hidden=!panel.hidden;
    el.setAttribute('aria-expanded',String(!panel.hidden));

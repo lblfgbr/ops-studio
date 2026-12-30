@@ -3,6 +3,8 @@ import type {VersionScope} from './experience-versions.js';
 export interface ExperienceMr {
  state?:'merged'|'opened'|'closed'|'locked'|'unknown';
  legacyMergeSha?:string;
+ // Git revisions are separate from the full-diff fingerprint in sha.
+ headSha?:string;baseSha?:string;title?:string;description?:string;
  repo:string;iid:number;url:string;branch:string;merged:boolean;sha:string;file:string;diff:string;
 }
 export interface ExperienceNote {

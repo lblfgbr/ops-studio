@@ -305,6 +305,17 @@
 #iq-retrospective .rv-inputs .tag{display:inline-block;max-width:100%;overflow-wrap:anywhere;margin:5px 5px 0 0}
 #iq-retrospective .rv-back svg{width:17px;height:17px}
 #iq-retrospective .bar .rv-back,#iq-retrospective .bar .btn{flex-shrink:0}
+#iq-retrospective .rv-original .usertext{max-height:none}
+@media(min-width:641px){
+ #iq-retrospective .rv-original{display:flex;flex-direction:column}
+ #iq-retrospective .rv-original .usertext{flex:1 1 0px;min-height:clamp(125px,22vh,220px)}
+}
+@media(max-width:400px){
+ #iq-retrospective .bar:has([data-act=rerun]) .crumb :is(i,b){display:none}
+ #iq-retrospective #navBack{gap:5px}
+ #iq-retrospective #navBack .btn{padding:5px 8px}
+ #iq-retrospective #navBack:has([data-act=rerun]) svg{display:none}
+}
 @media(max-width:960px){
  #iq-retrospective .rv-state{align-items:flex-start;display:grid;grid-template-columns:auto 1fr;gap:12px}
  #iq-retrospective .rv-state .actions{margin-left:0;grid-column:2;flex-wrap:wrap}
