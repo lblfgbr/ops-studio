@@ -344,6 +344,29 @@
 .ix .iv-tabs{display:flex;gap:22px;margin:12px 0 18px;border-bottom:1px solid var(--kc-line)}
 .ix .iv-tabs button{border-radius:0;padding:9px 0 12px;font-size:14px;background:none;border:none;border-bottom:2px solid transparent;color:#63786f}
 .ix .iv-tabs [aria-pressed=true]{font-weight:600;color:var(--kc-green);border-color:currentColor}
+.ix #ixdialog .iv-tabs:has(.rv-group){align-items:center;flex-wrap:wrap;row-gap:4px}
+.ix #ixdialog .iq-subtabs .iv-tabs:has(.rv-group){flex:1}
+.ix #ixdialog .rv-group{display:inline-flex;align-items:center;gap:8px;margin:0 0 5px auto}
+.ix #ixdialog .iv-tabs .rv-group button,.ix .iv-triage .iv-ticket-cell .rv-badge{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;cursor:pointer;
+ font-size:13px;font-weight:600;line-height:20px;padding:5px 10px;border:1px solid #c7e3da;border-radius:7px;
+ color:var(--kc-green);background:var(--kc-pale)
+}
+.ix #ixdialog .iv-tabs .rv-group .rv-notes{font-weight:500;color:#34524a;background:var(--kc-card);border-color:#d4e1db}
+.ix .rv-group svg{width:16px;height:16px}
+.ix .iv-triage .iv-ticket-cell .rv-badge{margin-top:3px;padding:0 5px;gap:4px;min-width:0;border:0;border-radius:4px;font-size:12px;font-weight:500}
+.ix .iv-triage .iv-ticket-cell .rv-badge[hidden]{display:none}
+.ix .rv-badge svg{width:13px;height:13px}
+.ix #ixdialog .iv-tabs .rv-group button:hover,.ix .iv-ticket-cell button.rv-badge:hover{background:#dff2eb;border-color:#91c5b4}
+.ix #ixdialog .iv-tabs .rv-group [data-rv-state=failed],.ix .iv-ticket-cell button.rv-badge[data-rv-state=failed]{border-color:#f1d8ce;background:#fff2ea;color:#944023}
+.ix .rv-wheel{display:inline-block;box-sizing:border-box;width:15px;height:15px;flex:none;border:2px solid #a9d4c8;border-top-color:currentColor;border-radius:50%;animation:iv-review-spin .95s linear infinite}
+@keyframes iv-review-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ix .rv-wheel{animation:none}}
+@container iq-drawer (max-width:620px){
+ .ix #ixdialog .iv-tabs:has(.rv-group){column-gap:6px;justify-content:space-between}
+ .ix #ixdialog .rv-group{width:100%;margin:4px 0 8px;flex-wrap:wrap}
+ .ix #ixdialog .iv-tabs .rv-group button{padding:5px 9px}
+}
 .ix .it-view .iv-tabs{padding-inline:24px;margin-bottom:0}
 .ix .iv-record{display:grid;grid-template-columns:1fr auto;gap:4px 10px;width:100%;text-align:left;padding:14px 8px;border:0;border-bottom:1px solid var(--kc-line);background:transparent;color:var(--kc-text);font-size:14px}
 .ix .iv-record span{font-size:12px;color:var(--kc-green)}

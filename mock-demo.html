@@ -20344,6 +20344,7 @@ function createIssueFlow(){
  // 两种模拟记录共用同一份示例单据，不读取本机 DTS 或 Agent。
  const example=flowParams.get('example')==='pi'?'agent':flowParams.get('example');
  if(example==='inbox'&&!history.state?.ignoredIssues)ignored.add(items[12].id);
+ const retroNav=['retro-nav','retro-cause'].includes(example)||document.documentElement.matches('[data-retro-navigation],[data-retro-cause-preview]');
  const completenessDemo=example==='completeness'||!location.search;
  if(completenessDemo||['quality','inbox','environment'].includes(example)){
   Object.assign(items[1],{
@@ -20372,6 +20373,16 @@ function createIssueFlow(){
    ['详情文本','清晰','网元数和等待时长均可直接读取。'],
    ['详情截图','未提供','正文已说明现象，无需补图。']
   ];
+ }
+ if(retroNav){
+  Object.assign(items[0],{
+   title:'日志采集已成功，页面仍停在「正在采集」',module:'容器运维',kind:'功能单',repo:'log-collector',branch:'release/27B',
+   description:'在 27B 容器集群提交日志采集任务。平台已生成日志包，问题单页面仍显示「正在采集」，刷新后仍未更新。',
+   comments:'同一时段提交过两次采集，平台上两次均已完成。',
+   cause:'疑似采集平台处理耗时过长，页面等待超时。',solution:'将等待时间由 45 秒延长至 120 秒，观察是否能获取采集结果。',
+   seq:'000000000031',v:2,past:[{seq:'000000000026',branch:'master',repo:'log-collector',v:1,state:'已替代',at:'昨天 16:40',note:'任务列表刷新不及时。',solution:'缩短轮询间隔，增加刷新次数。'}],
+   initial:[['发生环境','已提供','27B 容器集群'],['问题描述','清晰','采集平台和问题单显示的进度不一致。'],['复现条件','已提供','同一时段提交两次采集任务后刷新页面。']]
+  });
  }
  if(completenessDemo){
   // 用原单中的操作和影响范围模拟已评估的记录，保留其余旧单的未评估状态。
@@ -23073,7 +23084,7 @@ function createIssueFlow(){
   const selectable=!ignored.has(t.id)&&(!closed(t)||ui.scope==='closed');
   const ticket=`<td><div class="iq-code">${selectable?pick(t):''}${link('info',esc(t.id),'ixticket')}
    <button type="button" class="iq-copy-id" data-iq="copyId" ${byId(t)} title="复制问题单编码" aria-label="复制问题单编码 ${esc(t.id)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div></td>
-   <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}${t.local?'<small><span class="iq-by-id">本地</span></small>':selectable&&manuallyAdded.has(t.id)&&!t.mine?'<small><span class="iq-by-id">按号抓取</span></small>':''}</div></div></td>
+   <td><div class="iq-ticket-cell"><div>${link('info',esc(t.title),'iq-ticket-title')}${retroNav&&!ignored.has(t.id)?window.issueRetroDemo?.entry(t,true)||'':''}${t.local?'<small><span class="iq-by-id">本地</span></small>':selectable&&manuallyAdded.has(t.id)&&!t.mine?'<small><span class="iq-by-id">按号抓取</span></small>':''}</div></div></td>
    ${ui.scope==='closed'?`<td class="iq-dts-cell">${dtsBadge(t)}</td>`:''}`;
   if(ignored.has(t.id))return `<tr data-row="${t.id}">
    ${ticket}
@@ -24056,7 +24067,7 @@ function createIssueFlow(){
   timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'
  }).format(new Date())+' +08:00';
  function diagnosisText(f){
-  return ['【Ops Studio V0.2.359 · 问题单自动化 · 离线模拟】',f.title,
+  return ['【Ops Studio V0.2.360 · 问题单自动化 · 离线模拟】',f.title,
    '时间　'+f.time,'问题单　'+f.id+'　任务 #'+f.seq+'　第 1 次尝试'+(f.version?'　方案 V'+f.version:''),
    '仓库　'+f.repo+'　目标分支　'+f.target,...(f.version?['修复分支　'+f.target+'_<已隐藏工号>_'+f.id]:[]),
    '阶段　'+f.stage,'错误标识　'+f.code,'原因　'+f.reason,...f.detail,...(f.heartbeat?['自动核对　'+f.heartbeat]:[]),'操作结果　'+f.impact,'建议　'+f.next].join('\n');
@@ -24089,7 +24100,7 @@ function createIssueFlow(){
    ['截图摘要',notes.join('\n'),imageStatus],['补充要求',note||'未填写'],...(data.evidence||[])];
   const source=legacy?'旧任务未保存完整输入。描述和截图摘要来自当前单据，可能与分析时不同。':'';
   const heading=legacy?'问题单信息':'本次分析输入';
-  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.359 · 问题单自动化 · 离线模拟】',
+  const ref=failure?diagnosisText(failure):['【Ops Studio V0.2.360 · 问题单自动化 · 离线模拟】',
    '问题单　'+id+'　任务 #'+seq,'仓库　'+repo+'　目标分支　'+branch].join('\n');
   const candidates=(failure?.candidates||[]).map(c=>c.repository+'/'+c.path+(c.line?':'+c.line:''));
   const text=[ref,candidates.length?'候选文件　'+candidates.join('、'):'','【'+heading+'】',source,...fields.map(([key,value,status])=>
@@ -24122,7 +24133,7 @@ function createIssueFlow(){
   const panel=host().querySelector(ui.overlay?'.iq-modal[open]':'.iq-sheet[open]');
   const alert=panel.querySelector(ui.overlay?':scope > .iq-error':'.iq-hint');
   const context=ui.overlay?panel.querySelector('#iq-modal-title').textContent:panel.querySelector('.iq-block h3')?.textContent;
-  const detail=['【Ops Studio V0.2.359 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
+  const detail=['【Ops Studio V0.2.360 · 问题单自动化 · 离线模拟】','时间　'+diagnosticTime(),
    '阶段　'+(context||'表单校验'),'错误标识　INPUT_INVALID',t?'问题单　'+t.id:'','原因　'+message,'操作结果　本次操作未提交。'].filter(Boolean).join('\n');
   panel.querySelectorAll('[aria-invalid=true]').forEach(node=>node.removeAttribute('aria-invalid'));
   const target=field==='ids'||field.startsWith('local-')?panel.querySelector('#iq-'+field):panel.querySelector('[data-iqfield="'+field+'"][data-iqid="'+t.id+'"]');
@@ -24142,7 +24153,7 @@ function createIssueFlow(){
   const time=diagnosticTime();
   const reason='网关等待 30 秒后返回 HTTP 504，未收到问题单数据。';
   const next='请先刷新列表核对单号。如仍缺失，请检查 DTS 连接。';
-  const text=['【Ops Studio V0.2.359 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
+  const text=['【Ops Studio V0.2.360 · 问题单自动化 · 离线模拟】','时间　'+time,'阶段　按单号抓取','接口　POST /api/issues/fetch',
    '错误标识　HTTP_504','原因　'+reason,'操作结果　抓取结果未知，未发起修复任务，未自动重试。','建议　'+next].join('\n');
   panel.querySelector('#iq-ids').removeAttribute('aria-invalid');
   alert.innerHTML=`<b>抓取超时（模拟）</b>
@@ -24807,7 +24818,8 @@ function createIssueFlow(){
   return `<div class="iq-subtabs" role="group" aria-label="问题单详情">
    ${tabs.map(([key,title])=>`<button type="button" data-iq="${key}" aria-pressed="${active===key}"
     ${key==='work'&&!t.task&&t.stage!=='ready'?'disabled title="请先复核识别结果"':''}>${title}</button>`).join('')}
-   ${task?'<button type="button" data-pi="zoom">Agent 详情</button>':''}</div>`;
+   ${task?'<button type="button" data-pi="zoom">Agent 详情</button>':''}
+   ${retroNav&&!ignored.has(t.id)?window.issueRetroDemo?.entry(t,false)||'':''}</div>`;
  }
  function preparationGuide(t){
   const page=preparationPage(t);
@@ -25007,7 +25019,8 @@ function createIssueFlow(){
    if(closed(t)||ignored.has(t.id))sections.length=1;
    sections.push(ignored.has(t.id)?item('restoreIssue','恢复',icon('back')):item('ignoreIssue','移至已忽略',icon('layers')));
   }
-  if(t.task&&!busy(t)&&!ignored.has(t.id))sections[0]+=item('compareDeveloper','用开发 MR 复盘',icon('spark'));
+  if(retroNav&&!ignored.has(t.id))sections[0]+=item('issueRetro',window.issueRetroDemo.label(t.id),icon('spark'))+item('issueNotes','确认或补充经验',icon('file'));
+  else if(t.task&&!busy(t)&&!ignored.has(t.id))sections[0]+=item('compareDeveloper','用开发 MR 复盘',icon('spark'));
   if(!busy(t)&&(ui.task||!ignored.has(t.id)&&(ui.scope==='closed'?!ui.busy&&t.handled:!t.task&&!closed(t))))sections.push(item(ui.task?'deleteTask':'delete',ui.task?'删除本地任务':'删除本地记录',trash,true));
   menu.id='iq-row-menu';menu.className='iq-row-menu';menu.popover='manual';
   menu.setAttribute('role','menu');menu.setAttribute('aria-label','更多操作 · '+t.id);
@@ -25883,6 +25896,11 @@ function createIssueFlow(){
    if(el.dataset.iq==='config')return recognition.select(el.dataset.value);
   }
   const key=el.dataset.iq,t=get(el.dataset.iqid||ui.id),list=shown();
+  if(['issueRetro','issueNotes'].includes(key)&&retroNav&&t){
+   closeRowMenu();
+   if(!ui.drawer||ui.id!==t.id){focus(t);ui.view='ticket';draw();}
+   return window.issueRetroDemo.open(t,key==='issueNotes');
+  }
   if(key==='tourToggle'||key==='tourScene'){
    if(key==='tourToggle')tour.folded=!tour.folded;
    else tour.scene=el.dataset.value;
@@ -26329,7 +26347,7 @@ function page(){
  return `<div class="kc ix"><aside class="kc-sidebar"${side}><a class="kc-brand" href="#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon(issueFlow?'back':'grid')}<span>返回工具中心</span></a></nav>
 ${issueFlow?issueFlow.navigation():''}
-<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.359 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.360 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top">${menu}<a class="kc-mobile-brand" href="#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><span class="kc-demo">离线演示 · 仅使用模拟数据</span><div class="kc-avatar">王</div></header>
 <main class="kc-content">${issueFlow?content:showPlan?planPage():`<div class="kc-heading"><div><h1>问题单自动化</h1><p>同步 DTS 待处理单，识别版本、业务归属和问题类型。点击标题查看依据。</p></div>
 ${settings||runs?'':`<div class="ixline"><button class="kc-btn" data-ix="refresh" title="刷新本地列表与推断进度，不重新请求 DTS"><span class="kc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></span>刷新列表</button><button class="kc-btn" data-ix="fetch">${kcIcon('plus')}按单号抓取</button><button class="kc-btn primary" data-ix="sync" ${syncing?'disabled':''}>${syncing?'正在同步…':'同步我的待处理'}</button></div>`}</div>
@@ -26782,7 +26800,7 @@ return {page,prepareExamples:issueFlow?.prepareExamples,refreshBranches:issueFlo
       const portal=['portal','environments'].includes(state.platformDomain);
       const envNav=()=>`<nav class="variant-a-nav" aria-label="环境配置导航"><div class="nav-section">环境类型</div>${[['build','构建环境','build'],['container','容器环境','operations'],['vm','虚机环境','resources']].map(([id,label,icon])=>`<button data-resource-type="${id}" class="${state.resourceType===id?'active':''}" ${state.resourceType===id?'aria-current="page"':''} ${state.batch||testTokens.size?'disabled':''}>${navIcon(icon)}<span>${label}</span><small style="margin-left:auto">${versionEnvironments(id).length}</small></button>`).join('')}</nav>`;
       const content=state.platformDomain==='environments'?centerPage('env',resourceContent()):state.platformDomain==='issue-repair'?repairContent():state.applicationId?applicationEmbeddedContent():portal?(state.portalPage==='models'?modelCenter():state.portalPage==='settings'?sharedSettings():state.portalPage==='overview'?platformOverview():platformTools()):state.platformDomain==='tools'?toolsContent():state.platformDomain==='applications'?applicationContent():state.platformDomain==='container'?(state.page==='dashboard'?dashboardA():commonPage(state.page)):state.platformDomain==='automation'?automationContent():`<section class="panel platform-placeholder"><div class="platform-placeholder-content"><div class="platform-placeholder-symbol">虚</div><h1>虚机运维</h1><p>这里先作为独立平台域预留，不提前定义功能和页面。</p><span class="platform-boundary">平台边界已预留</span></div></section>`;
-      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.359</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.359</div>':''}</div>`;
+      return `<div class="variant-a-shell studio-shell ${portal?'pr-portal-shell':''}">${platformHeader()}${portal?'':`<aside class="variant-a-sidebar">${state.platformDomain==='environments'?envNav():state.platformDomain==='issue-repair'?repairNav():state.platformDomain==='container'?nav:state.platformDomain==='automation'?automationNav():state.platformDomain==='applications'?applicationNav():state.platformDomain==='tools'?toolsNav():''}${platformRelated()}<div class="studio-sidebar-bottom"><button class="studio-settings-link" data-portal-page="tools">← 返回工具中心</button>${state.platformDomain==='automation'?'<button class="studio-settings-link" data-automation-nav="settings">自动化设置</button>':''}<div class="variant-a-user">V0.2.360</div></div></aside>`}<main class="variant-a-main ${!state.applicationId&&['automation','container','issue-repair'].includes(state.platformDomain)?'workspace-layout':''}">${content}</main>${portal?'<div class="pr-home-version">V0.2.360</div>':''}</div>`;
     }
 
     let toastTimer;
@@ -30145,7 +30163,7 @@ if(new URLSearchParams(location.search).get('example')==='versions')window.addEv
 function kcShell(){
 
 const p=kcState.page==='maintenance'?'library':kcState.page;
-return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.359 · 知识中心预览</small></div></div></aside>
+return `<div class="kc"><aside class="kc-sidebar"><a class="kc-brand" href="#/home/tools"> <div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a><div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="#/home/tools">${kcIcon("grid")}<span>返回工具中心</span></a></nav><div class="kc-side-note"><strong>让经验留在团队里</strong>整理一次，反复受益。<br>让每个问题都有迹可循。</div><div class="kc-side-bottom"><div class="kc-avatar">王</div><div><strong>智能驾舱组</strong><small>V0.2.360 · 知识中心预览</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><a class="kc-mobile-brand" href="#/knowledge/home"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>知识中心</strong><span class="spacer"></span><a class="kc-btn" href="#/home/models">${kcIcon('settings')}配置中心</a><span class="kc-demo">${p==='skills'?'离线演示 · 刷新重置':'交互演示 · 示例内容'}</span><span style="width:1px;height:15px;background:#e3e9e4;margin:0 4px"></span><div class="kc-avatar">王</div></header><main class="kc-content"><div class="kc-heading"><div><h1>知识中心</h1><p>${p==='skills'?'管理 Skill 的适用场景、业务模块和加载方式。':p==='experience'?'按问题单号查找经验，逐条编辑内容、适用业务和阶段。':'汇聚业务资料、流程规范与问题经验，让知识随时可用。'}</p></div>${p==='skills'?skillDemo.header():p==='experience'?experienceDemo.rulesButton():`<button class="kc-btn primary" data-kc="upload">${kcIcon('plus')}上传资料</button>`}</div><nav class="kc-tabs" aria-label="知识中心功能">${[['home','grid','首页'],['chat','chat','知识问答'],['library','folder','资料库'],['experience','layers','问题单经验'],['skills','spark','Skill 库']].map(([id,icon,label])=>`<button data-kc-page="${id}" class="${p===id?'active':''}" ${p===id?'aria-current="page"':''}>${kcIcon(icon)}${label}${id==='library'?`<span class="kc-count">${kcDocs.length}</span>`:id==='experience'&&experienceDemo.pending()?`<span class="kc-count" title="待确认问题单">${experienceDemo.pending()}</span>`:''}</button>`).join('')}<span class="kc-tab-note">${kcIcon('shield')} 智能驾舱组 · 团队可见</span></nav>${p==='home'?kcHome():p==='chat'?kcChat():p==='skills'?skillDemo.page():p==='experience'?experienceDemo.page():knLibrary()}</main></div>${kcModal()}</div>`;
 }
 function kcChat(){return `<section class="kc-panel kc-chat-layout"><aside class="kc-chat-history"><button class="kc-btn" data-kc="new">${kcIcon('plus')}开启新对话</button><div class="kc-history-label">最近对话</div><div class="kc-history-list">${kcState.history.slice(0,4).map(h=>`<button class="kc-history-item ${kcState.activeHistory===h.id?'active':''}" data-kc-history="${h.id}">${kcIcon('chat')}<span>${kcEsc(h.title)}</span></button>`).join('')}${[['我刚接手 FMEMate，应该从哪些材料开始？','FMEMate 入门学习'],['FMEMate 接口超时，如何排查？','接口超时如何排查'],['MR 合入前需要完成哪些检查？','MR 合入前的检查项']].map(([q,label])=>`<button class="kc-history-item" data-kc-prompt="${q}">${kcIcon('chat')}<span>${label}</span></button>`).join('')}</div><div class="kc-history-foot"><strong>${kcIcon('book')}从资料出发，有据可查</strong>回答附带来源。点击引用，即可查看对应章节或页码。</div></aside><div class="kc-chat-body"><div class="kc-scopebar">${kcIcon('filter')}<span>检索范围</span><select class="kc-select" id="kc-service" aria-label="选择服务">${kcOptions(['全部服务','FMEMate','FMInsightService'],kcState.service)}</select><select class="kc-select" id="kc-version" aria-label="选择版本">${kcOptions(['全部版本','R27C11','R27C10','R27C00'],kcState.version)}</select><span class="kc-scope-total">${kcReady().length} 份有效资料</span></div><div class="kc-thread" id="kc-thread" aria-live="polite">${kcState.messages.length?kcState.messages.map((m,i)=>kcMessage(m,i)).join(''):kcWelcome()}${kcState.busy?'<div class="kc-thinking">正在查找演示资料中的相关内容…</div>':''}</div><div class="kc-composer-area">${kcDirectoryScope()}<form id="kc-question-form" class="kc-composer"><div id="kc-paste-preview" aria-live="polite">${kcPicturePreview()}</div><textarea id="kc-question" rows="2" aria-label="输入知识问题" placeholder="${kcCanPaste()?'输入问题，或直接粘贴图片':'提一个问题，例如：FMEMate 的多意图处理流程是什么？'}" ${kcState.busy?'disabled':''}>${kcEsc(kcState.input)}</textarea><div class="kc-compose-foot">${kcImageControl()}<span>${kcIcon('link')}回答 · ${kcEsc(kcModelName('text'))}</span><button type="submit" class="kc-btn primary" ${kcState.busy?'disabled':''}>${kcState.busy?'查找中…':'发送'}</button></div></form><div class="kc-composer-note">演示回答来自预设示例，未连接大语言模型；正式使用时请核对引用和适用版本。</div></div></div></section>`;}
@@ -36892,7 +36910,9 @@ body:has(.env-compact) #global-toast[data-selectable]{user-select:text;overflow-
 <!-- AI 复盘材料演示 · ?example=retro-cause -->
 <script>
 (()=>{
- if(!document.documentElement.hasAttribute('data-retro-cause-preview')&&new URLSearchParams(location.search).get('example')!=='retro-cause')return;
+ const route=new URLSearchParams(location.search).get('example');
+ const direct=document.documentElement.hasAttribute('data-retro-cause-preview')||route==='retro-cause';
+ if(!direct&&!document.documentElement.hasAttribute('data-retro-navigation')&&route!=='retro-nav')return;
  const style=document.createElement('style');
  style.textContent=`#iq-retrospective{position:fixed;inset:0;margin:0;border:0;border-radius:0;padding:0;width:100%;height:100%;max-width:none;max-height:none;box-shadow:none;overflow:auto;overscroll-behavior:contain;background:#f5f7f7}
 #iq-retrospective{--forest:var(--ds-blue,#245f55);--ink:#192c2b;--sub:#576866;--gray:#687977;--line:#e0e7e5;--mint:#eaf5f0;--teal:#15745e;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace;font:14px/1.6 var(--ds-font,"Microsoft YaHei",sans-serif);text-align:left;color:var(--ink);letter-spacing:0}
@@ -37175,8 +37195,88 @@ body:has(.env-compact) #global-toast[data-selectable]{user-select:text;overflow-
 #iq-retrospective .offline-example p{margin:6px 0 11px}
 #iq-retrospective .offline-example .row{flex-wrap:wrap}
 #iq-retrospective .offline-example .btn{padding:5px 11px;min-height:32px}
+#iq-flow .iq-tour{display:none}
+#iq-flow .rv-badge[hidden]{display:none!important}
+#iq-flow .iq-subtabs .rv-group{display:flex;gap:8px;align-items:center;margin-left:auto}
+#iq-flow .iq-subtabs .rv-group .rv-notes{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:13px;line-height:20px;padding:5px 10px;color:#34524a;border:1px solid #d4e1db;background:#fff;border-radius:7px;margin:0 0 5px}
+#iq-flow .iq-subtabs .rv-notes svg{width:16px;height:16px;flex:none}
+#iq-flow .iq-subtabs .rv-notes:hover{background:#f4f8f7}
+@container iq-drawer (max-width:620px){
+ #iq-flow .iq-subtabs .rv-group{width:100%;margin:4px 0 2px;gap:8px}
+ #iq-flow .iq-subtabs .rv-group :is(.rv-open,.rv-notes){margin-left:0;justify-content:center;font-size:13px;padding:5px 9px}
+}
+#iq-retrospective .rv-pending{background:#fff7e9;border-radius:7px;color:#845214;margin:12px 0;padding:9px 12px;font-size:13px}
+#iq-flow .iq-subtabs .rv-open,#iq-flow .iq-ticket-cell .rv-badge{display:inline-flex;align-items:center;gap:6px;border:1px solid #c7e3da;background:#eef8f4;color:var(--iq-green,#146451);font-size:13px;font-weight:600;white-space:nowrap;border-radius:7px;line-height:20px;padding:5px 11px;align-self:center;margin:0 0 5px auto;cursor:pointer}
+#iq-flow .iq-subtabs .rv-open:hover,#iq-flow .iq-ticket-cell .rv-badge:hover{background:#dff2eb;border-color:#91c5b4}
+#iq-flow .iq-subtabs .rv-open svg,#iq-flow .iq-ticket-cell .rv-badge svg{width:16px;height:16px;flex:none}
+#iq-flow .iq-ticket-cell .rv-badge{margin:3px 0 0;padding:0 5px;font-size:12px;font-weight:500;border:0;border-radius:4px;line-height:20px;gap:4px}
+#iq-flow .iq-ticket-cell .rv-badge svg{width:13px;height:13px}
+#iq-flow .iq-subtabs:has(.rv-open){align-items:center;flex-wrap:wrap;row-gap:3px}
+#iq-flow .iq-subtabs:has(.rv-open) [data-pi=zoom]{margin-left:0}
+#iq-flow .iq-subtabs .rv-open:focus-visible,#iq-flow .iq-ticket-cell .rv-badge:focus-visible{outline:3px solid #99cfc0}
+#iq-flow .rv-wheel,#iq-retrospective .rv-wheel{display:inline-block;box-sizing:border-box;width:15px;height:15px;flex:none;border:2px solid #a9d4c8;border-top-color:currentColor;border-radius:50%;animation:rv-spin .95s linear infinite}
+@keyframes rv-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#iq-flow .rv-wheel,#iq-retrospective .rv-wheel{animation:none}}
+@container iq-drawer (max-width:540px){
+ #iq-flow .iq-subtabs:has(.rv-open){gap:3px;justify-content:space-between}
+ #iq-flow .iq-subtabs .rv-open{margin-left:0;padding:4px 6px;gap:4px;font-size:12px}
+ #iq-flow .iq-subtabs .rv-open svg{width:14px;height:14px}
+}
+@container iq-drawer (max-width:375px){
+ #iq-flow .iq-subtabs .rv-open{padding:4px 5px}
+ #iq-flow .iq-subtabs .rv-open svg{display:none}
+ #iq-flow .iq-subtabs:has(.rv-open) button{font-size:12px;padding-inline:0}
+ #iq-flow .iq-subtabs:has(.rv-open) .rv-open{padding-inline:4px}
+}
+#iq-retrospective .bar{position:sticky;top:0;z-index:7}
+#iq-retrospective .bar>.between{max-width:1220px;margin:auto;padding:0 40px;gap:4px}
+#iq-retrospective .crumb{gap:12px;flex-wrap:nowrap}
+#iq-retrospective .crumb .rv-back{font-size:14px;color:var(--forest);padding:7px 0;min-height:36px;white-space:nowrap}
+#iq-retrospective .crumb .rv-back:hover{text-decoration:underline;text-underline-offset:4px}
+#iq-retrospective .crumb i{width:1px;height:17px;background:#dce5e3}
+#iq-retrospective .rv-note{background:#eaf6f1;color:#275f50;font-size:13px;padding:11px 16px;border-radius:8px;margin:16px 0 -5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#iq-retrospective .rv-note button{margin-left:auto}
+#iq-retrospective .rv-note svg{width:16px;height:16px}
+#iq-retrospective #rv-note:empty{display:none}
+#iq-retrospective .rv-time{font-feature-settings:"tnum";font-size:13px;color:#487367;letter-spacing:.3px;white-space:nowrap}
+#iq-retrospective .rv-state{padding:25px 28px;background:#edf7f3;display:flex;align-items:center;gap:18px;border-bottom:1px solid #daebe4}
+#iq-retrospective .rv-state .rv-wheel{width:28px;height:28px;color:var(--teal);border-width:3px}
+#iq-retrospective .rv-state h2{font-size:18px;line-height:1.45;color:#174f43}
+#iq-retrospective .rv-state .rv-caption{margin:5px 0 0;color:#46665d}
+#iq-retrospective .rv-state .actions{margin-left:auto;flex-wrap:nowrap}
+#iq-retrospective .rv-state .actions button{min-height:38px;white-space:nowrap}
+#iq-retrospective .rv-inputs{padding:24px 28px 30px;line-height:1.75}
+#iq-retrospective .rv-inputs .mini{font-size:13px;margin:16px 0 3px;color:var(--sub)}
+#iq-retrospective .rv-inputs p{margin:4px 0 8px}
+#iq-retrospective .rv-inputs h3{color:var(--ink);font-size:15px}
+#iq-retrospective .rv-inputs h3 svg{color:var(--teal)}
+#iq-retrospective .rv-inputs .tag{display:inline-block;max-width:100%;overflow-wrap:anywhere;margin:5px 5px 0 0}
+#iq-retrospective .rv-back svg{width:17px;height:17px}
+#iq-retrospective .bar .rv-back,#iq-retrospective .bar .btn{flex-shrink:0}
+@media(max-width:960px){
+ #iq-retrospective .rv-state{align-items:flex-start;display:grid;grid-template-columns:auto 1fr;gap:12px}
+ #iq-retrospective .rv-state .actions{margin-left:0;grid-column:2;flex-wrap:wrap}
+}
+@media(max-width:640px){
+ #iq-retrospective .bar>.between{min-height:52px;padding:0 15px}
+ #iq-retrospective .crumb{gap:6px}
+ #iq-retrospective .crumb .rv-back{font-size:13px;gap:4px}
+ #iq-retrospective .crumb b{font-size:14px}
+ #iq-retrospective .rv-state{padding:17px 15px}
+ #iq-retrospective .rv-state .rv-wheel{width:22px;height:22px;border-width:2px}
+ #iq-retrospective .rv-state h2{font-size:16px}
+ #iq-retrospective .rv-state .rv-caption{font-size:13px}
+ #iq-retrospective .rv-state .actions{grid-column:1/-1}
+ #iq-retrospective .rv-inputs{padding:16px}
+ #iq-retrospective .bar .btn{padding:5px 9px;min-height:32px;font-size:12px}
+ #iq-retrospective .rv-note{padding:10px 12px;gap:6px}
+}
+#iq-flow .iq-ticket-cell .rv-badge{width:max-content;max-width:100%;justify-self:start}
+#iq-flow .iq-subtabs .rv-open[data-rv-state=failed],#iq-flow .iq-ticket-cell .rv-badge[data-rv-state=failed],#iq-retrospective .rv-error{border-color:#f1d8ce;background:#fff2ea;color:#944023}
+
 `;document.head.append(style);
 const paths={
+ left:'M20 12H4m7-7-7 7 7 7',
  layers:'M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5',
  spark:'M10 4c1.2 6 2 7 8 8-6 1.1-6.8 2.1-8 8-1.1-5.9-2-6.9-8-8 6-1 6.9-2 8-8Z M19 2v6m-3-3h6 M19 16v5m-2.5-2.5h5',
  back:'M18 6 6 18M6 6l12 12',ticket:'M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM14 5v2m0 4v2m0 4v2',
@@ -37205,7 +37305,33 @@ const singleLine=(text,max)=>text.trim().length>=2&&text.trim().length<=max&&!/[
 const compact=value=>value.trim().replace(/\s+/g,' ');
 const sensitive=value=>/(?:密码|令牌|token|password)\s*[:=：]/i.test(value);
 
-function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=document.body}={}){
+const wheel='<span class="rv-wheel" aria-hidden="true"></span>';
+const label=phase=>phase==='failed'?'复盘失败':phase==='working'?'复盘中':phase==='done'?'查看复盘':'AI 复盘';
+const entryText=phase=>(phase==='working'?wheel:icon(phase==='done'?'check':phase==='failed'?'help':'spark'))+label(phase);
+const sessions=new Map();
+window.issueRetroDemo={
+ label:id=>label(sessions.get(id)?.phase),
+ entry(ticket,badge){
+  const phase=sessions.get(ticket.id)?.phase||'idle';
+  const entry=`<button type="button" class="${badge?'rv-badge':'rv-open'}" data-iq="issueRetro" data-iqid="${safe(ticket.id)}" data-rv-id="${safe(ticket.id)}" data-rv-state="${phase}" ${badge&&phase==='idle'?'hidden':''}>${entryText(phase)}</button>`;
+  return badge?entry:`<span class="rv-group">${entry}<button type="button" class="rv-notes" data-iq="issueNotes" data-iqid="${safe(ticket.id)}">${icon('book')}确认或补充经验</button></span>`;
+ },
+ open(ticket,lastStep=false){
+  const previous=sessions.get(ticket.id);
+  if(previous)return previous.resume(lastStep);
+  const session={phase:'idle',demo:structuredClone(exampleData)};
+  sessions.set(ticket.id,session);
+  const d=session.demo;
+  if(ticket.id!=='DTS2026121500011'){
+   d.secondary=true;
+   d.plans=ticket.task?[{seq:ticket.seq,revision:ticket.v,cause:ticket.cause,solution:ticket.solution,branch:ticket.branch}]:[];
+   d.version=ticket.version;d.module=ticket.module||'无法确定';d.branch=ticket.branch;
+  }
+  return openRetrospective(ticket,session,{lastStep});
+ }
+};
+function openRetrospective(ticket,session,{lastStep=false,onFinish,onLibrary,seq,host=document.body}={}){
+ const simulate=(...args)=>simulateReview(session.demo,...args);
  const doc=host.ownerDocument,win=doc.defaultView;
  if(doc.getElementById('iq-retrospective'))return;
  const dialog=doc.createElement('dialog');
@@ -37213,8 +37339,8 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
  dialog.setAttribute('aria-label','AI 复盘');
  dialog.innerHTML=`<div class="frame" tabindex="-1">
   <div class="bar"><div class="between">
-   <div class="row crumb"><span class="mark">${icon('layers')}</span><span>问题单自动化</span><i>/</i><span class="hide">解决记录</span><i class="hide">/</i><b id="trail">AI 复盘</b></div>
-   ${button('close','','back','close','aria-label="返回问题单" title="返回问题单"')}
+   <div class="row crumb">${button('close','返回问题单','left','link rv-back')}<i></i><b id="trail">AI 复盘</b></div>
+   <div id="navBack" class="actions"></div>
   </div></div>
   <main>
    <div class="between intro"><div><h1>${safe(ticket.title)}</h1><div class="meta" id="meta"></div></div><div id="sourceBtn"></div></div>
@@ -37263,6 +37389,112 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
  const versionCode=()=>state.version||localVersion(scopeForm.experienceVersion).code;
  const versionName=()=>state.version||'版本待确认';
  const sourceTitle=()=>record.mrs.length?(record.manual?'修复 MR + 正确方案':'修复 MR'):'正确方案 · 人工提供';
+ const entryState=()=>inFlight?'working':failure?'failed':record?'done':'idle';
+ const jobAge=()=>Math.floor((Date.now()-inFlight.start)/1000)+' 秒';
+ let inFlight=null,interval,scroll=0,failure='';
+ function updateLinks(){
+  const current=entryState();
+  session.phase=current;
+  for(const el of doc.querySelectorAll('[data-rv-id]')){
+   if(el.dataset.rvId!==ticket.id)continue;
+   el.innerHTML=entryText(current);el.dataset.rvState=current;
+   el.hidden=current==='idle'&&el.classList.contains('rv-badge');
+   el.title=current==='failed'?'复盘失败，点击检查材料':current==='working'?'查看本单的复盘进度':current==='done'?'查看本单的复盘结果':'用修复 MR 或正确方案复盘本单';
+  }
+ }
+ function progress(){
+  if(!inFlight)return;
+  screen('working');
+  const {urls,manual,rootCause,seq}=inFlight.body;
+  const p=state.plans.find(row=>row.seq===seq);
+  get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||state.branch||'未指定分支');
+  const field=(label,value)=>value?'<div class="mini">'+label+'</div><p class="usertext">'+safe(value)+'</p>':'';
+  get('content').innerHTML=`<section class="panel">
+   <div class="rv-state">
+    <span class="rv-wheel" aria-hidden="true"></span>
+    <div><div class="row"><h2 role="status">正在生成复盘</h2><span class="rv-time" data-clock>已用 ${jobAge()}</span></div>
+    <p class="rv-caption">返回问题单后复盘会继续。完成后，点击「查看复盘」即可打开结果。</p></div>
+    <div class="actions">${button('source','返回材料','left')}</div>
+   </div>
+   <div class="compare rv-inputs">
+    <article><h3>${icon('spark')}原分析</h3>
+     ${p?'<div class="mini">任务 #'+safe(p.seq)+' · V'+safe(p.revision)+'</div>'+field('原因判断',p.cause)+field('建议方案',p.solution):'<p>未选择原方案，将根据实际修复材料提炼经验。</p>'}
+    </article>
+    <article><h3>${icon('document')}本次提交的材料</h3>
+     ${urls.length?'<div class="mini">修复 MR</div>'+urls.map(url=>{const [,repo,no]=sourcePattern.exec(url);return '<span class="tag">'+safe(repo)+' !'+safe(no)+'</span>';}).join(''):''}
+     ${field('问题根因',rootCause)}${field('正确方案',manual)}
+    </article>
+   </div>
+  </section>`;
+ }
+ function sourceStatus(){
+  const note=get('rv-note'),action=get('rv-action');
+  if(!note||!action)return;
+  if(failure){
+   note.innerHTML='<div class="rv-note rv-error" role="alert">'+safe(failure)+'</div>';
+   action.innerHTML=(record?button('report','查看上次复盘','','quiet'):'')+button('generate','重新复盘','again','btn primary');
+  }else if(inFlight){
+   note.innerHTML=`<div class="rv-note" role="status">${wheel}<span>复盘中，修改材料不影响本次复盘。</span>${button('progress','查看进度','next','link')}</div>`;
+   action.innerHTML=button('background','返回问题单','','btn primary');
+  }else if(record){
+   note.innerHTML=`<div class="rv-note" role="status">${icon('check')}<span>复盘已完成，结果基于上次提交的材料。</span>${button('report','查看复盘','next','link')}</div>`;
+   action.innerHTML=button('report','查看复盘','','quiet')+button('generate','重新复盘','again','btn primary');
+  }else{
+   note.replaceChildren();
+   action.innerHTML=button('manual','直接填写经验','','quiet')+button('generate','开始复盘','spark','btn primary');
+  }
+ }
+ function resume(notes=false){
+  if(dialog.open)return;
+  host.append(dialog);
+  dialog.showModal();
+  dialog.querySelector('.frame').focus({preventScroll:true});
+  dialog.scrollTop=scroll;
+  if(!state)return;
+  if(inFlight){
+   progress();
+   if(notes)tell('复盘完成后即可确认或补充经验。');
+  }else if(notes)finalStep();
+  else if(record&&!failure)report();
+  else source();
+ }
+ function returnToTicket(){
+  scroll=dialog.scrollTop;
+  dialog.close();dialog.remove();
+  const parent=doc.querySelector('.iq-sheet[open] .rv-open');
+  parent?.focus({preventScroll:true});
+ }
+ async function startReview(body){
+  if(inFlight)return;
+  failure='';
+  inFlight={body,start:Date.now()};
+  updateLinks();
+  progress();
+  interval=win.setInterval(()=>{
+   const clock=dialog.querySelector('[data-clock]');
+   if(clock&&inFlight)clock.textContent='已用 '+jobAge();
+  },1000);
+  try{
+   const res=await simulate('','POST',body);
+   const data=await res.json();
+   if(!res.ok)throw Error(data.message||'请稍后重试。');
+   const editing=mode==='source';
+   const draft=sourceForm;
+   task=body.seq;
+   adopt(data);
+   inFlight=null;
+   sourceForm=draft;
+   if(editing&&dialog.open)sourceStatus();
+   else{report();scroll=0;}
+  }catch(err){
+   inFlight=null;
+   failure='复盘失败，材料已保留。'+err.message;
+   if(mode!=='source')source();else sourceStatus();
+  }finally{
+   win.clearInterval(interval);updateLinks();
+  }
+ }
+ session.resume=resume;
  function tell(message,temporary=true){
   clearTimeout(timer);
   const toast=get('toast');
@@ -37276,7 +37508,10 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   get('meta').innerHTML=`<span>${icon('ticket')}${safe(ticket.id)}</span><span>${safe(moduleName())} · ${safe(versionName())}</span>
    <span id="retroBranch">${icon('branch')}${safe(record?.branch||state.plans.find(p=>p.seq===task)?.branch||state.branch||'未指定分支')}</span>`+
    (mode==='report'?`<span>${icon(record.mrs.length?'merge':'document')}${sourceTitle()}</span>`:'');
-  get('sourceBtn').innerHTML=mode==='report'?button('source','修改复盘材料','link'):'';
+  get('sourceBtn').replaceChildren();
+  get('navBack').innerHTML=mode==='finish'?button('previous',record?'返回复盘':'返回材料','left'):
+   mode==='complete'?button('again','返回核对','left'):
+   mode==='report'?button('source','返回材料','left'):'';
   tell('');
  }
  function confirmation(message,accept,fn){
@@ -37290,17 +37525,8 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   pop.showModal();
  }
  function leave(library=false){
-  const go=()=>{
-   dialog.close();
-   if(library){
-    if(state.approval)onLibrary?.(ticket.id);else onLibrary?.();
-   }
-  };
-  if(mode!=='complete'&&(customStarted()||scopeChanged()||library&&selected().length||selectionChanged()||unsaved()||sourceChanged())){
-   return confirmation(library?'本次尚未确认的内容不会录入。离开将放弃这些修改。':'关闭将放弃未保存的修改。',
-    library?'离开并查看':'放弃修改',go);
-  }
-  go();
+  returnToTicket();
+  if(library)onLibrary?.(ticket.id);
  }
  async function request(path,method,body,message){
   if(busy)return;
@@ -37330,7 +37556,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   rows=(record?.findings||[]).map(f=>({...f,pending:f.kind==='保留待核实项',text:f.draft,editing:false}));
   const plan=data.plans.find(p=>p.seq===task);
   initial={links:record?.mrs.map(m=>m.url).join('\n')||'',rootCause:record?.rootCause||'',solution:record?.manual||'',plan:plan?.seq||''};
-  sourceForm={...initial};index=0;proof=false;
+  sourceForm={...initial};index=Math.max(0,rows.findIndex(f=>!f.pending));proof=false;
  }
  async function load(){
   const data=await request(seq===undefined?'':'?seq='+encodeURIComponent(seq),'GET',null,'正在读取复盘…');
@@ -37353,7 +37579,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
  }
  function source(){
   screen('source');
-  get('content').innerHTML=`<section class="panel setup">
+  get('content').innerHTML=`<div id="rv-note"></div><section class="panel setup">
    <div class="form">
     <div class="before">
      <h2>${icon('spark')}AI 原分析</h2>
@@ -37362,8 +37588,8 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
      <select id="plan">${state.plans.map((p,i)=>`<option value="${safe(p.seq)}">${i?'任务':'最近一次分析'} #${safe(p.seq)} · V${safe(p.revision)} · ${safe(p.branch)}</option>`).join('')}
       <option value="">无原方案</option></select>
      <div id="summary"></div>
-     <div class="offline-example"><b>离线演示</b><p>选择示例后点击「开始复盘」，查看各个 MR 的分支和状态。不会访问真实仓库。</p>
-     <div class="row"><button type="button" class="btn" data-sample="318">已合入</button><button type="button" class="btn" data-sample="319">跨仓跨分支</button><button type="button" class="btn" data-sample="320">未合入</button><button type="button" class="btn" data-sample="321">已关闭</button></div></div>
+     <div class="offline-example"><b>演示数据</b><p>可以切换示例。复盘约需 15 秒，不会访问真实仓库。</p>
+     <div class="row"><button type="button" class="btn" data-sample="318">已合入</button><button type="button" class="btn" data-sample="319">跨仓跨分支</button><button type="button" class="btn" data-sample="320">未合入</button><button type="button" class="btn" data-sample="321">已关闭</button><button type="button" class="btn" data-sample="322">模拟读取失败</button></div></div>
     </div>
     <div class="after">
      <h2>${icon('check')}实际解决方案</h2>
@@ -37380,17 +37606,19 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
     </div>
    </div>
    <div class="between sourceFoot"><p class="tip">只读核对修复材料。生成草稿不会向知识中心录入经验。</p>
-    <div class="actions">${record?button('report','返回复盘','','quiet'):button('manual','直接填写经验','','quiet')}${button('generate','开始复盘','spark','btn primary')}</div>
+    <div id="rv-action" class="actions"></div>
    </div>
   </section>
   <div class="outputs"><span>${icon('document')}对比原分析与实际修复</span>${icon('arrow')}<span>${icon('book')}提炼知识与排查规则</span>${icon('arrow')}<span>${icon('again')}隐藏答案重新验证</span></div>`;
   for(const field of Object.keys(sourceForm))get(field).value=sourceForm[field];
-  if(!record&&!get('links').value){
+  if(!session.prefilled&&!record&&ticket.id==='DTS2026121500011'){
+   session.prefilled=true;
    get('links').value=demoUrl+318;
    get('rootCause').value='任务创建时间使用平台时区，页面却按本地时区比较，导致已完成的任务被过滤。';
    get('solution').value='统一按平台时区解析创建时间，再按本次提交凭据匹配任务。跨时区复测已通过。';
    for(const key of ['links','rootCause','solution'])initial[key]=sourceForm[key]=get(key).value;
   }
+  sourceStatus();
   showPlan();parse();
  }
  function parse(){
@@ -37413,18 +37641,14 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   if(!urls.length&&!manual||manual&&(manual.length<2||manual.length>6000)){
    get('error').textContent=manual?'正确方案请填写 2 至 6000 字。':'请提供修复 MR 或正确方案。';get('solution').focus();return;
   }
-  const next=async()=>{
-   const data=await request('','POST',{urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null},'正在核对修复材料并生成复盘…');
-   if(!data)return;
-   task=plan;adopt(data);report();
-  };
+  const next=()=>startReview({urls,manual,...(rootCause?{rootCause}:{}),seq:plan,revision:state.record?.revision??null});
   if(state.record)return confirmation('重新生成会替换本单现有草稿、撤回选中的建议，并清空验证结果。已录入的经验保持不变。','重新生成',next);
   return next();
  }
 
  function report(){
   screen('report');
-  const first=rows[0],{plan,mrs}=record;
+  const first=available()[0]||rows[0],{plan,mrs}=record;
   const title=mrs.length?'修复 MR':'开发者提供的正确方案';
   const labels=new Map([['merged','已合入'],['opened','未合入'],['closed','已关闭（未合入）'],['locked','已锁定'],['unknown','状态未知']]);
   const links=mrs.map(m=>{
@@ -37437,7 +37661,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   get('content').innerHTML=`<section class="panel">
    ${state.stale?'<div class="warning">原资料已变更，请修改复盘材料并重新生成。本次仍可手动补充经验。</div>':''}
    <div class="focus"><span class="spark">${icon('spark')}</span><div>
-    <h2>${safe(first.headline)}</h2><p>${safe(first.why)}</p>
+    <h2>${first.pending?'待核实 · ':''}${safe(first.headline)}</h2><p>${safe(first.pending?first.pendingReason||first.why:first.draft)}</p>
    </div></div>
    <div class="compare">
     <article><div class="between"><h3>${icon('document')}原分析</h3><span class="ref">${plan?'#'+safe(plan.seq)+' · V'+safe(plan.revision):'未提供'}</span></div><p class="usertext">${safe(summary(plan))}</p></article>
@@ -37462,9 +37686,12 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   get('progress').innerHTML=`<span class="track">${Array.from({length:total},(_,i)=>`<i class="${i<n?'yes':''}"></i>`).join('')}</span>已选 ${n} / ${total}`;
   get('queue').innerHTML=rows.map((f,i)=>{
    const glyph=kindIcon[f.kind]||'help';
+   const similar=rows.filter(row=>!row.duplicate&&row.headline===f.headline);
+   const source=/^M[1-9]\d*/.exec(f.evidence)?.[0];
+   const suffix=similar.length>1?' · '+(source?source+' · ':'')+(similar.indexOf(f)+1)+'/'+similar.length:'';
    return `<button class="item" type="button" data-idx="${i}" aria-pressed="${i===index}">
     <span class="square ${glyph}">${icon(glyph)}</span>
-    <span><strong>${safe(f.headline)}</strong><small>${safe(f.kind)} · <em class="${edited(f)?'warn':f.take?'on':''}">${state.stale?'已失效':edited(f)?'未保存':f.take?'已选':f.pending?'仅草稿':'待确认'}</em></small></span>
+    <span><strong>${safe(f.headline)}</strong><small>${safe(f.kind)}${suffix} · <em class="${edited(f)?'warn':f.take?'on':''}">${state.stale?'已失效':edited(f)?'未保存':f.take?'已选':f.pending?'仅草稿':'待确认'}</em></small></span>
     <span class="next">${icon('next')}</span>
    </button>`;
   }).join('');
@@ -37478,6 +37705,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   const label=record.mrs.length?f.evidence.split(' · “')[0]:'人工提供的正确方案';
   get('detail').innerHTML=`<div class="between title"><h3>${editing?'编辑建议':safe(f.headline)}</h3>
    <div class="actions">${!editing&&!state.stale?button('edit','编辑','edit','quiet','aria-label="编辑建议" title="编辑建议"'):''}${button('copy','复制','copy','quiet','aria-label="复制建议" title="复制建议"')}</div></div>
+   ${f.pending?`<div class="rv-pending">${safe(f.originalKind||'AI 建议')} · 待核实　${safe(f.pendingReason||'暂不能用于验证或录入。')}</div>`:''}
    ${text}
    <div class="info"><b>建议依据</b><span>${safe(f.why)}</span></div>
    <div class="info"><b>适用条件</b><span>${safe(f.scope)}</span></div>
@@ -37605,7 +37833,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
     <span class="tip" id="selection" aria-live="polite"></span>
     <div class="actions">${button('skip','暂不录入','','quiet')}${button('finish','确认录入','check','btn primary')}</div>
    </div>
-  </section><p class="hint">经验默认仅限指定模块和问题单版本。每条经验可分别选择全部业务或全部版本，不改变原问题单。暂不录入后仍可从解决记录进入。</p>`;
+  </section><p class="hint">经验默认仅限指定模块和问题单版本。每条经验可分别选择全部业务或全部版本，不改变原问题单。暂不录入后仍可从问题单的复盘入口进入。</p>`;
   for(const key of Object.keys(manual))get(key).value=manual[key];
   if(direct||needsScope){
    get('experienceModule').value=knownModule()||scopeForm.experienceModule;
@@ -37737,7 +37965,8 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   if(!el||el.disabled)return;
   if(el.dataset.sample){get('links').value=el.dataset.sample==='319'?demoUrl+'318\n'+demoUrl.replace('log-collector','log-viewer')+'319':demoUrl+el.dataset.sample;get('links').dispatchEvent(new Event('input',{bubbles:true}));return;}
   const key=el.dataset.act;
-  if(key==='close')return leave();
+  if(key==='close'||key==='background')return leave();
+  if(key==='progress')return progress();
   if(busy)return;
   if(key==='load')return load();
   if(el.dataset.idx!==undefined){
@@ -37761,10 +37990,7 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   if(key==='skip')return complete(true);
   if(key==='library')return leave(true);
   if(key==='source')return source();
-  if(key==='report'){
-   if(sourceChanged())return confirmation('放弃本次修改的复盘材料？','放弃修改',()=>{sourceForm={...initial};report();});
-   return report();
-  }
+  if(key==='report')return report();
   if(key==='generate')return generate();
   if(key==='evidence'){
    const panel=get('evidence');panel.hidden=!panel.hidden;
@@ -37790,23 +38016,32 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
   if(key==='run')return run();
   if(key==='clear')get('replay').hidden=true;
  });
- dialog.oncancel=e=>{e.preventDefault();if(!control('close').disabled)leave();};
- dialog.onclose=()=>{clearTimeout(timer);dialog.remove();};
- dialog.showModal();dialog.querySelector('.frame').focus({preventScroll:true});
+ dialog.oncancel=e=>{
+  e.preventDefault();
+  if(busy)return;
+  if(mode==='finish')return record?report():source();
+  if(mode==='working'||mode==='report')return source();
+  leave();
+ };
+ dialog.onclose=()=>{clearTimeout(timer);};
+ resume();
  return load();
 }
  const demoUrl='https://codehub.huawei.com/demo/log-collector/merge_requests/';
  const localVersion=raw=>({code:raw});
- const demo={plans:[{seq:'000000000031',revision:2,cause:'疑似采集平台处理耗时过长，页面等待超时。',solution:'将等待时间由 45 秒延长至 120 秒，观察是否能获取采集结果。',branch:'release/27B'},
+ const exampleData={plans:[{seq:'000000000031',revision:2,cause:'疑似采集平台处理耗时过长，页面等待超时。',solution:'将等待时间由 45 秒延长至 120 秒，观察是否能获取采集结果。',branch:'release/27B'},
   {seq:'000000000026',revision:1,cause:'任务列表刷新不及时。',solution:'缩短轮询间隔，增加刷新次数。',branch:'master'}],
   record:null,version:'27B',module:'容器运维',branch:'',busy:false,stale:false,approval:null,approvalGuard:null,count:0};
- function simulate(path,method,body){
+ async function simulateReview(demo,path,method,body){
   const result=message=>({ok:!message,json:async()=>message?{message}:structuredClone(demo)});
   if(method==='GET')return result();
   if(path==='/finish'){demo.count=body.indexes?.length||0;if(body.manual)demo.count++;}
-  else if(path==='/replay')demo.record.replay='先核对任务是否成功，再检查任务归属与时间筛选条件。';
+  else if(path==='/replay')demo.record.replay=demo.secondary?'从原问题描述梳理操作步骤，核对各环节输入输出并验证边界场景。':'先核对任务是否成功，再检查任务归属与时间筛选条件。';
   else if(method==='PUT')body.items.forEach((item,i)=>Object.assign(demo.record.findings[i],item));
   else{
+   const failed=body.urls.some(url=>sourcePattern.exec(url)?.[2]==='322');
+   await new Promise(resolve=>setTimeout(resolve,failed?3000:15000));
+   if(failed)return result('未能读取 MR !322 的代码差异，请检查链接和读取权限。');
    const plan=demo.plans.find(p=>p.seq===body.seq);
    const branch=plan?.branch||'',mrs=[];
    for(const url of body.urls){
@@ -37818,10 +38053,31 @@ function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,seq,host=do
    demo.record={revision:'draft',module:demo.module,version:demo.version,plan,mrs,branch,manual:body.manual,rootCause:body.rootCause||'',
     solution:mrs.length?'示例变更把时间基准统一到平台时区，并按提交凭据匹配采集任务。':'根据人工提供的方案核对实际修复。',
     findings:[{kind:'补充排查规则',stage:'问题解决',headline:'先核对任务匹配条件，再判断是否超时',why:'平台已经完成采集，延长等待时间无法修正错误的时间比较。',test:'在两个时区重复提交，排除旧任务干扰。',scope:'日志采集任务匹配',draft:'平台有成功任务但页面仍在等待时，先核对任务归属、时间来源和时区。',evidence:mrs.length?'src/collector/match.ts · “matchesSubmission(task, submittedAt, platformZone)”':body.manual,take:false}]};
+   if(!demo.secondary){
+    const first=demo.record.findings[0];
+    first.headline='采集已完成但界面仍等待时，先检查任务匹配';
+    first.draft='平台已完成采集但页面持续等待时，按本轮提交编号查回执，再将创建时间和筛选窗口换算到同一时区。若编号正确且时间落在窗口内，继续检查轮询响应与页面刷新，不要直接延长超时。';
+    first.scope='同一环境可连续发起多次采集，且查询结果按时间过滤。平台尚未生成任务时先查提交链路。';
+    first.test='连续发起两次采集，再切换客户端时区。每次都应只显示本轮任务，旧结果不应覆盖新状态。';
+    demo.record.findings.push({...first,kind:'保留待核实项',originalKind:'补充排查规则',headline:'核对旧轮询响应是否覆盖了新任务',draft:'模拟前一轮请求延迟返回，比较页面状态写入前后的任务编号，确认是否发生了旧结果覆盖。',why:'并发轮询可能导致响应顺序与提交顺序不一致。',scope:'短时间内多次提交且轮询请求重叠。',test:'让上一轮请求晚于新请求返回，检查页面是否仍显示最新一轮。',pendingReason:'现有材料未记录响应顺序，无法确认是否发生覆盖。'});
+   }
+   if(demo.secondary){
+    demo.record.solution=body.manual||'根据提供的 MR，核对原始现象和实际修改范围。';
+    demo.record.findings=[{kind:'补充排查规则',stage:'问题解决',headline:'核对触发问题的必要条件',why:'请结合实际材料核对本次修复覆盖的输入范围。',test:'分别验证问题场景和正常场景。',scope:'可复现的问题',draft:'对比异常与正常场景的输入差异，保留复现步骤并补充回归用例。',evidence:body.manual||mrs.map(m=>m.repo+' !'+m.iid).join('、'),take:false}];
+   }
   }
   return result();
  }
- window.addEventListener('load',()=>openRetrospective({id:'DTS2026121500011',title:'日志采集已成功，页面仍停在「正在采集」'}),{once:true});
+ window.addEventListener('load',()=>{
+  const open=()=>{
+   const row=document.querySelector('.iq-ticket-title[data-iqid="DTS2026121500011"]');
+   if(!row)return;
+   row.click();
+   document.querySelector('.iq-sheet[open] .rv-open')?.focus({preventScroll:true});
+   if(direct)document.querySelector('.iq-sheet[open] .rv-open')?.click();
+  };
+  requestAnimationFrame(open);
+ },{once:true});
 
 })();
 </script>

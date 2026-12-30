@@ -55,7 +55,7 @@ test('行尾菜单分组并对齐触发按钮，下方空间不足时翻转，�
  assert.equal(menu.getAttribute('role'),'menu');
  assert.equal(menu.querySelectorAll('[role=separator]').length,3);
  assert.deepEqual([...menu.querySelectorAll('[role=menuitem]')].map(el=>el.textContent),
-  ['问题详情','解决记录','操作记录','试识别','修正识别结果','重新识别','重新抓取','移至已忽略','删除本地记录']);
+  ['问题详情','解决记录','操作记录','AI 复盘','确认或补充经验','试识别','修正识别结果','重新识别','重新抓取','移至已忽略','删除本地记录']);
  assert.equal(menu.querySelector('[data-ix=ignore]').dataset.id,'DTS12345');
  trigger.getBoundingClientRect=()=>({right:w.innerWidth,top:w.innerHeight-46,bottom:w.innerHeight-16});
  Object.defineProperties(menu,{offsetHeight:{value:314},offsetWidth:{value:172}});
@@ -72,6 +72,24 @@ test('行尾菜单分组并对齐触发按钮，下方空间不足时翻转，�
  key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'ignore');
  key('ArrowDown');assert.equal(d.activeElement.dataset.ix,'view');
  key('Tab');assert.equal(second.getAttribute('aria-expanded'),'false');
+});
+test('列表和详情菜单都能按单号直达复盘或经验确认，返回仍是当前问题单',async t=>{
+ const {w,d,$,trigger,menu,key,writes}=await setup(t);
+ const calls=[];
+ w.openRetrospective=(ticket,options)=>calls.push([ticket.id,options.lastStep,options.seq]);
+ trigger.click();
+ for(let i=0;i<3;i++)key('ArrowDown');
+ assert.equal(d.activeElement.dataset.ix,'retrospective');
+ d.activeElement.click();
+ assert.equal(menu.hasAttribute('data-visible'),false);
+ assert.equal($('#ixdialog[open] [data-ticket-view]').dataset.id,'DTS12345');
+ assert.equal(d.activeElement,$('#ixdialog .rv-open'));
+ $('#ixdialog .iv-tabs [data-ix=result]').click();
+ $('#ixdialog .iv-more').click();
+ $('#ixdialog .iv-menu [data-ix=finishExperience]').click();
+ assert.equal($('#ixdialog [data-ticket-view]').dataset.ticketView,'result');
+ assert.deepEqual(calls,[['DTS12345',false,undefined],['DTS12345',true,undefined]]);
+ assert.deepEqual(writes,[]);
 });
 test('菜单只打开一处，外部点击、滚动、焦点离开与窗口变化均可关闭',async t=>{
  const {w,d,$,trigger,menu}=await setup(t);
