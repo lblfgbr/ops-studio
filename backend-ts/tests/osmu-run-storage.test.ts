@@ -5,6 +5,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test, {type TestContext} from 'node:test';
+import {gzipSync} from 'node:zlib';
 import Fastify from 'fastify';
 import {zipSync} from 'fflate';
 import {FileLogs} from '../src/infrastructure/file-logs.js';
@@ -107,6 +108,7 @@ for(const crossDevice of [false,true]){
   test('手动采集按精确范围归档，绑定幂等，拒绝转移给其它任务 · '+(crossDevice?'跨盘':'同盘'),async t=>{
     const {app,jobs,original,folder}=await fixture(t);
     const {id}=await jobs.wait(jobs.start(input,scope).id,signal);
+    assert.throws(()=>jobs.evidenceArchives(id,owner,undefined,input.services));
     await assert.rejects(jobs.bindRun(id,owner),{statusCode:404});
     await assert.rejects(jobs.bindRun(id,owner,'other'),{statusCode:404});
     const container=await jobs.wait(jobs.start(input).id,signal);
@@ -122,6 +124,8 @@ for(const crossDevice of [false,true]){
     assert.equal(fs.existsSync(original(id)),false);
     assert.deepEqual(await readFile(join(folder(id),'0.zip')),Buffer.from(bytes));
     assert.deepEqual((await app.inject(url(id)+'/files/0')).rawPayload,Buffer.from(bytes));
+    const [file]=jobs.evidenceArchives(id,owner,undefined,input.services);
+    assert.deepEqual(await file!.read(signal),Buffer.from(bytes));
     assert.ok(fs.existsSync(original(container.id)));
   });
   test('持久化绑定失败时回滚归档并保留原件 · '+(crossDevice?'跨盘':'同盘'),async t=>{
@@ -137,6 +141,87 @@ for(const crossDevice of [false,true]){
     assert.equal((await app.inject(url(id)+'/files/0')).statusCode,200);
   });
 }
+
+test('问题单仅向本次任务提供所选服务的完整原包，包括纯嵌套 ZIP、TGZ 和超出统计限制的日志',async t=>{
+  const nested=zipSync({'private-dir/nested.zip':bytes});
+  const tar=zipSync({'private-dir/service.tgz':gzipSync(Buffer.alloc(1024))});
+  const oversized=zipSync({'large.log.gz':gzipSync(Buffer.alloc(8*1024*1024+1,65))});
+  const services=['nested','tar','logs','oversized'],archives=[nested,tar,bytes,oversized];
+  const {jobs,store,app,folder,diagnostic}=await fixture(t,async({path,update})=>{
+    for(const [slot,data] of archives.entries()){
+      await writeFile(path(slot),data);
+      update(slot,'downloaded','已下载');
+    }
+  });
+  const {id}=jobs.start({...input,services},scope,undefined,owner);
+  assert.throws(()=>jobs.evidenceArchives(id,owner,undefined,services));
+  const job=await jobs.wait(id,signal);
+  assert.ok(job.items.every(i=>i.state==='downloaded'));
+  assert.deepEqual(job.items.map(i=>!!i.summary),[false,false,true,false]);
+  for(const invalid of [another,{...owner,id:'DTS654321'}])assert.throws(()=>jobs.evidenceArchives(id,invalid,undefined,services));
+  assert.throws(()=>jobs.evidenceArchives(id,owner,'MAE-1',services));
+  assert.deepEqual(jobs.evidenceArchives(id,owner,undefined,[]),[]);
+  const files=jobs.evidenceArchives(id,owner,undefined,services);
+  assert.deepEqual(files.map(a=>a.service),services);
+  for(const [i,file] of files.entries())assert.deepEqual(await file.read(signal),Buffer.from(archives[i]!));
+  assert.deepEqual(jobs.evidenceArchives(id,owner,undefined,['tar','tar','unknown']).map(a=>a.service),['tar']);
+  assert.deepEqual(fs.readdirSync(folder(id)).sort(),['0.zip','1.zip','2.zip','3.zip']);
+  const response=await app.inject(url(id));
+  assert.doesNotMatch(response.body,/digest|private-line|private-dir|private\.log|nested\.zip|service\.tgz/);
+  assert.doesNotMatch(JSON.stringify([files,store.records('osmu-job')])+await readFile(diagnostic(id),'utf8'),/private-line|private-dir|private\.log|nested\.zip|service\.tgz/);
+});
+
+test('旧记录缺少采集时指纹时保留普通下载，不授权任务解压',async t=>{
+  const {jobs,store,app}=await fixture(t);
+  const {id}=await jobs.wait(jobs.start(input,scope,undefined,owner).id,signal);
+  const [file]=jobs.evidenceArchives(id,owner,undefined,input.services);
+  const record=store.getRecord<{digests?:Record<number,string>}>('osmu-job',id)!;
+  assert.match(record.digests![0]!,/^[a-f0-9]{64}$/);
+  delete record.digests;
+  store.putRecord('osmu-job',id,record);
+  assert.deepEqual(jobs.evidenceArchives(id,owner,undefined,input.services),[]);
+  await assert.rejects(file!.read(signal),{statusCode:404});
+  assert.deepEqual((await app.inject(url(id)+'/files/0')).rawPayload,Buffer.from(bytes));
+});
+
+test('原包同大小同摘要被替换、文件链接、读取中撤销或取消均拒绝返回原包',async t=>{
+  const pack=(word:string)=>zipSync({'app.log':Buffer.from('ERROR '+word+'\n')},{level:0,mtime:new Date(2026,0,1)});
+  const first=pack('first'),other=pack('other');
+  assert.equal(first.length,other.length);
+  const {jobs,folder}=await fixture(t,async({path,update})=>{
+    await writeFile(path(0),first);
+    update(0,'downloaded','已下载');
+  });
+  const {id}=await jobs.wait(jobs.start(input,scope,undefined,owner).id,signal);
+  const path=join(folder(id),'0.zip');
+  await writeFile(path,other);
+  const [file]=jobs.evidenceArchives(id,owner,undefined,['a']);
+  const denied=()=>assert.rejects(file!.read(signal),{statusCode:404,message:'日志文件已丢失或不可访问，请重新采集'});
+  await denied();
+  await writeFile(path,first);
+  await link(path,path+'.link');
+  await denied();
+  await unlink(path+'.link');
+  if(process.platform!=='win32'){
+    for(const entry of [path,folder(id)]){
+      await rename(entry,entry+'.bak');
+      await symlink(entry+'.bak',entry);
+      await denied();
+      await unlink(entry);
+      await rename(entry+'.bak',entry);
+    }
+  }
+  const controller=new AbortController(),reading=file!.read(controller.signal);
+  controller.abort();
+  await assert.rejects(reading,{name:'AbortError'});
+  await assert.rejects(file!.read(controller.signal),{name:'AbortError'});
+  assert.deepEqual(await file!.read(signal),Buffer.from(first));
+  const pending=denied();
+  jobs.forgetRun(owner);
+  await pending;
+  assert.ok(fs.existsSync(path));
+  await denied();
+});
 
 test('事务内仅撤销所属采集和 OSMU 摘要凭据，回滚可恢复，不单独删除文件',async t=>{
   const {store,jobs,folder,diagnostic}=await fixture(t);

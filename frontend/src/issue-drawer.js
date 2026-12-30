@@ -114,7 +114,7 @@ function logProgress(run,esc){
  if(waitingForLogProduct(run)){
   const {jobId,products}=run.osmu;
   return `<section class="ia-report" data-outcome="partial" aria-label="选择日志产品">
-   <div role="status"><b>日志采集完成</b>共 ${products.length} 个产品。请选择一个，仅使用该产品的日志摘要生成修复方案。</div>
+   <div role="status"><b>日志采集完成</b>共 ${products.length} 个产品。请选择一个，系统将递归解压该产品各服务的日志包。</div>
    <div class="ia-products">${products.map(name=>`<button type="button" class="kc-btn" data-fx="log-product" data-log-product="${esc(name)}" data-job="${esc(jobId)}" data-seq="${esc(run.seq)}">${esc(name)}</button>`).join('')}</div></section>`;
  }
  const items=run.osmu.items,done=logCount(items);

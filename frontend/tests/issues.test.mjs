@@ -3856,12 +3856,14 @@ test('后台采完才选一个产品，重开可选，连点只提交一次并�
  };
  await poll();await open();
  assert.equal(get('[data-log-product]'),null);
+ assert.match(get('.iq-pi-working').textContent,/多个产品的日志将分别保存.*分析仅使用所选产品的日志资料/);
  items[0].state='downloaded';
  run.osmu.products=['MAE-1','MAE-2'];run.discussion.canStop=true;
  await poll();
  assert.match(d.querySelector('#fxrows').textContent,/已采集 2 个产品.*待选择日志产品/s);
  assert.equal(get('.iq-head .iv-tag').textContent,'待选择日志产品');
  assert.equal(get('.iq-pi-status').textContent,'待选择日志产品');
+ assert.match(get('.ia-report [role=status]').textContent,/请选择一个.*递归解压该产品各服务的日志包/);
  assert.equal(get('.ia-report a'),null);
  get('.iq-actions [data-ix=close]').click();await pause();await open();
  assert.deepEqual([...d.querySelectorAll('[data-log-product]')].map(btn=>btn.textContent),run.osmu.products);

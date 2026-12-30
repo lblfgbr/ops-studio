@@ -12,7 +12,7 @@ import {issueId} from '../issues/issue-id.js';
 import {collect, maxArchiveBytes, type CollectionStage, type Collector, type DiagnosticCode as BrowserCode, type SelectionCounts} from './browser.js';
 import {bundleLogs} from './bundle.js';
 import {productName,productList} from './product-name.js';
-import {inspectArchive} from './summary.js';
+import {inspectArchive,readEvidenceArchive,sameArchive} from './summary.js';
 
 const domain='osmu-job';
 const jobId=z.uuidv4();
@@ -35,7 +35,7 @@ export type RunOwner=z.infer<typeof runOwner>;
 type Stored={job:Job; scope:string|undefined;owner?:RunOwner;
   // 原包仍按数字序号保存。按产品、服务排列，客户端仍按服务序号下载。
   products?:string[];filenames?:Record<number,string>;startedAt?:string;finishedAt?:string;
-  steps?:Record<number,string[]>;
+  steps?:Record<number,string[]>;digests?:Record<number,string>;
 };
 type ProductWaiter={owner:RunOwner;accept:(job:Job)=>void;cancel:()=>void};
 type Pending={record:Stored;url:string;username:string;current:(()=>boolean)|undefined;resolve:()=>void};
@@ -124,7 +124,7 @@ function downloadFile(directory:string,job:Job,slot:number){
     const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     try{
       const current=await handle.stat();
-      if(current.dev!==info.dev||current.ino!==info.ino||current.nlink!==1||current.size!==info.size||current.ctimeMs!==info.ctimeMs)throw unavailable();
+      if(current.nlink!==1||!sameArchive(current,info))throw unavailable();
       return handle.createReadStream();
     }catch{await handle.close();throw unavailable();}
   };
@@ -151,8 +151,7 @@ function unchanged(files:Files|undefined,expected:Files){
   if(!files||files.length!==expected.length)throw unavailable();
   for(const {name,info} of expected){
     const current=files.find(file=>file.name===name)?.info;
-    if(!current||current.dev!==info.dev||current.ino!==info.ino||current.size!==info.size||current.ctimeMs!==info.ctimeMs)
-      throw unavailable();
+    if(!current||!sameArchive(current,info))throw unavailable();
   }
 }
 function removeArchives(base:string,job:Job) {
@@ -177,19 +176,21 @@ function sameOwner(a:RunOwner,b:RunOwner){
   return a.workspaceVersion===b.workspaceVersion&&a.seq===b.seq&&a.id===b.id;
 }
 
-async function inspect(directory:string,job:Job,index:number,file:ReturnType<typeof archive>,signal:AbortSignal):Promise<ArchiveResult|undefined> {
+async function inspect(directory:string,record:Stored,index:number,file:ReturnType<typeof archive>,signal:AbortSignal):Promise<ArchiveResult|undefined> {
+  const {job}=record;
   const item=job.items[index];
   if(!item||signal.aborted)return;
   // 检查可能排队，读取前及删除空包前均需确认仍为本次下载的普通文件。
   const verify=()=>{
-    const {info}=archive(directory,job,index), original=file.info;
-    if(info.dev!==original.dev||info.ino!==original.ino||info.size!==original.size||info.ctimeMs!==original.ctimeMs)throw unavailable();
+    if(!sameArchive(archive(directory,job,index).info,file.info))throw unavailable();
   };
   try{
     verify();
-    const {summary,empty}=await inspectArchive(file.path,signal);
+    const issue=record.scope!==undefined;
+    const {summary,empty,digest}=await inspectArchive(file.path,signal,issue?file.info:undefined);
     if(signal.aborted)return;
     verify();
+    if(issue&&!digest)throw unavailable();
     if(empty){
       unlinkSync(file.path);
       item.state='skipped';
@@ -199,7 +200,8 @@ async function inspect(directory:string,job:Job,index:number,file:ReturnType<typ
       item.state='downloaded';
       item.size=file.info.size;
       if(summary)item.summary=summary;
-      item.message=summary?'日志包已保存':'仅提供原包下载';
+      if(digest)(record.digests??={})[index]=digest;
+      item.message=summary||issue?'日志包已保存':'仅提供原包下载';
       return summary?'archive_saved':'archive_download_only';
     }
   }catch{
@@ -314,7 +316,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     }
     signal.throwIfAborted();
     let checks=Promise.resolve();
-    // The issue scope binds its summary to the analysis, independently of how the browser runs.
+    // The issue scope binds its downloads to the analysis, independently of how the browser runs.
     const options:Parameters<Collector>[0]={...credentials,unattended:true,signal,path,start:job.start,end:job.end,services,
       products(names){
         if(!productList.safeParse(names).success||names.some(name=>name===credentials.password||name===credentials.username))
@@ -353,7 +355,7 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
               state='running';
               message='正在检查日志包';
               checks=checks.then(async()=>{
-                const result=await inspect(directory,job,index,file,signal);
+                const result=await inspect(directory,record,index,file,signal);
                 if(result)diagnostic(record,'检查日志包',result,index);
                 save(record);
               }).catch(()=>{app.log.error('写入日志检查状态失败');});
@@ -479,6 +481,49 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     if(moving.has(job.id))throw error(409,'正在归档采集任务');
     if(choosing.has(job.id))throw error(409,'正在等待选择日志产品');
     if(job.status!=='finished'&&job.status!=='interrupted')throw error(409,'采集任务尚未结束，无法删除');
+  }
+  // Internal, lazy access for a single issue run. Never fall back to another
+  // product or an older download without a collection-time digest.
+  function evidenceArchives(id:string,target:RunOwner,product:string|undefined,services:string[]){
+    const owner=runOwner.parse(target),allowed=new Set(services);
+    function selected(){
+      const record=stored(id),{job,scope,owner:bound,products}=record;
+      if(!bound||!sameOwner(owner,bound)||!scope||job.status!=='finished'||job.productError||
+         job.product!==product||!!products?.length!==!!product)throw unavailable();
+      ensureFinished(job);
+      const offset=products?.length?selectedOffset(record):0;
+      return {record,offset,count:job.items.length/(products?.length||1)};
+    }
+    const {record,offset,count}=selected();
+    return record.job.items.slice(offset,offset+count).flatMap(({service,state,size},i)=>{
+      const slot=offset+i,digest=record.digests?.[slot];
+      if(!allowed.has(service)||state!=='downloaded'||!size||size>maxArchiveBytes||!digest)return [];
+      // The caller may defer reading. Check both the binding and the managed
+      // path again on either side of the asynchronous read.
+      function verify(){
+        const current=selected(),item=current.record.job.items[slot];
+        if(current.offset!==offset||current.count!==count||current.record.scope!==record.scope||
+           item?.service!==service||item.state!=='downloaded'||
+           item.size!==size||current.record.digests?.[slot]!==digest)throw unavailable();
+        const file=archive(join(root(owner),id),current.record.job,slot);
+        if(file.info.size!==size)throw unavailable();
+        return file;
+      }
+      return [{service,async read(signal:AbortSignal){
+        signal.throwIfAborted();
+        try{
+          const {path,info}=verify();
+          const bytes=await readEvidenceArchive(path,signal,info,digest);
+          signal.throwIfAborted();
+          const current=verify();
+          if(path!==current.path||!sameArchive(info,current.info))throw unavailable();
+          return bytes;
+        }catch{
+          signal.throwIfAborted();
+          throw unavailable();
+        }
+      }}];
+    });
   }
   // A failed cross-device move may have left the source in place. Never
   // claim cleanup succeeded, or retry removing files on another volume.
@@ -648,5 +693,5 @@ export function osmuRoutes(app:FastifyInstance,store:TaskStore,environments:Pick
     }catch{throw unavailable();}
   });
   const checkRun=(id:string,owner:RunOwner,...scopes:string[])=>publicJob(forRun(id,owner,...scopes));
-  return {start,read,available,setIssuesRefreshing,wait,waitForProduct,checkRun,bindRun,findRun,forgetRun};
+  return {start,read,available,setIssuesRefreshing,wait,waitForProduct,checkRun,bindRun,findRun,forgetRun,evidenceArchives};
 }

@@ -24,6 +24,7 @@ import {RepairQueue} from '../autout/repair-queue.js';
 import type {Dependency} from './rules.js';
 import {branchName,repo,inspectSources,resolveSources,type Source,type Baseline} from './fix-repositories.js';
 import {remoteBases,reviewReads,type ReviewScope} from './fix-remote.js';
+import {cleanupLogInputs,expandLogs} from './log-workspace.js';
 import {withKnowledgeChannel} from './knowledge-channel.js';
 import {analysisRoutes,runMaterials,type LogCollection,type Materials} from './analysis.js';
 import type {EnvironmentLink} from './issue-environment.js';
@@ -76,8 +77,9 @@ type Action={type:'start';previous:Run|undefined}|{type:'revise';note:string;hel
 function owner(r:Pick<Run,'id'|'seq'>):RunOwner{
  return {id:r.id,seq:r.seq,workspaceVersion:2};
 }
-function logProgress(job:Job,choosing=false){
- return {jobId:job.id,environment:job.environment,...(job.product?{product:job.product}:{}),
+type ArchiveScope={services:string[];occurredAt?:string|undefined;environmentId?:number|undefined};
+function logProgress(job:Job,choosing=false,archives?:ArchiveScope){
+ return {jobId:job.id,environment:job.environment,...(archives?.services.length?{archives}:{}),...(job.product?{product:job.product}:{}),
   ...(choosing&&!job.product&&job.products&&job.products.length>1?{products:job.products}:{}),
   ...job.status==='queued'?{queued:true}:{},items:job.items.map(({service,state})=>({service,state}))};
 }
@@ -144,6 +146,9 @@ function bind(r:Run,sources:Source[],info:WorkInput,bases:Baseline[],scope?:Revi
 }
 export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,prior?:Pick<Run,'branch'|'activeVersion'|'created'|'recognitionStamp'>&{hasMaterials:boolean},preview?:boolean)=>FixInput,execute:Runner=runProcess,logs:LogSink=noFileLogs,targets?:TargetSettings,screenshots=new ScreenshotStore(store),changed:()=>void=()=>{},waitForRefresh?:(signal:AbortSignal)=>Promise<void>){
  const base='/api/issues/runs',queue=new RepairQueue(2),controller=new AbortController();
+ app.addHook('onReady',async()=>{
+  if(await cleanupLogInputs(store))app.log.warn('存在未清理的日志解压目录，请核对任务目录和权限');
+ });
  const materials=analysisRoutes(app,store,id=>read(id,undefined,true),controller.signal,{waitForRefresh});
  const running=new Set<Promise<void>>(),config=new MrConfiguration(store);
  function transaction(write:()=>void){
@@ -268,6 +273,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(job)progress=logProgress(job,acquisition.choosing());
     }catch{/* The collection may have been removed independently. */}
    }
+   // Unpack eligibility belongs to the scheduler, never to the browser.
+   if(progress?.archives){progress={...progress};delete progress.archives;}
    const osmu=progress?{...progress,pending:!!acquisition}:acquisition?
     {items:acquisition.services.map(service=>({service,state:'queued'})),pending:true}:undefined;
    return {...run,osmu,...discussionTurn||r.review&&pending(r)?{discussion:controls(r)}:{},
@@ -818,6 +825,13 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
   const automatic=action.type==='mr'&&action.operation.type==='heartbeat';
   const signal=slot?AbortSignal.any([controller.signal,slot.controller.signal]):controller.signal;
   let incomplete:string|undefined,planned=false;
+  let expanded:Awaited<ReturnType<typeof expandLogs>>|undefined;
+  const closeLogs=async()=>{
+   if(!expanded)return;
+   try{await expanded.remove();}
+   catch{app.log.warn('日志解压目录清理失败，请检查任务目录权限');}
+   expanded=undefined;
+  };
   const first=action.type==='start'||action.type==='discuss'&&!r.plan;
   const checkout=first&&r.step===0;
   const log=fixLogger(logs,r),queued=Date.now();
@@ -838,14 +852,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     collecting.set(r.seq,info.acquisition);
     stage('等待采集服务日志','采集到多个产品的日志时，请先在任务中选择一个产品再分析。');
     try{
-     const {job,collection,logId}=await info.acquisition.run(signal,current=>{
+     const {job,collection,logId,archives}=await info.acquisition.run(signal,current=>{
       // Keep the live list of choices out of persisted runs and SSE history.
       r.osmu=logProgress(current);
       r.message=current.product?'已选择日志产品，正在核对分析范围':'请选择日志产品后继续分析';
       save(r);
-      if(!current.product)stage('等待选择日志产品','日志已采集。请选择一个产品，分析时只使用该产品的脱敏摘要。');
+      if(!current.product)stage('等待选择日志产品','日志已采集。请选择一个产品，分析时只解压该产品的日志。');
      });
-     r.osmu=logProgress(job);
+     r.osmu=logProgress(job,false,{services:archives,occurredAt:info.occurredAt,environmentId:info.environmentLink?.id});
      info.collection=collection;
      r.message='等待分析';
      transaction(()=>{
@@ -857,7 +871,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
       save(r);
       saveInput(r,info);
      });
-     stage('日志采集结束',collection?.included?'已获取脱敏摘要，继续分析。':'没有可用的日志摘要，将使用其他资料分析。');
+     stage('日志采集结束',archives.length?'已获取日志包，准备解压。':collection?.included?'已获取脱敏摘要，继续分析。':'没有可用的日志摘要，将使用其他资料分析。');
     }finally{collecting.delete(r.seq);}
     acquiring=false;
    }
@@ -883,7 +897,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      const multi=sources.length>1&&(label.startsWith('Agent 自动纠正')||label.startsWith('Agent 分段生成第'));
      if(multi&&typeof path==='string')reads.observe(dirname(cwd),resolve(cwd,path));
      else reads.observe(cwd,path);
-    }):undefined;
+    },path=>!!expanded?.contains(cwd,path)):undefined;
     if(pi&&label.startsWith('Agent 自动纠正'))stage(label,'仅核对失败片段，保留其余修改。');
     if(pi&&label.startsWith('Agent 修正返回格式'))stage('校正方案格式','首份方案的格式未通过校验，正在重新生成。');
     if(args[0]==='mvn'||args[0]==='npm')stage(normalized,'正在执行项目验证。');
@@ -1003,10 +1017,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    if(!info)throw new FixError('缺少问题单信息');
    const checkEvidence=(repositories?:string[])=>{
     if(!info.materials)return;
-    if(hasOsmuLog(info)){
+    // A pause can occur before the first raw files are opened, even when
+    // the archive has no legacy summary. Retain the original ticket scope.
+    const scope=r.osmu?.archives;
+    if(hasOsmuLog(info)||scope){
+     if(!materials.logsEnabled())throw new FixError('服务日志能力已停用，请重新分析');
      const current=read(r.id,undefined,true);
-     if(current.occurredAt!==info.occurredAt)throw new FixError('问题单发生时间已变更，请重新获取日志或移除摘要后重新分析');
-     if(current.environmentLink?.id!==info.environmentLink?.id)throw new FixError('问题单关联环境已变更，请重新获取日志或移除摘要后重新分析');
+     if(current.occurredAt!==(scope?scope.occurredAt:info.occurredAt))throw new FixError('问题单发生时间已变更，请重新获取日志或移除摘要后重新分析');
+     if(current.environmentLink?.id!==(scope?scope.environmentId:info.environmentLink?.id))throw new FixError('问题单关联环境已变更，请重新获取日志或移除摘要后重新分析');
     }
     if(repositories)materials.checkRevision(info.materials,repositories);
     else materials.checkEvidence(info.materials);
@@ -1072,6 +1090,43 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
    }
    if(action.type!=='approve'){
     const names=sources.map(s=>s.name);
+    const job=r.osmu;
+    const openLogs=async()=>{
+     if(!job?.archives||r.workspaceVersion!==2||!materials.osmu?.evidenceArchives||!info.materials)return;
+     checkEvidence(names);
+     stage('解压服务日志','正在递归解压本次所选产品的日志包，Agent 可按需读取未脱敏原文。');
+     try{
+      const archives=materials.osmu.evidenceArchives(job.jobId,owner(r),job.product,job.archives.services);
+      expanded=await expandLogs(store,owner(r),archives,signal,job.archives.services.length-archives.length);
+     }catch{signal.throwIfAborted();}
+     checkEvidence(names);
+     if(expanded&&!hasJob.get(job.jobId))await closeLogs();
+     stage('服务日志解压结果',expanded?'已解压 '+expanded.files+' 个文件，跳过 '+expanded.skipped+' 项。':
+      '当前日志包不可用，继续使用已有资料分析。');
+     return expanded;
+    };
+    if(job?.archives&&info.materials&&materials.osmu){
+     const input=await openLogs();
+     if(first&&input?.files&&info.collection?.source==='osmu'){
+      // Nested archives do not have to pass the legacy flat-text summary
+      // scanner. Record only counts and scope, never paths or log contents.
+      const {services}=input;
+      const extra=services.filter(s=>info.collection?.source==='osmu'&&
+       info.collection.items?.some(i=>i.service===s.service&&!i.included));
+      if(extra.length){
+       const original=materials.osmu.read(job.jobId),previous=info.materials.log;
+       const lines=extra.map(s=>s.service+' · 已解压 '+s.files+' 个文件');
+       if(previous)lines.unshift(previous.summary);
+       info.collection.included=true;
+       for(const i of info.collection.items??[])if(extra.some(s=>s.service===i.service))i.included=true;
+       info.materials.log={source:'osmu',environment:original.environment,start:original.start,end:original.end,
+        ...(job.product?{product:job.product}:{}),summary:lines.join('\n'),
+        service:info.collection.items?.filter(i=>i.included).map(i=>i.service).join('、')??''};
+       info.materials.logStatus='已解压服务日志';
+       pinInputs();saveInput(r,info);
+      }
+     }
+    }
     const evidence=agentInput(info,action.type==='revise'?action.note:r.note);
     const search=first&&info.selection&&info.materials?
      materials.followUp(info.selection,info.materials,()=>{signal.throwIfAborted();pinInputs();saveInput(r,info);}):undefined;
@@ -1096,7 +1151,8 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
        info.agent=evidence.preview;
        saveInput(r,info);
       }
-      return JSON.stringify({...evidence.data,分析资料:info.materials,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,
+      const directory=expanded?.files&&job&&hasJob.get(job.jobId)?expanded.input(dir):undefined;
+      return JSON.stringify({...evidence.data,分析资料:info.materials,服务日志目录:directory,上次失败:previous?.message,上次方案:discussion&&r.plan?publicPlan(r.plan):r.plan??previous?.summary,
        上次详细设计:lastDesign,上次仓库:discussion&&r.plan?r.repo:undefined,...discussion,前序分析:partial,接续定位:discussion&&(action.type!=='discuss'||savedRecovery&&discussion.接续要求==='')?true:undefined});
      };
      const inbox=slot?discussionInbox():undefined;
@@ -1122,6 +1178,14 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
      if(JSON.stringify(bases)!==JSON.stringify(after))throw new FixError('分析期间工作区已变化，请重新发起分析');
      // A supplement may arrive during final validation, after Pi exited,
      // or on a CLI without steering. Fold only the public summary forward.
+     if(result&&!inbox?.pending()&&expanded){
+      await closeLogs();
+      signal.throwIfAborted();
+      checkEvidence(names);
+      // Cleanup may take time for large archives. A message accepted during
+      // that window needs a fresh directory and its own analysis.
+      if(inbox?.pending())await openLogs();
+     }
      if(result&&!inbox?.pending()){analysis=result;break;}
      if(result)partial='answer' in result?result:{repo:result.repo,...publicAnalysis(result.summary)};
      stage('接续分析','已保留前面核实的资料，正在结合补充消息分析。');
@@ -1282,6 +1346,7 @@ export function fixRoutes(app:FastifyInstance,store:TaskStore,read:(id:string,pr
     scheduleRecovery(r,signal.aborted||error instanceof PauseRecovery||reason.includes('未确认生效'));
    }
   }finally{
+   if(expanded)await closeLogs();
    log('finished',{...(failureStage?{stage:failureStage}:{}),durationMs:Date.now()-queued,reason,sha:checkedSha(r.sha),iid:/^\d+$/.test(r.iid)?r.iid:undefined});
    try{
     if(!planned)transaction(()=>{

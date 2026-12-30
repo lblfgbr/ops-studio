@@ -6,7 +6,7 @@ const api='/api/issues/analysis';
 const capabilities=[
  ['repository','仓内知识','逐仓读取','核对目标分支后','从每个分析仓的 AGENTS.md 查找相关业务文档。缺少入口时仍检查该仓的代码和测试。'],
  ['knowledge','知识中心','自动检索','已关联补充资料时','按服务和版本补充跨仓规范、现场手册和历史案例。仓内文档无需重复上传。'],
- ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”时，按本次分析的模块关联仓库名转小写采集服务日志，或上传本地日志。分析只使用统计摘要。']
+ ['logs','服务日志','自动采集','仅本次分析','点击“生成修复方案”后，按模块关联仓库名转小写采集服务日志。系统递归解压所选产品各服务的日志包，Agent 可按所选 Skill 的指引读取日志原文。本地上传仅使用统计摘要。']
 ];
 const checked=active=>active?'checked':'';
 const button=(action,label,style='',attrs='')=>`<button type="button" class="kc-btn ${style}" data-ia="${action}" ${attrs}>${label}</button>`;

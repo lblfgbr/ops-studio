@@ -2,18 +2,21 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {basename,join} from 'node:path';
+import {gzipSync} from 'node:zlib';
+import {basename,join,resolve} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import Fastify from 'fastify';
 import {zipSync} from 'fflate';
 import {ZodError} from 'zod';
 import {FileLogs} from '../src/infrastructure/file-logs.js';
+import type {PiKnowledgeEnv} from '../src/infrastructure/process.js';
 import {SshOperations} from '../src/infrastructure/ssh.js';
 import {EnvironmentService,environmentInput} from '../src/modules/environment/environment.js';
 import {fixRoutes,type Run} from '../src/modules/issues/fixes.js';
 import {issueRefresh} from '../src/modules/issues/issues.js';
 import {osmuRoutes} from '../src/modules/osmu/jobs.js';
+import {createSkill} from '../src/modules/skills/skills.js';
 import {TaskStore} from '../src/platform/store.js';
 
 const base='/api/issues/runs',manual='/api/issues/analysis/osmu';
@@ -27,7 +30,8 @@ const manualTarget={...target,repositoryScope:'all',materials:{services:[]}};
 const item=(id=first,osmu:object={selection,autoCollect:true})=>({...target,id,materials:{services:[],osmu}});
 const archive=zipSync({'app.log':Buffer.from('ERROR private-line\n')});
 const path='src/main/java/ApiService.java';
-const secrets=/private-line|test-password|test-account|osmu\.example\.test/;
+const management=/test-password|test-account|osmu\.example\.test/;
+const secrets=/private-line|probe-a699b8|test-password|test-account|osmu\.example\.test/;
 type Progress=NonNullable<Run['osmu']>&{pending:boolean};
 type Listed=Omit<Run,'osmu'>&{osmu?:Progress;discussion?:{turn:number;canStop:boolean;canSend:boolean}};
 type Call={services:string[];file:string;finish:(failure?:boolean)=>void};
@@ -45,13 +49,15 @@ async function until(check:()=>boolean){
  assert.fail('后台任务未到达预期阶段');
 }
 
-async function fixture(t:TestContext,available?:Product[]){
+type Pi=(args:readonly string[],prompt:string,env:PiKnowledgeEnv,dir:string)=>Promise<string[]>;
+async function fixture(t:TestContext,available?:Product[],pi?:Pi){
  const root=await realpath(await mkdtemp(join(tmpdir(),'issue-background-')));
  const previous=process.env.OPS_ISSUE_WORKSPACE;
  process.env.OPS_ISSUE_WORKSPACE=root;
  const logs=new FileLogs(join(root,'diagnostics'));
  const app=Fastify(),store=new TaskStore(':memory:'),environments=new EnvironmentService(store,new SshOperations());
  const calls:Call[]=[],clones:string[]=[],prompts:string[]=[];
+ const directories:string[]=[];
  const linked=new Map<string,number>();
  t.after(async()=>{
   try{await app.close();store.close();}
@@ -95,12 +101,24 @@ async function fixture(t:TestContext,available?:Product[]){
    title:'初值异常',context:'{}',moduleName:'示例模块',versionCode:'27B',dependencies,occurredAt:'2026-04-01 11:30:00',
    environmentLink:{state:'matched',match:'手动关联',type:'CONTAINER',name:'容器',id:linked.get(id)??1}
   };
- },async(args,cwd,_timeout,_file,_line,input)=>{
+ },async(args,cwd,_timeout,_file,_line,input,_signal,_limit,_close,env)=>{
   const ok=(output:string)=>({exitCode:0,output});
   if(args[0]==='pi'){
    prompts.push(input??'');
+   const match=/"服务日志目录":\{"目录":"([^"]+)"/.exec(input??'');
+   const dir=match?resolve(cwd,match[1]!):'';
+   if(dir){
+    assert.match(match![1]!,/^\.\.\/(?:\.\.\/)?log-input-[0-9a-f-]+$/);
+    assert.equal(existsSync(dir),true);
+    directories.push(dir);
+   }
+   let evidence:string[]|undefined;
+   if(pi){
+    assert.ok(env&&input);
+    evidence=await pi(args,input,env,dir);
+   }
    return ok(JSON.stringify({repository:'ApiService',cause:'初值错误',solution:'使用正确初值',
-    edits:[{path,before:'value=1',after:'value=2'}]}));
+    evidence,edits:[{path,before:'value=1',after:'value=2'}]}));
   }
   assert.equal(args[0],'git');
   switch(args[1]){
@@ -114,6 +132,9 @@ async function fixture(t:TestContext,available?:Product[]){
    }
    case 'branch':return ok('main');
    case 'remote':return ok(remote(basename(cwd)));
+   case 'ls-remote':
+    assert.deepEqual(args.slice(2),['--exit-code','--refs','origin','refs/heads/main']);
+    return ok('b'.repeat(40)+'\trefs/heads/main');
    case 'rev-parse':return ok('b'.repeat(40));
    case 'status':return ok('');
    default:assert.fail('不得执行其它外部命令');
@@ -155,10 +176,20 @@ async function fixture(t:TestContext,available?:Product[]){
  }
  const runDir=(seq:string,id=first)=>join(root,'issues',id,'run-'+seq);
  const diagnostic=(id:string)=>join(logs.root,'osmu',id+'.jsonl');
- return {app,store,osmu,refresh,post,launch,submit,current,done,waiting,calls,clones,prompts,linked,runDir,diagnostic};
+ async function analysis(seq:string,jobId:string){
+  const input=await app.inject(base+'/'+seq+'/input'),progress=await app.inject(base+'/'+seq+'/progress');
+  assert.equal(input.statusCode,200);
+  assert.equal(progress.statusCode,200);
+  const job=await readFile(diagnostic(jobId),'utf8'),issues=await readFile(join(logs.root,'issues','solutions.jsonl'),'utf8');
+  assert.doesNotMatch(input.body+progress.body+job+issues,secrets);
+  assert.doesNotMatch(prompts.join(''),secrets);
+  assert.ok(directories.every(dir=>!existsSync(dir)));
+  return {input,progress};
+ }
+ return {app,store,osmu,refresh,post,launch,submit,current,done,waiting,calls,clones,prompts,linked,runDir,diagnostic,analysis,directories};
 }
 
-test('生成方案立即返回任务，采集中可查进度，结束后自动拉取代码并只使用脱敏摘要',async t=>{
+test('生成方案立即返回任务，采集后提供原文目录及统计，进度与诊断不含原文',async t=>{
  const f=await fixture(t);
  const [seq]=await f.launch(item());
  await until(()=>f.calls.length===1);
@@ -183,7 +214,7 @@ test('生成方案立即返回任务，采集中可查进度，结束后自动�
  assert.equal(run.osmu?.pending,false);
  assert.deepEqual(run.osmu?.items.map(i=>i.state),['downloaded','skipped']);
  assert.deepEqual(f.clones,repositories.map(name=>join(dir,'code',name)));
- const input=await f.app.inject(base+'/'+seq+'/input');
+ const {input}=await f.analysis(seq,id);
  const {collection,materials}=input.json().input;
  assert.deepEqual(collection,{source:'osmu',included:true,items:[
   {service:'apiservice',state:'downloaded',included:true},{service:'client',state:'skipped',included:false}
@@ -193,7 +224,7 @@ test('生成方案立即返回任务，采集中可查进度，结束后自动�
  assert.match(materials.log.summary,/ERROR 1 行/);
  assert.equal(f.prompts.length,1);
  assert.ok(f.prompts[0]?.includes(materials.log.summary));
- assert.doesNotMatch(input.body+f.prompts.join(''),secrets);
+ assert.equal(f.directories.length,1);
  assert.deepEqual(await readFile(file),Buffer.from(archive));
  const url='/api/osmu/jobs/'+id+'/files/0';
  assert.deepEqual((await f.app.inject(url)).rawPayload,Buffer.from(archive));
@@ -213,6 +244,100 @@ test('生成方案立即返回任务，采集中可查进度，结束后自动�
  assert.equal((await f.app.inject(url)).statusCode,404);
  assert.equal(existsSync(dir),false);
  assert.equal(existsSync(f.diagnostic(id)),false);
+});
+
+test('单仓分析从仓库目录读取当前服务日志，分析结束后仅保留采集原包',async t=>{
+ const f=await fixture(t,[{name:'MAE-1',files:[archive]}]);
+ const [seq]=await f.launch({id:first,repo:'ApiService',branch:'main',materials:item().materials});
+ await until(()=>f.calls.length===1);
+ assert.deepEqual(f.calls[0]!.services,['apiservice']);
+ f.calls[0]!.finish();
+ const run=await f.done(seq);
+ assert.match(f.prompts[0]!,/"目录":"\.\.\/\.\.\/log-input-/);
+ assert.equal(f.directories.length,1);
+ assert.ok(existsSync(join(f.runDir(seq),'logs',run.osmu!.jobId!,'0.zip')));
+ await f.analysis(seq,run.osmu!.jobId!);
+});
+
+test('无摘要的原包在首次解压期间暂停，继续时仍核对最初采集的关联环境',async t=>{
+ const file=zipSync({'inner.zip':archive});
+ const f=await fixture(t,[{name:'MAE-1',files:[file,undefined]}]);
+ const original=f.osmu.evidenceArchives;
+ let reads=0;
+ f.osmu.evidenceArchives=(...args)=>original(...args).map(entry=>({...entry,async read(signal){
+  reads++;
+  if(reads===1)await delay(10000,undefined,{signal});
+  return entry.read(signal);
+ }}));
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ await until(()=>reads===1);
+ const active=await f.current(seq);
+ assert.equal(active.osmu?.archives,undefined);
+ const round={turn:active.discussion!.turn,version:0};
+ const stop=await f.post(base+'/'+seq+'/stop',round);
+ assert.equal(stop.statusCode,200,stop.body);
+ const paused=await f.done(seq,'等待补充');
+ assert.equal(f.store.records('issue-log-workspace').length,0);
+ assert.equal(f.prompts.length,0);
+ f.linked.set(first,2);
+ const resume=await f.post(base+'/'+seq+'/discussion',{turn:paused.discussion!.turn,version:0,message:'继续'});
+ assert.equal(resume.statusCode,200,resume.body);
+ const failed=await f.done(seq,'失败');
+ assert.match(failed.message,/关联环境已变更/);
+ assert.equal(reads,1);
+ assert.equal(f.prompts.length,0);
+});
+
+test('纯嵌套压缩包无摘要时也解压，模块默认 Skill 可用现有工具按路径读取未脱敏全文',async t=>{
+ const text=[
+  '2026-04-01 11:30:00 ERROR private-line 初值校验失败',
+  ...Array<string>(10).fill('INFO 调用等待中'),
+  'INFO private-line 开始读取默认值',
+  'INFO TraceId=probe-a699b8 读取值 value=1',
+  'INFO private-line 结束读取默认值'
+ ].join('\n');
+ const file=zipSync({'internal-path/inner.zip':zipSync({'app.log.gz':gzipSync(text),'other.txt':Buffer.from('info')})});
+ const secondFile=zipSync({'client/worker.zip':zipSync({'app.log':Buffer.from('TraceId=probe-a699b8')})});
+ const f=await fixture(t,[{name:'MAE-1',files:[file,secondFile]}],async(args,prompt,env,dir)=>{
+  const tools=args[args.indexOf('--tools')+1]!.split(',');
+  for(const name of ['skill_reference','read','grep','find','ls']){
+   assert.ok(tools.includes(name));
+   assert.ok(prompt.includes(name));
+  }
+  assert.match(prompt,/按业务指引核对初始值/);
+  assert.equal(await readFile(join(dir,'apiservice/internal-path/inner.zip/app.log.gz/app.log'),'utf8'),text);
+  assert.equal(await readFile(join(dir,'apiservice/internal-path/inner.zip/other.txt'),'utf8'),'info');
+  assert.equal(await readFile(join(dir,'client/client/worker.zip/app.log'),'utf8'),'TraceId=probe-a699b8');
+  assert.doesNotMatch(prompt,/probe-a699b8|开始读取默认值|internal-path|模块参考正文/);
+  assert.ok(!prompt.includes(env.OPS_ISSUE_KNOWLEDGE_TOKEN));
+  const request=async(route:string,body:object)=>{
+   const response=await fetch('http://127.0.0.1:'+env.OPS_ISSUE_KNOWLEDGE_PORT+route,{
+    method:'POST',headers:{authorization:'Bearer '+env.OPS_ISSUE_KNOWLEDGE_TOKEN,'content-type':'application/json'},
+    body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(5000)
+   });
+   assert.equal(response.status,200);
+   const result=await response.text();
+   assert.doesNotMatch(result,management);
+   return result;
+  };
+  assert.deepEqual(JSON.parse(await request('/skill',{id:skill.id,name:'guide.md'})),{text:'模块参考正文'});
+  return ['apiservice app.log 第 13 行，调用时读取了错误初值'];
+ });
+ const skill=createSkill(f.store,{title:'初值排查',desc:'本模块排查说明',text:'按业务指引核对初始值',
+  refs:[{name:'guide.md',body:'模块参考正文'}],route:{issue:'off',mr:'off',biz:{'示例模块':'auto'}}},()=>['示例模块']);
+ const [seq]=await f.launch(item());
+ await until(()=>f.calls.length===1);
+ f.calls[0]!.finish();
+ const run=await f.done(seq);
+ assert.equal(f.prompts.length,1);
+ assert.deepEqual(run.skills,[{id:skill.id,title:skill.title,version:skill.version,origin:'模块默认'}]);
+ const {progress}=await f.analysis(seq,run.osmu!.jobId!);
+ assert.match(progress.body,/已解压 3 个文件，跳过 0 项/);
+ assert.equal(f.directories.length,1);
+ assert.ok(run.plan?.evidence.includes('apiservice app.log 第 13 行，调用时读取了错误初值'));
+ assert.doesNotMatch(JSON.stringify(run.plan),/private-line|probe-a699b8|internal-path|\[日志#/);
 });
 
 for(const inFlight of [true,false]){
@@ -245,7 +370,11 @@ for(const inFlight of [true,false]){
   assert.equal(f.calls.length,1);
   assert.equal(existsSync(original),false);
   assert.ok(existsSync(join(f.runDir(seq),'logs',jobId,'0.zip')));
-  assert.match((await f.app.inject(base+'/'+seq+'/input')).json().input.materials.log.summary,/ERROR 1 行/);
+  const {input}=await f.analysis(seq,jobId);
+  const summary=input.json().input.materials.log.summary;
+  assert.match(summary,/ERROR 1 行/);
+  assert.ok(f.prompts[0]?.includes(summary));
+  assert.equal(f.directories.length,1);
   assert.equal((await f.post(base+'/remove',{seqs:[seq]})).statusCode,200);
   assert.equal(existsSync(f.runDir(seq)),false);
   assert.equal(existsSync(f.diagnostic(jobId)),false);
@@ -327,8 +456,12 @@ test('非法范围整批拒绝，轮到下一单时再次核对关联环境，�
  await f.done(b);
 });
 
-test('生成方案先采完全部产品，待选时不可分析或获取摘要，选择后仅使用目标产品的服务和统计',async t=>{
- const f=await fixture(t,multi);
+test('生成方案先采完全部产品，待选时不可分析或获取摘要，选择后只展开目标产品的原文和统计',async t=>{
+ const f=await fixture(t,multi,async(_args,_prompt,_env,dir)=>{
+  assert.equal(existsSync(join(dir,'apiservice')),false);
+  assert.equal(await readFile(join(dir,'client/app.log'),'utf8'),'timeout private-line\ntimeout private-line\n');
+  return [];
+ });
  assert.equal((await f.post(manual,{...manualTarget,selection:{...selection,product:'MAE-2'}})).statusCode,400);
  assert.equal((await f.submit(item(first,{selection:{...selection,product:'MAE-2'}}))).statusCode,400);
  const [seq]=await f.launch(item());
@@ -361,7 +494,7 @@ test('生成方案先采完全部产品，待选时不可分析或获取摘要�
  assert.equal(completed.osmu?.product,'MAE-2');
  assert.equal(completed.osmu?.products,undefined);
  assert.deepEqual(completed.osmu?.items.map(i=>i.state),['skipped','downloaded']);
- const input=await f.app.inject(base+'/'+seq+'/input');
+ const {input}=await f.analysis(seq,jobId!);
  const {materials,collection}=input.json().input;
  assert.equal(collection.product,'MAE-2');
  assert.deepEqual(collection.items.map((i:{included:boolean})=>i.included),[false,true]);
@@ -371,7 +504,8 @@ test('生成方案先采完全部产品，待选时不可分析或获取摘要�
  assert.equal(f.calls.length,1);
  assert.equal(f.prompts.length,1);
  assert.ok(f.prompts[0]?.includes(materials.log.summary));
- assert.doesNotMatch(input.body+f.prompts[0],/MAE-1|private-line|ERROR 1 行/);
+ assert.equal(f.directories.length,1);
+ assert.doesNotMatch(input.body+f.prompts[0],/MAE-1|ERROR private-line|ERROR 1 行/);
  assert.deepEqual((await f.post(manual+'/summary',{...manualTarget,jobId})).json().log,materials.log);
 });
 
@@ -391,11 +525,13 @@ test('提前采集完成后提交任务，原包归档后才能选，不再登�
  assert.equal((await f.post(choose,{seq,product:'MAE-1'})).statusCode,200);
  assert.equal((await f.done(seq)).osmu?.product,'MAE-1');
  assert.equal(f.calls.length,1);
+ await f.analysis(seq,jobId);
  assert.match(f.prompts[0]!,/ERROR 1 行/);
- assert.doesNotMatch(f.prompts[0]!,/超时 2 行/);
+ assert.equal(f.directories.length,1);
+ assert.doesNotMatch(f.prompts[0]!,/MAE-2|timeout private-line|超时 2 行/);
 });
 
-test('只有一个产品成功时自动使用其摘要，不要求选择',async t=>{
+test('只有一个产品成功时自动使用其原文和统计，不要求选择',async t=>{
  const f=await fixture(t,[{name:'MAE-1',files:[undefined,undefined]},multi[1]!]);
  const [seq]=await f.launch(item());
  await until(()=>f.calls.length===1);
@@ -403,7 +539,10 @@ test('只有一个产品成功时自动使用其摘要，不要求选择',async 
  const run=await f.done(seq);
  assert.equal(run.osmu?.products,undefined);
  assert.equal(run.osmu?.product,'MAE-2');
+ await f.analysis(seq,run.osmu!.jobId!);
  assert.match(f.prompts[0]!,/超时 2 行/);
+ assert.equal(f.directories.length,1);
+ assert.doesNotMatch(f.prompts[0]!,/MAE-1/);
 });
 
 test('选中产品只有原包时不能改用其他产品的摘要',async t=>{
@@ -417,8 +556,8 @@ test('选中产品只有原包时不能改用其他产品的摘要',async t=>{
  const completed=await f.done(seq);
  const {materials,collection}=(await f.app.inject(base+'/'+seq+'/input')).json().input;
  assert.equal(collection.product,'MAE-2');
- assert.equal(collection.included,false);
- assert.equal(materials.log,undefined);
+ assert.equal(collection.included,true);
+ assert.equal(materials.log.summary,'apiservice · 已解压 1 个文件');
  assert.equal(f.store.getRecord('issue-analysis-log',completed.osmu!.jobId),undefined);
  assert.doesNotMatch(f.prompts.join(''),/private-line|ERROR 1 行/);
 });

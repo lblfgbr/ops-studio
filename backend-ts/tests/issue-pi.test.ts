@@ -369,3 +369,20 @@ test('阶段发现只展示已成功读取的行和经校验的事实，拒绝�
  assert.equal(finish(),plan);
  assert.doesNotMatch(JSON.stringify(events),/private|src|token|密码|张三|13812345678/);
 });
+
+test('查阅解压日志仅汇报工具状态，不记录文件名、查询词和命中行，也不计入源码引用',()=>{
+ const events:PiActivity[]=[],reads:unknown[]=[];
+ const stream=piStream(event=>events.push(event),undefined,path=>reads.push(path),
+  path=>typeof path==='string'&&path.startsWith('../log-input-'));
+ for(const toolName of ['ls','find','grep','read']){
+  const args={path:'../log-input-id/service/private.java',pattern:'raw-query'};
+  const call={toolName,toolCallId:'t'};
+  stream.line(JSON.stringify({...call,type:'tool_execution_start',args}));
+  stream.line(JSON.stringify({...call,type:'tool_execution_end',isError:false,
+   result:{content:[{type:'text',text:'private.java:12: secret-line'}]}}));
+ }
+ assert.equal(events.length,8);
+ assert.match(JSON.stringify(events),/服务日志查询完成/);
+ assert.doesNotMatch(JSON.stringify(events),/private|secret-line|raw-query/);
+ assert.deepEqual(reads,[]);
+});

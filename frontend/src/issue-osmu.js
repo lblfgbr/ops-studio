@@ -65,7 +65,8 @@ export function createIssueOsmu({api,request,esc,select,icon}){
     ${candidates.length>1?`<div class="ia-line ia-log">${field('osmuCandidate','故障时间',[['','请选择单据中的时间'],...candidates.map(c=>[c.from+'/'+c.to,c.label+' · '+c.time])])}</div>`:''}
     <div class="rc-window"></div>
    </div>
-   <p>${osmuQueueHint}<br>仅限已获客户书面授权的采集。系统自动确认授权并下载日志包，AI 只接收统计摘要。自定义时段按管理面时间，最近时段按北京时间。</p>
+   ${background?'<p>系统自动递归解压本次所选产品各服务的日志包。Agent 按所选 Skill 的指引，在只读目录中按需读取日志原文。任务进度会显示解压和跳过的文件数。分析结束后，系统清理该临时目录。</p>':''}
+   <p>${osmuQueueHint}<br>仅限已获客户书面授权的采集。系统自动确认授权并下载日志包${background?'':'，AI 只接收统计摘要'}。自定义时段按管理面时间，最近时段按北京时间。</p>
    <div role="alert"></div><div data-progress aria-live="polite"></div>`;
    const alert=box.querySelector(':scope > [role=alert]');
    const chosen=()=>initial||candidates.find(c=>c.from+'/'+c.to===fields.osmuCandidate);

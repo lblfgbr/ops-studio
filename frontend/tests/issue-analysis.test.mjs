@@ -58,6 +58,7 @@ test('分析能力设置独立保存，补充资料按模块与服务关联多�
  const {analysis,$,click,calls}=setup(t);
  assert.equal(analysis.active(),true);
  await analysis.show();
+ assert.match($('[data-provider=logs]').closest('.ia-cap').textContent,/递归解压所选产品各服务的日志包.*所选 Skill.*读取日志原文.*本地上传仅使用统计摘要/);
  assert.equal($('[data-ia=save]').disabled,true);
  $('[data-provider=repository]').click();await click('save');
  assert.deepEqual(calls.at(-1),{path:api,method:'PUT',body:{repository:false,knowledge:true,logs:true}});
@@ -309,7 +310,7 @@ test('旧版生成方案才采集默认全选的服务，成功时只提交服�
  assert.deepEqual(requested(api+'/preview').at(-1).body,target);
  assert.equal(requested(collect).length,0);assert.equal($('[data-gateway]').hidden,true);
  assert.match($('.ia-osmu').textContent,/已获客户书面授权.*自动确认授权并下载日志包.*AI 只接收统计摘要/);
- assert.doesNotMatch($('.ia-osmu').textContent,/手动确认|OSMU 窗口/);
+ assert.doesNotMatch($('.ia-osmu').textContent,/手动确认|OSMU 窗口|递归解压|读取日志原文/);
  assert.equal($('[data-evidence=osmuTime]').value,'自定义');
  assert.equal($('[data-evidence=osmuFrom]').value,'2026-12-14 23:15:45');
  assert.equal($('[data-evidence=osmuTo]').value,'2026-12-15 01:15:45');
@@ -542,7 +543,10 @@ test('后台模式只提交生成时的采集配置，未选环境跳过，不�
  mock.backgroundOsmu=true;
  await open();
  assert.equal($('[data-osmu-collect],[data-log-product],[data-evidence=osmuProduct]'),null);
- assert.doesNotMatch($('.ia-osmu').textContent,/立即采集|重新采集|提前采集/);
+ const help=$('.ia-osmu').textContent;
+ assert.doesNotMatch(help,/立即采集|重新采集|提前采集|AI 只接收统计摘要/);
+ assert.match(help,/递归解压本次所选产品各服务的日志包.*所选 Skill.*只读目录.*读取日志原文/);
+ assert.match(help,/任务进度.*解压和跳过的文件数.*分析结束后.*清理该临时目录/);
  assert.match($('[data-collect-note]').textContent,/点击「生成修复方案」后，后台将采集 2 个服务的日志。采集到多个产品时，请选择一个用于分析。/);
  assert.equal($('[data-collect-note] b').textContent,'2 个服务');
  await skipPlanCollection(ctx);
@@ -553,6 +557,7 @@ test('后台模式只提交生成时的采集配置，未选环境跳过，不�
  await change('[data-evidence=osmuEnv]','2');await skipPlanCollection(ctx);
  assert.deepEqual(choice(),{services:[],osmu:{selection:{...selection,environmentId:2}}});
  $('[data-log-mode=upload]').click();
+ assert.match($('.ia-upload').textContent,/AI 只接收统计摘要/);
  assert.deepEqual(choice(),{services:[]});
  $('[data-log-mode=osmu]').click();
  assert.deepEqual(choice(),{services:[],osmu:{selection:{...selection,environmentId:2}}});
