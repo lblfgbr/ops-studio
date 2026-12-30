@@ -571,6 +571,90 @@ test('后台复盘可以逐级返回，同单重入只发一次，结果不覆�
  assert.equal(calls.length,2);
 });
 
+function reviewing(){
+ return response({busy:true,reviewing:{id:'r2',start:Date.now()-28000,plan,
+  body:{urls:[url+4],seq:plan.seq,manual:'按平台时区查询',rootCause:'查询使用本地时区',revision:'r1'}}});
+}
+
+test('刷新后从服务端恢复本轮复盘和耗时，退出重入只读轮询至新报告',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const statuses=[],onStatus=status=>statuses.push(status);
+ const {host,$,click,calls,data}=await fixture(t,reviewing(),{onStatus});
+ assert.equal(statuses.at(-1),'working');assert.ok($('.rv-state'));
+ assert.ok(Number($('#elapsed').textContent.match(/\d+/)[0])>=28);
+ assert.match($('.rv-inputs').textContent,/延长等待/);
+ assert.match($('.rv-inputs').textContent,/!4/);
+ assert.match($('.rv-inputs').textContent,/按平台时区查询/);
+ await click('close');await openRetrospective(ticket,{host,onStatus});
+ assert.ok($('.rv-inputs'));
+ data.busy=false;delete data.reviewing;
+ Object.assign(data.record,{revision:'r2',solution:'本轮更新的结论'});
+ t.mock.timers.tick(3100);await tick();
+ assert.equal(statuses.at(-1),'done');assert.ok($('#queue'));
+ assert.match($('.compare').textContent,/本轮更新的结论/);
+ assert.ok(calls.length>=2&&calls.every(c=>c.method==='GET'));
+});
+
+test('恢复后轮询不覆盖正在编辑的材料，结束时版本未变可查看上次复盘',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {$,click,input,data,calls}=await fixture(t,reviewing());
+ await click('source');input('#solution','编辑中的方案');
+ t.mock.timers.tick(3100);await tick();
+ assert.equal($('#solution').value,'编辑中的方案');
+ data.busy=false;delete data.reviewing;
+ t.mock.timers.tick(3100);await tick();
+ assert.ok($('.rv-error'));assert.equal($('#solution').value,'编辑中的方案');
+ assert.equal($('#links').value,url+4);assert.equal($('#rootCause').value,'查询使用本地时区');
+ await click('report');assert.match($('.compare').textContent,/统一时间基准/);
+ assert.ok(calls.every(c=>c.method==='GET'));
+});
+
+test('恢复时短暂断网可继续查询，其他操作产生的版本不能当作本次复盘结果',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {$,data,mock,calls}=await fixture(t,reviewing());
+ mock.error='网络中断';
+ t.mock.timers.tick(3100);await tick();
+ assert.ok($('.rv-state'));assert.equal($('.rv-error'),null);
+ mock.error='';data.busy=false;delete data.reviewing;
+ data.record.revision='another-revision';
+ t.mock.timers.tick(3100);await tick();
+ assert.ok($('.rv-error'));assert.equal($('#queue'),null);
+ assert.equal($('#solution').value,'按平台时区查询');
+ assert.deepEqual(calls.map(c=>c.method),['GET','GET','GET']);
+});
+
+test('其他标签页提交复盘不替换本页草稿，连续离线后自动恢复同一轮结果',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {host,$,click,input,data,mock,calls}=await fixture(t);
+ await click('source');input('#solution','本页未提交');await click('close');
+ Object.assign(data,reviewing());
+ await openRetrospective(ticket,{host});
+ assert.match($('.rv-inputs').textContent,/按平台时区查询/);
+ await click('source');assert.equal($('#solution').value,'本页未提交');
+ await click('progress');
+ mock.error='离线';
+ for(const delay of [3100,3100,6100]){
+  t.mock.timers.tick(delay);await tick();
+  assert.ok($('.rv-state'));
+ }
+ mock.error='';data.busy=false;delete data.reviewing;
+ data.record.revision='r2';
+ t.mock.timers.tick(9100);await tick();
+ assert.ok($('#queue'));
+ await click('source');assert.equal($('#solution').value,'本页未提交');
+ assert.ok(calls.every(c=>c.method==='GET'));
+});
+
+test('其他任务的复盘材料不出现在当前任务，普通忙碌状态也不显示生成进度',async t=>{
+ const {$,action,click,host,data}=await fixture(t,reviewing(),{seq:old.seq,lastStep:true});
+ assert.equal(action('source'),null);assert.equal($('.rv-inputs'),null);
+ assert.doesNotMatch($('#content').textContent,/按平台时区查询/);
+ await click('close');delete data.reviewing;
+ await openRetrospective(ticket,{host});
+ assert.equal($('#elapsed'),null);assert.equal(action('generate'),null);
+ assert.ok($('#content [role=status]'));
+});
+
 test('离开后失败仅保留本单输入，支持手工重试，删除后不保留旧材料',async t=>{
  const statuses=[],onStatus=phase=>statuses.push(phase);
  const {host,$,input,click,mock,calls,data}=await fixture(t,response({record:null}),{onStatus});

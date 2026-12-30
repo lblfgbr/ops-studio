@@ -42,13 +42,21 @@ function fixture(t:TestContext,findings=[finding,pending]){
   materials:{moduleName,version,services:[],knowledge:[],log:{summary:'服务日志显示结果可用'},
    repositories:[{repository:'Report',refs:[{location:'docs/rule.md',excerpt:'结果按请求标识查询'}]}]}});
  const calls:{urls?:string[];manual?:string;rootCause?:string;input?:RetroContext;blinded?:RetroContext;lessons?:string[];remote:number;wait?:Promise<void>;started?:()=>void}={remote:0};
+ function pause(){
+  let release!:()=>void;
+  calls.wait=new Promise<void>(resolve=>{release=resolve;});
+  const started=new Promise<void>(resolve=>{calls.started=resolve;});
+  return {started,release};
+ }
+ async function wait(){calls.started?.();await calls.wait;}
  retrospectiveRoutes(app,store,{
   describe:key=>key===id&&store.getRecord('issue-data',id)?current:undefined,
-  mrs:async urls=>{calls.remote++;calls.urls=urls;calls.started?.();await calls.wait;return mrs;},
+  mrs:async urls=>{calls.remote++;calls.urls=urls;await wait();return mrs;},
   draft:async(_store,input,_mrs,_signal,manual='',rootCause='')=>{
+   await wait();
    calls.input=input;calls.manual=manual;calls.rootCause=rootCause;return {solution,findings};
   },
-  replay:async(_store,input,lessons)=>{calls.blinded=input;calls.lessons=lessons;return '独立回答';}
+  replay:async(_store,input,lessons)=>{await wait();calls.blinded=input;calls.lessons=lessons;return '独立回答';}
  });
  const get=(selected?:string)=>app.inject(api+(selected===undefined?'':'?seq='+selected));
  const decisions=()=>app.inject('/api/issues/experience/decisions');
@@ -64,7 +72,7 @@ function fixture(t:TestContext,findings=[finding,pending]){
   payload:{action:'confirm',module:moduleName,version,revision,approval:null,indexes:[0],...options}});
  const skip=(revision:string|null,seq?:string)=>app.inject({method:'POST',url:api+'/finish',payload:{action:'skip',revision,seq}});
  const lessons=()=>confirmedLessons(store,scope);
- return {app,store,calls,current,remote,mrs,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
+ return {app,store,calls,pause,current,remote,mrs,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
 }
 
 test('手动复盘允许跨分支、跨仓和未合入 MR，原任务分支只作对照，确认按差异重新核对',async t=>{
@@ -246,27 +254,90 @@ test('旧版已归档且失去原任务的已确认经验只恢复一次，后�
  }finally{await restart.close();}
 });
 
-test('并发生成不会重复访问 CodeHub，中途修改问题单不会覆盖已有草稿',async t=>{
- const {calls,store,original,post,get}=fixture(t);
+test('重新进入生成中的复盘只恢复本轮规范化材料，按任务隔离，成功后清理，验证不显示复盘入口',async t=>{
+ const {calls,store,pause,post,get,decisions,put,replay}=fixture(t);
+ const invalid=await post({...payload,urls:['https://bad.example/?token=unsafe']});
+ assert.equal(invalid.statusCode,422);
+ assert.doesNotMatch(invalid.body,/bad.example|unsafe/);
+ assert.equal(calls.remote,0);
+ const gate=pause(),before=Date.now();
+ const manual='按轮次查报告',rootCause='复用了历史轮次';
+ const url=mr.url.replace('/merge_requests/','/-/merge_requests/')+'/diffs?token=unsafe#secret';
+ const generating=post({...payload,urls:[url],manual,rootCause}).then(r=>r);
+ await gate.started;
+ let firstId:string;
+ try{
+  const response=await get(seq),{busy,reviewing}=response.json();
+  assert.equal(response.headers['cache-control'],'no-store');
+  assert.equal(busy,true);
+  assert.match(reviewing.id,/^[a-f0-9-]{36}$/);
+  firstId=reviewing.id;
+  assert.ok(reviewing.start>=before&&reviewing.start<=Date.now());
+  assert.deepEqual(reviewing.body,{...payload,manual,rootCause});
+  assert.deepEqual(reviewing.plan,{seq,branch,revision:2,cause:'原诊断认为等待不足',solution:'延长到 100 秒'});
+  assert.doesNotMatch(response.body,/unsafe|secret|私密代码|服务日志|原故障现象|oldCode/);
+  assert.equal(store.getRecord(retrospectiveDomain,id),undefined);
+  assert.deepEqual((await decisions()).json(),{items:[],reviewing:[id]});
+  assert.deepEqual((await get()).json().reviewing,reviewing);
+  for(const other of ['','123456789abd']){
+   const state=(await get(other)).json();
+   assert.equal(state.busy,true);
+   assert.equal(state.reviewing,undefined);
+  }
+ }finally{gate.release();}
+ const done=await generating;
+ assert.equal(done.statusCode,200,done.body);
+ assert.equal((await get()).json().reviewing,undefined);
+ assert.equal((await decisions()).json().reviewing,undefined);
+ const revision=done.json().record.revision;
+ assert.equal(revision,firstId);
+ const again=pause(),request={seq:'',revision,manual};
+ const replacement=post(request).then(r=>r);
+ await again.started;
+ try{
+  const state=(await get('')).json();
+  assert.equal(state.record.plan.seq,seq);
+  assert.notEqual(state.reviewing.id,firstId);
+  assert.deepEqual(state.reviewing.body,{...request,urls:[],rootCause:''});
+  assert.equal(state.reviewing.plan,undefined);
+  assert.deepEqual((await get()).json().reviewing,state.reviewing);
+  assert.equal((await get(seq)).json().reviewing,undefined);
+ }finally{again.release();}
+ const edited=await put(edit((await replacement).json().record));
+ const verify=pause(),running=replay(edited.json().record.revision).then(r=>r);
+ await verify.started;
+ try{
+  const state=(await get()).json();
+  assert.equal(state.busy,true);
+  assert.equal(state.reviewing,undefined);
+  assert.equal((await decisions()).json().reviewing,undefined);
+ }finally{verify.release();}
+ assert.equal((await running).statusCode,200);
+});
+
+test('并发生成不会重复访问 CodeHub，中途修改问题单停止返回临时材料且不会覆盖已有草稿',async t=>{
+ const {calls,store,pause,original,post,get,decisions}=fixture(t);
  const record:Review=(await post(payload)).json().record;
- function deferred(){
-  let resolve!:()=>void;
-  const promise=new Promise<void>(done=>{resolve=done;});
-  return {promise,resolve};
- }
- const started=deferred(),end=deferred();
- calls.wait=end.promise;calls.started=started.resolve;
+ const {started,release}=pause();
  const request={...payload,revision:record.revision};
  const running=post(request).then(r=>r);
- await started.promise;
+ await started;
  try{
   assert.equal((await get()).json().busy,true);
+  assert.equal((await get()).json().reviewing.body.revision,record.revision);
   assert.equal((await post(request)).statusCode,409);
   assert.equal(calls.remote,2);
   store.putRecord('issue-data',id,{...original,manual:{module:'新模块'}});
- }finally{end.resolve();}
+  assert.equal((await get()).json().reviewing,undefined);
+  assert.equal((await decisions()).json().reviewing,undefined);
+ }finally{release();}
  assert.equal((await running).statusCode,409);
- assert.equal((await get()).json().record.revision,record.revision);
+ store.putRecord('issue-data',id,original);
+ const state=(await get()).json();
+ assert.equal(state.record.revision,record.revision);
+ assert.equal(state.busy,false);
+ assert.equal(state.reviewing,undefined);
+ assert.equal((await decisions()).json().reviewing,undefined);
 });
 
 test('正式问题单入口对本地单可用，删除本地单同时清理复盘且不请求 DTS',async t=>{
@@ -663,7 +734,7 @@ test('无 AI 复盘也能引导补录，必须核对模块版本及处理办法�
 });
 
 test('删除后旧确认请求不能回写。单条删除保留其他经验并使原引用失效',async t=>{
- const {calls,post,finish,remove,list,lessons,get}=fixture(t);
+ const {pause,post,finish,remove,list,lessons,get,decisions}=fixture(t);
  const record:Review=(await post({...payload,manual:'开发反馈，按每轮请求处理'})).json().record;
  const result=await finish(record.revision,{manual});
  assert.equal(result.statusCode,200,result.body);
@@ -675,14 +746,16 @@ test('删除后旧确认请求不能回写。单条删除保留其他经验并�
  assert.notEqual(approval,revision);
  assert.equal(lessons()[0]!.notes.length,1);
  assert.match(lessons()[0]!.notes[0]!.text,/核实任务号/);
- let release!:()=>void;
- calls.wait=new Promise<void>(resolve=>{release=resolve;});
- let start!:()=>void;
- const latch=new Promise<void>(resolve=>{start=resolve;});
- calls.started=start;
+ const {started,release}=pause();
  const updating=finish(record.revision,{approval:revision}).then(r=>r);
- await latch;
- try{assert.equal((await remove(revision)).statusCode,200);}finally{release();}
+ await started;
+ try{
+  const state=(await get()).json();
+  assert.equal(state.busy,true);
+  assert.equal(state.reviewing,undefined);
+  assert.equal((await decisions()).json().reviewing,undefined);
+  assert.equal((await remove(revision)).statusCode,200);
+ }finally{release();}
  assert.equal((await updating).statusCode,409);
  assert.equal(lessons().length,0);
  assert.deepEqual((await list()).json().items,[]);

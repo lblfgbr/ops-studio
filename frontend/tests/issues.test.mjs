@@ -1185,6 +1185,27 @@ test('经验确认按解决任务隔离，跳过后可补录，删除后回到�
  assert.equal(writes.length,0);
 });
 
+test('没有发布任务也能从列表恢复复盘入口，后台状态不能覆盖已接管的当前进度',async t=>{
+ const {w,d,ticket,assigned,click,writes}=await page(t,false);
+ const original=w.fetch,other={...ticket,id:'DTS88888'};
+ let reviewing=[ticket.id,other.id],entry;
+ w.fetch=async(url,options)=>url==='/api/issues/experience/decisions'?
+  Response.json({items:[],reviewing}):original(url,options);
+ w.openRetrospective=(item,options)=>{entry=options;};
+ assigned.push(ticket,other);click('refresh');await pause();
+ const badge=id=>d.querySelector('[data-row="'+id+'"] .rv-badge');
+ assert.equal(badge(ticket.id).textContent,'复盘中');
+ badge(ticket.id).click();await pause();
+ assert.equal(d.querySelector('#ixdialog .rv-open').textContent,'复盘中');
+ entry.onStatus('working');reviewing=[];
+ d.dispatchEvent(new w.Event('visibilitychange'));await pause();
+ assert.equal(badge(other.id).hidden,true);
+ assert.equal(badge(ticket.id).textContent,'复盘中');
+ entry.onStatus('done');
+ assert.equal(badge(ticket.id).textContent,'查看复盘');
+ assert.equal(writes.length,0);
+});
+
 test('详情顶部直接复盘和确认或补充经验，解决记录中不再重复，切换标签保留状态且不要求 MR',async t=>{
  const {w,d,ticket,assigned,click,writes}=await page(t,false);
  const calls=[];
@@ -1240,7 +1261,8 @@ async function runList(t,states){
  let poll;
  const timeout=w.setTimeout.bind(w);
  w.setTimeout=(fn,ms,...args)=>{
-  if(ms===2000){poll=fn;return 0;}
+  // The Pi reader can also schedule a two-second reconnect on slow runs.
+  if(ms===2000&&fn.name==='loadFixes'){poll=fn;return 0;}
   return timeout(fn,ms,...args);
  };
  w.fetch=async(url,options)=>{

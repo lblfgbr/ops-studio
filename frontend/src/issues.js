@@ -483,20 +483,33 @@ function showDecisions(next){
  if(run&&changed(run))updateFixDetail(run,run);
 }
 async function loadDecisions(){
- if(!fixRuns.some(published)||Date.now()-decisionsAt<60000)return;
- const generation=++decisionRequest;
+ // A ticket can be reviewed before any fix is published.
+ if((currentPage()!=='list'&&!fixRuns.some(published))||Date.now()-decisionsAt<60000)return;
+ const generation=++decisionRequest,phaseVersion=reviewVersion;
  decisionsAt=Date.now();
  try{
-  const {items}=await request(base+'/experience/decisions');
+  const {items,reviewing=[]}=await request(base+'/experience/decisions');
   if(generation!==decisionRequest)return;
   showDecisions(new Map(items.map(({id,seq,decision})=>[decisionKey(id,seq),decision])));
+  // A local progress watcher takes over once a review is opened.
+  if(phaseVersion!==reviewVersion)return;
+  const active=new Set(reviewing);
+  for(const id of remoteReviews)if(!active.has(id)){
+   remoteReviews.delete(id);
+   showReviewPhase(id,'idle');
+  }
+  for(const id of active)if(reviewPhases.get(id)!=='working'){
+   remoteReviews.add(id);
+   showReviewPhase(id,'working');
+  }
  }catch{
   // A status badge must not block access to the task or its MR. The
   // confirmation dialog always fetches and verifies the current record.
   if(generation===decisionRequest)decisionsAt=Date.now()-50000;
  }
 }
-const reviewPhases=new Map();
+const reviewPhases=new Map(),remoteReviews=new Set();
+let reviewVersion=0;
 function reviewCaption(phase){
  if(phase==='working')return '<span class="rv-wheel" aria-hidden="true"></span>复盘中';
  if(phase==='done')return kcIcon('check')+'查看复盘';
@@ -530,7 +543,11 @@ function reviewExperience(ticket,button){
  }
  return openRetrospective(ticket,{
   seq,lastStep:button.dataset.ix==='finishExperience',
-  onStatus:phase=>showReviewPhase(ticket.id,phase),
+  onStatus:phase=>{
+   ++reviewVersion;
+   remoteReviews.delete(ticket.id);
+   showReviewPhase(ticket.id,phase);
+  },
   onLibrary:id=>{location.href='/knowledge.html#experience'+(id?'?id='+encodeURIComponent(id)+'&source=retrospective':'');},
   onFinish:({decision})=>{
    ++decisionRequest;
@@ -1682,7 +1699,7 @@ function page(){
  return `<div class="kc ix"><aside id="iq-side" class="kc-sidebar" ${compactMenu?.matches?'popover="auto"':''}><a class="kc-brand" href="/index.html#/home/tools"><div class="kc-mark">${kcIcon('layers')}</div><div>Ops Studio<small>研发协作工作台</small></div></a>
 <div class="kc-nav-label">工作空间</div><nav class="kc-nav" aria-label="主导航"><a href="/index.html#/home/tools">${kcIcon('back')}<span>返回工具中心</span></a></nav>
 ${navigation()}
-<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.364 · 问题单自动化</small></div></div></aside>
+<div class="kc-side-bottom"><div class="kc-avatar">运</div><div><strong>Ops Studio</strong><small>V0.2.365 · 问题单自动化</small></div></div></aside>
 <div class="kc-main"><header class="kc-top"><button class="iq-menu" type="button" popovertarget="iq-side" aria-label="问题单导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button><a class="kc-mobile-brand" href="/index.html#/home/tools"><span class="kc-mark">${kcIcon('layers')}</span>Ops Studio</a><a class="kc-desktop-crumb" href="/index.html#/home/tools">工具中心</a><span class="kc-desktop-crumb">/</span><strong>问题单自动化</strong><span class="spacer"></span><div class="kc-avatar">运</div></header>
 <main class="kc-content">${pageContent()}</main></div></div>`;
 }
@@ -1809,6 +1826,7 @@ async function poll(){
  try{
   const data=await request(base+(revision?'?since='+encodeURIComponent(revision):''));
   if(generation!==epoch||busy||syncing||!root.querySelector('#ixrows,#fxrows'))return schedule();
+  if(remoteReviews.size)void loadDecisions();
   if(!syncError)root.querySelector('#ix-sync-error')?.replaceChildren();
   if(!data.unchanged){
    accept(data);
@@ -2260,6 +2278,7 @@ async function refreshList(){
   const changed=JSON.stringify(data.todos?.ids)!==JSON.stringify(snapshot?.ids)||
    data.items.length!==rows.length||data.items.some((t,i)=>JSON.stringify(t)!==JSON.stringify(rows[i]));
   accept(data);
+  decisionsAt=0;
   const tasksChanged=await loadFixes();
   if(!current())return;
   if(tasksChanged!==undefined){
@@ -2339,6 +2358,8 @@ async function change(d,key,ticket){
    const removed=new Set(key==='drop'?payload.ids:[ticket.id]);
    rows=rows.filter(t=>!removed.has(t.id));
    for(const id of removed){
+    ++reviewVersion;
+    remoteReviews.delete(id);
     reviewPhases.delete(id);
     openRetrospective.forget?.(id);
    }
