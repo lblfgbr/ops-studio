@@ -111,7 +111,7 @@ export function createIssuePi(options){
   replay.textContent=replaying?'结束回放':'回放输出';
   followButton(s);
   if(!rows.length&&!replaying){
-   if(run.osmu?.pending)s.working.textContent='Agent 尚未开始分析。多个产品的日志将分别保存，只分析选中产品的统计摘要。';
+   if(run.osmu?.pending)s.working.textContent='Agent 尚未开始分析。多个产品的日志将分别保存，分析仅使用所选产品的日志资料。';
    else if(s.ended||s.unavailable){
     s.working.textContent='';
     const message=s.unavailable?'无法读取实时输出。':'该任务没有保存 Agent 输出。';

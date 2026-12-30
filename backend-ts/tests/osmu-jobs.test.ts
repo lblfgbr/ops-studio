@@ -324,6 +324,7 @@ test('本地归档只持久化统计摘要，不写入日志正文或原始文�
   const job=await finished(jobs,jobs.start(input).id);
   assert.match(job.items[0]?.summary??'',/ERROR 1 行/);
   assert.doesNotMatch(JSON.stringify(store.records('osmu-job')),secrets);
+  assert.doesNotMatch(JSON.stringify(store.records('osmu-job')),/digests/);
 });
 
 test('OSMU 按任务写诊断日志，只含来源、序号、固定阶段和结果，不记录管理面或问题单内容',async t=>{
@@ -719,6 +720,7 @@ test('问题单采完所有产品才给出候选，提前采集归档后单次�
   assert.deepEqual(jobs.checkRun(id,owner,scope),done);
   await assert.rejects(jobs.waitForProduct(id,owner,signal),{statusCode:409});
   assert.deepEqual(await jobs.bindRun(id,owner,scope),done);
+  for(const product of [undefined,'MAE-1','MAE-2'])assert.throws(()=>jobs.evidenceArchives(id,owner,product,services));
   assert.deepEqual(jobs.findRun(owner),done);
   assert.equal((await choose('MAE-2')).statusCode,409);
   await assert.rejects(jobs.waitForProduct(id,{...owner,id:'DTS999999'},signal),{statusCode:409});
@@ -749,9 +751,15 @@ test('问题单采完所有产品才给出候选，提前采集归档后单次�
   assert.equal((await choose('MAE-2')).statusCode,409);
   const next=await restart();
   assert.deepEqual(next.jobs.findRun(owner),selected);
+  for(const product of [undefined,'MAE-1','mae-2'])assert.throws(()=>next.jobs.evidenceArchives(id,owner,product,services));
+  const evidence=next.jobs.evidenceArchives(id,owner,'MAE-2',services);
+  assert.deepEqual(evidence.map(file=>file.service),['one']);
+  assert.deepEqual(await evidence[0]!.read(signal),Buffer.from(second));
+  assert.deepEqual(next.jobs.evidenceArchives(id,owner,'MAE-2',['two']),[]);
   assert.deepEqual((await next.app.inject(url+'/files/0')).rawPayload,Buffer.from(second));
   for(const index of [1,2,3,4,5,6,7])assert.equal((await next.app.inject(url+'/files/'+index)).statusCode,404);
   assert.equal((await next.app.inject({method:'DELETE',url})).statusCode,204);
+  await assert.rejects(evidence[0]!.read(signal),{statusCode:404});
 });
 
 test('问题单只自动使用唯一有原包的产品，空包或无日志时不要求选择，产品核对失败不能使用已有摘要',async t=>{
@@ -783,6 +791,7 @@ test('问题单只自动使用唯一有原包的产品，空包或无日志时�
   assert.ok(bad.productError);
   assert.equal(bad.product,undefined);
   assert.equal(bad.items[0]?.summary,undefined);
+  assert.throws(()=>jobs.evidenceArchives(bad.id,owner,undefined,input.services),{statusCode:404});
   assert.equal((await app.inject(jobsUrl+'/'+bad.id+'/files/0')).statusCode,404);
   visible=['MAE-3','mae-3'];
   assert.ok((await run()).productError);

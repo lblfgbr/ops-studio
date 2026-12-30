@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,readdirSync,rmSync,truncateSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {appendFileSync,lstatSync,mkdtempSync,readdirSync,rmSync,truncateSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {Zip,ZipDeflate,zipSync} from 'fflate';
-import {inspectArchive,summarizeArchive} from '../src/modules/osmu/summary.js';
+import {maxArchiveBytes} from '../src/modules/osmu/browser.js';
+import {inspectArchive,readEvidenceArchive,summarizeArchive} from '../src/modules/osmu/summary.js';
 
 function fixture(t:TestContext){
  const dir=mkdtempSync(join(tmpdir(),'osmu-summary-')),file=join(dir,'private-test.zip');
@@ -104,6 +106,26 @@ test('OSMU 限制压缩包、目录、条目和行数，解压不能仅依赖声
  forged.writeUInt32LE(6,22);
  forged.writeUInt32LE(6,forged.lastIndexOf(Buffer.from('504b0102','hex'))+24);
  assert.deepEqual(await inspect(forged),unknown);
+});
+
+test('大于 64 MiB 的问题单原包不统计但保留完整指纹，超过下载限制不能读取',async t=>{
+ const {file}=fixture(t),signal=new AbortController().signal;
+ writeFileSync(file,'PK');
+ truncateSync(file,64*1024*1024);
+ appendFileSync(file,'tail');
+ const info=lstatSync(file);
+ const {digest,summary,empty}=await inspectArchive(file,signal,info);
+ assert.ok(digest);
+ assert.equal(summary,'');
+ assert.equal(empty,false);
+ const bytes=await readEvidenceArchive(file,signal,info,digest);
+ assert.equal(bytes.length,info.size);
+ assert.equal(bytes.subarray(0,2).toString(),'PK');
+ assert.equal(bytes.subarray(-4).toString(),'tail');
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),digest);
+ truncateSync(file,maxArchiveBytes+1);
+ assert.deepEqual(await inspectArchive(file,signal,lstatSync(file)),{summary:'',empty:false});
+ await assert.rejects(readEvidenceArchive(file,signal,lstatSync(file),digest));
 });
 
 test('OSMU 调用前及读取途中取消均继续传播中止信号',async t=>{

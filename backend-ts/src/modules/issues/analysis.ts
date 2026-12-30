@@ -469,7 +469,11 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
     // only after it publishes or fails, without holding either execution slot.
     await providers.waitForRefresh?.(stop);
     stop.throwIfAborted();
-    if(!useResult)return {job,collection:prior,logId:choice?.logId};
+    // A plain manual job reference is display-only. A confirmed product
+    // may contain only nested archives and have no text summary yet.
+    const archives=(useResult||choice?.logId)&&job.status==='finished'?
+     job.items.filter(i=>i.state==='downloaded'&&services.includes(i.service)).map(i=>i.service):[];
+    if(!useResult)return {job,collection:prior,logId:choice?.logId,archives};
     recheck();
     if(!key||!matchesRepositories(job,services))throw new FixError('采集结果与分析仓库不匹配');
     const log=job.status==='finished'?osmuSummary(job,services):undefined;
@@ -479,7 +483,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
      plan.logKey=key;
     }
     const logId=log?job.id:undefined;
-    return {job,collection:collection(plan,logId?{logId}:{osmuJobId:job.id}),logId};
+    return {job,archives,collection:collection(plan,logId?{logId}:{osmuJobId:job.id}),logId};
    }
   };
  }
@@ -547,7 +551,7 @@ export function analysisRoutes(app:FastifyInstance,store:TaskStore,read:(id:stri
    !available.some(d=>d.id===k.documentId&&d.updatedAt===k.updatedAt)))
    throw Object.assign(new FixError('原方案使用的知识中心资料已撤回，请重新分析'),{statusCode:409});
  }
- return {prepare,collection,acquisition,osmu,collect,checkRevision,checkEvidence,followUp};
+ return {prepare,collection,acquisition,osmu,collect,checkRevision,checkEvidence,followUp,logsEnabled:()=>enabled(store).logs};
 }
 export type Materials=Awaited<ReturnType<ReturnType<typeof analysisRoutes>['collect']>>;
 

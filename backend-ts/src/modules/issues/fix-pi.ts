@@ -28,8 +28,8 @@ function assistantText(message:Record<string,unknown>){
 
 // Pi JSON mode writes one record per stdout line. Only completed assistant
 // messages can supply edits. Deltas, tool output and session metadata cannot.
-export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void){
- const pending=new Map<string,ReturnType<typeof startTool>>();
+export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:string)=>void,observeRead?:(path:unknown)=>void,isLogPath?:(path:unknown)=>boolean){
+ const pending=new Map<string,ReturnType<typeof startTool>|'logs'>();
  const reads:{file:string;first:number;last:number}[]=[];
  const reports=new Map<string,NonNullable<ReturnType<typeof progressFinding>>>();
  const published=new Set<string>();
@@ -135,13 +135,25 @@ export function piStream(emit:(activity:PiActivity)=>void,acknowledge?:(message:
   const title=tools.get(tool);
   if(!title)return;
   if(event.type==='tool_execution_start'){
-   if(tool==='read')observeRead?.(record(event.args)?event.args.path:undefined);
+   const path=record(event.args)?event.args.path:undefined;
+   if(isLogPath?.(path)){
+    // Log queries, matching text and filenames must not be replayed as code
+    // findings. Log reads also do not participate in the Git approval scope.
+    if(pending.size<128)pending.set(id,'logs');
+    emit({kind:'text',title:'查阅服务日志',body:'正在查阅本次解压的服务日志…'});
+    return;
+   }
+   if(tool==='read')observeRead?.(path);
    const call=startTool(tool,title,event.args);
    if(pending.size<128)pending.set(id,call);
    emit({kind:'text',title:call.title,body:'正在'+call.request+'…'});
   }else{
    const start=pending.get(id);
    pending.delete(id);
+   if(start==='logs'){
+    emit({kind:'tool',tool,title:'查阅服务日志',body:event.isError===false?'服务日志查询完成':'服务日志查询未成功'});
+    return;
+   }
    emit({kind:'tool',tool,...endTool(start?.tool===tool?start:undefined,title,event,event.isError===false?observed:undefined)});
   }
  }

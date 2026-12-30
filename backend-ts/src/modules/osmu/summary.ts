@@ -1,10 +1,12 @@
 import {zipDirectory} from '../../infrastructure/zip.js';
-import {constants} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {constants,type Stats} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {crc32,createGunzip,inflateRaw} from 'node:zlib';
+import {maxArchiveBytes} from './browser.js';
 
 const mib=1024*1024;
 const maxArchive=64*mib,maxEntries=512,maxFile=8*mib,maxExpanded=32*mib,maxLines=200000;
@@ -16,20 +18,31 @@ class ScanLimit extends Error{
  constructor(){super('日志文件数量、大小或解压后的内容超出限制，请缩小范围');}
 }
 
-async function readArchive(path:string,signal:AbortSignal){
+export function sameArchive(a:Stats,b:Stats){
+ return a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.ctimeMs===b.ctimeMs;
+}
+
+async function readArchive(path:string,signal:AbortSignal,expected?:Stats,extract=false){
+ signal.throwIfAborted();
  const file=await open(resolve(path),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
  try{
   const stat=await file.stat(),size=stat.size;
-  if(!stat.isFile()||stat.nlink!==1||size<22||size>maxArchive)throw Error();
-  // Bound the actual read even if the archive grows after stat().
-  const data=Buffer.allocUnsafe(size);
+  if(!stat.isFile()||stat.nlink!==1||!size||size>(expected?maxArchiveBytes:maxArchive)||expected&&!sameArchive(stat,expected))throw Error();
+  signal.throwIfAborted();
+  // 采集时，超过摘要上限的问题单原包只流式计算指纹，等选定产品并分析时再读入。
+  const keep=extract||size<=maxArchive;
+  const data=Buffer.allocUnsafe(keep?size:mib),hash=expected?createHash('sha256'):undefined;
   for(let pos=0;pos<size;){
    signal.throwIfAborted();
-   const {bytesRead}=await file.read(data,pos,Math.min(mib,size-pos),pos);
+   const offset=keep?pos:0;
+   const {bytesRead}=await file.read(data,offset,Math.min(mib,size-pos),pos);
    if(!bytesRead)throw Error();
+   hash?.update(data.subarray(offset,offset+bytesRead));
    pos+=bytesRead;
   }
-  return data;
+  if(!sameArchive(stat,await file.stat()))throw Error();
+  signal.throwIfAborted();
+  return {data:keep?data:undefined,digest:hash?.digest('hex')};
  }finally{await file.close();}
 }
 
@@ -112,6 +125,7 @@ async function countArchive(zip:Buffer,result:Totals,budget:Budget,signal:AbortS
  for(const entry of selected){
   signal.throwIfAborted();
   let data=entry.method===8?await inflate(entry.data,{maxOutputLength:Math.max(1,entry.size)}):entry.data;
+  signal.throwIfAborted();
   if(data.length!==entry.size||crc32(data)!==entry.crc)throw Error();
   if(!entry.folder&&/\.gz$/i.test(entry.name.toString('latin1'))){
    if(!remaining)throw new ScanLimit();
@@ -123,21 +137,30 @@ async function countArchive(zip:Buffer,result:Totals,budget:Budget,signal:AbortS
  return !result.files&&empty;
 }
 
-// Only fixed labels and counts leave this module. A failed scan never returns
-// partial evidence, archive errors, entry names or excerpts from the logs.
-export async function inspectArchive(path:string,signal:AbortSignal):Promise<{summary:string;empty:boolean}>{
+// 问题单原包的指纹独立于可选统计。嵌套压缩包或超出统计限制也保留指纹。
+export async function inspectArchive(path:string,signal:AbortSignal,expected?:Stats){
  signal.throwIfAborted();
+ const inspected:{summary:string;empty:boolean;digest?:string}={summary:'',empty:false};
  try{
-  const zip=await readArchive(path,signal);
-  signal.throwIfAborted();
-  const result=totals(),budget={bytes:maxExpanded,lines:maxLines,entries:maxEntries};
-  const empty=await countArchive(zip,result,budget,signal);
-  signal.throwIfAborted();
-  return {summary:summary('OSMU 日志摘要',result),empty};
+  const {data,digest}=await readArchive(path,signal,expected);
+  if(digest)inspected.digest=digest;
+  if(data&&data.length>=22){
+   const result=totals(),budget={bytes:maxExpanded,lines:maxLines,entries:maxEntries};
+   inspected.empty=await countArchive(data,result,budget,signal);
+   inspected.summary=summary('OSMU 日志摘要',result);
+  }
  }catch{
-  signal.throwIfAborted();
-  return {summary:'',empty:false};
+  // 无法统计不能视为空包，未完成读取的文件也不会获得指纹。
  }
+ signal.throwIfAborted();
+ return inspected;
+}
+
+export async function readEvidenceArchive(path:string,signal:AbortSignal,info:Stats,digest:string){
+ const archive=await readArchive(path,signal,info,true);
+ signal.throwIfAborted();
+ if(!archive.data||archive.digest!==digest)throw Error();
+ return archive.data;
 }
 
 export async function summarizeArchive(path:string,signal:AbortSignal):Promise<string>{
