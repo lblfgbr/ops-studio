@@ -8,9 +8,12 @@ import {retrospectiveDomain,type SavedReview} from '../src/modules/issues/retros
 import {inspection} from '../src/modules/issues/retrospective-research.js';
 
 const id='DTS1234567',seq='123456789abc',branch='master',url='/api/issues/'+id+'/retrospective';
+const sourceDir='maint-common-tool/src/main/java/com/huawei/oss/maint/common/rest/';
+const requester=sourceDir+'IRRequester.java',handler=sourceDir+'StreamLeakFixErrorHandler.java';
 const mr={repo:'team/Report',iid:5,merged:true,sha:'a'.repeat(40),headSha:'b'.repeat(40),baseSha:'c'.repeat(40),
  branch,title:'按轮次查询',description:'调整结果查询的入口',url:'https://codehub.huawei.com/team/Report/merge_requests/5',
- file:'Report.java',diff:'--- Report.java\n+++ Report.java\n@@ -22 +24 @@\n- return latest();\n+ return current(id);'};
+ file:requester,diff:'--- README.md\n+++ README.md\n@@ -1 +1 @@\n-old\n+new\n'+
+  '--- '+requester+'\n+++ '+requester+'\n@@ -22 +24 @@\n- return latest();\n+ return current(id);'};
 const finding={kind:'补充排查规则',stage:'问题解决',headline:'核对结果归属',why:'查询轮次比对可以排除读到旧任务。',
  draft:'重复生成后若报告一直等待，先比较请求与响应的任务标识。若一致，再检查处理时长。',
  scope:'按任务编号查询报告的场景。',test:'并行发起两次请求并核对归属。',source:'M1',quote:'current(id)'};
@@ -23,7 +26,7 @@ function setup(t:TestContext){
  new Models(store).save({text:provider,vision:{...provider,active:false,docs:false,images:false}});
  store.putRecord('issue-data',id,{id,title:'报告超时'});
  const run={id,seq,branch,plan:{version:2,cause:'等待时间太短',solution:'延时处理',
-  evidence:['原任务检查过查询超时'],files:['Report.java']}};
+  evidence:['原任务检查过查询超时'],files:[sourceDir+'Report.java']}};
  store.putRecord('issue-fix',seq,run);
  let closed=0,invalid=false;
  const mock:typeof fetch=async(u,opts)=>{
@@ -42,8 +45,8 @@ function setup(t:TestContext){
    assert.equal(issue,id);assert.equal(selected,seq);assert.deepEqual(items,[mr]);
    return {notes:[],views:(['before','after'] as const).map((side,i)=>({
     id:'R'+(i+1),label:'M1 '+side,mr:'M1',side,
-    async search(key){reads.push('search '+key);return 'Call.java:32: delegateCall();';},
-    async read(path,line){reads.push(side+' '+path+' '+line);return path==='Call.java'?'invokeReportQuery()':side+' queryContext';}
+    async search(key){reads.push('search '+key);return handler+':32: delegateCall();\n'+handler+':33: password=unsafe-value';},
+    async read(path,line){reads.push(side+' '+path+' '+line);return path===handler?'invokeReportQuery()':side+' queryContext';}
    })),close:async()=>{closed++;}};
   },
   materials:async()=>({
@@ -58,23 +61,24 @@ function setup(t:TestContext){
   generate:()=>app.inject({method:'POST',url,payload:post})};
 }
 
-test('复盘根据 MR 自动查阅两版代码，再按模型请求追查调用方和原日志；重新验证不携带修复材料',async t=>{
+test('复盘保留 MR 两版代码和调用方的长路径，支持模型搜索后按路径查阅；重新验证不携带修复材料',async t=>{
  const {app,store,answers,prompts,reads,closed,generate}=setup(t);
  answers.push({inspect:[{op:'search',view:'R1',term:'queryReport'},{op:'log',term:'jobId'}]},
-  {inspect:[{op:'read',view:'R1',path:'Call.java',line:30}]},
+  {inspect:[{op:'read',view:'R1',path:handler,line:30}]},
   {...result,findings:[{...finding,refs:['E1','E3','E6','E8']}]});
  const response=await generate();
  assert.equal(response.statusCode,200,response.body);
  assert.equal(prompts.length,3);
  for(const text of ['按轮次查询','调整结果查询的入口','原任务检查过查询超时','before queryContext','after queryContext',
-  '先区分轮次再看延时','resultTimeout','current(id)'])assert.ok(prompts[0]?.includes(text),text);
- assert.deepEqual(reads,['before Report.java 12','after Report.java 14','search queryReport','log jobId','before Call.java 30']);
- assert.match(prompts[1]!,/delegateCall/);assert.match(prompts[1]!,/mismatchedJob/);
+  sourceDir+'Report.java',requester,'先区分轮次再看延时','resultTimeout','current(id)'])assert.ok(prompts[0]?.includes(text),text);
+ assert.deepEqual(reads,['before '+requester+' 12','after '+requester+' 14','search queryReport','log jobId','before '+handler+' 30']);
+ assert.ok(prompts[1]!.includes(handler+':32: delegateCall();'));assert.match(prompts[1]!,/mismatchedJob/);
+ assert.doesNotMatch(prompts[1]!,/unsafe-value/);
  assert.match(prompts[2]!,/invokeReportQuery/);
  assert.equal(closed(),1);
  const {record}=store.getRecord<SavedReview>(retrospectiveDomain,id)!;
  assert.match(record.findings[0]!.contextNote!,/查询排查/);
- assert.match(record.findings[0]!.evidence,/Call.java/);
+ assert.ok(record.findings[0]!.evidence.includes(handler));
  assert.doesNotMatch(JSON.stringify(record),/resultTimeout|mismatchedJob|invokeReportQuery|先区分轮次再看延时|delegateCall/);
  const update=await app.inject({method:'PUT',url,payload:{revision:record.revision,items:[{draft:finding.draft,take:true}]}});
  assert.equal(update.statusCode,200,update.body);
@@ -86,8 +90,32 @@ test('复盘根据 MR 自动查阅两版代码，再按模型请求追查调用�
  assert.equal(closed(),1);
 });
 
+test('重新复盘拒绝越界时保留旧结果，长路径批量读取成功后才替换旧版本',async t=>{
+ const {app,store,answers,generate,reads}=setup(t);
+ answers.push({...result,solution:'此前的修复记录'});
+ const first=await generate();
+ assert.equal(first.statusCode,200,first.body);
+ const revision=first.json().record.revision;
+ const retry=()=>app.inject({method:'POST',url,payload:{...post,revision}});
+ const read=(path:string)=>({op:'read',view:'R2',path,line:1});
+ answers.push({inspect:[read('../outside.java')]});
+ assert.equal((await retry()).statusCode,422);
+ assert.equal(store.getRecord<SavedReview>(retrospectiveDomain,id)!.record.revision,revision);
+ answers.push({inspect:[read(handler),read(requester)]},result);
+ const next=await retry();
+ assert.equal(next.statusCode,200,next.body);
+ assert.deepEqual(reads.slice(-2),['after '+handler+' 1','after '+requester+' 1']);
+ const {record}=store.getRecord<SavedReview>(retrospectiveDomain,id)!;
+ assert.notEqual(record.revision,revision);
+ assert.equal(record.solution,result.solution);
+});
+
 test('模型不能请求其它代码仓、越界路径、命令或捏造补充证据，失败释放资料且不保存复盘',async t=>{
+ const deep='application/'.repeat(28)+'IRRequester.java';
+ assert.ok(inspection.safeParse({inspect:[{op:'read',view:'R1',path:deep,line:1}]}).success);
  for(const q of [{op:'read',view:'R1',path:'../.env',line:1},{op:'read',view:'R2',path:'/etc/passwd',line:1},
+  {op:'read',view:'R1',path:sourceDir+deep,line:1},{op:'read',view:'R1',path:sourceDir+'Secret.java',line:1},
+  {op:'read',view:'R1',path:sourceDir+'../Outside.java',line:1},{op:'read',view:'R1',path:sourceDir+'x'.repeat(64)+'.java',line:1},
   {op:'exec',cmd:'whoami'},{op:'search',view:'R1',term:'abc',branch:'latest'},{op:'log',term:'token=private'}])
   assert.equal(inspection.safeParse({inspect:[q]}).success,false);
  const {answers,closed,generate,store}=setup(t);
