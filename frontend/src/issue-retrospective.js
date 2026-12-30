@@ -103,14 +103,14 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   const {body,start}=session.running;
   screen('working');
   const {urls,manual,rootCause,seq}=body;
-  const p=state.plans.find(row=>row.seq===seq);
+  const p=session.running.plan??state.plans.find(row=>row.seq===seq);
   get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||state.branch||'未指定分支');
   const field=(label,value)=>value?'<div class="mini">'+label+'</div><p class="usertext">'+safe(value)+'</p>':'';
   get('content').innerHTML=`<section class="panel">
    <div class="rv-state">
     ${wheel}
     <div><div class="row"><h2 role="status">正在生成复盘</h2><span class="rv-time" id="elapsed"></span></div>
-     <p class="rv-caption">${waitingForNotes?'复盘完成后即可确认或补充经验。':''}返回问题单后复盘会继续。完成后，点击「查看复盘」即可打开结果。</p></div>
+     <p class="rv-caption">${waitingForNotes?'复盘完成后即可确认或补充经验。':''}完成后自动显示结果。返回问题单后，点击「复盘中」可随时查看进度。</p></div>
     <div class="actions">${button('source','返回材料','left')}</div>
    </div>
    <div class="compare rv-inputs">
@@ -157,25 +157,13 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   else report();
   waitingForNotes=false;
  }
- async function startReview(body,repeat){
-  if(session.running)return;
-  // A direct rerun uses the saved inputs, not any edits in the materials form.
-  const submitted=repeat?initial:{...sourceForm};
-  session.running={body,start:Date.now(),base:state};
-  session.form=sourceForm;
-  session.error='';
-  session.receive=showResult;
-  jobs.set(ticket.id,session);
-  progress();onStatus?.('working');
-  let data;
-  try{
-   const result=await send('','POST',body);
-   if(!result.record||result.record.revision===body.revision)throw Error('没有收到新的复盘结果，请重新打开核对。');
-   data=result;
-  }catch(e){session.error=e.message||'生成失败，请检查修复材料。';}
-  if(jobs.get(ticket.id)!==session)return;
+ const current=run=>jobs.get(ticket.id)===session&&session.running===run;
+ function finishReview(run,data,error=''){
+  if(!current(run))return;
+  win.clearTimeout(run.poll);
   session.running=null;
-  if(data&&Object.keys(submitted).every(key=>submitted[key]===session.form[key])){
+  session.error=error;
+  if(data&&Object.keys(run.submitted).every(key=>run.submitted[key]===session.form[key])){
    session.form=null;
    jobs.delete(ticket.id);
   }
@@ -183,6 +171,49 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   const receive=session.receive;
   session.receive=null;
   receive?.(data);
+ }
+ // One read-only watcher per recovered generation, even when its dialog closes.
+ // A replay, edit or later generation also changes the revision, so require this run's ID.
+ function watch(run){
+  run.poll=win.setTimeout(async()=>{
+   if(!current(run))return;
+   let data;
+   try{
+    data=await send('?seq='+encodeURIComponent(run.body.seq),'GET');
+    run.failures=0;
+   }catch(e){
+    if(!current(run))return;
+    if(e.status===404)return finishReview(run,null,e.message);
+    // A dropped connection says nothing about the result. Back off and only retry GET.
+    ++run.failures;
+    return watch(run);
+   }
+   if(!current(run))return;
+   if(data.busy&&(!data.reviewing||data.reviewing.id===run.id))return watch(run);
+   if(data.record?.revision===run.id&&(data.record.plan?.seq??'')===run.body.seq)return finishReview(run,data);
+   finishReview(run,null,'本次未生成新结果，请核对材料后重试。');
+  },Math.min(30000,3000*Math.max(1,run.failures)));
+ }
+ async function startReview(body,repeat,restored){
+  if(session.running)return;
+  // A direct rerun uses the saved inputs, not any edits in the materials form.
+  const submitted=repeat?initial:{...sourceForm};
+  // The other tab submitted its own inputs. Keep this tab's unsaved edits separate.
+  if(restored&&session.form?.plan===body.seq)sourceForm=session.form;
+  const run={body,start:Date.now(),...restored,base:state,submitted,failures:0};
+  session.running=run;
+  session.form=sourceForm;
+  session.error='';
+  session.receive=showResult;
+  jobs.set(ticket.id,session);
+  progress();onStatus?.('working');
+  if(restored)return watch(run);
+  let data;
+  try{
+   data=await send('','POST',body);
+   if(!data.record||data.record.revision===body.revision)throw Error('没有收到新的复盘结果，请重新打开核对。');
+  }catch(e){return finishReview(run,null,e.message||'生成失败，请检查修复材料。');}
+  finishReview(run,data);
  }
  function tell(message,temporary=true){
   clearTimeout(timer);
@@ -238,7 +269,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(body){options.headers={'Content-Type':'application/json'};options.body=JSON.stringify(body);}
   const response=await win.fetch(api+path,options);
   const data=await response.json().catch(()=>null);
-  if(!response.ok||!data)throw Error(data?.message||'无法读取复盘结果，请重新加载。');
+  if(!response.ok||!data)throw Object.assign(Error(data?.message||'无法读取复盘结果，请重新加载。'),{status:response.status});
   return data;
  }
  async function request(path,method,body,message){
@@ -290,6 +321,17 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   const running=session.running;
   const data=running?.base||await request(seq===undefined?'':'?seq='+encodeURIComponent(seq),'GET',null,'正在读取复盘…');
   if(!data)return;
+  scopeForm.experienceModule=data.savedScope?.module||'';
+  scopeForm.experienceVersion=data.savedScope?.version||'';
+  const restored=data.busy&&data.reviewing;
+  if(restored&&(seq===undefined||seq===restored.body.seq)){
+   const {body}=restored;
+   task=body.seq;
+   adopt({...data,busy:false,reviewing:undefined});
+   sourceForm={links:body.urls.join('\n'),rootCause:body.rootCause||'',solution:body.manual||'',plan:task};
+   waitingForNotes=lastStep;
+   return startReview(body,false,restored);
+  }
   if(data.busy){
    // Another tab may be generating, replaying or confirming. Only poll GET.
    get('content').innerHTML=`<p class="empty" role="status">本单正在处理，完成后自动更新。可以先返回问题单。 ${button('load','刷新')}</p>`;
@@ -298,8 +340,6 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   }
   task=running?.body.seq??seq??(data.record?data.record.plan?.seq??'':lastStep?'':data.plans[0]?.seq??'');
   adopt(data);
-  scopeForm.experienceModule=data.savedScope?.module||'';
-  scopeForm.experienceVersion=data.savedScope?.version||'';
   if(session.form)sourceForm=session.form;
   if(running){
    session.receive=showResult;

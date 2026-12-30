@@ -173,21 +173,25 @@ async function inspect(mr:Link,signal:AbortSignal,run:typeof runProcess,source:S
  return {remote,changes:async()=>evidence(await code('changes'),remote,mr,source)};
 }
 
+export function retrospectiveLinks(urls:string[]){
+ const requirement='请提供 1 至 5 个不同的 CodeHub MR 链接';
+ if(!urls.length||urls.length>5)throw Error(requirement);
+ const seen=new Set<string>();
+ return urls.map((url,i)=>{
+  let mr:Link;
+  try{mr=link(url.trim());}catch{throw Error('第 '+(i+1)+' 个 MR 链接无效，'+requirement);}
+  if(seen.has(mr.url))throw Error('第 '+(i+1)+' 个 MR 链接重复，'+requirement);
+  seen.add(mr.url);
+  return mr;
+ });
+}
+
 // A manual pairing never modifies the DTS relationship list or the closed-ticket workflow.
 export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runProcess):Promise<ExperienceMr[]>{
- const requirement='请提供 1 至 5 个不同的 CodeHub MR 链接';
- let step=requirement;
+ signal.throwIfAborted();
+ const links=retrospectiveLinks(urls);
+ let step='';
  try{
-  if(!urls.length||urls.length>5)throw Error();
-  const seen=new Set<string>();
-  const links=urls.map((url,i)=>{
-   step='第 '+(i+1)+' 个 MR 链接无效，'+requirement;
-   const mr=link(url.trim());
-   step='第 '+(i+1)+' 个 MR 链接重复，'+requirement;
-   if(seen.has(mr.url))throw Error();
-   seen.add(mr.url);
-   return mr;
-  });
   const result:ExperienceMr[]=[];
   for(const [i,mr] of links.entries()){
    const name='第 '+(i+1)+' 个 MR（!'+mr.iid+'）';

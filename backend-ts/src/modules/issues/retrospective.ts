@@ -9,7 +9,7 @@ import {historicalMaterials,type Materials} from './analysis.js';
 import type {Description} from './experience.js';
 import {experienceText} from './experience-evidence.js';
 import {experienceProse} from './experience-model.js';
-import {retrospectiveMrs} from './experience-source.js';
+import {retrospectiveLinks,retrospectiveMrs} from './experience-source.js';
 import {versionScope,type VersionScope} from './experience-versions.js';
 import type {FixInput,Run} from './fixes.js';
 import {issueId} from './issue-id.js';
@@ -33,6 +33,7 @@ const generate=z.object({urls:z.array(z.string().trim().min(1).max(2048)).max(5)
  rootCause:providedText,manual:providedText,
  seq:runSeq,revision:z.uuid().nullable()}).strict()
  .refine(body=>!!body.manual||body.urls.length>0);
+type Reviewing={id:string;start:number;body:z.infer<typeof generate>;plan?:Plan};
 const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
 const scopeField=(limit:number)=>z.string().trim().min(1).max(limit).refine(value=>
  /[\p{L}\d]/u.test(value)&&!/[<>\r\n\t\u2028\u2029]|!\[|\\u00|(?:^|\s)@\S/.test(value)&&clean(value,limit)===value);
@@ -152,6 +153,15 @@ function context(store:TaskStore,info:Description,selected?:Plan):RetroContext{
 
 export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dependencies){
  const path='/api/issues/:id/retrospective',busy=new Set<string>(),stop=new AbortController();
+ // Replays and confirmations share the lock but have no generation to resume.
+ const running=new Map<string,{snapshot:Reviewing;ensureCurrent:()=>void}>();
+ function reviewing(id:string,requested?:string){
+  const task=running.get(id);
+  // An explicit empty seq selects the ticket alone, not any historical run.
+  if(!task||requested!==undefined&&requested!==task.snapshot.body.seq)return;
+  try{task.ensureCurrent();}catch{return;}
+  return task.snapshot;
+ }
  restoreArchivedReviews(store);
  store.db.exec(`CREATE TRIGGER IF NOT EXISTS issue_retrospective_skip_cleanup
   AFTER DELETE ON domain_records WHEN OLD.domain='issue-fix' BEGIN
@@ -205,10 +215,13 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   try{
    let next:SavedReview;
    if(request){
-    const mrs=request.urls.length?await (deps.mrs??retrospectiveMrs)(request.urls,signal):[];
+    const urls=request.urls.length?retrospectiveLinks(request.urls).map(m=>m.url):[];
+    const {rootCause,manual}=request;
+    const revision=randomUUID(),body={urls,rootCause,manual,seq:request.seq,revision:request.revision};
+    running.set(id,{ensureCurrent,snapshot:{id:revision,start:Date.now(),body,...(selected?{plan:selected}:{})}});
+    const mrs=urls.length?await (deps.mrs??retrospectiveMrs)(urls,signal):[];
     ensureCurrent();
     const branch=input.branch;
-    const {rootCause,manual}=request;
     const research=await openResearch(store,input,mrs,signal,{
      osmu:app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined,
      currentScope:deps.currentScope,openCode:deps.openCode,materials:deps.materials,ensureCurrent,
@@ -220,7 +233,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
     }finally{await research.close();}
     research.check();
     next={source,record:{...(rootCause?{rootCause}:{}),manual,
-     revision:randomUUID(),created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
+     revision,created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
      mrs:mrs.map(({url,repo,iid,sha,file,branch,merged,state,headSha,baseSha})=>({
       url,repo,iid,sha,file,branch,merged,...(state?{state}:{}),...(headSha?{headSha}:{}),...(baseSha?{baseSha}:{})
      })),
@@ -240,12 +253,13 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
    if(signal.aborted)throw fail('复盘中止或超时，未替换原记录');
    if(error instanceof Error&&'statusCode' in error)throw error;
    throw fail(error instanceof Error&&error.message?error.message:'复盘未完成，请检查 MR 和模型配置',422);
-  }finally{busy.delete(id);}
+  }finally{running.delete(id);busy.delete(id);}
   return read(id).data;
  }
  app.get(path,async(req,reply)=>{
   reply.header('Cache-Control','no-store');
-  return read(identity.parse(req.params).id,selection.parse(req.query).seq).data;
+  const {id}=identity.parse(req.params),{seq}=selection.parse(req.query);
+  return {...read(id,seq).data,reviewing:reviewing(id,seq)};
  });
  app.post(path,async req=>{
   const parsed=generate.safeParse(req.body);
@@ -356,7 +370,8 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
  });
  app.get('/api/issues/experience/decisions',async(_req,reply)=>{
   reply.header('Cache-Control','no-store');
-  return {items:reviewDecisions(store)};
+  const ids=[...running.keys()].filter(id=>reviewing(id));
+  return {items:reviewDecisions(store),...(ids.length?{reviewing:ids}:{})};
  });
  const library='/api/issues/experience/retrospectives';
  const listed=({source,seq,archivedPlan,...entry}:LibraryEntry)=>({...entry,stale:!source||source!==reviewSource(store,entry.id,seq)});
@@ -413,6 +428,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   return {id,revision:entry.revision};
  });
  return {remove:(id:string)=>{
+  running.delete(id);
   store.deleteRecord(domain,id);
   store.deleteRecord(libraryDomain,id);
   store.deleteRecord(guardDomain,id);
