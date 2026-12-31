@@ -2,11 +2,13 @@ import {createHash} from 'node:crypto';
 import type {TaskStore} from '../../platform/store.js';
 import type {ExperienceMr} from './experience-types.js';
 import type {VersionScope} from './experience-versions.js';
+import type {ReviewActivity} from './retrospective-activity.js';
 import type {Finding,RetroContext} from './retrospective-model.js';
 
 export const retrospectiveDomain='issue-retrospective';
 export type ReviewItem=Finding&{take:boolean};
 export type Review={
+ activity?:ReviewActivity;previousTime?:string;sameAsPrevious?:boolean;
  revision:string;created:string;module:string;version:string;branch:string;plan?:RetroContext['plan'];
  rootCause?:string;manual?:string;mrs:(Pick<ExperienceMr,'url'|'repo'|'iid'|'sha'|'file'|'state'|'headSha'|'baseSha'>&Partial<Pick<ExperienceMr,'branch'|'merged'>>)[];
  solution:string;findings:ReviewItem[];replay?:string;

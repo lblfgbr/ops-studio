@@ -17,6 +17,7 @@ import type {Run} from './fixes.js';
 
 export type CodeView={
  id:string;label:string;mr?:string;side:'before'|'after'|'task';
+ source?:{name:string;sha:string;limited:boolean;exhausted:()=>boolean};
  search:(text:string)=>Promise<string>;read:(path:string,start:number)=>Promise<string>;
 };
 type Project={cwd:string;bare:boolean};
@@ -152,9 +153,11 @@ export async function openReviewCode(store:TaskStore,id:string,seq:string|undefi
  const local=new Map<string,Local>();
  // Charge I/O only. A model call between two reads may itself take minutes.
  let remaining=45000,operations=0;
+ const exhausted=()=>stop.signal.aborted||remaining<=0||operations>=160;
  const budget:Budget=async work=>{
   signal.throwIfAborted();
-  if(stop.signal.aborted||remaining<=0||++operations>160)return;
+  if(exhausted())return;
+  operations++;
   const start=performance.now();
   try{return await work(Math.max(1,Math.floor(remaining)));}
   catch{signal.throwIfAborted();return;}
@@ -166,6 +169,7 @@ export async function openReviewCode(store:TaskStore,id:string,seq:string|undefi
  }
  function add(label:string,side:CodeView['side'],name:string,sha:string,git?:ReturnType<typeof reader>,mr?:string,hints?:Hints){
   views.push({id:'R'+(views.length+1),side,...(mr?{mr}:{}),
+   source:{name,sha:sha.slice(0,12),limited:!git,exhausted},
    label:label+' · '+name+' · '+sha.slice(0,12)+(git?'':' · 按路径读取，搜索限已知文件'),
    ...tools(git,sha,name,active,budget,run,hints)});
  }

@@ -1,23 +1,7 @@
 import {localVersion} from '../../shared/issue-version.ts';
+import {icon,safe} from './issue-retrospective-controls.js';
+import {showActivity} from './issue-retrospective-activity.js';
 
-const paths={
- left:'M20 12H4m7-7-7 7 7 7',
- spark:'M10 4c1.2 6 2 7 8 8-6 1.1-6.8 2.1-8 8-1.1-5.9-2-6.9-8-8 6-1 6.9-2 8-8Z M19 2v6m-3-3h6 M19 16v5m-2.5-2.5h5',
- ticket:'M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM14 5v2m0 4v2m0 4v2',
- branch:'M6 4v12m5 3h3a4 4 0 0 0 4-4V9 M6 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6M18 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
- merge:'M5 8v8M5 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6M19 16v-5a6 6 0 0 0-6-6h-2m3-3-3 3 3 3M19 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
- edit:'m15 5 4 4M4 16 17 3a2 2 0 0 1 3 3L7 19l-4 1zM12 20h9',arrow:'M4 12h15m-6-6 6 6-6 6',
- document:'M8 3H5a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-3M8 2h8v4H8zM8 11h8m-8 5h5',
- again:'M20 11a8 8 0 1 0-2 6M20 4v7h-7M10 9l5 3-5 3z',
- rules:'M4 5h16v14H4z M8 9h8 M8 13l2 2 5-4',book:'M12 5Q7 2 2 4v15q5-2 10 1 5-3 10-1V4q-5-2-10 1V20',
- search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
- help:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9 9a3 3 0 1 1 5 2.3l-2 1.8V14m0 3h.01',
- next:'m9 6 6 6-6 6',copy:'M9 9h12v12H9z M15 5V3H3v12h2',
- check:'m4 12 5 5 11-11',link:'M10 14a4.5 4.5 0 0 0 6.5 0l4-4A4.6 4.6 0 0 0 14 3.5L12 5.5 M14 10a4.5 4.5 0 0 0-6.5 0l-4 4a4.6 4.6 0 0 0 6.5 6.5l2-2',
- code:'m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18',down:'m6 9 6 6 6-6',up:'m6 15 6-6 6 6'
-};
-const icon=name=>name?`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`:'';
-const safe=text=>String(text??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button=(key,label,glyph='',css='btn',attrs='')=>`<button type="button" data-act="${key}" class="${css}" ${attrs}>${icon(glyph)}${label}</button>`;
 
 const sourcePattern=/^https?:\/\/(?:codehub(?:-[a-z]+){0,2}|[a-z0-9-]+\.codehub)\.huawei\.com\/([a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)+?)\/(?:-\/)?merge_requests\/([1-9]\d{0,11})(?:\/diffs)?\/?(?:[?#][^\s]*)?$/i;
@@ -99,32 +83,47 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
  const sourceTitle=()=>record.mrs.length?(record.manual?'修复 MR + 正确方案':'修复 MR'):'正确方案 · 人工提供';
  const wheel='<span class="rv-wheel" aria-hidden="true"></span>';
  let handle,poll,waitingForNotes=false;
- function progress(){
-  const {body,start}=session.running;
-  screen('working');
-  const {urls,manual,rootCause,seq}=body;
-  const p=session.running.plan??state.plans.find(row=>row.seq===seq);
-  get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||state.branch||'未指定分支');
+ const stamp=t=>new Date(t).toLocaleString('sv-SE',{hour12:false});
+ const lastFailure=()=>session.failure||state.lastFailure;
+ function progress(archived=false){
+  const run=archived?record?.activity:session.running;
+  if(!run)return;
+  screen(archived?'history':'working');
+  const {urls,manual,rootCause,seq}=archived?{...record,urls:record.mrs.map(m=>m.url)}:run.body;
+  const p=archived?record.plan:run.plan??state.plans.find(row=>row.seq===seq);
+  get('meta').insertAdjacentHTML('beforeend','<span id="rvStarted">'+icon('again')+
+   (archived?'报告生成于 '+stamp(record.created):'本次开始于 '+stamp(run.start))+'</span>');
+  get('retroBranch').innerHTML=icon('branch')+safe(p?.branch||(archived&&record.branch)||state.branch||'未指定分支');
   const field=(label,value)=>value?'<div class="mini">'+label+'</div><p class="usertext">'+safe(value)+'</p>':'';
   get('content').innerHTML=`<section class="panel">
    <div class="rv-state">
-    ${wheel}
-    <div><div class="row"><h2 role="status">正在生成复盘</h2><span class="rv-time" id="elapsed"></span></div>
+    ${archived?icon('check'):wheel}
+    <div><div class="row"><h2 role="status">${archived?'本轮执行记录':'正在生成复盘'}</h2><span class="rv-time" id="elapsed"></span></div>
      <p class="rv-caption">${waitingForNotes?'复盘完成后即可确认或补充经验。':''}完成后自动显示结果。返回问题单后，点击「复盘中」可随时查看进度。</p></div>
-    <div class="actions">${button('source','返回材料','left')}</div>
+    <div class="actions">${archived?button('report','返回复盘结果','left'):button('source','返回材料','left')}</div>
    </div>
    <div class="compare rv-inputs">
     <article><h3>${icon('spark')}原分析</h3>
      ${p?'<div class="mini">任务 #'+safe(p.seq)+' · V'+safe(p.revision)+'</div>'+field('原因判断',p.cause)+field('建议方案',p.solution):'<p>未选择原方案，将根据实际修复材料提炼经验。</p>'}
     </article>
     <article><h3>${icon('document')}本次提交的材料</h3>
-     ${urls.length?'<div class="mini">修复 MR</div>'+urls.map(url=>{const [,repo,no]=sourcePattern.exec(url);return '<span class="tag">'+safe(repo)+' !'+safe(no)+'</span>';}).join(''):''}
+     ${urls.length?'<div class="mini">修复 MR</div>'+urls.map(url=>{const match=sourcePattern.exec(url);if(!match)return '';const [,repo,no]=match;return '<span class="tag">'+safe(repo)+' !'+safe(no)+'</span>';}).join(''):''}
      ${field('问题根因',rootCause)}${field('正确方案',manual)}
     </article>
    </div>
   </section>`;
   const elapsed=get('elapsed');
-  const update=()=>{elapsed.textContent='已用 '+Math.max(0,Math.floor((Date.now()-start)/1000))+' 秒';};
+  const append=showActivity(get('content').querySelector('section.panel'),run,archived);
+  const duration=end=>Math.max(0,Math.floor((end-run.start)/1000))+' 秒';
+  if(archived){
+   elapsed.textContent='用时 '+duration(Date.parse(record.created));
+   return;
+  }
+  const update=()=>{elapsed.textContent='已用 '+duration(Date.now());};
+  run.update=()=>{
+   get('rvStarted').innerHTML=icon('again')+'本次开始于 '+stamp(run.start);
+   append(run.events);
+  };
   update();handle=win.setInterval(update,1000);
  }
  function sourceStatus(){
@@ -132,8 +131,10 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(session.running){
    note.innerHTML=`<div class="rv-note" role="status">${wheel}<span>复盘中，修改材料不影响本次复盘。</span>${button('progress','查看进度','next','link')}</div>`;
    action.innerHTML=button('close','返回问题单','','btn primary');
-  }else if(session.error){
-   note.innerHTML='<div class="rv-note rv-error" role="alert">复盘失败，材料已保留。'+safe(session.error)+'</div>';
+  }else if(lastFailure()){
+   const failed=lastFailure();
+   note.innerHTML='<div class="rv-note rv-error" role="alert">'+stamp(failed.start)+' 发起的复盘失败。'+
+    (session.error?'材料已保留。':'')+safe(failed.reason)+'</div>';
    action.innerHTML=(record?button('report','查看上次复盘','','quiet'):'')+button('generate','重新复盘','again','btn primary');
   }else if(record){
    note.innerHTML=`<div class="rv-note" role="status">${icon('check')}<span>复盘已完成，结果基于上次提交的材料。</span>${button('report','查看复盘','next','link')}</div>`;
@@ -158,11 +159,13 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   waitingForNotes=false;
  }
  const current=run=>jobs.get(ticket.id)===session&&session.running===run;
- function finishReview(run,data,error=''){
+ function finishReview(run,data,error='',failure){
   if(!current(run))return;
   win.clearTimeout(run.poll);
   session.running=null;
   session.error=error;
+  session.failure=data?null:failure||{start:run.start,reason:error};
+  session.previous=run.base.record?.created;
   if(data&&Object.keys(run.submitted).every(key=>run.submitted[key]===session.form[key])){
    session.form=null;
    jobs.delete(ticket.id);
@@ -172,27 +175,46 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   session.receive=null;
   receive?.(data);
  }
- // One read-only watcher per recovered generation, even when its dialog closes.
- // A replay, edit or later generation also changes the revision, so require this run's ID.
+ // Only the initial action sends a POST. A single watcher survives dialog
+ // changes and reads incremental metadata scoped to this generation.
  function watch(run){
   run.poll=win.setTimeout(async()=>{
    if(!current(run))return;
+   const query='?seq='+encodeURIComponent(run.body.seq);
    let data;
    try{
-    data=await send('?seq='+encodeURIComponent(run.body.seq),'GET');
+    if(run.incremental){
+     const cursor=run.id?'&id='+encodeURIComponent(run.id)+'&after='+run.events.length:'';
+     const page=await send('/progress'+query+cursor,'GET');
+     if(!current(run))return;
+     const next=page.reviewing;
+     if(next&&(!run.id||next.id===run.id)&&next.after===run.events.length){
+      run.id=next.id;run.start=next.start;
+      if(next.events.length){run.events.push(...next.events);run.update?.();}
+     }
+     if(page.busy||!run.id){run.failures=0;return watch(run);}
+    }
+    data=await send(query,'GET');
     run.failures=0;
    }catch(e){
     if(!current(run))return;
-    if(e.status===404)return finishReview(run,null,e.message);
-    // A dropped connection says nothing about the result. Back off and only retry GET.
+    if(e.status===404){
+     // During a rolling upgrade an older server can still finish the POST.
+     if(!run.id)return;
+     if(run.incremental){run.incremental=false;return watch(run);}
+     return finishReview(run,null,e.message);
+    }
     ++run.failures;
     return watch(run);
    }
    if(!current(run))return;
    if(data.busy&&(!data.reviewing||data.reviewing.id===run.id))return watch(run);
-   if(data.record?.revision===run.id&&(data.record.plan?.seq??'')===run.body.seq)return finishReview(run,data);
-   finishReview(run,null,'本次未生成新结果，请核对材料后重试。');
-  },Math.min(30000,3000*Math.max(1,run.failures)));
+   // Edits and replays change the draft revision but retain its generation ID.
+   if((data.record?.activity?.id??data.record?.revision)===run.id&&(data.record.plan?.seq??'')===run.body.seq)
+    return finishReview(run,data);
+   const failed=data.lastFailure?.id===run.id?data.lastFailure:null;
+   finishReview(run,null,failed?.reason||'本次未生成新结果，请核对材料后重试。',failed);
+  },run.failures?Math.min(30000,3000*run.failures):run.incremental?1000:3000);
  }
  async function startReview(body,repeat,restored){
   if(session.running)return;
@@ -200,19 +222,25 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   const submitted=repeat?initial:{...sourceForm};
   // The other tab submitted its own inputs. Keep this tab's unsaved edits separate.
   if(restored&&session.form?.plan===body.seq)sourceForm=session.form;
-  const run={body,start:Date.now(),...restored,base:state,submitted,failures:0};
+  const run={body,start:Date.now(),events:[],...restored,base:state,submitted,failures:0,
+   incremental:!restored||Array.isArray(restored.events)};
   session.running=run;
   session.form=sourceForm;
-  session.error='';
+  session.error='';session.failure=null;
   session.receive=showResult;
   jobs.set(ticket.id,session);
   progress();onStatus?.('working');
-  if(restored)return watch(run);
+  watch(run);
+  if(restored)return;
   let data;
   try{
    data=await send('','POST',body);
    if(!data.record||data.record.revision===body.revision)throw Error('没有收到新的复盘结果，请重新打开核对。');
-  }catch(e){return finishReview(run,null,e.message||'生成失败，请检查修复材料。');}
+  }catch(e){
+   // The POST response can be lost while the server is still generating.
+   if(run.id&&(!e.status||e.status>=500))return;
+   return finishReview(run,null,e.message||'生成失败，请检查修复材料。');
+  }
   finishReview(run,data);
  }
  function tell(message,temporary=true){
@@ -222,6 +250,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(temporary&&message)timer=setTimeout(()=>{toast.hidden=true},2700);
  }
  function screen(name){
+  if(session.running)session.running.update=null;
   win.clearInterval(handle);mode=name;dialog.scrollTop=0;
   get('trail').textContent=['finish','complete'].includes(mode)?'经验确认':'AI 复盘';
   get('notice').replaceChildren();
@@ -249,7 +278,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
     session.form=sourceForm;
     jobs.set(ticket.id,session);
    }
-   if(session.receive===showResult)session.receive=null;
+   if(session.receive===showResult){session.receive=null;if(session.running)session.running.update=null;}
    if(saved?.receive===load)saved.receive=null;
    win.clearInterval(handle);win.clearTimeout(poll);
    dialog.close();dialog.remove();
@@ -276,13 +305,17 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(busy)return;
   busy=true;
   get('content').disabled=true;control('close').disabled=method!=='GET';
-  get('navBack').inert=true;get('notice').replaceChildren();
+  get('navBack').inert=true;get('requestError')?.remove();
   tell(message,false);
   try{
    const data=await send(path,method,body);
    if(dialog.open&&dialog.isConnected)return data;
   }catch(e){
-   const node=get('finishError')||get('error')||get('notice');
+   let node=get('finishError')||get('error');
+   if(!node){
+    node=doc.createElement('div');node.id='requestError';node.className='invalid';
+    get('notice').append(node);
+   }
    node.textContent=e.message||'请求失败，请稍后重试。';
    node.scrollIntoView?.({block:'nearest'});
    if(!state)get('content').innerHTML=button('load','重新加载');
@@ -346,7 +379,10 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
    waitingForNotes=lastStep;
    progress();return;
   }
-  onStatus?.(saved?.error?'failed':data.record?'done':'idle');
+  if(session.failure&&session.previous!==data.record?.created){
+   session.error='';session.failure=null;
+  }
+  onStatus?.(lastFailure()?'failed':data.record?'done':'idle');
   if(lastStep)finalStep();else if(record&&!session.error)report();else source();
  }
  function showPlan(){
@@ -428,6 +464,17 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
 
  function report(){
   screen('report');
+  const failed=lastFailure();
+  if(record.activity)get('navBack').insertAdjacentHTML('afterbegin',button('history',failed?'上次执行记录':'执行记录','document','btn rv-view-record'));
+  if(failed){
+   get('notice').innerHTML='<div class="rv-note rv-error" role="alert">'+icon('help')+'<span><b>'+
+    stamp(failed.start)+' 发起的复盘失败</b> · '+safe(failed.reason)+'<br>当前显示上次成功的报告'+
+    (record.created?'，生成于 '+stamp(record.created):'')+'。</span></div>';
+  }else if(record.created){
+   get('meta').insertAdjacentHTML('beforeend','<span>'+icon('check')+'复盘生成于 '+stamp(record.created)+'</span>');
+   if(record.sameAsPrevious&&record.previousTime)get('notice').innerHTML='<div class="rv-note" role="status">'+icon('check')+
+    '<span>本次已重新生成，结论和建议与上次相同。上次生成于 '+stamp(record.previousTime)+'。</span></div>';
+  }
   const first=available()[0]||rows[0],{plan,mrs}=record;
   const title=mrs.length?'修复 MR':'开发者提供的正确方案';
   const labels=new Map([['merged','已合入'],['opened','未合入'],['closed','已关闭（未合入）'],['locked','已锁定'],['unknown','状态未知']]);
@@ -750,6 +797,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
   if(busy)return;
   if(key==='load')return load();
   if(key==='progress')return progress();
+  if(key==='history')return progress(true);
   if(el.dataset.idx!==undefined){
    index=Number(el.dataset.idx);proof=false;render();
    dialog.querySelector('[data-idx="'+index+'"]').focus({preventScroll:true});
@@ -801,7 +849,7 @@ export function openRetrospective(ticket,{lastStep=false,onFinish,onLibrary,onSt
  dialog.oncancel=e=>{
   e.preventDefault();
   if(control('close').disabled)return;
-  if(mode==='finish')return record?report():source();
+  if(mode==='finish'||mode==='history')return record?report():source();
   if(mode==='working'||mode==='report')return source();
   if(mode==='complete')return finalStep();
   leave();

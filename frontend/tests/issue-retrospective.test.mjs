@@ -795,3 +795,84 @@ test('原分析已失效时不会无声切换到无原方案重跑',async t=>{
  assert.match($('#toast').textContent,/原分析已失效/);
  assert.equal(calls.length,1);
 });
+
+test('本页发起后按轮次增量读取，关闭重入不重发，完成后可核对报告时间与对应的执行记录',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {w,host,$,click,input,calls,data,mock}=await fixture(t,response({record:null}));
+ const pending=Promise.withResolvers(),start=Date.now()-4000;
+ const fetch=w.fetch,progress=[],events=[
+  {kind:'代码',title:'读取 Query.java',summary:'预读',at:start},
+  {kind:'日志',title:'搜索 Timeout',summary:'补查',at:start}
+ ];
+ mock.hold=pending.promise;
+ w.fetch=async(path,options)=>{
+  if(!path.startsWith(api+'/progress?'))return fetch(path,options);
+  const after=progress.length;
+  progress.push([path,options.method]);
+  return {ok:true,json:async()=>({busy:true,reviewing:{id:'r2',start,after,events:events.slice(after,after+1)}})};
+ };
+ input('#solution','按任务发生时间检索');await click('generate');
+ t.mock.timers.tick(1050);await tick();
+ assert.match($('.rv-feed-scroll').textContent,/读取 Query.java/);
+ await click('close');
+ t.mock.timers.tick(1050);await tick();
+ await openRetrospective(ticket,{host});
+ assert.equal($('.rv-feed-scroll').childElementCount,2);
+ assert.match($('.rv-feed-scroll').textContent,/搜索 Timeout/);
+ assert.deepEqual(progress,[[api+'/progress?seq='+plan.seq,'GET'],[api+'/progress?seq='+plan.seq+'&id=r2&after=1','GET']]);
+ assert.deepEqual(calls.map(c=>c.method),['GET','POST']);
+ data.record={...response().record,revision:'r2',manual:'按任务发生时间检索',mrs:[],created:new Date().toISOString(),activity:{id:'r2',start,events}};
+ pending.resolve();await tick();
+ assert.match($('#meta').textContent,/复盘生成于/);
+ await click('source');input('#solution','正在编辑的下一轮内容');await click('report');
+ await click('history');
+ assert.match($('.rv-inputs').textContent,/按任务发生时间检索/);
+ assert.doesNotMatch($('.rv-inputs').textContent,/正在编辑/);
+ assert.match($('.rv-feed-foot').textContent,/已完成.*2 条/);
+ await click('report');await click('source');
+ assert.equal($('#solution').value,'正在编辑的下一轮内容');
+ t.mock.timers.tick(4000);await tick();assert.equal(progress.length,2);
+});
+
+test('刷新后按生成编号认领结果，编辑过的草稿也能辨认同一轮，结论相同时同时显示两次时间',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const initial=reviewing(),{id,start}=initial.reviewing;
+ initial.reviewing.events=[{kind:'MR',at:start,title:'读取修复 MR !4',summary:'group/repo'}];
+ const {w,$,data,calls}=await fixture(t,initial);
+ assert.match($('.rv-feed-scroll').textContent,/读取修复 MR !4/);
+ const fetch=w.fetch,paths=[];
+ w.fetch=async(path,options)=>{
+  if(!path.startsWith(api+'/progress?'))return fetch(path,options);
+  paths.push(path);return {ok:true,json:async()=>({busy:false})};
+ };
+ Object.assign(data.record,{revision:'edited',activity:{id,start,events:data.reviewing.events},
+  created:'2026-12-22T03:00:00Z',sameAsPrevious:true,previousTime:'2026-12-12T03:00:00Z'});
+ data.busy=false;delete data.reviewing;
+ t.mock.timers.tick(1050);await tick();
+ assert.deepEqual(paths,[api+'/progress?seq='+plan.seq+'&id=r2&after=1']);
+ assert.ok(calls.every(c=>c.method==='GET'));
+ assert.match($('#meta').textContent,/复盘生成于 2026-12-2/);
+ assert.match($('#notice').textContent,/本次已重新生成，结论和建议与上次相同。上次生成于 2026-12-1/);
+});
+
+test('重新打开时区分最近失败和上次成功，失败不展示相同结论提示，旧版不会虚构记录',async t=>{
+ const data=response({lastFailure:{id:'r2',seq:plan.seq,start:Date.parse('2026-12-22T03:00:00Z'),reason:'失败 <img src=x>'}});
+ Object.assign(data.record,{created:'2026-12-12T03:00:00Z',sameAsPrevious:true,previousTime:'2026-12-05T03:00:00Z'});
+ const {$,click,action,host}=await fixture(t,data);
+ assert.match($('#notice').textContent,/2026-12-2.*复盘失败.*显示上次成功的报告，生成于 2026-12-1/);
+ assert.equal($('img'),null);assert.doesNotMatch($('#notice').textContent,/结论和建议与上次相同/);
+ assert.equal(action('history'),null);
+ await click('close');
+ data.record.activity={id:'r1',start:Date.parse(data.record.created)-5000,events:[{kind:'代码',title:'上次读取',at:Date.parse(data.record.created),summary:'old.java'}]};
+ await openRetrospective(ticket,{host});
+ assert.match(action('history').textContent,/上次执行记录/);
+ await click('history');assert.match($('.rv-feed-scroll').textContent,/old.java/);
+ await click('report');assert.match($('#notice').textContent,/复盘失败/);
+ data.record.revision='edited';data.record.findings[0].take=true;
+ await click('accept');assert.ok($('#notice .rv-error'));
+ await click('close');data.record=null;
+ await openRetrospective(ticket,{host});
+ assert.match($('.rv-error').textContent,/复盘失败/);
+ assert.doesNotMatch($('.rv-error').textContent,/材料已保留/);
+ assert.equal(action('history'),null);assert.equal(action('report'),null);
+});

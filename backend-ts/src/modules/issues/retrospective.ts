@@ -14,6 +14,7 @@ import {versionScope,type VersionScope} from './experience-versions.js';
 import type {FixInput,Run} from './fixes.js';
 import {issueId} from './issue-id.js';
 import {checkLesson,draftRetrospective,replayRetrospective,type RetroContext} from './retrospective-model.js';
+import {attemptDomain,beginReview,sameReport,type ReviewActivity,type ReviewFailure} from './retrospective-activity.js';
 import {openResearch,type ResearchOptions} from './retrospective-research.js';
 import {decisionKey,lessonText,libraryDomain,retrospectiveDomain as domain,reviewDecisions,reviewSource,skippedDomain,
  type LibraryEntry,type LibraryNote,type SavedReview} from './retrospective-record.js';
@@ -33,7 +34,8 @@ const generate=z.object({urls:z.array(z.string().trim().min(1).max(2048)).max(5)
  rootCause:providedText,manual:providedText,
  seq:runSeq,revision:z.uuid().nullable()}).strict()
  .refine(body=>!!body.manual||body.urls.length>0);
-type Reviewing={id:string;start:number;body:z.infer<typeof generate>;plan?:Plan};
+type Reviewing=ReviewActivity&{body:z.infer<typeof generate>;plan?:Plan};
+const progressQuery=z.object({seq:runSeq,id:z.uuid().optional(),after:z.coerce.number().int().nonnegative().default(0)});
 const clean=(value:string,limit=800)=>experienceText(evidenceText(value),limit);
 const scopeField=(limit:number)=>z.string().trim().min(1).max(limit).refine(value=>
  /[\p{L}\d]/u.test(value)&&!/[<>\r\n\t\u2028\u2029]|!\[|\\u00|(?:^|\s)@\S/.test(value)&&clean(value,limit)===value);
@@ -169,6 +171,13 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   END`);
  app.addHook('preClose',async()=>stop.abort());
  const published=(id:string)=>store.getRecord<LibraryEntry>(libraryDomain,id);
+ // An interrupted process cannot resume the external reads. An unfinished marker
+ // becomes a failure on restart without replaying the request or saving its inputs.
+ function lastFailure(id:string,requested?:string){
+  if(running.has(id))return;
+  const last=store.getRecord<ReviewFailure>(attemptDomain,id);
+  if(last&&(requested===undefined||requested===last.seq))return last;
+ }
  const saved=(id:string)=>store.getRecord<SavedReview>(domain,id);
  function read(id:string,requested?:string){
   const info=deps.describe(id);
@@ -181,7 +190,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   const skipped=!!lastSkip?.source&&lastSkip.source===(seq===record?.plan?.seq?source:reviewSource(store,id,seq));
   const entry=published(id),approvalGuard=store.getRecord<string>(guardDomain,id)??null;
   const savedScope=entry?.source&&entry.source===reviewSource(store,id,entry.seq)?{module:entry.module,version:entry.version}:null;
-  const data={approval:entry?.revision??null,approvalGuard,count:entry?.notes.length??0,savedScope,
+  const data={lastFailure:lastFailure(id,requested),approval:entry?.revision??null,approvalGuard,count:entry?.notes.length??0,savedScope,
    plans:plans(store,id),module,version,branch,record,busy:busy.has(id),stale,skipped};
   return {info,data,prior};
  }
@@ -211,35 +220,55 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
      JSON.stringify(context(store,latest,selected))!==JSON.stringify(input))
     throw fail('问题单、原始资料或方案已更新，请重新打开复盘');
   }
+  let attempt:ReviewFailure|undefined;
+  let failure='修复 MR 核对失败，请检查链接和读取权限。';
   busy.add(id);
   try{
    let next:SavedReview;
    if(request){
+    const {activity,emit,mr}=beginReview();
+    attempt={id:activity.id,start:activity.start,seq:request.seq,reason:'上次复盘中断，未保存新报告。'};
+    store.putRecord(attemptDomain,id,attempt);
     const urls=request.urls.length?retrospectiveLinks(request.urls).map(m=>m.url):[];
     const {rootCause,manual}=request;
-    const revision=randomUUID(),body={urls,rootCause,manual,seq:request.seq,revision:request.revision};
-    running.set(id,{ensureCurrent,snapshot:{id:revision,start:Date.now(),body,...(selected?{plan:selected}:{})}});
-    const mrs=urls.length?await (deps.mrs??retrospectiveMrs)(urls,signal):[];
+    const body={urls,rootCause,manual,seq:request.seq,revision:request.revision};
+    running.set(id,{ensureCurrent,snapshot:{...activity,body,...(selected?{plan:selected}:{})}});
+    emit('阶段','核对修复材料','正在核对原分析和本次提交的修复材料');
+    emit('复盘','读取问题单和复盘材料',selected?'原任务 #'+selected.seq+' · V'+selected.revision:'未选择原分析',
+     ['修复 MR '+urls.length+' 个',rootCause&&'已提供问题根因',manual&&'已提供正确方案'].filter(Boolean).join(' · '),'document');
+    const mrs=urls.length?await (deps.mrs?deps.mrs(urls,signal):retrospectiveMrs(urls,signal,undefined,mr)):[];
+    if(deps.mrs)mrs.forEach(mr);
     ensureCurrent();
+    failure='读取对照资料失败，请核对原任务及代码版本。';
+    emit('阶段','准备对照资料','正在读取 Skill、原任务日志和代码版本');
     const branch=input.branch;
     const research=await openResearch(store,input,mrs,signal,{
+     emit,
      osmu:app.hasDecorator('osmu')?app.getDecorator<ReturnType<typeof osmuRoutes>>('osmu'):undefined,
      currentScope:deps.currentScope,openCode:deps.openCode,materials:deps.materials,ensureCurrent,
      clues:[input.title,rootCause,manual,input.ticket]
     });
+    failure='本次分析未完成，请检查模型和复盘资料。';
     let result;
     try{
      result=await (deps.draft??draftRetrospective)(store,input,mrs,signal,manual,rootCause,research);
     }finally{await research.close();}
     research.check();
     next={source,record:{...(rootCause?{rootCause}:{}),manual,
-     revision,created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
+     revision:activity.id,activity,created:new Date().toISOString(),module:input.module,version:input.version,branch,plan:input.plan,
      mrs:mrs.map(({url,repo,iid,sha,file,branch,merged,state,headSha,baseSha})=>({
       url,repo,iid,sha,file,branch,merged,...(state?{state}:{}),...(headSha?{headSha}:{}),...(baseSha?{baseSha}:{})
      })),
      solution:result.solution,
      findings:result.findings.map(f=>({...f,take:false}))
     }};
+    if(prior){
+     next.record.previousTime=prior.record.created;
+     next.record.sameAsPrevious=sameReport(prior.record,next.record);
+    }
+    failure='本轮报告未能保存。';
+    emit('阶段','保存本轮报告','核对任务和资料版本，保存报告与执行记录');
+    emit('复盘','保存本轮复盘','已生成新的复盘报告',undefined,'check');
    }else{
     const lessons=prior?.record.findings.filter(f=>f.take&&f.kind!=='保留待核实项').map(lessonText);
     if(!prior||!lessons?.length)throw fail('请先选择至少一条建议供本次验证');
@@ -248,8 +277,21 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
     next={...prior,record:{...prior.record,revision:randomUUID(),replay}};
    }
    ensureCurrent();
-   store.putRecord(domain,id,next);
+   if(request){
+    store.db.exec('BEGIN IMMEDIATE');
+    try{
+     store.putRecord(domain,id,next);
+     store.deleteRecord(attemptDomain,id);
+     store.db.exec('COMMIT');
+    }catch(error){store.db.exec('ROLLBACK');throw error;}
+   }else store.putRecord(domain,id,next);
   }catch(error){
+   // A deletion during generation must never resurrect its attempt or snapshot.
+   if(attempt&&store.getRecord<ReviewFailure>(attemptDomain,id)?.id===attempt.id){
+    const reason=signal.aborted?'复盘中止或超时。':error instanceof Error&&'statusCode' in error&&error.statusCode===409?
+     '问题单或原始资料已变更，请重新核对。':failure;
+    store.putRecord(attemptDomain,id,{...attempt,reason});
+   }
    if(signal.aborted)throw fail('复盘中止或超时，未替换原记录');
    if(error instanceof Error&&'statusCode' in error)throw error;
    throw fail(error instanceof Error&&error.message?error.message:'复盘未完成，请检查 MR 和模型配置',422);
@@ -260,6 +302,17 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
   reply.header('Cache-Control','no-store');
   const {id}=identity.parse(req.params),{seq}=selection.parse(req.query);
   return {...read(id,seq).data,reviewing:reviewing(id,seq)};
+ });
+ // The initial POST may still be open. Read only new metadata, without
+ // transferring the MR URLs, free text and previous draft on every poll.
+ app.get(path+'/progress',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const {id}=identity.parse(req.params);
+  const {seq,id:runId,after}=progressQuery.parse(req.query);
+  const job=reviewing(id,seq);
+  if(!job||runId&&job.id!==runId)return {busy:busy.has(id)};
+  const cursor=runId===job.id&&after<=job.events.length?after:0;
+  return {busy:true,reviewing:{id:job.id,start:job.start,after:cursor,events:job.events.slice(cursor)}};
  });
  app.post(path,async req=>{
   const parsed=generate.safeParse(req.body);
@@ -429,6 +482,7 @@ export function retrospectiveRoutes(app:FastifyInstance,store:TaskStore,deps:Dep
  });
  return {remove:(id:string)=>{
   running.delete(id);
+  store.deleteRecord(attemptDomain,id);
   store.deleteRecord(domain,id);
   store.deleteRecord(libraryDomain,id);
   store.deleteRecord(guardDomain,id);

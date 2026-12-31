@@ -6,7 +6,8 @@ import {evidenceText} from './agent-input.js';
 import {experienceText} from './experience-evidence.js';
 import type {ExperienceMr} from './experience-types.js';
 import type {Run} from './fixes.js';
-import {openReviewCode,reviewPath,reviewSourcePath} from './retrospective-code.js';
+import type {EmitReview} from './retrospective-activity.js';
+import {openReviewCode,reviewPath,reviewSourcePath,type CodeView} from './retrospective-code.js';
 import {retrospectiveMaterials,type RetrospectiveMaterialOptions} from './retrospective-materials.js';
 import type {RetroContext} from './retrospective-model.js';
 
@@ -24,6 +25,7 @@ const query=z.discriminatedUnion('op',[
 export const inspection=z.object({inspect:z.array(query).min(1).max(4)}).strict();
 type Query=z.infer<typeof query>;
 export type ResearchOptions=RetrospectiveMaterialOptions&{
+ emit?:EmitReview;
  openCode?:typeof openReviewCode|undefined;
  materials?:typeof retrospectiveMaterials|undefined;
  ensureCurrent:()=>void;
@@ -64,12 +66,74 @@ function symbols(mrs:ExperienceMr[]){
  }
  return [...found].sort((a,b)=>b.length-a.length).slice(0,12);
 }
+
+// Only locations and counts may leave the request. In particular, never put
+// raw excerpts, a model's free-form query or an absolute path in the activity.
+type Materials=Awaited<ReturnType<typeof retrospectiveMaterials>>;
+const logRows=z.array(z.object({text:z.string(),service:z.string().optional(),file:z.string().optional(),line:z.int().positive().optional()}));
+const name=(value?:string)=>value&&!value.includes('/')&&reviewPath(value)?value:'';
+function keyword(term:string){
+ const symbol=/^[A-Za-z_][A-Za-z_$]{1,39}$/.test(term)&&!/(?:pwd|passphrase|bearer|auth|login|username|apikey|keyid|sessionid|gh[pousr]_)/i.test(term);
+ return (symbol||/^(?:错误|失败|异常|超时|连接等待|连接池|未释放)$/.test(term))&&name(term)?term:'（检索词已隐藏）';
+}
+function logActivity(emit:EmitReview,data:Materials,rows:z.infer<typeof logRows>,term?:string,skip=''){
+ const scope=data.logScope,product=name(scope?.product);
+ const title=term?'检索日志中的 '+keyword(term):'检索'+(product?' '+product+' 的':'')+'原始日志';
+ const count=rows.length?'返回 '+rows.length+' 条脱敏摘录':'未取得可用摘录';
+ const summary=[term?'AI 补查':'系统预读',scope&&scope.services+' 个服务，'+scope.files+' 份文件',skip||count].filter(Boolean);
+ const locations=new Map<string,number[]>();
+ for(const row of rows){
+  const file=name(row.file);
+  if(!file||!row.line)continue;
+  const key=[name(row.service),file].filter(Boolean).join(' / ');
+  const lines=locations.get(key)??[];
+  lines.push(row.line);locations.set(key,lines);
+ }
+ const detail=[scope&&'来源  原任务 OSMU 归档'+(product?' · '+product:''),term&&'查询词  '+keyword(term),
+  ...Array.from(locations,([file,lines])=>file+'   第 '+lines.join('、')+' 行'),
+  scope?.partial&&'部分文件不可用或超出读取限制。',!rows.length&&(skip||'没有可用摘录，不能据此排除相关问题。')];
+ emit('日志',title,summary.join(' · '),detail.filter(Boolean).join('\n'),term?'search':'document');
+}
+function materialActivity(emit:EmitReview,data:Materials){
+ for(const skill of data.skills){
+  const label=name(skill.title),source=data.defaultSkills?'当前默认配置':'原任务快照';
+  const refs=skill.references.map(f=>f.name).filter(reviewPath);
+  emit('Skill',label?'加载「'+label+'」':'加载 Skill',source+' · v'+skill.version,
+   ['已读取 SKILL.md 和 '+skill.references.length+' 份参考资料',...refs].join('\n'),'book');
+ }
+ if(!data.skills.length)emit('Skill','未加载 Skill','本轮没有可用的已选 Skill');
+ if(data.search||data.logs.length)logActivity(emit,data,data.logs);
+ else emit('日志','未读取原始日志','原任务日志不可用，或当前采集范围无法核对','仅可使用已保留且仍然可用的摘要。','document');
+}
+function codeActivity(emit:EmitReview,repo:CodeView,mr:ExperienceMr|undefined,q:Exclude<Query,{op:'log'}>,text:string,initial:boolean,skip:string){
+ const source=repo.source,project=source?.name??mr?.repo;
+ const sha=source?.sha??(repo.side==='before'?mr?.baseSha:mr?.headSha)?.slice(0,12);
+ const version=repo.side==='task'?'原任务基线':(mr?'MR !'+mr.iid+' ':'')+(repo.side==='before'?'修复前':'修复后');
+ const scope=[initial?'系统预读':'AI 补查',version,sha&&/^[a-f0-9]{12}$/.test(sha)?sha:''].filter(Boolean);
+ const detail=[project&&reviewPath(project)?project:''];
+ let outcome=skip||'未取得可用摘录';
+ if(q.op==='read'){
+  const file=reviewSourcePath(q.path)?q.path:'';
+  const lines=[...text.matchAll(/^(\d+): /gm)].map(m=>m[1]);
+  if(text)outcome=lines.length?'第 '+lines[0]+(lines.length>1?'–'+lines.at(-1):'')+' 行':'从第 '+q.line+' 行起';
+  detail.push(file,'请求起始行  '+q.line,lines.length?'返回行号  '+lines.join('、'):outcome);
+  emit('代码','读取 '+(file.split('/').at(-1)||'代码文件'),[...scope,outcome].join(' · '),detail.filter(Boolean).join('\n'),'code');
+ }else{
+  const found=[...text.matchAll(/^([^:\n]+):(\d+): .+/gm)].filter(m=>reviewSourcePath(m[1]!));
+  if(found.length)outcome='返回 '+found.length+' 个位置';
+  detail.push('查询词  '+keyword(q.term));
+  if(source?.limited)detail.push('此版本仅在已知文件内搜索。');
+  detail.push(...found.map(m=>m[1]+'   第 '+m[2]+' 行'));
+  if(!found.length)detail.push(skip||'没有可用摘录，不能据此排除其他调用位置。');
+  emit('代码','搜索 '+keyword(q.term),[...scope,outcome].join(' · '),detail.filter(Boolean).join('\n'),'search');
+ }
+}
 export type Research=Awaited<ReturnType<typeof openResearch>>;
 export async function openResearch(store:TaskStore,input:RetroContext,mrs:ExperienceMr[],signal:AbortSignal,options:ResearchOptions){
  const plan=originalPlan(store,input);
  const provider=new Models(store).current().text;
  const words=symbols(mrs);
- const {materials=retrospectiveMaterials,openCode=openReviewCode,ensureCurrent,...settings}=options;
+ const {materials=retrospectiveMaterials,openCode=openReviewCode,ensureCurrent,emit,...settings}=options;
  const data=await materials(store,input,signal,{...settings,clues:[...words,...(settings.clues??[])]});
  function check(){
   signal.throwIfAborted();
@@ -79,9 +143,11 @@ export async function openResearch(store:TaskStore,input:RetroContext,mrs:Experi
   data.check();
  }
  check();
+ if(emit)materialActivity(emit,data);
  const code=await openCode(store,input.id,input.plan?.seq,mrs,signal);
  try{
   check();
+  if(!code.views.length)emit?.('代码','未读取代码仓','没有可核实的代码版本');
   const notes=[...data.notes,...code.notes];
   const entries:{id:string;label:string;content:unknown}[]=[];
   // Keep raw excerpts in this request only. A generated narrative must not
@@ -118,27 +184,36 @@ export async function openResearch(store:TaskStore,input:RetroContext,mrs:Experi
    const key=JSON.stringify(q);
    if(seen.has(key))return;
    seen.add(key);
-   let content='',label='原任务日志检索';
+   let content='',label='原任务日志检索',skip=remaining<200?'摘录额度已用尽，未执行查询':'';
+   const limit=Math.min(initial?1800:3000,remaining);
+   let text='';
    if(q.op==='log'){
     if(!data.search)throw Error('复盘请求的日志不在当前任务可读范围内');
-    if(remaining>=200)content=data.search(q.term);
-    if(content){
-     const rows=z.array(z.object({text:z.string()})).parse(JSON.parse(content));
-     for(const row of rows)remember(row.text,18);
-    }
+    if(data.logScope?.exhausted())skip='日志查询次数已用尽，未执行查询';
+    if(!skip)content=data.search(q.term);
+    const rows=content?logRows.parse(JSON.parse(content)):[];
+    for(const row of rows)remember(row.text,18);
+    text=clean(content,limit);
+    if(emit)logActivity(emit,data,rows,q.term,skip);
    }else{
     const repo=code.views.find(v=>v.id===q.view);
     if(!repo)throw Error('复盘请求的资料不在当前任务可读范围内');
     label=repo.label+(q.op==='read'?' · '+q.path+' 由第 '+q.line+' 行起':' · 代码搜索');
-    if(remaining>=200)content=q.op==='read'?await repo.read(q.path,q.line):await repo.search(q.term);
+    if(repo.source?.exhausted())skip='代码读取额度已用尽，未执行查询';
+    if(!skip)content=q.op==='read'?await repo.read(q.path,q.line):await repo.search(q.term);
+    signal.throwIfAborted();
+    text=q.op==='search'?searchRows(content).slice(0,limit):clean(content,limit);
+    if(emit){
+     const mr=repo.mr?mrs[Number(repo.mr.slice(1))-1]:undefined;
+     if(!skip&&!text&&repo.source?.exhausted())skip='代码读取额度已用尽，未取得可用摘录';
+     codeActivity(emit,repo,mr,q,text,initial,skip);
+    }
     if(content){
      consulted.add(repo.label);
      remember(content);
     }
    }
    signal.throwIfAborted();
-   const limit=Math.min(initial?1800:3000,remaining);
-   const text=q.op==='search'?searchRows(content).slice(0,limit):clean(content,limit);
    if(text){
     remaining-=text.length;
     add(label,text);
@@ -194,6 +269,6 @@ export async function openResearch(store:TaskStore,input:RetroContext,mrs:Experi
    ];
    return clean(parts.filter(Boolean).map(part=>part.replace(/。$/,'')).join('。'),640);
   }
-  return {context,check,checkOutput,fit,inspect,cite,summary,canInspect:()=>remaining>=200&&(!!data.search||code.views.length>0),close:code.close};
+  return {context,check,checkOutput,fit,inspect,cite,summary,emit,canInspect:()=>remaining>=200&&(!!data.search||code.views.length>0),close:code.close};
  }catch(error){await code.close();throw error;}
 }

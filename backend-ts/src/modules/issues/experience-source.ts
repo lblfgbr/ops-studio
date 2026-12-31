@@ -187,7 +187,8 @@ export function retrospectiveLinks(urls:string[]){
 }
 
 // A manual pairing never modifies the DTS relationship list or the closed-ticket workflow.
-export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runProcess):Promise<ExperienceMr[]>{
+export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runProcess,
+ onRead?:(mr:ExperienceMr)=>void):Promise<ExperienceMr[]>{
  signal.throwIfAborted();
  const links=retrospectiveLinks(urls);
  let step='';
@@ -202,7 +203,9 @@ export async function retrospectiveMrs(urls:string[],signal:AbortSignal,run=runP
    const summary=(text:unknown,limit:number)=>typeof text==='string'&&text.length<=64000?
     evidenceText(experienceText(text,text.length)).slice(0,limit).trim():'';
    const title=summary(remote.title,180),description=summary(remote.description,1200);
-   result.push({...mr,branch,state,merged:state==='merged',...(title?{title}:{}),...(description?{description}:{}),...await changes()});
+   const item:ExperienceMr={...mr,branch,state,merged:state==='merged',...(title?{title}:{}),...(description?{description}:{}),...await changes()};
+   result.push(item);
+   onRead?.(item);
   }
   return result;
  }catch{

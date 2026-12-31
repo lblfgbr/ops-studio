@@ -42,19 +42,20 @@ function fixture(t:TestContext,findings=[finding,pending]){
   materials:{moduleName,version,services:[],knowledge:[],log:{summary:'服务日志显示结果可用'},
    repositories:[{repository:'Report',refs:[{location:'docs/rule.md',excerpt:'结果按请求标识查询'}]}]}});
  const calls:{urls?:string[];manual?:string;rootCause?:string;input?:RetroContext;blinded?:RetroContext;lessons?:string[];remote:number;wait?:Promise<void>;started?:()=>void}={remote:0};
+ const outcome={solution,error:''};
  function pause(){
   let release!:()=>void;
   calls.wait=new Promise<void>(resolve=>{release=resolve;});
   const started=new Promise<void>(resolve=>{calls.started=resolve;});
   return {started,release};
  }
- async function wait(){calls.started?.();await calls.wait;}
+ async function wait(){calls.started?.();await calls.wait;if(outcome.error)throw Error(outcome.error);}
  retrospectiveRoutes(app,store,{
   describe:key=>key===id&&store.getRecord('issue-data',id)?current:undefined,
   mrs:async urls=>{calls.remote++;calls.urls=urls;await wait();return mrs;},
   draft:async(_store,input,_mrs,_signal,manual='',rootCause='')=>{
    await wait();
-   calls.input=input;calls.manual=manual;calls.rootCause=rootCause;return {solution,findings};
+   calls.input=input;calls.manual=manual;calls.rootCause=rootCause;return {solution:outcome.solution,findings};
   },
   replay:async(_store,input,lessons)=>{await wait();calls.blinded=input;calls.lessons=lessons;return '独立回答';}
  });
@@ -72,7 +73,7 @@ function fixture(t:TestContext,findings=[finding,pending]){
   payload:{action:'confirm',module:moduleName,version,revision,approval:null,indexes:[0],...options}});
  const skip=(revision:string|null,seq?:string)=>app.inject({method:'POST',url:api+'/finish',payload:{action:'skip',revision,seq}});
  const lessons=()=>confirmedLessons(store,scope);
- return {app,store,calls,pause,current,remote,mrs,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
+ return {app,store,calls,outcome,pause,current,remote,mrs,original,get,post,put,replay,lessons,list,finish,skip,remove,decisions,patch};
 }
 
 test('手动复盘允许跨分支、跨仓和未合入 MR，原任务分支只作对照，确认按差异重新核对',async t=>{
@@ -255,7 +256,7 @@ test('旧版已归档且失去原任务的已确认经验只恢复一次，后�
 });
 
 test('重新进入生成中的复盘只恢复本轮规范化材料，按任务隔离，成功后清理，验证不显示复盘入口',async t=>{
- const {calls,store,pause,post,get,decisions,put,replay}=fixture(t);
+ const {app,calls,store,pause,post,get,decisions,put,replay}=fixture(t);
  const invalid=await post({...payload,urls:['https://bad.example/?token=unsafe']});
  assert.equal(invalid.statusCode,422);
  assert.doesNotMatch(invalid.body,/bad.example|unsafe/);
@@ -265,14 +266,27 @@ test('重新进入生成中的复盘只恢复本轮规范化材料，按任务�
  const url=mr.url.replace('/merge_requests/','/-/merge_requests/')+'/diffs?token=unsafe#secret';
  const generating=post({...payload,urls:[url],manual,rootCause}).then(r=>r);
  await gate.started;
- let firstId:string;
+ let live:NonNullable<Review['activity']>;
  try{
   const response=await get(seq),{busy,reviewing}=response.json();
   assert.equal(response.headers['cache-control'],'no-store');
   assert.equal(busy,true);
   assert.match(reviewing.id,/^[a-f0-9-]{36}$/);
-  firstId=reviewing.id;
+  live=reviewing;
+  assert.ok(live.events.some(e=>e.kind==='阶段'));
+  assert.ok(live.events.some(e=>e.kind==='复盘'));
+  assert.ok(live.events.every(e=>e.at>=live.start&&e.at<=Date.now()));
   assert.ok(reviewing.start>=before&&reviewing.start<=Date.now());
+  const progress=api+'/progress?seq='+seq;
+  const snapshot=await app.inject(progress);
+  assert.equal(snapshot.headers['cache-control'],'no-store');
+  assert.deepEqual(snapshot.json(),{busy:true,reviewing:{id:live.id,start:live.start,after:0,events:live.events}});
+  const cursor=progress+'&id='+live.id+'&after=';
+  assert.deepEqual((await app.inject(cursor+1)).json().reviewing.events,live.events.slice(1));
+  assert.deepEqual((await app.inject(cursor+live.events.length)).json().reviewing.events,[]);
+  assert.equal((await app.inject(cursor+'-1')).statusCode,400);
+  assert.deepEqual((await app.inject(api+'/progress?seq=')).json(),{busy:true});
+  assert.deepEqual((await app.inject(progress+'&id=00000000-1111-4222-8333-444444444444')).json(),{busy:true});
   assert.deepEqual(reviewing.body,{...payload,manual,rootCause});
   assert.deepEqual(reviewing.plan,{seq,branch,revision:2,cause:'原诊断认为等待不足',solution:'延长到 100 秒'});
   assert.doesNotMatch(response.body,/unsafe|secret|私密代码|服务日志|原故障现象|oldCode/);
@@ -289,15 +303,26 @@ test('重新进入生成中的复盘只恢复本轮规范化材料，按任务�
  assert.equal(done.statusCode,200,done.body);
  assert.equal((await get()).json().reviewing,undefined);
  assert.equal((await decisions()).json().reviewing,undefined);
- const revision=done.json().record.revision;
- assert.equal(revision,firstId);
+ const {revision,activity}=done.json<{record:Review}>().record;
+ assert.ok(activity);
+ assert.equal(revision,live.id);
+ assert.equal(activity.id,live.id);
+ assert.equal(activity.start,live.start);
+ assert.deepEqual(activity.events.slice(0,live.events.length),live.events);
+ assert.ok(activity.events.some(e=>e.kind==='MR'));
+ assert.equal(activity.events.filter(e=>e.kind==='阶段').at(-1)?.title,'保存本轮报告');
+ assert.equal(activity.events.at(-1)?.kind,'复盘');
+ assert.doesNotMatch(JSON.stringify(activity),/unsafe|secret|oldCode|newCode|原故障现象|私密代码|复用了历史轮次|按轮次查报告/);
+ assert.deepEqual((await get()).json().record.activity,activity);
  const again=pause(),request={seq:'',revision,manual};
  const replacement=post(request).then(r=>r);
  await again.started;
  try{
   const state=(await get('')).json();
   assert.equal(state.record.plan.seq,seq);
-  assert.notEqual(state.reviewing.id,firstId);
+  assert.notEqual(state.reviewing.id,live.id);
+  assert.deepEqual(state.record.activity,activity);
+  assert.doesNotMatch(JSON.stringify(state.reviewing.events),/team\/Report/);
   assert.deepEqual(state.reviewing.body,{...request,urls:[],rootCause:''});
   assert.equal(state.reviewing.plan,undefined);
   assert.deepEqual((await get()).json().reviewing,state.reviewing);
@@ -313,6 +338,91 @@ test('重新进入生成中的复盘只恢复本轮规范化材料，按任务�
   assert.equal((await decisions()).json().reviewing,undefined);
  }finally{verify.release();}
  assert.equal((await running).statusCode,200);
+});
+
+test('重新生成才更新复盘时间和执行记录，忽略勾选与验证状态但比较结论及建议',async t=>{
+ const findings=[{...finding},pending];
+ const {calls,outcome,post,put,replay,get}=fixture(t,findings);
+ const first:Review=(await post(payload)).json().record;
+ assert.ok(first.activity);
+ assert.equal(first.previousTime,undefined);
+ assert.equal(first.sameAsPrevious,undefined);
+ const edited:Review=(await put(edit(first,true,finding.draft))).json().record;
+ const verified:Review=(await replay(edited.revision)).json().record;
+ for(const record of [edited,verified]){
+  assert.notEqual(record.revision,first.revision);
+  assert.equal(record.created,first.created);
+  assert.deepEqual(record.activity,first.activity);
+ }
+ assert.equal((await get()).json().lastFailure,undefined);
+ const regenerate=async(record:Review,expected:boolean)=>{
+  const response=await post({...payload,revision:record.revision});
+  assert.equal(response.statusCode,200,response.body);
+  const next:Review=response.json().record;
+  assert.equal(next.previousTime,record.created);
+  assert.equal(next.sameAsPrevious,expected);
+  assert.equal(next.activity?.id,next.revision);
+  assert.notEqual(next.activity?.id,record.activity?.id);
+  assert.equal(next.replay,undefined);
+  assert.deepEqual((await get()).json().record,next);
+  return next;
+ };
+ const repeated=await regenerate(verified,true);
+ outcome.solution='修改了查询时使用的时间范围';
+ const changed=await regenerate(repeated,false);
+ findings[0]={...finding,draft:'按同一时区逐项核对查询条件'};
+ await regenerate(changed,false);
+ assert.equal(calls.remote,4);
+});
+
+test('重新复盘失败保留成功报告和本轮脱敏状态，跨刷新与重启可辨认，成功后清除',async t=>{
+ const {store,post,get,put,replay,pause,outcome}=fixture(t);
+ const first:Review=(await post(payload)).json().record;
+ const request={seq,manual:'本次临时输入',rootCause:'本轮根因说明',revision:first.revision};
+ const gate=pause(),pending=post(request).then(r=>r);
+ await gate.started;
+ let live:NonNullable<Review['activity']>;
+ try{
+  live=(await get()).json().reviewing;
+  assert.equal((await post(request)).statusCode,409);
+  assert.equal((await get()).json().lastFailure,undefined);
+  outcome.error='内部模型异常 /tmp/private/path password=unsafe';
+ }finally{gate.release();}
+ assert.equal((await pending).statusCode,422);
+ const state=(await get()).json(),failure=state.lastFailure;
+ assert.deepEqual(state.record,first);
+ assert.equal(failure.id,live.id);
+ assert.equal(failure.start,live.start);
+ assert.equal(failure.seq,seq);
+ assert.ok(failure.reason);
+ for(const value of [failure,store.getRecord('issue-retrospective-attempt',id)]){
+  assert.ok(value);
+  assert.doesNotMatch(JSON.stringify(value),/内部模型异常|private|password|unsafe|本次临时输入|本轮根因说明|私密代码|原故障现象/);
+ }
+ assert.deepEqual((await get(seq)).json().lastFailure,failure);
+ for(const other of ['','123456789abd'])assert.equal((await get(other)).json().lastFailure,undefined);
+ const restart=Fastify();
+ retrospectiveRoutes(restart,store,{describe:()=>issue});
+ try{assert.deepEqual((await restart.inject(api)).json().lastFailure,failure);}
+ finally{await restart.close();}
+ const edited:Review=(await put(edit(first))).json().record;
+ assert.equal((await replay(edited.revision)).statusCode,422);
+ assert.deepEqual((await get()).json().lastFailure,failure);
+ outcome.error='';
+ assert.equal((await post({...payload,revision:edited.revision})).statusCode,200);
+ assert.equal((await get()).json().lastFailure,undefined);
+ assert.equal(store.getRecord('issue-retrospective-attempt',id),undefined);
+});
+
+test('首次生成失败无历史报告，按空任务恢复失败提示',async t=>{
+ const {post,get,outcome}=fixture(t);
+ outcome.error='未能生成';
+ assert.equal((await post({...payload,seq:''})).statusCode,422);
+ const state=(await get()).json();
+ assert.equal(state.record,null);
+ assert.equal(state.lastFailure.seq,'');
+ assert.deepEqual((await get('')).json().lastFailure,state.lastFailure);
+ assert.equal((await get(seq)).json().lastFailure,undefined);
 });
 
 test('并发生成不会重复访问 CodeHub，中途修改问题单停止返回临时材料且不会覆盖已有草稿',async t=>{
@@ -350,9 +460,11 @@ test('正式问题单入口对本地单可用，删除本地单同时清理复�
  store.putRecord('issue-retrospective-skipped',id+':'+seq,{id,seq});
  store.putRecord('issue-retrospective-skipped',id,{id});
  store.putRecord('issue-retrospective-approval-guard',id,'old');
+ store.putRecord('issue-retrospective-attempt',id,{id});
  store.putRecord('issue-retrospective',id,{});
  await app.inject({method:'DELETE',url:'/api/issues/'+id});
  assert.equal(store.getRecord('issue-retrospective',id),undefined);
+ assert.equal(store.getRecord('issue-retrospective-attempt',id),undefined);
  assert.deepEqual(store.records('issue-retrospective-skipped'),[]);
  assert.deepEqual(store.records('issue-retrospective-approval-guard'),[]);
  assert.equal((await app.inject(api)).statusCode,404);
