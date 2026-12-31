@@ -8,7 +8,9 @@ import Fastify from 'fastify';
 import {zipSync} from 'fflate';
 import {SshOperations} from '../src/infrastructure/ssh.js';
 import {environmentInput,EnvironmentService} from '../src/modules/environment/environment.js';
+import {beginReview} from '../src/modules/issues/retrospective-activity.js';
 import {retrospectiveMaterials,type RetrospectiveMaterialOptions} from '../src/modules/issues/retrospective-materials.js';
+import {openResearch} from '../src/modules/issues/retrospective-research.js';
 import {osmuRoutes,type RunOwner} from '../src/modules/osmu/jobs.js';
 import {createSkill,resolveSkills,updateSkill} from '../src/modules/skills/skills.js';
 import {TaskStore} from '../src/platform/store.js';
@@ -27,6 +29,31 @@ const fixture=(t:TestContext)=>{
  t.after(()=>store.close());
  return store;
 };
+
+test('实时执行记录只公开已读位置、版本和数量，隐藏日志原文、敏感查询及归档目录，区分额度耗尽',async t=>{
+ const {activity,emit}=beginReview();
+ const data={'private-root/app.log':Buffer.from('INFO ResponseStream 日志内容\nWARN taskId 另一条日志\n')};
+ const research=await openResearch(fixture(t),{...input,title:'报告故障',ticket:'处理中',version:'27B',branch:'master',
+  type:'功能问题',materials:[],observations:[]},[],signal,{...options,emit,ensureCurrent(){},
+  osmu:{evidenceArchives:()=>[{service:'report',read:async()=>Buffer.from(zipSync(data))}]},
+  openCode:async()=>({notes:[],close:async()=>{},views:[{id:'R1',label:'原任务',side:'task',
+   source:{name:'demo/Repo',sha:'abcdef012345',limited:false,exhausted:()=>false},
+   read:async()=>'12: internalStuff();\n16: callFoo();',search:async()=>''}]})
+ });
+ t.after(research.close);
+ await research.inspect({op:'read',view:'R1',path:'src/Report.java',line:10});
+ await research.inspect({op:'search',view:'R1',term:'authToken'});
+ await research.inspect({op:'log',term:'taskId'});
+ for(let i=0;i<8;i++)await research.inspect({op:'log',term:'notfound'+i});
+ const events=activity.events;
+ assert.ok(events.some(e=>e.kind==='代码'&&e.summary.includes('abcdef012345')&&e.detail?.includes('demo/Repo')&&
+  e.detail.includes('src/Report.java')&&e.detail.includes('12、16')));
+ assert.ok(events.some(e=>e.kind==='代码'&&e.title.includes('检索词已隐藏')));
+ for(const [line,title] of ['MAE-2','taskId'].entries())assert.ok(events.some(e=>e.kind==='日志'&&e.title.includes(title)&&
+  e.summary.includes('1 条脱敏摘录')&&e.detail?.includes('report / app.log')&&e.detail.includes('第 '+(line+1)+' 行')));
+ assert.match(events.at(-1)!.summary,/日志查询次数已用尽/);
+ assert.doesNotMatch(JSON.stringify(events),/private-root|日志内容|另一条日志|internalStuff|callFoo|authToken|notfound/);
+});
 
 test('复盘固定原任务所选 Skill 及参考资料，明确清空或旧版本不可用时均不补入默认项',async t=>{
  const store=fixture(t),modules=()=>[moduleName,'其它模块'];

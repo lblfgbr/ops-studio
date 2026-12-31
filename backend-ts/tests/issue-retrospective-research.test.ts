@@ -79,7 +79,17 @@ test('复盘保留 MR 两版代码和调用方的长路径，支持模型搜索�
  const {record}=store.getRecord<SavedReview>(retrospectiveDomain,id)!;
  assert.match(record.findings[0]!.contextNote!,/查询排查/);
  assert.ok(record.findings[0]!.evidence.includes(handler));
- assert.doesNotMatch(JSON.stringify(record),/resultTimeout|mismatchedJob|invokeReportQuery|先区分轮次再看延时|delegateCall/);
+ assert.ok(record.activity);
+ const events=record.activity.events;
+ assert.deepEqual(events.filter(e=>e.kind==='阶段').map(e=>e.title),['核对修复材料','准备对照资料','补充查证','生成复盘结论','保存本轮报告']);
+ assert.ok(events.some(e=>e.kind==='Skill'&&e.title.includes('查询排查')&&e.summary.includes('1.1')));
+ assert.ok(events.some(e=>e.kind==='日志'&&e.detail?.includes('report / check.log')&&e.detail.includes('第 21 行')));
+ assert.ok(events.some(e=>e.kind==='日志'&&e.title.includes('jobId')&&e.summary.includes('AI 补查')));
+ for(const side of ['修复前','修复后'])assert.ok(events.some(e=>e.kind==='代码'&&e.summary.includes('系统预读')&&
+  e.summary.includes('MR !5 '+side)&&e.detail?.includes(requester)));
+ const search=events.find(e=>e.kind==='代码'&&e.title.includes('queryReport'));
+ assert.ok(search?.detail?.includes(handler)&&search.detail.includes('第 32 行')&&!search.detail.includes('第 33 行'));
+ assert.doesNotMatch(JSON.stringify(record),/resultTimeout|mismatchedJob|invokeReportQuery|先区分轮次再看延时|delegateCall|unsafe-value/);
  const update=await app.inject({method:'PUT',url,payload:{revision:record.revision,items:[{draft:finding.draft,take:true}]}});
  assert.equal(update.statusCode,200,update.body);
  answers.push({analysis:'核对两轮请求的返回编号。'});

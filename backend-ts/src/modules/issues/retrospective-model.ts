@@ -178,17 +178,23 @@ export async function draftRetrospective(store:TaskStore,input:RetroContext,mrs:
  // filesystem tool, shell or credentials are exposed to the model itself.
  const inspectOrAnswer=z.union([inspection,answer]);
  async function analyze(){
+  function conclude(){
+   research?.emit?.('阶段','生成复盘结论','核对引用来源，整理修复结论和改进建议');
+   research?.emit?.('复盘','整理复盘建议','对照本轮材料，核对引用来源','仅生成复盘草稿，确认后再录入经验。','spark');
+  }
   if(research)for(let round=0;round<3&&research.canInspect();round++){
    research.check();
+   if(!round)research.emit?.('阶段','补充查证','核对已有材料，按需补查可用的代码和日志');
    const prompt=system+'\n'+askMore+'\n剩余查阅轮数 '+(3-round);
    const result=await request(store,signal,prompt,research.fit(prompt,context),inspectOrAnswer);
    research.check();
-   if(!('inspect' in result))return result;
+   if(!('inspect' in result)){conclude();return result;}
    const count=research.context.已查请求.length;
    for(const query of result.inspect)await research.inspect(query);
    if(research.context.已查请求.length===count)break;
   }
   research?.check();
+  conclude();
   const prompt=system+(research?'\n查阅已完成，直接输出最终答案。':'');
   return request(store,signal,prompt,research?.fit(prompt,context)??context,answer);
  }

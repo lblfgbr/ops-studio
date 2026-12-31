@@ -16,7 +16,11 @@ export type RetrospectiveMaterialOptions={
 type Skill={id:string;title:string;version:string;origin:string;body:string;references:{name:string;body:string}[]};
 type LogLine={service:string;file:string;line:number;text:string};
 type LogFile={service:string;file:string;body:string};
-type Materials={skills:Skill[];logs:LogLine[];notes:string[];check:()=>void;search?:(keyword:string)=>string};
+type Materials={
+ skills:Skill[];logs:LogLine[];notes:string[];check:()=>void;search?:(keyword:string)=>string;
+ defaultSkills?:boolean;
+ logScope?:{product:string;files:number;services:number;partial:boolean;exhausted:()=>boolean};
+};
 const clean=(value:string,limit:number)=>evidenceText(experienceText(value,value.length)).slice(0,limit).trim();
 const changed=()=>Error('本次复盘使用的任务资料已变更，请重新复盘');
 
@@ -120,7 +124,7 @@ export async function retrospectiveMaterials(store:TaskStore,input:Input,signal:
   signal.throwIfAborted();
   if(JSON.stringify(readRun()?.skills??selected())!==JSON.stringify(refs))throw changed();
  };
- const result:Materials={skills,notes,logs:[],check};
+ const result:Materials={skills,notes,logs:[],check,defaultSkills:run?.skills===undefined};
  const job=run?.osmu,scope=job?.archives;
  // Only archives explicitly bound as evidence are eligible. Standalone jobs,
  // manual uploads and the aggregate gateway cannot supply historical originals.
@@ -190,12 +194,16 @@ export async function retrospectiveMaterials(store:TaskStore,input:Input,signal:
  notes.push('已检索原任务所选产品的 '+files.length+' 份日志，模型仅接收脱敏摘录');
  if(partial||budget.skipped)notes.push('部分日志内容超限、缺失或格式不支持，未纳入检索');
  let queries=0;
+ const exhausted=()=>queries>=8;
+ result.logScope={product:job.product??'',files:files.length,services:new Set(files.map(f=>f.service)).size,
+  partial:partial||!!budget.skipped,exhausted};
  result.search=(keyword:string)=>{
   result.check();
   const key=keyword.trim();
   if(key.length<2||key.length>96||/[\x00-\x1f\x7f]/.test(key)||clean(key,key.length)!==key)
    return '';
-  if(++queries>8)return '';
+  if(exhausted())return '';
+  queries++;
   const matches=matching(files,[key.toLowerCase()],3000);
   return matches.length?JSON.stringify(matches):'';
  };
